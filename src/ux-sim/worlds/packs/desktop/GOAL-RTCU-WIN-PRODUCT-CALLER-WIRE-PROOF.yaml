@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: GOAL-RTCU-WIN-PRODUCT-CALLER-WIRE-PROOF
-    module: src/ux-sim/sim-world/desktop/GOAL-RTCU-WIN-PRODUCT-CALLER-WIRE-PROOF.ts

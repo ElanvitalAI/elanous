@@ -35,7 +35,8 @@ import { requestEls } from '../els/client.js';
 import { herdrSnapshotPanes } from '../els/herdr-host.js';
 import { elsSocketPath, type ElsRequest } from '../els/protocol.js';
 import { classifyElsPaneStatus, classifyHerdrSeatRows, classifyTmuxSeatList, findElsSeatPane, findTmuxSeatPane, type InboxLiveness } from './inbox-liveness.js';
-import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
+import { effectiveInstanceRoot, prodInstanceRoot, sameInstanceRoot } from '../instance/resolve.js';
+import { loadSeatQuietPolicy } from '../seat/seat-quiet-policy.js';
 import { canonicalSeatId, readUnreadCount } from '../msg/msg-store.js';
 import { defaultHerdrCliRunner, herdrPrompt, type HerdrCliRunner } from '../pty-shell/herdr-prompt.js';
 import { listPtyManifestRows } from '../pty-shell/pty-manifest.js';
@@ -94,6 +95,8 @@ export interface WakeDeps {
   /** GATE-DESK-MAIL-WAKE: the loop agent that owns an address (agent.yaml identity.address · default {@link loopAgentIdOf}). */
   loopAgentOf?: (address: string) => string | null;
   now?: () => number;
+  /** How many seats one window may knock, and how long a person's typing keeps a pane quiet (default: seat-quiet.yaml `mail_wake`). */
+  knockLimits?: () => { readonly knockSeatsMax: number; readonly personIdleMin: number };
   /** Real pty/herdr calls are allowed (default: prod universe or ELANOUS_MSG_WAKE_LIVE=1). */
   live?: boolean;
   timeoutMs?: number;
@@ -241,13 +244,13 @@ export function isLiveWakeUniverse(deps: WakeDeps = {}): boolean { return isLive
 
 function isLive(deps: WakeDeps): boolean {
   if (deps.live !== undefined) return deps.live;
-  return effectiveInstanceRoot() === prodInstanceRoot() || process.env.ELANOUS_MSG_WAKE_LIVE === '1';
+  return sameInstanceRoot(effectiveInstanceRoot(), prodInstanceRoot()) || process.env.ELANOUS_MSG_WAKE_LIVE === '1';
 }
 
 export function resolveSeatStateRoot(deps: WakeDeps = {}): string {
   if (deps.seatStateRoot) return deps.seatStateRoot;
   const root = effectiveInstanceRoot();
-  return root === prodInstanceRoot() ? join(homedir(), 'elanous-hq', 'seat-state') : join(root, 'seat-state');
+  return sameInstanceRoot(root, prodInstanceRoot()) ? join(homedir(), 'elanous-hq', 'seat-state') : join(root, 'seat-state');
 }
 
 /** One read of the registry file. Version and seats come from the same bytes, so a v1→v2 swap between two reads cannot split them. */
@@ -837,13 +840,15 @@ function openWakeDb(db: string): Database {
  * write lock — the row is replaced only when the held claim is older than the window — so two
  * concurrent `msg post` processes cannot both win, including when both saw an expired claim.
  */
-export function claimWake(db: string, address: string, now: number): WakeClaim | null {
+export function claimWake(db: string, address: string, now: number, seatsMax?: number): WakeClaim | null {
   const token = `${now} ${process.pid} ${randomUUID()}`;
   const conn = openWakeDb(db);
   try {
-    const changed = conn.query(`INSERT INTO wake_claims (address, at, token) VALUES (?1, ?2, ?3)
+    // one statement: `seatsMax` counts the OTHER addresses claimed in the window, so parallel knocks cannot pass the bound together
+    const changed = conn.query(`INSERT INTO wake_claims (address, at, token)
+      SELECT ?1, ?2, ?3 WHERE ?5 IS NULL OR (SELECT count(*) FROM wake_claims WHERE address <> ?1 AND at > ?2 - ?4) < ?5
       ON CONFLICT(address) DO UPDATE SET at = excluded.at, token = excluded.token WHERE wake_claims.at <= ?2 - ?4`)
-      .run(address, now, token, WAKE_DEBOUNCE_MS).changes;
+      .run(address, now, token, WAKE_DEBOUNCE_MS, seatsMax ?? null).changes;
     return changed === 1 ? { db, address, token } : null;
   } finally { conn.close(); }
 }
@@ -974,8 +979,9 @@ export async function wakeRecipient(address: string, msgId: number, message: { f
     // mail that way, so a remote els seat is typed into like any other runtime (one knock; its mail lives here).
     if (!message.fallback && resolution.runtime === 'eln' && resolution.wake !== 'tmux' && isLocalWakeHost(resolution.host, deps)) return done('eln-mail-watch', seatHasIdleMailWatch(address, deps) ? IDLE_WATCH_WAKE : ELN_SEAT_MAIL_QUEUE);
     if (!isLive(deps)) return done('skipped-test-universe');
-    claim = claimWake(claimDbPath(deps), address, now());
-    if (!claim) return done('debounced');
+    const quiet = (deps.knockLimits ?? (() => loadSeatQuietPolicy().mailWake))();
+    claim = claimWake(claimDbPath(deps), address, now(), quiet.knockSeatsMax);
+    if (!claim) return done('debounced', `this seat was knocked within 5 min, or ${quiet.knockSeatsMax} others were`);
     try {
       const line = message.fallback ? fallbackWakeLine(address) : wakeLine(message.from, address, msgId);
       if (resolution.wake === 'pty-inject') {
@@ -1040,8 +1046,10 @@ export async function wakeRecipient(address: string, msgId: number, message: { f
         if (!pane) return done('busy', 'els-pane-not-found-or-ambiguous');
         const status = await request({ op: 'status', pane });
         if (status.exitCode !== 0) return done('busy', `els-status: ${status.message}`);
-        let view: { state?: string; inputEmpty?: boolean | 'unknown'; reason?: string };
+        let view: { state?: string; inputEmpty?: boolean | 'unknown'; reason?: string; attached?: boolean; personKeyAt?: number };
         try { view = JSON.parse(status.message); } catch { return done('busy', 'els-status-invalid'); }
+        if (view.attached === true) return done('busy', 'person-watching');
+        if (typeof view.personKeyAt === 'number' && now() - view.personKeyAt < quiet.personIdleMin * 60_000) return done('busy', 'person-typed-recently');
         if (view.state !== 'idle' || view.inputEmpty !== true) return done('busy', `els-${view.state ?? 'unknown'}:input=${view.inputEmpty ?? 'unknown'}:${view.reason ?? ''}`);
         const fallbackAgain = resolveWake(address, deps);
         const again = fallbackAgain.wake === 'els' ? fallbackAgain : (await resolveElsSeat(address, deps, fallbackAgain)).wake ?? fallbackAgain;

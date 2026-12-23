@@ -1,5 +1,0 @@
-schema: 1
-world: hands
-scenarios:
-  - id: VAULT-BROWSER-HANDLES
-    module: src/ux-sim/sim-world/hands/vault-browser-handles.ts

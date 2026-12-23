@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COUNCIL-MEETS-ON-WHAT-IT-HAS": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COUNCIL-MEETS-ON-WHAT-IT-HAS",
+      "reason": "A flow meeting whose git time is up keeps every PR and says what it left out, and a pipeline meeting with no fresh stage table uses the last one with its age. More than half the PRs unread, or a table over 90 minutes old, marks the decision «cannot tell»"
+    }
+  }
+}

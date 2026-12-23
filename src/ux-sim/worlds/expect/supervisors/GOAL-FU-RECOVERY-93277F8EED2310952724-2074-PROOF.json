@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-93277F8EED2310952724-2074-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-93277F8EED2310952724-2074",
+      "reason": "t2 backup succeeds after t1 spawns a persistent ssh ControlMaster daemon because copy.advisory.lock is not inherited by child processes."
+    }
+  }
+}

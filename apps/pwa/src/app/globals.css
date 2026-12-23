@@ -546,6 +546,10 @@ html, body {
   }
 }
 
+/* A strip cell shows its terminal's bottom rows. With little text those rows are empty and the cell looked black, so the
+   picture moves down until its last text is in view (--term-empty-below: ghostty/terminal.ts). */
+[data-cell-scaled] .ghostty-screen { transform: translateY(var(--term-empty-below, 0px)); }
+
 /* Sidebar (SidebarNav) — the selected row is a quiet fill, not an outlined box; its «you are here» dot is neutral
    (colour is reserved for status). CSS-only while DESKTOP-MENU-TREE-V1 reshapes SidebarNav's markup. */
 :is([data-theme='elanous-dark'], [data-theme='elanous-light'], :root:not([data-theme])) aside nav .ring-1.ring-primary\/40 {

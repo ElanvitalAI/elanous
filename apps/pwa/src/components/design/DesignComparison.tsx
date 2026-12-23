@@ -1,11 +1,16 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { validateDesignBoard, type DesignBoard } from '../../../../desktop/src/design/design-model';
 // the verdict alone — ./ab.ts is a node runner whose import graph is thousands of src files (PWA-SIMKIT-AB-TYPE-LEAK)
 import { SIMKIT_AB_VERDICTS, type SimKitAbVerdict } from '../../../../../src/ux-sim/simkit/ab-verdict';
 import { designComparisonCard, pickDesignAlternative } from '../workflows/alternatives';
 import { WireframeThumb } from './DesignBoardView';
+
+/** Shared two-column layout for selectable design alternatives. */
+export function ComparisonGrid({ children, dataEl }: { children: ReactNode; dataEl?: string }) {
+  return <div data-el={dataEl} className="grid gap-3 sm:grid-cols-2">{children}</div>;
+}
 
 type Measurement = { readonly verdict: SimKitAbVerdict };
 const verdicts: readonly Measurement['verdict'][] = SIMKIT_AB_VERDICTS;
@@ -40,9 +45,10 @@ interface DesignComparisonProps {
   board: DesignBoard;
   busy: boolean;
   onChoose: (draft: DesignBoard) => Promise<void>;
+  onEvidence?: (board: DesignBoard, badge: string | null) => void;
 }
 
-export function DesignComparison({ board, busy, onChoose }: DesignComparisonProps) {
+export function DesignComparison({ board, busy, onChoose, onEvidence }: DesignComparisonProps) {
   const [comparison, setComparison] = useState<{ base: DesignBoard; card: ReturnType<typeof readComparison> }>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -54,8 +60,11 @@ export function DesignComparison({ board, busy, onChoose }: DesignComparisonProp
     setError('');
     setSaved('');
     setComparison(undefined);
+    onEvidence?.(board, null);
     try {
-      setComparison({ base: board, card: readComparison(await file.text(), board) });
+      const card = readComparison(await file.text(), board);
+      setComparison({ base: board, card });
+      onEvidence?.(board, card.badge === '미측정' ? null : card.badge);
     } catch (cause) {
       setError(cause instanceof SyntaxError ? '올바른 JSON 파일을 불러오세요.' : cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -93,7 +102,7 @@ export function DesignComparison({ board, busy, onChoose }: DesignComparisonProp
       {card && (
         <div data-el="design.compare.card" className="space-y-3">
           <p data-el="design.compare.badge" className="text-sm" aria-live="polite">SimKit · {card.badge}</p>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <ComparisonGrid>
             {card.alternatives.map(({ label, design }) => (
               <article key={label} className="min-w-0 space-y-3 rounded-lg border bg-card p-3">
                 <h3 className="break-words font-medium">{label} · {design.title}</h3>
@@ -111,7 +120,7 @@ export function DesignComparison({ board, busy, onChoose }: DesignComparisonProp
                 </button>
               </article>
             ))}
-          </div>
+          </ComparisonGrid>
         </div>
       )}
       {comparison && !card && <p role="status" className="text-sm">보드가 변경되었습니다. 시안 파일을 다시 불러오세요.</p>}

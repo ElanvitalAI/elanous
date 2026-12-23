@@ -19,7 +19,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const originalWindow = globalThis.window;
     let tree: Tree | undefined;
     try {
-      const storage = new Map([['elanous.webterm.tabs', '["owner","output","idle","dead"]']]);
+      // There is no daemon log endpoint in this simulated window; disable its retrying forwarder.
+      const storage = new Map([
+        ['elanous.webterm.tabs', '["owner","output","idle","dead"]'],
+        ['elanous.pwa.debug.forward', 'off'],
+      ]);
       (globalThis as { window: unknown }).window = {
         localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) },
       };

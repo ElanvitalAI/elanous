@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-848375CF862547E30756-1920-PROOF": {
+      "expect": "green",
+      "reason": "The repair-diff refusal names the outside files after the counts so a repair body stops guessing its scope.",
+      "greenSince": "2026-12-23 FU-RECOVERY-848375CF862547E30756-1920"
+    }
+  }
+}

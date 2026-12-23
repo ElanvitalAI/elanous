@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-MOMENT-ONE-FAILURE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 ONE-MOMENT-ONE-FAILURE",
+      "reason": "Side-by-side probes that break within one probe time limit are one failure, so one moment does not close a server. Failures pulse after pulse still do."
+    }
+  }
+}

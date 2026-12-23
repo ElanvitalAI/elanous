@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-BOOKMARK-HISTORY-MEMORY": {
+      "expect": "green",
+      "greenSince": "BROWSER-BOOKMARK-HISTORY-MEMORY",
+      "reason": "Task-labelled visits are recalled locally without inventing a site for an unknown task."
+    }
+  }
+}

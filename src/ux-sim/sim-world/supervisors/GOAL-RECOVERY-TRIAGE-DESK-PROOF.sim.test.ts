@@ -53,7 +53,7 @@ test('a green main test returns a measured fleet receipt without a PR', async ()
     expect(launches).toHaveLength(1);
     expect(launches[0]).toContain('pr=none test-green');
     const sha = 'f'.repeat(40);
-    nodeHarvest({ ...deps, ports: { ...deps.ports, readMission: () => ({ status: 'done',
+    nodeHarvest({ ...deps, ports: { ...deps.ports, readMission: () => ({ status: 'done', testedGreen: true,
       summary: `CHILD_RESULT ${ticket.goalId} pr=none test-green ${sha} 3 pass 0 fail` }) } });
     await sweepFailures(root);
     expect(failures(root)[0]?.launched).toBeGreaterThanOrEqual(ticket.submitted);

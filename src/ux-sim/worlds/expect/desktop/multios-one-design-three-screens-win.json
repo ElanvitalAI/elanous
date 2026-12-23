@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/MULTIOS-ONE-DESIGN-THREE-SCREENS-WIN": {
+      "expect": "green",
+      "reason": "The default server returns the answering guest's dimensions or explains why it could not measure.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

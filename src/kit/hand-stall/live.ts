@@ -111,8 +111,9 @@ export async function pendingApprovals(nowMs: number, lookbackMin: number): Prom
   return out;
 }
 
-/** The live hand views — WORKER-UNIFY: the hands are the census' (one liveWorkerCensus call), never a second pool read. */
-export async function liveHandStall(input: { conflicts?: Map<string, readonly string[]>; now?: number; lookbackMin: number; readConcurrency?: number; readScreens?: (addresses: readonly string[], concurrency: number) => Promise<ReadonlyMap<string, string | null>> }): Promise<HandStallLive> {
+/** The live hand views — WORKER-UNIFY: the hands are the census' (one liveWorkerCensus call), never a second pool read.
+ *  NOT a pure read: reconcileHandHolders writes the seat registry, so that it names the pane each hand is really in. Do not call it to look. */
+export async function liveHandStall(input: { conflicts?: Map<string, readonly string[]>; now?: number; lookbackMin: number; readConcurrency?: number; readCensus?: (now: number) => Promise<WorkerCensus>; readScreens?: (addresses: readonly string[], concurrency: number) => Promise<ReadonlyMap<string, string | null>> }): Promise<HandStallLive> {
   const now = input.now ?? Date.now();
   const approvals = await pendingApprovals(now, input.lookbackMin);
   let picked: ReturnType<typeof handStallCandidates> = { candidates: null, unobserved: null };
@@ -120,7 +121,7 @@ export async function liveHandStall(input: { conflicts?: Map<string, readonly st
   try {
     const { liveWorkerCensus } = await import('../../worker/census.js');
     cli = await import('../../els/federation-client.js');
-    const census = await liveWorkerCensus({ now });
+    const census = input.readCensus ? await input.readCensus(now) : await liveWorkerCensus({ now });
     picked = handStallCandidates(census, census.panes ?? null, input.conflicts);   // the census' own listing — one read per tick
   } catch { picked = { candidates: null, unobserved: null }; }
   if (picked.candidates === null || cli === null) return { views: null, approvals, unobserved: picked.unobserved };
@@ -187,7 +188,7 @@ export async function liveHandStall(input: { conflicts?: Map<string, readonly st
     }
   } catch { /* no pregate evidence lane */ }
   const zombiePolicy = readHandStallPolicy().zombie;
-  const zombie = (() => { try { return zombieObservations(now, zombiePolicy.unackedMin); } catch { return null; } })();
+  const zombie = (() => { try { return zombieObservations(now, zombiePolicy.unackedMin, candidates.map(c => c.seat)); } catch { return null; } })();
   const cellIndex = new Map<string, { cell: string; version: string; status: string; owner: string | null; writer: string | null }>();
   const heldBySeat = new Map<string, string[]>();
   const claims = new Map<string, { cell: string; priority: string }[]>();
@@ -297,6 +298,8 @@ export async function liveHandStall(input: { conflicts?: Map<string, readonly st
         ...(status && typeof status.state === 'string' ? { status: { state: status.state, ...(typeof status.reason === 'string' ? { reason: status.reason } : {}), ...(typeof status.detail === 'string' ? { detail: status.detail } : {}), ...(typeof status.since === 'number' ? { since: status.since } : {}) } } : {}),
         ...(typeof row.activityState === 'string' ? { activity: row.activityState } : typeof row.state === 'string' ? { activity: row.state } : {}),
         ...(typeof row.lastEventAtMs === 'number' ? { lastOutputAtMs: row.lastEventAtMs } : {}),
+        ...(typeof row.personKeyAt === 'number' && Number.isSafeInteger(row.personKeyAt) && row.personKeyAt >= 0 ? { personKeyAt: row.personKeyAt } : {}),
+        ...(typeof row.viewerCount === 'number' && Number.isSafeInteger(row.viewerCount) && row.viewerCount >= 0 ? { viewerCount: row.viewerCount } : {}),
         ...(screen !== null && screen !== undefined ? { screen } : {}),
         ...(hand ? { hand } : {}), ...(block ? { block } : {}), ...(approval ? { approval } : {}),
         ...(Object.keys(ledger).length ? { ledger } : {}),

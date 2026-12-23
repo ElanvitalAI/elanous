@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-CARD-PROCESS-REPLAY-VIEW": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Card opens recorded view@1 and supports navigation, empty evidence and changed runs without another device call."
+    }
+  }
+}

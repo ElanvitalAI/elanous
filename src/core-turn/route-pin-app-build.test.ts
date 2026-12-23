@@ -6,7 +6,7 @@ import * as llmModule from '../llm.js';
 import * as surfaceModule from '../session-runtime/index.js';
 import { applyDeferredTools } from '../session-runtime/tier-flip.js';
 import { debug } from '../debug/log.js';
-import { runCoreTurn } from './run-core-turn.js';
+import { coreTurnOriginOf, runCoreTurn } from './run-core-turn.js';
 import { appBuildRouteMode, resolveTurnRoutePin, wantsAppBuildRoute } from '../plugins/core/turn-route-pin.js';
 
 const TICKETING_LINE = '용평 리조트 콘서트 티케팅 앱 만들어줘';
@@ -31,13 +31,15 @@ let current: FakeTurn = { called: [], pool: [] };
 let pinEvents: Record<string, unknown>[] = [];
 
 /** Fake model: obeys a named tool choice on the first request, otherwise prefers Bash (the observed drift). */
-async function runFake(line: string, tools: LLMToolSpec[]): Promise<FakeTurn> {
+const NO_CELLS = (): ReadonlySet<string> => new Set();
+async function runFake(line: string, tools: LLMToolSpec[], seat: string | null = null,
+  ledger: (ids: readonly string[]) => ReadonlySet<string> | null = NO_CELLS, origin?: 'human' | 'machine'): Promise<FakeTurn> {
   current = { called: [], pool: [] };
   await runCoreTurn({
     sessionId: 'route-pin-app-build', messages: [{ role: 'user', content: line }], tools,
     dispatchTool: async (name) => { current.called.push(name); return { ok: true }; },
-    signal, userText: line,
-  }, { runResearch: async () => ({ ok: true, output: 'fake evidence' }) });
+    signal, userText: line, ...(origin ? { turnOrigin: origin } : {}),
+  }, { stallSeat: seat, registeredCellIds: ledger, runResearch: async () => ({ ok: true, output: 'fake evidence' }) });
   return current;
 }
 
@@ -142,7 +144,7 @@ describe('app-build natural route pin', () => {
       tools: [...webTools.map(plain), plain('Bash'), appDeploy, appBuild],
       dispatchTool: async (name) => { current.called.push(name); return { ok: true }; },
       signal, userText: DEMO_LINE,
-    }, { runResearch: async () => { researchRuns.push('research'); return { ok: true, output: 'fake evidence' }; } });
+    }, { stallSeat: null, registeredCellIds: NO_CELLS, runResearch: async () => { researchRuns.push('research'); return { ok: true, output: 'fake evidence' }; } });
     expect(current.toolChoice).toEqual({ name: 'app_build' });
     expect(current.called).toEqual(['app_build']);
     expect(researchRuns).toEqual([]);
@@ -165,7 +167,7 @@ describe('app-build natural route pin', () => {
       tools: [...webTools.map(plain), plain('Bash'), plain('Read'), appDeploy, appBuild],
       dispatchTool: async (name) => { current.called.push(name); return { ok: true }; },
       signal, userText: line,
-    }, { runResearch: async () => ({ ok: true, output: 'fake evidence' }) });
+    }, { stallSeat: null, registeredCellIds: NO_CELLS, runResearch: async () => ({ ok: true, output: 'fake evidence' }) });
     expect(current.toolChoice).not.toEqual({ name: 'app_build' });
     expect(routes.some((route) => route.reason === 'route-pin-forced')).toBe(false);
   });
@@ -181,7 +183,7 @@ describe('app-build natural route pin', () => {
       tools: [plain('WebSearch'), plain('WebFetch'), plain('Bash'), appDeploy, appBuild],
       dispatchTool: async (name) => { current.called.push(name); return { ok: true }; },
       signal, userText: '오늘 코스피 마감 지수 알려줘',
-    }, { runResearch: async () => ({ ok: true, output: 'fake evidence' }) });
+    }, { stallSeat: null, registeredCellIds: NO_CELLS, runResearch: async () => ({ ok: true, output: 'fake evidence' }) });
     expect(current.toolChoice).not.toEqual({ name: 'app_build' });
     expect(routes.some((route) => route.reason === 'route-pin-forced')).toBe(false);
   });
@@ -205,5 +207,87 @@ describe('app-build natural route pin', () => {
     expect(resolveTurnRoutePin(TICKETING_LINE, [{ ...appBuild, pluginId: 'other-plugin' }])).toBeUndefined();
     expect(resolveTurnRoutePin(TICKETING_LINE, [appBuild])?.tool.name).toBe('app_build');
     expect(wantsAppBuildRoute('앱은 만들지 않고 설명만 해줘')).toBe(false);
+  });
+});
+
+// DIRECTOR-ROUTE-PIN-COORD (12-19 live): the hourly «resource optimize» auto-turn in the OP seat named the cell
+// APP-BUILD-TOOLS-IN-DAEMON-TURN; its «BUILD»/«APP» words forced app_build, the DIRECTOR's turn held that one tool,
+// built an unasked dashboard app and rejected four RX rows («the only tool this turn is app_build»).
+describe('DIRECTOR-ROUTE-PIN-COORD — seat turns never force app_build', () => {
+  const AUTO_TURN = '[scheduled] resource optimize (hourly) — RX 행 APP-BUILD-TOOLS-IN-DAEMON-TURN 처리';
+
+  test('the live auto-turn line in a seat is only exposed', () => {
+    expect(resolveTurnRoutePin(AUTO_TURN, [appBuild], undefined, { seat: 'OP' })?.mode).toBe('expose');
+  });
+
+  // The cell ledger is the boundary faked here; feature-store.registeredCellIds reads the real one (own test).
+  // r1f: WEB-APP is registered too, so only the turn's origin (human vs machine) tells a ticket from a product name.
+  const LEDGER = (ids: readonly string[]): ReadonlySet<string> =>
+    new Set(ids.filter((id) => id === 'APP-BUILD-TOOLS-IN-DAEMON-TURN' || id === 'WEB-APP' || id === 'WEB-APP-FRONTEND'));
+
+  test('origin mapping: a person\'s message is human, every other source is machine, none is unknown', () => {
+    expect([coreTurnOriginOf('human'), coreTurnOriginOf('system'), coreTurnOriginOf('agent'), coreTurnOriginOf(undefined)])
+      .toEqual(['human', 'machine', 'machine', undefined]);
+  });
+
+  test('r1e/r1f: a machine turn (scheduled auto-turn) naming a registered cell is not forced, off a seat', async () => {
+    const turn = await runFake(AUTO_TURN, [plain('Bash'), appBuild], null, LEDGER, 'machine');
+    expect(turn.firstTurnTools).toBeUndefined();
+    expect(turn.toolChoice).toBeUndefined();
+    expect(turn.called).toEqual(['Bash']);
+  });
+
+  test('r1e/r1f: in a seat the machine turn is neither forced nor exposed', async () => {
+    const turn = await runFake(AUTO_TURN, [plain('Bash'), plain('MsgPost'), appBuild], 'OP', LEDGER, 'machine');
+    expect(turn.firstTurnTools).toBeUndefined();
+    expect(turn.pool).not.toContain('app_build');
+  });
+
+  test.each(['WEB-APP 만들어줘', 'WEB-APP-FRONTEND 만들어줘'])('r1f: a person\'s line keeps every word even when the ledger has it as a cell: %s', async (line) => {
+    const turn = await runFake(line, [plain('Bash'), appBuild], null, LEDGER, 'human');
+    expect(turn.firstTurnTools).toEqual(['app_build']);
+    expect(turn.toolChoice).toEqual({ name: 'app_build' });
+  });
+
+  test('r1f: origin unknown → nothing stripped (conservative · old verdict)', async () => {
+    const turn = await runFake(AUTO_TURN, [plain('Bash'), appBuild], null, LEDGER);
+    expect(turn.toolChoice).toEqual({ name: 'app_build' });
+  });
+
+  test('r1e: machine turn with the ledger unreadable or throwing → nothing stripped', async () => {
+    expect((await runFake(AUTO_TURN, [plain('Bash'), appBuild], null, () => null, 'machine')).toolChoice).toEqual({ name: 'app_build' });
+    expect((await runFake(AUTO_TURN, [plain('Bash'), appBuild], null, () => { throw new Error('ledger locked'); }, 'machine')).toolChoice)
+      .toEqual({ name: 'app_build' });
+  });
+
+  test('r1e: empty line · cell id alone · cell id mixed with a real app request (machine turn)', async () => {
+    expect(resolveTurnRoutePin('', [appBuild], undefined, { registeredCellIds: LEDGER })).toBeUndefined();
+    expect(resolveTurnRoutePin('   ', [appBuild], undefined, { registeredCellIds: LEDGER })).toBeUndefined();
+    expect(resolveTurnRoutePin('APP-BUILD-TOOLS-IN-DAEMON-TURN', [appBuild], undefined, { registeredCellIds: LEDGER })).toBeUndefined();
+    const mixed = 'APP-BUILD-TOOLS-IN-DAEMON-TURN 처리하고 콘서트 티케팅 앱 만들어줘';
+    expect((await runFake(mixed, [plain('Bash'), appBuild], null, LEDGER, 'machine')).toolChoice).toEqual({ name: 'app_build' });
+  });
+
+  test('#48123 r1: off-seat a person\'s upper-case app noun keeps forcing app_build', async () => {
+    const turn = await runFake('WEB-APP 만들어줘', [plain('Bash'), appBuild], null);
+    expect(turn.firstTurnTools).toEqual(['app_build']);
+    expect(turn.toolChoice).toEqual({ name: 'app_build' });
+  });
+
+  test('the live auto-turn in the OP seat keeps the whole pool and no forced tool', async () => {
+    const turn = await runFake(AUTO_TURN, [plain('Bash'), plain('MsgPost'), appBuild], 'OP');
+    expect(turn.firstTurnTools).toBeUndefined();
+    expect(turn.toolChoice).toBeUndefined();
+    expect(turn.called).toEqual(['Bash']);
+  });
+
+  test('a high-confidence app line in a seat is exposed, not forced; the same line off-seat still forces', async () => {
+    expect(resolveTurnRoutePin(TICKETING_LINE, [appBuild], undefined, { seat: 'OP' })?.mode).toBe('expose');
+    const seatTurn = await runFake(TICKETING_LINE, [plain('Bash'), plain('MsgPost'), appBuild], 'OP');
+    expect(seatTurn.firstTurnTools).toBeUndefined();
+    expect(seatTurn.toolChoice).toBeUndefined();
+    expect(seatTurn.pool).toEqual(expect.arrayContaining(['Bash', 'MsgPost', 'app_build']));
+    const memberTurn = await runFake(TICKETING_LINE, [plain('Bash'), plain('MsgPost'), appBuild], null);
+    expect(memberTurn.toolChoice).toEqual({ name: 'app_build' });
   });
 });

@@ -28,8 +28,9 @@ test('retry mutation and classified graph failure', async () => {
 });
 
 test('abort classes and materialized or timed-out attempts', async () => {
+  // c4763be8b6 (#51854) added an optional source parameter to implementAbortClass; wrap so .map does not pass the array index.
   expect(['finished child changes could not be committed: unmerged files', 'fake-llm', 'brain call failed',
-    'wallclock-cap', 'no detail'].map(implementAbortClass)).toEqual(['commit-unmerged', 'fake-llm', 'brain-call-failed', 'wallclock', 'other']);
+    'wallclock-cap', 'no detail'].map(detail => implementAbortClass(detail))).toEqual(['commit-unmerged', 'fake-llm', 'brain-call-failed', 'wallclock', 'other']);
   for (const changed of [true, false]) {
     let calls = 0;
     await implementWithBudgetRetry(async () => {

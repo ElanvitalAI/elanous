@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CEO-TICK-READS-THE-STAGES": {
+      "expect": "green",
+      "greenSince": "2026-12-23 CEO-TICK-READS-THE-STAGES",
+      "reason": "The CEO tick lists the red stages of a fresh stage table, does not call the KPI tree missing for one unread number, and turns a red stage or an unexplained HQ load seen on two ticks running into one cell that finds the cause; an old table counts as none"
+    }
+  }
+}

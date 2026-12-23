@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPOT-READY-MEASURED-AT-ONCE": {
+      "expect": "green",
+      "reason": "The load is read and written when the machine becomes ready.",
+      "greenSince": "2026-12-23 SPOT-READY-IS-MEASURED"
+    },
+    "fleet/SPOT-READY-MEASURED-LEDGER-BUSY": {
+      "expect": "green",
+      "reason": "A refused write is tried again.",
+      "greenSince": "2026-12-23 SPOT-READY-IS-MEASURED"
+    },
+    "fleet/SPOT-READY-MEASURED-NO-ANSWER": {
+      "expect": "green",
+      "reason": "No answer leaves the machine ready.",
+      "greenSince": "2026-12-23 SPOT-READY-IS-MEASURED"
+    },
+    "fleet/SPOT-READY-MEASURED-PROBE-BREAKS": {
+      "expect": "green",
+      "reason": "A broken probe ends no machine.",
+      "greenSince": "2026-12-23 SPOT-READY-IS-MEASURED"
+    }
+  }
+}

@@ -1,0 +1,23 @@
+# The means a council may name, and what each one is worth. A lever that is not here cannot be proposed. Other organs keep their own commands:
+# this list takes nothing away from them.
+#
+# use_when is asked before the lever: it is a question the council can answer from its own numbers. `record` was read on 2026-12-23 from the
+# lever ledgers since 12-18: how often it was called, how often it found something to do, and how often the stage's hourly number was a
+# tenth higher 45 to 75 minutes after it did.
+# effect: unknown = compared with the same stage in a like state where the lever did nothing, it brought no more (reviewer-swap 4 of 22 against
+# 8 of 22, gate-room-request 9 of 14 against 9 of 14; the other two have too few cases). A lever with an unknown effect may be replayed. It is
+# not to be ordered in a real meeting until a comparison shows it helps.
+# Not listed, with the reason:
+#   land-repair-lane    201 calls, never once anything to repair
+#   dsp-reassign        asks the fleet to run a tick it runs by itself; 5 of 23 better
+#   assigner-relaunch, yellow-green-sign, rail-now    no owner's door runs them for a council order
+schema: council-levers@1
+# A lever that failed, did nothing or was not run is not named again for the same stage within this time.
+bar_h: 24
+# How far a decision looks ahead before its number is read again.
+check_min: 60
+levers:
+  - { id: gate-room-request, effect: unknown, stage: pregate, changes: asks GUARDIAN for check servers, use_when: room_short, limit: 4 an hour, undo: the request expires, runs: GATE-DESK, record: { called: 111, ran: 18, better: 10, read: 16 } }
+  - { id: reviewer-swap, effect: unknown, stage: review, changes: leaves a failing reviewer out for 30 minutes, use_when: reviewer_failing, limit: 10 an hour, undo: the reviewer returns by itself, runs: REVIEW-LOOP, record: { called: 130, ran: 24, better: 4, read: 22 } }
+  - { id: brd-ready-refill, effect: unknown, stage: supply, changes: frees cells whose predecessor has landed, use_when: supply_short, limit: 2 an hour, undo: write the predecessor back, runs: BRD, record: { called: 16, ran: 4, better: 1, read: 4 } }
+  - { id: judge-evidence-rerequest, effect: unknown, stage: judge, changes: asks again for missing evidence, use_when: evidence_missing, limit: 6 to 60 an hour, undo: nothing to undo, runs: JUDGE-BUTLER, record: { called: 48, ran: 48, better: 0, read: 4 } }

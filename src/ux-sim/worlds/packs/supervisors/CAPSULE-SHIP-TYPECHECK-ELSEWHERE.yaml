@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: CAPSULE-SHIP-TYPECHECK-ELSEWHERE, module: src/ux-sim/sim-world/supervisors/CAPSULE-SHIP-TYPECHECK-ELSEWHERE.ts }

@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { createHqConfigVaultFixture, missingVaultTools, vaultTestSkipReason } from './hq-config-vault.test-fixture.js';
 import { runSimWorldPackInProcess } from '../src/ux-sim/sim-world/kernel.js';
 
+import { mirrorTurnsWanted, runMirrorTurns } from '../src/ux-sim/sim-world/ops/mirror-keeps-its-base.js';
 import { runMirrorProducer } from '../src/ux-sim/sim-world/ops/promote-mirror-symlink.js';
 
 const REPO = resolve(import.meta.dir, '..');
@@ -37,7 +38,7 @@ test('t1 reports a skipped vault bundle when age is missing and mirrors redacted
   const standby = join(root, 'standby');
   mkdirSync(bin);
   mkdirSync(src);
-  for (const tool of ['bun', 'dirname', 'date', 'mkdir', 'find', 'sort', 'xargs', 'shasum', 'sha1sum', 'cut', 'cat', 'rsync', 'ln', 'cp', 'mv', 'rm']) {
+  for (const tool of ['bash', 'bun', 'python3', 'dirname', 'date', 'mkdir', 'find', 'sort', 'xargs', 'shasum', 'sha1sum', 'cut', 'cat', 'rsync', 'ln', 'cp', 'mv', 'rm']) {
     const executable = Bun.which(tool);
     if (executable) symlinkSync(executable, join(bin, tool));
   }
@@ -227,3 +228,7 @@ describe('SURVIVAL-BACKUP-CRITPATH-PRUNE-3 fingerprint runtime and excluded targ
     });
   }
 });
+
+test('the mirror copies its t2 base once per t2 generation, shares no file with it, and a damaged working copy never replaces the last good mirror', () => {
+  expect(runMirrorTurns(scratch('mirror-base-'))).toEqual(mirrorTurnsWanted);
+}, 60_000); // 출처: #51573 seven real backup runs on a loaded host

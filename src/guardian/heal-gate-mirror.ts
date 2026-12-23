@@ -17,11 +17,11 @@ const liveRun: MirrorRun = async (cmd, args, timeout) => {
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
 
 /** HEAL restores capability only. Admission remains owned by the next measured readiness sweep. */
-export async function seedGateMirror(host: string, options: { run?: MirrorRun; repo?: string; mirror?: string } = {}) {
+export async function seedGateMirror(host: string, options: { run?: MirrorRun; repo?: string; mirror?: string; timeoutMs?: number } = {}) {
   if (!/^[a-z0-9][a-z0-9._-]*$/i.test(host)) throw Error('Invalid mirror host');
   const policy = parse(withOpsValuesText('guardian-host-sanity.yaml', readFileSync(
     resolve(import.meta.dir, '../../graphs/policies/guardian-host-sanity.yaml'), 'utf8')));
-  const timeout = clampOpsNumber('guardian-host-sanity.yaml#mirror_seed_timeout_ms', policy.mirror_seed_timeout_ms);
+  const timeout = Math.min(clampOpsNumber('guardian-host-sanity.yaml#mirror_seed_timeout_ms', policy.mirror_seed_timeout_ms), options.timeoutMs ?? Infinity);
   const deadline = Date.now() + timeout;
   const run: MirrorRun = (cmd, args, limit) => {
     const remaining = Math.min(limit, deadline - Date.now());

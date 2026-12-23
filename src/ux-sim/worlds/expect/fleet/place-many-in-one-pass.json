@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PLACE-MANY-ONE-CONNECTION": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A mission starts in one connection with its whole prompt, and the pass does not wait for a slow start."
+    },
+    "fleet/PLACE-MANY-CUT-PROMPT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A prompt that arrives cut starts nothing, and the goal is refused there."
+    },
+    "fleet/PLACE-MANY-HOST-AWAY": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A host that never answered started nothing: the goal goes to the next host now."
+    },
+    "fleet/PLACE-MANY-LINE-LOST": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A line lost after the start may have started the mission: the goal is kept there and read by the next pass."
+    },
+    "fleet/PLACE-MANY-LEDGER-READ-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The room question follows the ledger: the same file is read once, a new one at once."
+    },
+    "fleet/PLACE-MANY-MAIN-READ-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A hundred questions about landed PRs read the tip of main once, and a later pass reads it again."
+    }
+  }
+}

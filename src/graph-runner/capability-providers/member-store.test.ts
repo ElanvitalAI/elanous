@@ -62,7 +62,7 @@ test('member graph store persists the actual contract payload while isolating ve
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-test('member graph store serializes create collisions and rejects unsupported or forged operations', async () => {
+test('member graph store serializes create replays and rejects unsupported or forged operations', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'member-graph-race-'));
   try {
     const registry = createMemberStoreRegistry({ root: join(directory, 'store') });
@@ -80,7 +80,11 @@ test('member graph store serializes create collisions and rejects unsupported or
       invoke('store.write@1', { ...write, __validatedWrite: structuredClone(write) }),
       invoke('store.write@1', { ...write, __validatedWrite: structuredClone(write) }),
     ]);
-    expect([first.ok, second.ok].sort()).toEqual([false, true]);
+    expect(first).toMatchObject({ ok: true });
+    expect(second).toEqual(first);
+    const conflict = { ...write, value: { ...write.value, ask: 'different suggestion' } };
+    expect(await invoke('store.write@1', { ...conflict, __validatedWrite: structuredClone(conflict) }))
+      .toMatchObject({ ok: false, evidence: { attempts: [{ reason: 'owner-scoped store key already exists' }] } });
     expect(await invoke('store.read@1', { op: 'get', collection: 'suggestions', id: 'suggestion-1', ownerScoped: true }))
       .toMatchObject({ ok: true, result: { ask: 'ticket queue' }, evidence: { suggestion: { id: 'suggestion-1' } } });
     expect(await invoke('store.read@1', { op: 'get', collection: 'suggestions', id: 'suggestion-1', ownerScoped: true }, 'member-b'))
@@ -175,5 +179,36 @@ test('member graph store refuses a dangling journal symlink instead of treating 
       input: { context: { memberId: 'member-a' } }, nodeInput: { op: 'list', collection: 'scraps', ownerScoped: true }, outputs: {},
     }, createMemberStoreRegistry({ root }));
     expect(result).toMatchObject({ ok: false, evidence: { attempts: [{ reason: 'member store unavailable' }] } });
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('ACTION-NODES-IDEMPOTENT — upsert A→B→A writes A again instead of replaying the old A receipt', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'member-graph-store-aba-'));
+  const root = join(directory, 'store');
+  try {
+    const registry = createMemberStoreRegistry({ root });
+    const upsert = (screens: string[]) => {
+      const payload = { op: 'upsert', collection: 'member-app-slots', owner: 'member-a', ownerScoped: true, key: 'slot-1',
+        value: { id: 'slot-1', screens } };
+      return dispatchGraphContract('store.write@1', {
+        graphId: 'member-app', runId: 'run-aba', nodeId: 'slot', verifiedOwnerId: 'member-a',
+        input: { context: { memberId: 'member-a' } }, nodeInput: { ...payload, __validatedWrite: structuredClone(payload) }, outputs: {},
+      }, registry);
+    };
+    const read = () => dispatchGraphContract('store.read@1', {
+      graphId: 'member-app', runId: 'run-aba', nodeId: 'read', verifiedOwnerId: 'member-a',
+      input: { context: { memberId: 'member-a' } }, nodeInput: { op: 'get', collection: 'member-app-slots', ownerScoped: true, key: 'slot-1' }, outputs: {},
+    }, registry);
+    expect(await upsert(['a'])).toMatchObject({ ok: true, result: { screens: ['a'] } });
+    expect(await upsert(['b'])).toMatchObject({ ok: true, result: { screens: ['b'] } });
+    expect(await read()).toMatchObject({ ok: true, result: { screens: ['b'] } });
+    expect(await upsert(['a'])).toMatchObject({ ok: true, result: { screens: ['a'] } });
+    expect(await read()).toMatchObject({ ok: true, result: { screens: ['a'] } });
+    // a true replay (same latest write) still does not append a new row
+    const journal = (): number => readFileSync(join(root, `member-${createHash('sha256').update('member-a').digest('hex')}.jsonl`), 'utf8').trim().split('\n').length;
+    const before = journal();
+    expect(before).toBe(3);
+    expect(await upsert(['a'])).toMatchObject({ ok: true, result: { screens: ['a'] } });
+    expect(journal()).toBe(before);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });

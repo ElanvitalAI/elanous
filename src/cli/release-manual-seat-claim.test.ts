@@ -53,7 +53,7 @@ test('open cell PR enumeration pins the repo, avoids search indexing, and fails 
   expect(calls[0]).toMatchObject({ command: 'git', args: ['config', '--get', 'remote.origin.url'], cwd: '/repo' });
   expect(calls[1]).toMatchObject({ command: 'gh', cwd: '/repo' });
   expect(calls[1]?.args).toContain('joosung80/elanous-agent');
-  expect(calls[1]?.args).toContain('1000');
+  expect(calls[1]?.args).toContain('100000');
   expect(calls[1]?.args).not.toContain('SEAT-CLAIM-GUARD-OPEN-PR-OWNER in:title,body');
   expect(() => listOpenCellPullRequests('CELL', '/repo', () => ({ status: 1, stdout: '' })))
     .toThrow('could not resolve target repository origin');
@@ -71,8 +71,39 @@ test('open cell PR enumeration pins the repo, avoids search indexing, and fails 
     .toThrow('invalid JSON');
   expect(() => listOpenCellPullRequests('CELL', '/repo', (command) => command === 'git'
     ? { status: 0, stdout: 'git@github.com:owner/repo.git' }
-    : { status: 0, stdout: JSON.stringify(Array.from({ length: 1000 }, (_, index) => openPr({ number: index + 1 }))) }))
+    : { status: 0, stdout: `[${Array.from({ length: 100_000 }, () => '{"number":1,"title":"","body":"","headRefName":"","assignees":[]}').join()}]` }))
     .toThrow('may be truncated');
+  // 12-23: 1021 open pull requests are a complete list, and the owner is found on the last page of it
+  const many = Array.from({ length: 1021 }, (_, index) => openPr({ number: index + 1, title: 'fix(OTHER): x', body: '' }));
+  many[1020] = openPr({ number: 1021, title: 'fix(CELL): last page' });
+  expect(listOpenCellPullRequests('CELL', '/repo', (command) => command === 'git'
+    ? { status: 0, stdout: 'git@github.com:owner/repo.git' } : { status: 0, stdout: JSON.stringify(many) }).map((row) => row.number)).toEqual([1021]);
+});
+
+test('a list that cannot be read or is cut asks for this cell alone, and refuses only when that fails too', () => {
+  const cut = `[${Array.from({ length: 100_000 }, () => '{"number":1,"title":"","body":"","headRefName":"","assignees":[]}').join()}]`;
+  const asked = (list: { status: number; stdout: string }, search: string, newest = true) => {
+    const reads: string[] = [];
+    const rows = () => listOpenCellPullRequests('CELL', '/repo', (command, args) => {
+      if (command === 'git') return { status: 0, stdout: 'git@github.com:owner/repo.git' };
+      if (args[0] === 'pr') return list;
+      reads.push(args.find((a) => a.startsWith('search/') || a.startsWith('repos/'))!);
+      if (args.includes('search/issues')) return search ? { status: 0, stdout: search } : { status: 1, stdout: '' };
+      // #9 was opened a moment ago: the search does not know it yet, the list of the newest does
+      if (args[1]!.includes('sort=created')) return newest ? { status: 0, stdout: JSON.stringify([openPr({ number: 9, title: 'fix(CELL): just opened', body: '' })]) } : { status: 1, stdout: '' };
+      return { status: 0, stdout: JSON.stringify([openPr({ number: args[1]!.endsWith('/7') ? 7 : 8, title: args[1]!.endsWith('/7') ? 'fix(CELL): held' : 'fix(OTHER): names CELL', body: '' })]) };
+    });
+    return { rows, reads };
+  };
+  for (const list of [{ status: 1, stdout: '' }, { status: 0, stdout: cut }]) {
+    const held = asked(list, '{"whole":true,"numbers":[7,8]}');
+    expect(held.rows().map((row) => row.number)).toEqual([9, 7]);
+    expect(held.reads).toEqual(['search/issues', 'repos/owner/repo/pulls?state=open&sort=created&direction=desc&per_page=100', 'repos/owner/repo/pulls/7', 'repos/owner/repo/pulls/8']);
+    expect(asked(list, '{"whole":true,"numbers":[]}').rows().map((row) => row.number)).toEqual([9]);
+    expect(asked(list, '{"whole":true,"numbers":[]}', false).rows).toThrow('gh api failed (exit 1)');
+    expect(asked(list, '{"whole":false,"numbers":[]}').rows).toThrow('the search for this cell is incomplete');
+    expect(asked(list, '').rows).toThrow('asked for this cell alone: gh api failed (exit 1)');
+  }
 });
 
 test('release checklist claim refuses a foreign open PR before writing and permits its matching owner', async () => {
@@ -148,7 +179,7 @@ test('release checklist claim accepts manual seats, wildcard buckets, and legacy
       await run('claim', id, '--by', seat, '--force', '--reason', 'OP test reassignment');
       expect(listChecklist('9.9.9').items.find((item) => item.id === id)?.owner).toBe(seat);
     }
-    for (const [id, seat] of [['M7', 'MVP-D/rel'], ['M8', 'TC-1']] as const) {
+    for (const [id, seat] of [['M7', 'MVP-Y/rel'], ['M8', 'TC-1']] as const) {
       await run('add', id, 'compatible seat syntax', '--owner', 'OP');
       await run('claim', id, '--by', seat, '--force', '--reason', 'OP test reassignment');
       expect(listChecklist('9.9.9').items.find((item) => item.id === id)?.owner).toBe(seat);
@@ -213,8 +244,9 @@ test('incident simulation: only the current cell owner may delegate and only OP 
     expect(listChecklist('9.9.9').history.at(-1)).toMatchObject({ by: 'OP', to: 'Q-1', force: true });
 
     await runAs('TC', 'add', 'C2', 'delegation cell', '--owner', 'TC');
-    await runAs('TC', 'claim', 'C2', '--by', 'MVP-D');
-    expect(listChecklist('9.9.9').items.find((item) => item.id === 'C2')?.owner).toBe('MVP-D');
+    // WIP-1 (guardHandPush): a pool hand holds one yellow cell — MVP-D already holds C1, so the owner delegates C2 to another hand.
+    await runAs('TC', 'claim', 'C2', '--by', 'MVP-Y');
+    expect(listChecklist('9.9.9').items.find((item) => item.id === 'C2')?.owner).toBe('MVP-Y');
   } finally {
     if (previousTrack === undefined) delete process.env.ELANOUS_TRACK;
     else process.env.ELANOUS_TRACK = previousTrack;

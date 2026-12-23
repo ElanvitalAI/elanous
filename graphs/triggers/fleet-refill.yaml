@@ -1,0 +1,33 @@
+graph_id: fleet-refill
+version: 1
+# FLEET-PLACE-IN-TWO-MINUTES: a freed seat waited for the next conductor run (12-22: 8.5 min median, 41 worst). Target: two minutes.
+# KPI-OWNERS: FLEET-LEAD — `refill` events carry freedToPlacedSec. Numbers: graphs/policies/fleet-conductor.yaml refill.
+# Node kinds: code (agent · cmd) = refill. Code: src/kit/fleet-conductor/refill.ts · turn.ts. Sim: fleet/FLEET-PLACE-IN-TWO-MINUTES.
+supervisors:
+  - { ref: 'loop:fleet-lead@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Fleet refill — a freed seat gets its next goal between two conductor runs
+  root: 조율자
+  managed_by: trigger-registry
+  description: >-
+    When a placed batch ended, a host gained room or a goal became ready, takes the ledger turn and runs the conductor's own harvest
+    (those batches only), autopsy, execution and place nodes. Preparation stays with the fleet-conductor graph. Live, no shadow mode.
+  owner: FLEET-LEAD
+  scope: hq
+  trigger:
+    cron: '* * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loop-agents/fleet-conductor/refill.json'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 1
+    backoff_sec: [30]
+entry_node: refill
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: refill, kind: agent, recipe: 'cmd:fleet-conductor-refill', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: refill, on: outcome, map: { ok: done, error: failed } }

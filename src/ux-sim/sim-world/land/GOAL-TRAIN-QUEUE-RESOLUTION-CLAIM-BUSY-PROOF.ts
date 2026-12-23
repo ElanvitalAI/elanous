@@ -39,7 +39,7 @@ export async function regateWorld(root: string, pr: number) {
   const snap: LocalGitLatestState = { v: 1, slug: null, repo, mainRef: 'refs/remotes/origin/main', mainSha, prRefPrefix: 'refs/remotes/origin/pr',
     prHeads: { [String(pr)]: head }, lastOkAt: Date.now() - 1000, lastTryAt: Date.now() - 1000, lastError: null, lastFailure: null,
     lastRecovery: null, refreshes: 1, failures: 0 };
-  const snapPath = localGitLatestPath(state, { slug: null }); mkdirSync(dirname(snapPath), { recursive: true });
+  const snapPath = localGitLatestPath(state, { slug: null, cwd: repo }); mkdirSync(dirname(snapPath), { recursive: true });
   writeFileSync(snapPath, `${JSON.stringify(snap)}\n`);
   const greenDir = join(state, 'RES', 'evidence', 'PREGATE-GREEN');
   const rdir = join(greenDir, `${pr}-${oldHead.slice(0, 12)}-sim`); mkdirSync(rdir, { recursive: true });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-BBE0675553965D3F099B-1931-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-BBE0675553965D3F099B-1931",
+      "reason": "A failed homeostasis drill puts its last line on the run reason, so the trigger health loop no longer records no-reason."
+    }
+  }
+}

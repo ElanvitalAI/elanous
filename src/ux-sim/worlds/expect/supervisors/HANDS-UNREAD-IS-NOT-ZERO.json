@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HANDS-UNREAD-IS-NOT-ZERO": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Hands whose panes were not seen are named, never counted as zero."
+    }
+  }
+}

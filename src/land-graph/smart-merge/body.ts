@@ -22,6 +22,7 @@ import { hasLadderConflictMarkers } from '../../kit/smart-merge/conflict-markers
 import { ledgerMaps } from '../../kit/smart-merge/registry-merge.js';
 import { NO_RERERE_ARGS, RERERE_ARGS, runLadderSync, unmergedPaths, type LlmResolve } from '../../kit/smart-merge/conflict-ladder.js';
 import { revertGuard } from '../../kit/smart-merge/revert-guard.js';
+import { revertSuspect } from './revert-suspect.js';
 import { validSyntax } from '../../kit/smart-merge/syntax-check.js';
 import { detectStaleBaseRevert, parseDeclaredRemovals } from '../../land-guard/stale-base-revert.js';
 import { debug } from '../../debug/log.js';
@@ -545,6 +546,8 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
       const markers = addedMarkerFiles(git(), st.main!, head);
       if (policy.verify.conflictMarkers && markers.length) errors.push(`conflict markers in ${markers.join(', ')}`);
       const restored = st.resolutions.filter(r => r.type === 'restore').map(r => r.path);
+      const lost = revertSuspect(git(), st.ownBase!, t.head, st.main!, head);
+      if (lost.length) errors.push(`revert-guard revert-suspect: lost added lines — ${lost.join('; ')} — nothing pushed`);
       const g = revertGuard(git(), { mainRef: st.main!, result: head, restored, ownBase: st.ownBase!, ownHead: t.head, minLines: policy.verify.revertGuardMinLines });
       // restored files are main's own lines — the guard compares against the PR's own change, which never removed them
       if (!g.ok) errors.push(g.card ?? 'revert guard refused');

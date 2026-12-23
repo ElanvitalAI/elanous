@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-PUSH-CHECK-MISSING": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "HQ worktree pushes are refused with the remote check command unless that exact HEAD has a green remote check; checked heads push without enabling extensions.worktreeConfig."
+    }
+  }
+}

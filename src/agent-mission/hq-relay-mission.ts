@@ -1,8 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { atLeast, logWorkLimits, workLimits, WORK_LIMITS_ENV, type WorkLimits } from '../worker/work-limits.js';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { debug } from '../debug/log.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
@@ -14,7 +15,9 @@ import { keyFromCacheOrEnv } from '../config.js';
 import { seatStateRoot } from '../seat/seat-identity.js';
 import { acquireLockAsync } from '../storage/file-lock.js';
 import { parseLastAnswerPolicy, withLastAnswer } from '../worker/last-answer.js';
-import { loadShipToHqPolicy, shipLocal } from '../worker/capsule-ship-to-hq.js';
+import { loadShipToHqPolicy, NOTHING_TO_SHIP, shipLocal } from '../worker/capsule-ship-to-hq.js';
+import { missionBlockedJudge, missionRowsJudge } from './mission-blocked.js';
+import { ownCommits } from '../worker/capsule-salvage-push.js';
 import { missionNeedsCommit } from './mission-deliverable.js';
 import type { MissionAgentRunner, MissionOutRecord } from './mission-out.js';
 
@@ -47,6 +50,8 @@ export function loadHqRelayMissionPolicy(limits: WorkLimits = workLimits()) {
     shipMs: positive('ship_timeout_sec') * 1000,
     shipAttempts: positive('ship_attempts'),
     shipRetryMs: positive('ship_retry_sec') * 1000,
+    shipWaitMaxMs: positive('ship_wait_max_sec') * 1000,
+    shipWaitRetryMs: positive('ship_wait_retry_sec') * 1000,
     hqSlots: positive('max_concurrent_shipments'),
     lastAnswer: parseLastAnswerPolicy(p.last_answer),
   };
@@ -59,6 +64,11 @@ export const safeShipRepo = (repo: unknown): repo is string => typeof repo === '
 
 /** RELAY-MISSION-NO-COMMIT-NUDGE: what a relay brain hears when it answered in prose with nothing in the checkout. */
 export const RELAY_NO_COMMIT_NUDGE = 'The checkout has no change and no commit. Your reply text is not applied to any file. Make the change with the WriteFile / EditFile / RunShell tools, run the tests, commit, then answer.';
+/** RELAY-EMPTY-END-GOES-ON: HQ's session closed its turn while a command still ran here, so the turn carries neither text nor a call. */
+const EMPTY_END = 'Your last turn ended without text. A command you started may have finished here after that, and its output did not reach you.';
+export const RELAY_EMPTY_END_NUDGE = `${EMPTY_END} Look at git status, run again what you still need in shorter commands, finish the work, commit, then answer.`;
+/** The same for a mission whose answer is the result: it was told that nothing is committed. */
+export const RELAY_EMPTY_ANSWER_NUDGE = `${EMPTY_END} Run again what you still need in shorter commands, then answer. Your answer is the result; nothing is committed.`;
 
 type MissionEnv = Record<string, string | undefined>;
 
@@ -98,6 +108,59 @@ export class HqShipmentRefused extends Error {
     super(`${code}${detail ? ` (${detail})` : ''}`);
   }
   get retryable(): boolean { return this.status === 429 || this.status >= 500; }
+  /** The branch holds nothing that main lacks: no later try ships it. */
+  get empty(): boolean { return !!this.detail?.startsWith(NOTHING_TO_SHIP); }
+  get hostUnconfirmed(): boolean { return this.status === 403 && this.code === 'shipment-peer-mismatch'; }
+}
+
+export interface PendingShipment {
+  missionId: string;
+  storeRoot?: string;
+  host: string;
+  branch: string;
+  expectedHead: string;
+  repo: string;
+  title: string;
+  body: string;
+  outputPath: string;
+  targetOutputPath: string;
+  enqueuedAt: string;
+  expiresAt: string;
+  attempts: number;
+  state: 'waiting' | 'sending' | 'shipped' | 'failed';
+  lastAttemptAt?: string;
+  lastError?: string;
+  receipt?: Receipt;
+  /** an ask that got no answer: HQ may hold the PR. The same ask again returns it, so this is never read as a failure. */
+  unanswered?: true;
+  /** the relay this mission was given · a sender started again by a status read has no such variable of its own */
+  relayUrl?: string;
+}
+
+export function defaultShipQueueDir(storeRoot?: string, outputPath?: string): string {
+  if (storeRoot) return join(storeRoot, 'agent-missions', 'ship-queue');
+  if (outputPath) return join(dirname(outputPath), 'ship-queue');
+  return join(tmpdir(), `elanous-mission-ship-queue-${process.getuid?.() ?? 'current'}`);
+}
+
+function writeAtomicJson(path: string, data: unknown): void {
+  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
+  renameSync(tmp, path);
+}
+
+function writeReceiptFile(outputPath: string, receipt: Receipt, answer: string): void {
+  const tmp = `${outputPath}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(tmp, `${receipt.url} · ${receipt.head}\n\n${answer}`, { mode: 0o600 });
+  renameSync(tmp, outputPath);
+}
+
+export function spawnShipmentSender(queueDir: string, env: MissionEnv): void {
+  if (!process.argv[1]) return;
+  const child = spawn(process.execPath, [process.argv[1], 'mission', '__ship-wait', queueDir], {
+    detached: true, stdio: 'ignore', env: relayMissionWorkerEnv(env) as NodeJS.ProcessEnv,
+  });
+  child.unref();
 }
 
 async function sendToHq(input: Shipment, timeout: number, relay: RelayClientDeps): Promise<Receipt> {
@@ -215,14 +278,22 @@ export function relayFailoverOrder(relay: { order: readonly string[]; backends: 
 
 export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
   localBranch?: (branch: string) => void;
+  /** Told the model that answered, once it is known. */ answered?: (model: string) => Promise<unknown>;
+  /** Told before the same session is asked again: a final answer it already sent is withdrawn. */ goesOn?: () => Promise<void>;
   relay?: RelayClientDeps;
   env?: MissionEnv;
   slotsDir?: string;
+  shipQueueDir?: string;
+  storeRoot?: string;
+  now?: () => number;
+  spawnSender?: (queueDir: string) => void;
   /** the hq_relay policy (default: the live LLM pack's) — sims pin order and enabled backends */
   relayPolicy?: ReturnType<typeof liveRelayPolicy>['policy'];
   /** the wait between shipment attempts (sims: no real wait) */
   sleep?: (ms: number) => Promise<void>;
-} = {}): Promise<{ readonly blocked: boolean; run: MissionAgentRunner; publish: () => Promise<void>; release: () => void }> {
+} = {}): Promise<{ readonly blocked: boolean; run: MissionAgentRunner; publish: () => Promise<{ waiting: boolean }>;
+  /** the mission's end is written: its shipment entry is done */ settled: () => void;
+  /** Did HQ take this mission's work, or may it have? Then its entry stays and a sender finishes it · false = nothing was shipped. */ handOver: () => boolean; release: () => void }> {
   const env = deps.env ?? process.env;
   const policy = loadHqRelayMissionPolicy(logWorkLimits('mission', env));
   const model = parseHqRelayRef(env.ELANOUS_LLM_MODEL);
@@ -247,7 +318,9 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
   // RELAY-MISSION-BACKEND-FAILOVER (12-12 02:2x KST: 25 of 25 relay missions whose first backend was agy ended on turn 1 with no
   // tool call — «no tool ran on this host» — and were carded). A backend that ran nothing on this host left the checkout as it
   // was, so the same mission goes to the next enabled backend of the relay order (≤ backend_attempts) instead of failing.
-  const backends = relayFailoverOrder(relayPolicy, backend, policy.backendAttempts);
+  // The caller that takes the work also chose whose subscription thinks: it hears that this one did not work, and picks the next itself.
+  const kept = record.keepsWork === true;
+  const backends = kept ? [backend] : relayFailoverOrder(relayPolicy, backend, policy.backendAttempts);
   const toolEnv = relayMissionToolEnv(env);
   const shellOptions = { cwd: record.cwd, env: toolEnv, timeout: policy.toolMs };
   const git = (args: readonly string[]): string => {
@@ -257,7 +330,8 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
   };
   const baseSha = git(['rev-parse', 'HEAD']);
   // MISSION-DELIVERABLE-KIND: a mission that says it makes no code ends on its answer — no commit nudge, nothing to ship.
-  const answerOnly = await missionNeedsCommit(record) === false;
+  // A kept mission also ends on its answer: its work stays in the folder, and the caller judges and delivers it.
+  const answerOnly = kept || await missionNeedsCommit(record) === false;
   const shipPolicy = loadShipToHqPolicy(policyFile('worker-fleet.yaml'));
   const slots = deps.slotsDir ?? join(tmpdir(), `elanous-mission-hq-relay-${process.getuid?.() ?? 'current'}`);
   mkdirSync(slots, { recursive: true, mode: 0o700 });
@@ -267,14 +341,36 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
       throw error;
     });
     if (!slot) continue;
-    let answer = '';
+    let answer = '', unmeasured = '';
     let turns = 0, nudges = 0;
     let blocked = false;
+    const claims = missionBlockedJudge(record), rows = missionRowsJudge(record, toolEnv);
     let reason = 'provider-error';
+    // SHIP-ENTRY-FIRST: the entry is on disk before HQ is asked. HQ answers a second ask for the same head with the PR it has, so whatever
+    // dies or fails after that moment, a sender finds the entry and asks again.
+    const queueDir = deps.shipQueueDir ?? defaultShipQueueDir(deps.storeRoot, record.outputPath);
+    const entryPath = join(queueDir, `${record.missionId}.json`);
+    let entry: PendingShipment | undefined, entryLock: Awaited<ReturnType<typeof acquireLockAsync>> | undefined;
+    const keepEntry = (next: Partial<PendingShipment>): void => {
+      entry = { ...entry!, ...next };
+      try { writeAtomicJson(entryPath, entry); }
+      catch (error) { relayOptions.log?.('mission-ship', { missionId: record.missionId, outcome: 'entry-not-written', detail: String(error).slice(0, 240) }, 'warn'); }
+    };
+    const dropEntry = (): void => { entry = undefined; rmSync(entryPath, { force: true }); entryLock?.release(); entryLock = undefined; };
+    const handOver = (): boolean => {
+      if (!entry) return false;
+      entryLock?.release(); entryLock = undefined;
+      (deps.spawnSender ?? (dir => spawnShipmentSender(dir, env)))(queueDir);
+      return true;
+    };
     return {
+      settled: () => { if (entry) dropEntry(); },
+      handOver,
       get blocked() { return blocked || answerOnly; },
       release() {
+        entryLock?.release();
         slot.release();
+        claims.release();
         relayOptions.log?.('mission-final', { missionId: record.missionId, turns, nudges, reason }, 'info');
       },
       async run(_record, prompt) {
@@ -284,32 +380,53 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
         for (const [i, id] of backends.entries()) {
           reason = 'provider-error';
           lastAnswer = '';
+          let backendTurns = 0;
           const sessionId = crypto.randomUUID();
-          let result;
+          let result: Awaited<ReturnType<typeof relayTryLoop>>;
           try {
-            result = await relayTryLoop(makeHqRelayProvider(id, relayOptions), `This is an HQ-relay mission. Run work and verification locally. ${answerOnly ? 'Your final response is the result; nothing is committed or shipped.' : 'Edit files with the WriteFile / EditFile tools (or RunShell) and commit locally; text in your reply is never applied to a file. The mission worker ships your commits to HQ and writes your final response. Reply with what you changed and how you verified it.'}\n\n${prompt}`, record.cwd, async (command, _cwd, timeoutSec) => {
+            result = await relayTryLoop(makeHqRelayProvider(id, relayOptions), `This is an HQ-relay mission. Run work and verification locally. ${kept ? 'Edit files with the WriteFile / EditFile tools (or RunShell) and commit locally; text in your reply is never applied to a file. Your caller takes the commit from this folder. Never open a pull request.' : answerOnly ? 'Your final response is the result; nothing is committed or shipped.' : 'Edit files with the WriteFile / EditFile tools (or RunShell) and commit locally; text in your reply is never applied to a file. The mission worker ships your commits to HQ and writes your final response. Reply with what you changed and how you verified it.'}\n\n${prompt}`, record.cwd, async (command, _cwd, timeoutSec) => {
               return runRelayMissionShell(command, { cwd: record.cwd, env: toolEnv, timeoutMs: Math.min(timeoutSec ? timeoutSec * 1000 : policy.toolMs, policy.toolMaxMs) });
             }, policy.turns, sessionId, id === 'agy', {
               fileTools: true, maxCommandSec: policy.toolMaxMs / 1000,
-              onTurn() { turns++; },
-              onText(text, canContinue) {
+              onTurn() { turns++; backendTurns++; },
+              async onText(text, canContinue) {
                 if (text) lastAnswer = text;
-                blocked = /^[ \t]*RESULT:[ \t]+[\w.-]+[ \t]+blocked=[ \t]*\S/m.test(text);
+                // MISSION-BLOCKED-IS-A-CLAIM: only a proven block ends the mission; any other goes back as the next turn of this session
+                const claim = claims.judge(text);
+                blocked = claim?.kind === 'accepted';
                 if (blocked) return { blocked };
+                if (claim?.kind === 'go-on' && canContinue) await deps.goesOn?.();
+                if (claim) return claim.kind === 'go-on' && canContinue ? { prompt: claim.next } : { error: claim.kind === 'unproven' ? claim.reason : 'blocked-unproven at max turns' };
+                const row = await rows(text);
+                if (row.kind === 'stop') return { error: row.reason };
+                if (row.kind === 'continue' && canContinue) await deps.goesOn?.();
+                if (row.kind === 'continue') return canContinue ? { prompt: row.next } : { error: `gave up with work left: ${row.next}` };
+                unmeasured = row.unmeasured ?? '';
+                // main's own commits are not this mission's work: a goal starts from the newest main, and counted as work a body that stopped on
+                // a progress report went to HQ and was refused there with «nothing to ship» (12-23, 5 missions)
+                const work = !answerOnly && Boolean(ownCommits(git, baseSha) !== '0' || git(['status', '--porcelain']));
+                if (!text && (work || answerOnly) && canContinue && nudges < policy.nudges) {
+                  nudges++;
+                  return { prompt: answerOnly ? RELAY_EMPTY_ANSWER_NUDGE : RELAY_EMPTY_END_NUDGE };
+                }
                 if (answerOnly) return {};
                 // shipLocal commits a dirty tree itself — «nothing to ship» = no commit past the base AND a clean tree
-                if (git(['rev-list', '-1', `${baseSha}..HEAD`]) || git(['status', '--porcelain'])) return {};
+                if (work) return {};
                 if (nudges >= policy.nudges) return { error: `no-commit-after-${nudges}-nudges` };
                 if (!canContinue) return { error: 'max turns' };
                 nudges++;
                 return { prompt: RELAY_NO_COMMIT_NUDGE };
               },
             });
+          } catch (error) {
+            result = { ok: false, turns: backendTurns, toolRuns: [], answer: lastAnswer, provider: null, ms: 0, error: String((error as Error)?.message ?? error) };
           } finally {
             await closeHqRelaySession(relayOptions, sessionId);
           }
+          const model = result.provider?.replace(/^acp:hq /, '');
+          if (model && model !== result.provider) await deps.answered?.(model);
           if (result.ok && result.answer) {
-            answer = result.answer;
+            answer = result.answer + (unmeasured ? `\n${unmeasured}\n` : '');
             reason = 'cancelled'; // A successful run still has to win the shipment lock.
             if (blocked || answerOnly) {
               reason = 'output-failed';
@@ -325,7 +442,9 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
           reason = failure;
           failures.push({ backend: id, why });
           // a tool already ran here = the checkout carries this brain's work — another brain never restarts on top of it
-          const next = result.toolRuns.length === 0 ? backends[i + 1] : undefined;
+          // · and a claim that stayed unproven through its turns is the mission's end: another brain would begin the same count again
+          const dirty = !answerOnly && Boolean(ownCommits(git, baseSha) !== '0' || git(['status', '--porcelain']));
+          const next = result.toolRuns.length === 0 && !dirty && !failure.startsWith('blocked-unproven') ? backends[i + 1] : undefined;
           const responseDiagnostic = result.toolRuns.length === 0
             ? result.answer.split(/\s+/).slice(0, policy.diagnosticMaxWords).map(token => {
               const word = token.match(/^([a-z]+)[.,!?]?$/i)?.[1]?.toLowerCase();
@@ -341,7 +460,7 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
         const last = failures.at(-1);
         const failed = !last ? 'HQ relay returned no final answer' : failures.length > 1 ? `${last.why} (backends tried: ${failures.map(f => f.backend).join(' → ')})` : last.why;
         // RELAY-LAST-ANSWER-IN-REASON: a brain that ended in prose said why — keep it (the logs above still carry no answer text)
-        return { code: 1, stderr: last?.why.startsWith('no-commit-after-') ? withLastAnswer(failed, lastAnswer, policy.lastAnswer, [relayOptions.token?.()]) : failed };
+        return { code: 1, stderr: last && /^(?:no-commit-after-|blocked-unproven )/.test(last.why) ? withLastAnswer(failed, lastAnswer, policy.lastAnswer, [relayOptions.token?.()]) : failed };
       },
       async publish() {
         reason = 'shipment-failed';
@@ -350,43 +469,266 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
         const shipped = shipLocal({ id: record.missionId, goalId: record.missionId, goal: record.prompt, baseSha, policy: shipPolicy,
           end: { state: 'done', turns, sessionId: null, reply: answer, reason: '' }, git });
         if (!shipped.branch || !shipped.head) throw new Error(`HQ relay mission: ${shipped.line}`);
-        if (deps.localBranch) { deps.localBranch(shipped.branch); reason = 'local-branch'; return; }
+        if (deps.localBranch) { deps.localBranch(shipped.branch); reason = 'local-branch'; return { waiting: false }; }
         // RELAY-SHIP-STAGE-FAIL (12-21 02:xx: 5 missions «shipment-worker-failed»): HQ fetched the branch from the placement's
         // ~/fleet-repo while the mission's checkout is a worktree of another clone — the shipment names the repo the branch is in.
         const repo = git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
         if (!safeShipRepo(repo)) throw new Error(`HQ relay mission: the mission repository path is not shippable (${String(repo).slice(0, 120)})`);
+        const title = record.prompt.trim().split('\n')[0]!.slice(0, 120);
         const tries: string[] = [];
+        const at = (deps.now ?? Date.now)();
+        mkdirSync(queueDir, { recursive: true, mode: 0o700 });
+        entryLock = await acquireLockAsync(join(queueDir, `${record.missionId}.lock`), { maxTries: 2, breakDeadHolder: true });
+        const first: PendingShipment = {
+          missionId: record.missionId, ...(deps.storeRoot ? { storeRoot: deps.storeRoot } : {}),
+          host, branch: shipped.branch, expectedHead: shipped.head, repo, title, body: answer,
+          outputPath: record.outputPath, targetOutputPath: record.targetOutputPath,
+          enqueuedAt: new Date(at).toISOString(), expiresAt: new Date(at + policy.shipWaitMaxMs).toISOString(),
+          attempts: 0, state: 'sending', lastAttemptAt: new Date(at).toISOString(),
+          ...(relayOptions.url?.() ? { relayUrl: relayOptions.url()! } : {}),
+        };
+        writeAtomicJson(entryPath, first); // it throws here = HQ was not asked, and the branch stays
+        entry = first;
         for (let attempt = 1; ; attempt++) {
-          if (!slot.stillHeld()) throw new Error('HQ relay mission lost its worker slot');
+          if (!slot.stillHeld()) { dropEntry(); throw new Error('HQ relay mission lost its worker slot'); }
+          let receipt: Receipt;
           try {
-            const receipt = await sendToHq({
+            receipt = await sendToHq({
               host, branch: shipped.branch, goalId: record.missionId, expectedHead: shipped.head, repo,
-              title: record.prompt.trim().split('\n')[0]!.slice(0, 120), body: answer,
+              title, body: answer,
             }, policy.shipMs, relayOptions);
             if (!/^https?:\/\/\S+\/pull\/\d+$/.test(receipt.url) || receipt.head !== shipped.head) {
               throw new Error('HQ shipping: invalid PR receipt');
             }
-            const receiptPath = `${record.outputPath}.ship.tmp`;
-            writeFileSync(receiptPath, `${receipt.url} · ${receipt.head}\n\n${answer}`, { mode: 0o600 });
-            renameSync(receiptPath, record.outputPath);
-            reason = 'shipped';
-            relayOptions.log?.('mission-ship', { missionId: record.missionId, attempt, outcome: 'shipped', url: receipt.url }, 'info');
-            return;
           } catch (error) {
             const refused = error instanceof HqShipmentRefused ? error : null;
             tries.push(refused ? refused.message : String(error));
-            const again = refused?.retryable === true && attempt < policy.shipAttempts;
-            relayOptions.log?.('mission-ship', { missionId: record.missionId, attempt, outcome: refused ? 'refused' : 'unknown',
-              code: refused?.code ?? null, detail: refused?.detail ?? String(error).slice(0, 240), retry: again }, 'warn');
+            const again = refused?.retryable === true && !refused.empty && attempt < policy.shipAttempts;
+            // SHIP-WAITS-NOT-LOST: HQ could not ship now (GitHub's limit, a busy desk) and may later; on 12-23 ten finished missions failed
+            // here after a minute. No answer (timeout · reset · bad receipt) waits too: HQ may have the PR, and the next ask tells.
+            if (!refused || refused.hostUnconfirmed || (refused.retryable && !refused.empty && !again)) {
+              keepEntry({ state: 'waiting', attempts: attempt, lastAttemptAt: new Date((deps.now ?? Date.now)()).toISOString(), lastError: tries.join(' · '),
+                ...(refused ? {} : { unanswered: true as const }) });
+              reason = 'ship-wait';
+              relayOptions.log?.('mission-ship', { missionId: record.missionId, attempt, outcome: refused ? 'waiting' : 'unknown', code: refused?.code ?? null, detail: tries.at(-1)!.slice(0, 240) }, refused ? 'info' : 'warn');
+              handOver();
+              return { waiting: true };
+            }
+            relayOptions.log?.('mission-ship', { missionId: record.missionId, attempt, outcome: 'refused',
+              code: refused.code, detail: refused.detail ?? String(error).slice(0, 240), retry: again }, 'warn');
             if (again) { await (deps.sleep ?? Bun.sleep)(policy.shipRetryMs * attempt); continue; }
             // HQ answered «no» = nothing was opened by these calls: a known, re-shippable outcome (the branch stays on this host).
-            // Anything else (timeout · reset · bad receipt) may have reached HQ — that stays the uncertain class a person checks.
-            if (refused) throw new Error(`HQ shipment refused for mission ${record.missionId} after ${attempt} attempt(s); branch ${shipped.branch} kept on ${host} in ${repo}: ${tries.join(' · ')}`);
-            throw new Error(`HQ shipment outcome is unknown for mission ${record.missionId}. Check the HQ PR for retained branch ${shipped.branch} before retrying: ${tries.join(' · ')}`);
+            dropEntry();
+            throw new Error(`HQ shipment refused for mission ${record.missionId} after ${attempt} attempt(s); branch ${shipped.branch} kept on ${host} in ${repo}: ${tries.join(' · ')}`);
           }
+          keepEntry({ state: 'shipped', receipt, attempts: attempt });
+          relayOptions.log?.('mission-ship', { missionId: record.missionId, attempt, outcome: 'shipped', url: receipt.url }, 'info');
+          try { writeReceiptFile(record.outputPath, receipt, answer); }
+          catch (error) {
+            keepEntry({ lastError: `the PR is open and this host could not record it: ${String(error).slice(0, 200)}` });
+            reason = 'ship-wait';
+            handOver();
+            return { waiting: true };
+          }
+          reason = 'shipped';
+          return { waiting: false };
         }
       },
     };
   }
   throw new Error(`HQ relay mission: all ${policy.slots} worker slots are occupied`);
+}
+
+async function applyShippedToMissionStore(item: PendingShipment, receipt: Receipt): Promise<void> {
+  writeReceiptFile(item.outputPath, receipt, item.body);
+  if (!item.storeRoot) return;
+  const { createMissionOutStore, MissionReplyStateError } = await import('./mission-out.js');
+  const store = createMissionOutStore(item.storeRoot);
+  if (!store.read(item.missionId)?.doneReceived) {
+    try { await store.reply(item.missionId, `${receipt.url} · ${receipt.head}\n\n${item.body}`, true, { source: 'mission-worker' }); }
+    catch (error) { if (!(error instanceof MissionReplyStateError && error.status === 409)) throw error; }
+  }
+  await store.complete(item.missionId);
+}
+
+/** Write a confirmed shipment into its mission and drop the entry · false = that failed here, and the entry keeps the receipt. */
+async function recordShipped(item: PendingShipment, path: string): Promise<boolean> {
+  try { await applyShippedToMissionStore(item, item.receipt!); }
+  catch (error) {
+    try { writeAtomicJson(path, { ...item, lastError: `the PR is open and this host could not record it: ${String(error).slice(0, 200)}` } satisfies PendingShipment); } catch { /* the entry stands as it was */ }
+    return false;
+  }
+  unlinkSync(path);
+  return true;
+}
+
+const expiredShipment = (item: PendingShipment, why: string): string =>
+  `HQ shipment timed out waiting for HQ for mission ${item.missionId} after ${item.attempts} attempt(s); branch ${item.branch} kept on ${item.host}: ${why}`;
+/** An ask went out and its answer is not on disk: HQ may hold the PR. Only HQ can say, so this never ends as a failure of its own. */
+const mayBeShipped = (item: PendingShipment): boolean => item.state === 'sending' || item.unanswered === true;
+
+/** Does this entry keep a sender awake? A PR that HQ has or may have, still not on this host's record when the entry expired, is taken up
+ *  once at each status read of its mission instead. */
+const senderOwes = (item: PendingShipment, nowMs: number): boolean => nowMs < Date.parse(item.expiresAt) || item.state !== 'shipped' && !mayBeShipped(item);
+const queueOwes = (queueDir: string, nowMs: number): boolean => existsSync(queueDir) && readdirSync(queueDir).some(file => {
+  if (!file.endsWith('.json')) return false;
+  try { return senderOwes(JSON.parse(readFileSync(join(queueDir, file), 'utf8')) as PendingShipment, nowMs); } catch { return false; }
+});
+
+// Two tries: the first one only clears the lock of a holder that died.
+const takeSender = (queueDir: string) => acquireLockAsync(join(queueDir, 'sender.lock'), { maxTries: 2, breakDeadHolder: true }).catch(error => {
+  if (String(error).includes('timed out at')) return undefined;
+  throw error;
+});
+
+/** A mission that waits for HQ has a sender, or gets one: the sender may have died, or never started. `gone` = no entry holds this mission. */
+export async function keepShipmentMoving(queueDir: string, missionId: string, start: (queueDir: string) => void): Promise<'moving' | 'started' | 'gone'> {
+  if (!existsSync(join(queueDir, `${missionId}.json`))) return 'gone';
+  const lock = await takeSender(queueDir);
+  if (!lock) return 'moving';
+  lock.release(); // the new sender takes it; one that found it held for this moment is replaced by it
+  start(queueDir);
+  return 'started';
+}
+
+async function applyFailedToMissionStore(item: PendingShipment, error: string): Promise<void> {
+  if (!item.storeRoot) return;
+  const { createMissionOutStore } = await import('./mission-out.js');
+  await createMissionOutStore(item.storeRoot).finish(item.missionId, { status: 'failed', error });
+}
+
+export interface ShipmentSenderDeps {
+  queueDir: string;
+  relay?: RelayClientDeps;
+  env?: MissionEnv;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  maxPasses?: number;
+  /** test seam: the moment between the last look at the queue and the release of the sender's lock */
+  beforeRelease?: () => void;
+}
+
+export async function drainWaitingShipments(deps: ShipmentSenderDeps): Promise<{ shipped: number; waiting: number; failed: number }> {
+  if (!existsSync(deps.queueDir)) return { shipped: 0, waiting: 0, failed: 0 };
+  const policy = loadHqRelayMissionPolicy();
+  const env = deps.env ?? process.env;
+  const nowFn = deps.now ?? Date.now;
+  let shipped = 0, waiting = 0, failed = 0;
+  const stays = (item: PendingShipment): void => { if (senderOwes(item, nowFn())) waiting++; };
+  const files = readdirSync(deps.queueDir).filter(f => f.endsWith('.json') && !f.endsWith('.tmp'));
+  for (const file of files) {
+    const path = join(deps.queueDir, file);
+    const id = file.slice(0, -5);
+    const lock = await acquireLockAsync(join(deps.queueDir, `${id}.lock`), { maxTries: 2, breakDeadHolder: true }).catch(error => {
+      if (String(error).includes('timed out at')) return undefined;
+      throw error;
+    });
+    if (!lock) { waiting++; continue; }
+    try {
+      if (!existsSync(path)) continue;
+      const item = JSON.parse(readFileSync(path, 'utf8')) as PendingShipment;
+      if (item.state === 'shipped' && item.receipt) {
+        if (await recordShipped(item, path)) shipped++;
+        else stays(item);
+        continue;
+      }
+      if (item.state === 'failed') {
+        await applyFailedToMissionStore(item, item.lastError ?? `HQ shipment failed for mission ${item.missionId}`);
+        unlinkSync(path);
+        failed++;
+        continue;
+      }
+      const nowMs = nowFn();
+      if (nowMs >= Date.parse(item.expiresAt) && !mayBeShipped(item)) {
+        const error = expiredShipment(item, item.lastError ?? 'host unconfirmed');
+        writeAtomicJson(path, { ...item, state: 'failed', lastError: error } satisfies PendingShipment);
+        await applyFailedToMissionStore(item, error);
+        unlinkSync(path);
+        failed++;
+        continue;
+      }
+      const relayOptions: RelayClientDeps = {
+        url: () => env[policy.urlEnv]?.trim() || item.relayUrl,
+        token: () => keyFromCacheOrEnv('ELANOUS_BRAIN_RELAY_TOKEN'),
+        capsuleBase: () => `${item.host.slice(0, 23)}-${item.missionId}`,
+        ...deps.relay,
+        fallback: async () => null,
+      };
+      // Nothing was asked of HQ: the work waits for the lease until it expires.
+      if (!relayOptions.url?.() || !relayOptions.token?.()) {
+        writeAtomicJson(path, { ...item, lastError: 'this host holds no relay lease now' } satisfies PendingShipment);
+        stays(item);
+        continue;
+      }
+      const sending: PendingShipment = { ...item, state: 'sending', attempts: item.attempts + 1, lastAttemptAt: new Date(nowMs).toISOString() };
+      writeAtomicJson(path, sending);
+      let receipt: Receipt;
+      try {
+        receipt = await sendToHq({
+          host: item.host, branch: item.branch, goalId: item.missionId, expectedHead: item.expectedHead,
+          repo: item.repo, title: item.title, body: item.body,
+        }, policy.shipMs, relayOptions);
+        if (!/^https?:\/\/\S+\/pull\/\d+$/.test(receipt.url) || receipt.head !== item.expectedHead) {
+          throw new Error('HQ shipping: invalid PR receipt');
+        }
+      } catch (error) {
+        const refused = error instanceof HqShipmentRefused ? error : null;
+        if (refused && (refused.hostUnconfirmed || (refused.retryable && !refused.empty))) {
+          if (nowFn() >= Date.parse(item.expiresAt) && !mayBeShipped(item)) {
+            const msg = expiredShipment(sending, refused.message);
+            writeAtomicJson(path, { ...sending, state: 'failed', lastError: msg } satisfies PendingShipment);
+            await applyFailedToMissionStore(sending, msg);
+            unlinkSync(path);
+            failed++;
+          } else {
+            const next: PendingShipment = { ...sending, state: 'waiting', ...(mayBeShipped(item) ? { unanswered: true as const } : {}), lastError: refused.message };
+            writeAtomicJson(path, next);
+            stays(next);
+          }
+        } else if (!refused || (!refused.empty && mayBeShipped(item))) {
+          // A refusal answers this ask only: an earlier one that got no answer may have opened the PR. «Nothing to ship» is said after HQ looked.
+          writeAtomicJson(path, { ...sending, state: 'waiting', unanswered: true, lastError: String(error).slice(0, 240) } satisfies PendingShipment);
+          stays({ ...sending, unanswered: true });
+        } else {
+          const msg = `HQ shipment refused for mission ${item.missionId} after ${sending.attempts} attempt(s); branch ${item.branch} kept on ${item.host}: ${refused.message}`;
+          writeAtomicJson(path, { ...sending, state: 'failed', lastError: msg } satisfies PendingShipment);
+          await applyFailedToMissionStore(sending, msg);
+          unlinkSync(path);
+          failed++;
+        }
+        continue;
+      }
+      // The PR is open. Whatever fails from here is this host's, and never turns the shipment into a failure. A receipt that could not be
+      // written leaves the entry at `sending`, and the next ask gets the same PR.
+      const done: PendingShipment = { ...sending, state: 'shipped', receipt };
+      try { writeAtomicJson(path, done); } catch { stays(sending); continue; }
+      if (await recordShipped(done, path)) shipped++; else stays(done);
+    } finally { lock.release(); }
+  }
+  return { shipped, waiting, failed };
+}
+
+export async function runShipmentSender(deps: ShipmentSenderDeps): Promise<{ shipped: number; waiting: number; failed: number }> {
+  mkdirSync(deps.queueDir, { recursive: true, mode: 0o700 });
+  const policy = loadHqRelayMissionPolicy();
+  let shipped = 0, failed = 0, waiting = 0, pass = 0;
+  // An entry that came in after the last look and before the lock was let go found the lock held, so its own sender left. The look after
+  // the release finds it: either this sender takes the lock again, or another one has it.
+  do {
+    const senderLock = await takeSender(deps.queueDir);
+    if (!senderLock) break;
+    try {
+      for (;;) {
+        pass++;
+        const r = await drainWaitingShipments(deps);
+        shipped += r.shipped;
+        failed += r.failed;
+        waiting = r.waiting;
+        if (waiting === 0 || (deps.maxPasses !== undefined && pass >= deps.maxPasses)) break;
+        await (deps.sleep ?? Bun.sleep)(policy.shipWaitRetryMs);
+      }
+      deps.beforeRelease?.();
+    } finally { senderLock.release(); }
+  } while ((deps.maxPasses === undefined || pass < deps.maxPasses) && queueOwes(deps.queueDir, (deps.now ?? Date.now)()));
+  return { shipped, waiting, failed };
 }

@@ -1,7 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: rtcu-win-schtask-preelevate
-    module: src/ux-sim/sim-world/desktop/rtcu-win-schtask-preelevate.ts
-    packages:
-      - apps/desktop

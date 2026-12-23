@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-49726-PROOF": {
+      "expect": "green",
+      "reason": "The partial Play must use the same assumption set as its recorded source.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

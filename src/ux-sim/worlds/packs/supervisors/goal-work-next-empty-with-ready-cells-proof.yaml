@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-WORK-NEXT-EMPTY-WITH-READY-CELLS-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-work-next-empty-with-ready-cells-proof.ts

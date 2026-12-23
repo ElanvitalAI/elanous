@@ -1,4 +1,6 @@
 import { budget, createPhaseClock, tickHasTime, tickTimeoutMs, withOwnTickBudget, withTickBudget, TickBudgetExpired, type TickBudget } from '../kit/tick-clock/index.js';
+import { createAsker } from '../kit/tick-clock/ask.js';
+import { loadObserveShare } from '../kit/loop-tick-budget/index.js';
 import { cardLabel, postedMsgRef } from './posted-ref.js';
 // LOOP-AGENT v2 generic shell — the runtime: body tick (L1) ⊕ voice turn ⊕ L0 escalation ⊕ heartbeat ⊕ audit ⊕ self-learning.
 //
@@ -102,7 +104,8 @@ export async function runAction(card: AgentCard, body: AgentBody, ports: AgentPo
   if (!opts.ignoreCooldown && last && ctx.now.getTime() - Date.parse(last) < cooldownMin * 60_000)
     return { status: 'cooldown', line: `${key}: ${cooldownMin}분 쿨다운 안 (마지막 ${last.slice(11, 16)}Z)` };
   const streaks = (ctx.state.failStreak ??= {});
-  if (!opts.ignoreCooldown && isParked(ctx.state, key, ctx.now))
+  // Readback retries may bypass cooldown, but must never bypass the failure circuit breaker.
+  if (isParked(ctx.state, key, ctx.now))
     return { status: 'parked', line: `${key}: ${streaks[key]!.n}번 연속 실패로 멈춤(${streaks[key]!.parkedAt!.slice(5, 16)}Z · ${PARK_RETRY_H}h 뒤 한 번 다시)` };
   let r: ActionResult;
   try { r = await def.run(pa.target, { ...ctx, obs, by }); }
@@ -184,6 +187,7 @@ interface TickRun {
   actSteps: ActSteps | null;
   v2?: V2TickHookOption | null;
   v2MemoryWrite?: ElanMemoryWriteHookResult | null;
+  late?: readonly string[];
 }
 
 /** The incident ladder's verdict (ORGAN-TARGET r1e): a flow KPI that missed its target in force is a breach whatever the control
@@ -234,7 +238,9 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
     // first journal start: today's earlier act* cases become journal rows once — before this tick adds its own
     try { backfillTodayFromCases(mem.root, card.id, now); } catch { /* fail-soft */ }
     const rc = recall(mem, `${card.goal} ${card.subject} ${card.kpi.name}`, now, { budget: 3_000, mark: false, recentKnowhow: card.id === 'train-manager' });
-    r.ctx = { now, card, state, recall: rc, level: r.lvl };
+    const asker = createAsker(join(mem.root, 'asked'), now, loadObserveShare().lastAnswerMaxMs);
+    r.late = asker.late;
+    r.ctx = { now, card, state, recall: rc, level: r.lvl, ask: asker.ask };
     try { r.obs = await r.body.observe(r.ctx); }
     catch (e) {
       if (e instanceof TickBudgetExpired) {
@@ -648,7 +654,8 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
         : n.step === 'gate' ? 'ok' : STEP[n.step](r);
       const reserve = n.step === 'finish' ? 0 : finishReserveMs
         + (n.step === 'observe' || n.step === 'act' ? maintenanceReserveMs : 0)
-        + (n.step === 'observe' ? actReserveMs : 0);
+        // the act step's share is off the table before the look begins (loop-tick-budget.yaml act_share)
+        + (n.step === 'observe' ? Math.max(actReserveMs, (wall?.remainingMs() ?? 0) * loadObserveShare().actShare) : 0);
       const slice = wall?.slice(Infinity, reserve);
       const required = n.step === 'observe' || n.step === 'act' || n.step === 'finish';
       let out: StepOutcome;
@@ -672,7 +679,7 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
     const kpi = r.obs?.kpi ?? null;
     const starved = card.id === 'run-doctor' && r.plan.length > 0 && !r.acted.length && r.budgetDeferred.has('act');
     const line = starved ? 'RED: act budget exhausted before any planned repair ran' : tickKpiLine(r, kpi);
-    return { ...base, ...(r.obs?.phaseMs ? { phaseMs: { ...r.obs.phaseMs } } : {}), ...(r.budgetDeferred.size ? { partial: true as const } : {}), ...(wall ? { budget: { phases: phases.phases(), deferred: [...r.budgetDeferred], ...(r.actSteps ? { actSteps: r.actSteps } : {}) } } : {}), kpi, kpiOk: starved ? false : provisionalKpi(r) ? null : r.ok, kpiLine: r.obs?.summary ? `${line} · ${r.obs.summary}` : line, subjects: r.obs?.subjects.length ?? 0, planned: r.plan.length, acted: r.acted, refused: r.refused, failed: r.failed, ...(r.deferred.length ? { deferred: r.deferred } : {}),
+    return { ...base, ...(r.obs?.phaseMs ? { phaseMs: { ...r.obs.phaseMs } } : {}), ...(r.budgetDeferred.size ? { partial: true as const } : {}), ...(r.late?.length ? { late: r.late } : {}), ...(wall ? { budget: { phases: phases.phases(), deferred: [...r.budgetDeferred], ...(r.actSteps ? { actSteps: r.actSteps } : {}) } } : {}), kpi, kpiOk: starved ? false : provisionalKpi(r) ? null : r.ok, kpiLine: r.obs?.summary ? `${line} · ${r.obs.summary}` : line, subjects: r.obs?.subjects.length ?? 0, planned: r.plan.length, acted: r.acted, refused: r.refused, failed: r.failed, ...(r.deferred.length ? { deferred: r.deferred } : {}),
       breach: r.breach, escalated: r.escalated, ...(r.subjectLost ? { subjectLost: true } : {}),
       ...(r.planOut ? { plan: r.planOut } : {}), ...(r.learned && (r.learned.created.length || r.learned.promoted.length) ? { learned: r.learned } : {}), ...(r.retro ? { retro: retroLine(r.retro) } : {}), ...(r.readback ? { readback: r.readback } : {}),
       ...(r.v2MemoryWrite ? { v2MemoryWrite: r.v2MemoryWrite } : {}) };

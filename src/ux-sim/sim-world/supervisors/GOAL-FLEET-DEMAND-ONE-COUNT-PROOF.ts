@@ -8,7 +8,7 @@ import type { SimWorldScenario } from '../types.js';
 
 /** 12-22 13:37: HQ load per core, the hand queue the guardian counted, the fleet's own waiting goals. */
 export const TODAY = { load: 2.74, hands: 2666, waiting: 834, relayFree: 5 };
-type Case = { load?: number; direct?: boolean; placeable?: number; placeableRepairs?: number; countAgeMin?: number };
+type Case = { load?: number; directSlots?: number; placeable?: number; placeableRepairs?: number; countAgeMin?: number };
 
 /** The product demand forecast of the implementation lane for one HQ state. */
 export async function fleetDemand(root: string, c: Case = {}) {
@@ -17,7 +17,7 @@ export async function fleetDemand(root: string, c: Case = {}) {
   const loadMax = loadSpotPolicy().demand.relayHqLoadPerCpuMax;
   const world = spotWorld(join(root, 'spots'), {
     conductorDir: dir, launchHosts: () => [],
-    relayRoom: async () => relayRoomOf({ loadPerCpu: c.load ?? TODAY.load, loadMax, direct: c.direct ?? false, relay: { slots: TODAY.relayFree } }),
+    relayRoom: async () => relayRoomOf({ loadPerCpu: c.load ?? TODAY.load, loadMax, directSlots: c.directSlots ?? 0, relay: { slots: TODAY.relayFree } }),
     stageSlots: () => ({ stages: { impl: { queueDepth: TODAY.hands, localRoom: 0, fleetRoom: 0 } } }) as StageSlots,
   });
   try {
@@ -36,12 +36,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-FLEET-DEMAND-ONE-COUNT-PROOF',
   title: 'A busy HQ sends fleet work out: demand is the fleet count, and HQ load holds only relayed brains above a hard line',
   async run(ctx) {
-    const over = loadSpotPolicy().demand.relayHqLoadPerCpuMax;
+    const over = loadSpotPolicy().demand.relayHqLoadPerCpuMax, age = loadSpotPolicy().launchWhen.placeCountMaxAgeMin;
     const run = (name: string, c: Case) => fleetDemand(join(ctx.universeRoot, name), c);
-    const got = { today: await run('today', {}), direct: await run('direct', { direct: true }), relayOver: await run('over', { load: over }), directOver: await run('direct-over', { load: over, direct: true }),
-      placeable: await run('placeable', { direct: true, placeable: 30, placeableRepairs: 4 }), none: await run('none', { direct: true, placeable: 0 }), stale: await run('stale', { direct: true, placeable: 0, countAgeMin: 60 }) };
+    const got = { today: await run('today', {}), direct: await run('direct', { directSlots: 10 }), relayOver: await run('over', { load: over }), directOver: await run('direct-over', { load: over, directSlots: 10 }),
+      placeable: await run('placeable', { directSlots: 30, placeable: 30, placeableRepairs: 4 }), none: await run('none', { directSlots: 30, placeable: 0 }), stale: await run('stale', { directSlots: TODAY.waiting, placeable: 0, countAgeMin: age + 1 }),
+      // 12-23: the conductor's next count comes 51 min after the last one, and the machines for its goals wait for it.
+      betweenRounds: await run('between', { directSlots: 30, placeable: 30, placeableRepairs: 4, countAgeMin: 51 }) };
     const n = TODAY.waiting;
-    const want = { today: [n, TODAY.relayFree, 'Relay capacity'], direct: [n, n, null], relayOver: [n, 0, 'HQ overloaded'], directOver: [n, n, null], placeable: [30, 30, null], none: null, stale: [n, n, null] };
+    const want = { today: [n, TODAY.relayFree, 'Relay capacity'], direct: [n, 10 + TODAY.relayFree, 'Relay capacity'], relayOver: [n, 0, 'HQ overloaded'], directOver: [n, 10, 'HQ overloaded'], placeable: [30, 30, null], none: null, stale: [n, n, null], betweenRounds: [30, 30, null] };
     ctx.recorder.event('fleet-demand-one-count', got);
     return JSON.stringify(got) === JSON.stringify(want) ? { ok: true } : { ok: false, reason: 'a busy HQ hid the fleet work, or the board was counted twice', diff: JSON.stringify({ got, want }) };
   },

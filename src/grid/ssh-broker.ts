@@ -63,6 +63,12 @@ const DEFAULT_MAX_RETRY_DELAY_MS = 1_000;
 const SHARED_LOCK_STALE_MS = 5 * 60_000;
 const SHARED_QUEUE_POLL_MS = 100;
 const REMOTE_OUTPUT_LIMIT = 64 * 1024 * 1024;
+/** The one OpenSSH control dir (under $HOME) every elanous ssh caller shares — broker and generated hand wrappers. */
+export const GRID_SSH_CONTROL_DIR_HOME_RELATIVE = '.ssh/elanous-control';
+const SSH_MASTER_OPTIONS = ['-o', 'ControlMaster=auto', '-o', 'ControlPersist=60'] as const;
+// OpenSSH expands %C to a 40-hex SHA-1 and appends "." + 16 random chars while the master binds its socket.
+const SUN_PATH_BYTES = 104;
+const CONTROL_SOCKET_NAME_BYTES = 'cm-'.length + 40 + 1 + 16;
 const REFUSAL = /session open refused|maxstartups|kex_exchange_identification|ssh-fail/i;
 
 function sleep(ms: number): Promise<void> {
@@ -76,7 +82,7 @@ function shellQuote(value: string): string {
 /** Stable per-host path lets separate elanous processes reuse the same OpenSSH master connection. */
 export function gridSshControlPath(
   host: string,
-  controlDir = join(homedir(), '.ssh', 'elanous-control'),
+  controlDir = join(homedir(), GRID_SSH_CONTROL_DIR_HOME_RELATIVE),
   sshOptions: readonly string[] = [],
 ): string {
   const key = createHash('sha256').update(JSON.stringify([host, sshOptions])).digest('hex').slice(0, 24);
@@ -85,7 +91,21 @@ export function gridSshControlPath(
 
 export function gridSshControlOptions(host: string, controlDir?: string, sshOptions: readonly string[] = []): string[] {
   const path = gridSshControlPath(host, controlDir, sshOptions);
-  return ['-o', 'ControlMaster=auto', '-o', 'ControlPersist=60', '-o', `ControlPath=${path}`];
+  return [...SSH_MASTER_OPTIONS, '-o', `ControlPath=${path}`];
+}
+
+/** Bash lines for generated wrappers (remote hands): `ssh_mux=(...)` makes every `ssh "${ssh_mux[@]}" <hq> …` ride one
+ * shared OpenSSH master per HQ host (HQ-REMOTE-HANDS-403-SSH-FALLBACK — a Nexus 403 sends every hand call through ssh;
+ * one sshd-session + one `bun` start per call is the load, a multiplexed channel is neither). A path too long for a
+ * unix socket leaves `ssh_mux` empty — plain ssh, never a fatal "ControlPath too long". */
+export function gridSshWrapperControlLines(): string[] {
+  return [
+    `GRID_SSH_CONTROL_DIR="$HOME/${GRID_SSH_CONTROL_DIR_HOME_RELATIVE}"`,
+    'ssh_mux=()',
+    `if [ $(( \${#GRID_SSH_CONTROL_DIR} + ${CONTROL_SOCKET_NAME_BYTES} + 1 )) -lt ${SUN_PATH_BYTES} ] && mkdir -p -m 700 "$GRID_SSH_CONTROL_DIR" 2>/dev/null; then`,
+    `  ssh_mux=(${SSH_MASTER_OPTIONS.join(' ')} -o "ControlPath=$GRID_SSH_CONTROL_DIR/cm-%C")`,
+    'fi',
+  ];
 }
 
 function assertNoControlSocketOverride(sshOptions: readonly string[]): void {
@@ -241,7 +261,7 @@ export function createGridSshBroker(options: GridSshBrokerOptions = {}) {
     throw new Error('grid-ssh-invalid-retry-delay');
   const sshOptions = [...(options.sshOptions ?? [])];
   assertNoControlSocketOverride(sshOptions);
-  const controlDir = options.controlDir ?? join(homedir(), '.ssh', 'elanous-control');
+  const controlDir = options.controlDir ?? join(homedir(), GRID_SSH_CONTROL_DIR_HOME_RELATIVE);
   const queueDir = join(controlDir, 'queues');
   const slotDir = join(controlDir, 'slots');
   const transport = options.transport ?? defaultTransport(controlDir, options.spawn ?? spawn, sshOptions);

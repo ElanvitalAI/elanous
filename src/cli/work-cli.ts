@@ -71,14 +71,6 @@ export function registerWorkCommands(program: Command, hqDeps?: HqDeps): void {
     .action(async (ids: string[], opts: { version?: string; by?: string; json?: boolean; hqOverride?: boolean }) => {
       process.exitCode = (await import('../kit/work-pull/roster-cli.js')).runWorkRosterCli(ids ?? [], opts, hqDeps);
     });
-  // WORK-CLAIM-FREEZE-UNTIL-PR-CLEAN (CEO 12-19 «오늘은 기존 PR 처리만 · 끝나면 로스터를 꺼내오게») — a thin wrapper over `eln ops-value`.
-  workCmd.command('freeze <action>').description('Freeze new cell claims: on · off · status — on = `work next` hands out PR repair only (own WIP/PR · LAND-REPAIR-* · ownerless PR adoption) · release = sustained low open PR count or off (manual) · every write = one ops-value ledger row (work-pull.yaml#new_claim_freeze.enabled)')
-    .option('--by <seat>', 'who (default: ELANOUS_TRACK or OP)')
-    .option('--why <text>', 'reason line for the ledger row')
-    .option('--json', 'JSON output')
-    .action(async (action: string, opts: { by?: string; why?: string; json?: boolean }) => {
-      process.exitCode = await (await import('../kit/work-pull/claim-freeze-live.js')).runWorkFreezeCli(action, opts);
-    });
   workCmd.command('block <cell>').description('My cell waits on another seat (approval · HOLD · decision): park it on my coordinator\'s board as blocked-on:<seat> (lease released · one exception mail to that seat\'s coordinator) — then run `eln work next`. The cell comes back to me first when that seat answers.')
     .requiredOption('--on <seat>', 'the seat the cell waits on (e.g. RES)')
     .requiredOption('--reason <text>', 'one line: what it waits for')

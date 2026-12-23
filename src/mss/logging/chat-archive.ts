@@ -4,7 +4,7 @@
 // files as they were and `.tmp` leftovers the next run overwrites.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { parse } from 'yaml';
 import { policiesDir } from '../../kit/ops-values/reader.js';
 
@@ -50,13 +50,14 @@ function archiveDay(dir: string, d: ChatDay): ChatDayResult {
   const list = join(dir, `chat-${d.day}.files.tmp`);
   const back = join(dir, `chat-${d.day}.check.tmp`);
   // COPYFILE_DISABLE: macOS tar adds a `._name` side file per log otherwise
-  const tar = (...args: string[]) => spawnSync('tar', args, { encoding: 'utf8', env: { ...process.env, COPYFILE_DISABLE: '1' } });
+  // Windows tar.exe reads a path argument in the ANSI code page: a Korean account folder goes in as the working folder, never as an argument.
+  const tar = (cwd: string, ...args: string[]) => spawnSync('tar', args, { cwd, encoding: 'utf8', env: { ...process.env, COPYFILE_DISABLE: '1' } });
   try {
     writeFileSync(list, `${d.files.join('\n')}\n`);
-    const made = tar('-czf', tmp, '-C', dir, '-T', list);
+    const made = tar(dir, '-czf', basename(tmp), '-T', basename(list));
     if (made.status !== 0) return failed(`tar: ${made.stderr?.trim() || made.error?.message || made.status}`);
     rmSync(back, { recursive: true, force: true }); mkdirSync(back);
-    const read = tar('-xzf', tmp, '-C', back);
+    const read = tar(back, '-xzf', `../${basename(tmp)}`);
     const differs = read.status !== 0 ? 'the bundle' : d.files.find(f => !existsSync(join(back, f)) || !readFileSync(join(back, f)).equals(readFileSync(join(dir, f))));
     if (differs) return failed(`${differs} does not read back the same — files kept`);
     renameSync(tmp, bundle);

@@ -19,7 +19,7 @@
     "supervisors/GOAL-M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX-PROOF-IDLE": {
       "expect": "green",
       "greenSince": "2026-12-22",
-      "reason": "Repeated owner deferral cannot mask idle expiry"
+      "reason": "Owner deferral past the idle mark waits for the wall budget"
     }
   }
 }

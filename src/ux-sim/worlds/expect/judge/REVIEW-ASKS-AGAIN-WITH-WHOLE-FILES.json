@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-ASKS-AGAIN-WITH-WHOLE-FILES": {
+      "expect": "green",
+      "greenSince": "REVIEW-ASKS-AGAIN-WITH-WHOLE-FILES",
+      "reason": "A finding left open because its file was cut gets one second question with the whole file. Only a reasoned answer closes it."
+    }
+  }
+}

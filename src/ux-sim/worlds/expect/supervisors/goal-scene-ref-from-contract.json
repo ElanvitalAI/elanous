@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SCENE-REF-FROM-CONTRACT": {
+      "expect": "green",
+      "reason": "Goal and merge evidence follow the contract scene with a fallback for missing contracts.",
+      "greenSince": "0.4.25"
+    }
+  }
+}

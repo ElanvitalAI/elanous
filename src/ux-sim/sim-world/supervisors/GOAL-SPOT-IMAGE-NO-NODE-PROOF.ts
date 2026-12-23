@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join, resolve } from 'node:path';
 import { loadSpotPolicy, offerArg } from '../../../res-graphs/spot-workers.js';
 import { judgeReadiness, loadReadinessPolicy } from '../../../kit/host-readiness/index.js';
+import { loadReadinessContract } from '../../../kit/host-readiness/contract.js';
 import { eligibility } from '../../../kit/resource-facts/route.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -38,16 +39,31 @@ export function spotNodeProof(root: string) {
     const bin = join(home, member);
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, 'node'), `#!/bin/sh\nif [ "$1" = --version ]; then echo ${pin.version}; else echo arm64; fi\n`, { mode: 0o755 });
-    const tar = spawnSync('tar', ['-cJf', 'fixture.tar.xz', join(member, 'node')], { cwd: home });
+    const headers = `node-${pin.version}-linux-arm64/include/node`;
+    mkdirSync(join(home, headers), { recursive: true });
+    writeFileSync(join(home, headers, 'fixture.h'), 'fixture');
+    const tar = spawnSync('tar', ['-cJf', 'fixture.tar.xz', join(member, 'node'), headers], { cwd: home });
     if (tar.status !== 0) throw Error(tar.stderr.toString());
     const digest = createHash('sha256').update(readFileSync(join(home, 'fixture.tar.xz'))).digest('hex');
     stub('curl', 'cat "$HOME/fixture.tar.xz"');
-    const target = join(home, 'installed');
-    const replay = (hash: string) => spawnSync('bash', ['-c', step.replaceAll(pin.target, '"$HOME/installed"').replace(pin.sha256, hash)], { env, encoding: 'utf8' });
+    const target = join(home, 'installed/bin/node');
+    mkdirSync(join(home, 'installed/bin'), { recursive: true });
+    const replay = (hash: string) => spawnSync('bash', ['-c', step.replaceAll(pin.target, '"$HOME/installed/bin/node"').replace(pin.sha256, hash) + '\necho joined'], { env: { ...env, ENVF: join(home, 'environment') }, encoding: 'utf8' });
     const rejected = replay(pin.sha256).status !== 0 && spawnSync(target).status !== 0;
     const installed = replay(digest);
     if (installed.status !== 0) throw Error(installed.stderr);
     const version = spawnSync(target, ['--version'], { encoding: 'utf8' }).stdout.trim();
+    const broken = `#!/bin/sh\nif [ "$1" = --version ]; then echo ${pin.version}; exit 7; else echo arm64; fi\n`;
+    writeFileSync(target, broken, { mode: 0o755 });
+    const existing = replay(digest);
+    const existingRejected = existing.status !== 0 && !existing.stdout.includes('joined');
+    rmSync(target);
+    writeFileSync(join(bin, 'node'), broken, { mode: 0o755 });
+    const badTar = spawnSync('tar', ['-cJf', 'fixture.tar.xz', join(member, 'node'), headers], { cwd: home });
+    if (badTar.status !== 0) throw Error(badTar.stderr.toString());
+    const badDigest = createHash('sha256').update(readFileSync(join(home, 'fixture.tar.xz'))).digest('hex');
+    const extracted = replay(badDigest);
+    const extractedRejected = extracted.status !== 0 && !extracted.stdout.includes('joined');
     const policy = loadReadinessPolicy();
     const admitted = (node: string) => {
       const readiness = judgeReadiness({ gate_runtime: 'ok', gate_role: 'ok', gate_mirror: 'ok', pty_spawn: 'ok',
@@ -55,9 +71,9 @@ export function spotNodeProof(root: string) {
         disk_free_kb: String(policy.minFreeGb * 1048576), mem_total_kb: String(policy.minTotalGb * 1048576) }, policy, 0);
       return eligibility({ host, roles: ['gate'], paid: true, paidApproved: true, hq: false, health: 'healthy', priority: 0, ncpu: null,
         diskFreeMb: null, note: null, source: 'ledger', preemptible: true, state: 'active', registryHealth: 'ready',
-        readiness: { ...readiness, at: new Date(0).toISOString() } }, 'pregate', undefined, undefined, 0).ok;
+        readiness: { ...readiness, at: new Date(0).toISOString() } }, 'pregate', undefined, { policy, done: null, contract: loadReadinessContract() }, 0).ok;
     };
-    return { rejected, missing: admitted(''), installed: version === pin.version && admitted(version) };
+    return { rejected, missing: admitted(''), installed: version === pin.version && admitted(version), existingRejected, extractedRejected };
   } finally { rmSync(home, { recursive: true, force: true }); }
 }
 
@@ -66,6 +82,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const r = spotNodeProof(ctx.universeRoot);
     ctx.recorder.event('spot.node', r);
-    return r.rejected && !r.missing && r.installed ? { ok: true } : { ok: false, diff: JSON.stringify(r) };
+    return r.rejected && !r.missing && r.installed && r.existingRejected && r.extractedRejected ? { ok: true } : { ok: false, diff: JSON.stringify(r) };
   },
 }];

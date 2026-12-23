@@ -8,12 +8,17 @@
 // M2: when the spawning process sees a holder die (child.exited — an event, not a timer), the
 //     residue that death could not clean (SIGKILL) is removed at once; the screen snapshot stays
 //     (D1b restore still needs it). Only self-owned paths inside holdersDir(stateRoot) are touched.
-import { expect, test } from 'bun:test';
+import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { holderMetaPath, holderSnapshotPath, holderSocketPath, holdersDir, spawnHolderDetached } from './holder.js';
 import { startElsServer } from './server.js';
+import { guardElsProcesses, reapElsProcesses } from './test-support/els-process-guard.js';
+
+guardElsProcesses();
+// A failed assertion or a boot timeout must not leave a detached test holder behind.
+afterEach(async () => { await reapElsProcesses(); });
 
 const until = async (what: string, ms: number, probe: () => boolean): Promise<void> => {
   const deadline = Date.now() + ms;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-781B255679820AB21979-PROOF": {
+      "expect": "green",
+      "reason": "src/agent-mission/driver-recover.test.ts passes under the bun test preload with an isolated llm-accounts.yaml copy, signed-in team account home, and empty initialTsc baseline (#51874); and FU-MAIN-781B255679820AB21979 re-places after first capsule abort and harvests with PR #51874 open.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

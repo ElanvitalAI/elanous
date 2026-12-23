@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-SLOT-FULL-SHORT-BENCH": {
+      "expect": "green",
+      "greenSince": "2026-12-23 TRAIN-SLOT-FULL-SHORT-BENCH",
+      "reason": "All 7 land/TRAIN-SLOT-FULL-SHORT-BENCH-* scenarios pass: slots-full hosts get a short bench, keep health, do not trigger cold bench, and honor the ledger value."
+    }
+  }
+}

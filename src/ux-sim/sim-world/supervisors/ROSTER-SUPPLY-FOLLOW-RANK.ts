@@ -115,6 +115,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(c0.candidates.length, 0);
       assert.deepEqual((c0.rosterBlocked ?? []).filter((r) => TOP.includes(r.id)).map((r) => r.id), TOP);
 
+      // a predecessor whose work is on main holds nothing back while its cell is still yellow; another cell's commit, or a main log nobody could read, does
+      const after = async (mainSubjectsRead: () => string[] | null) => { const c = await read({ mainSubjectsRead }); return TOP.filter((t) => c.candidates.some((x) => x.id === t)); };
+      assert.deepEqual(await after(() => ['fix(x): the part is there (ROOT-1) (#7)', 'fix(x): another part (ROOT-22) (#8)']), ['TOP-1']);
+      writeFileSync(ledgerPath, JSON.stringify({ goals: {}, batches: {}, pregates: {} }));
+      assert.deepEqual(await after(() => null), []);
+      assert.deepEqual(await after(() => { throw new Error('no git'); }), []);
+
       // ── ③ revive once: LOW-01 carded without a PR · the clock starts when a tick first SEES it stuck (terra r1) ─────────
       const H = 3_600_000;
       const card = (status = 'carded') => { const led = JSON.parse(readFileSync(ledgerPath, 'utf8')); led.goals = { 'LOW-01': goalRow('LOW-01', status, new Date(now.getTime() - 30 * H)) }; writeFileSync(ledgerPath, JSON.stringify(led)); };

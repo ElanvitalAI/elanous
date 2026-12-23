@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CODE-SLICE-MISSING-IS-REFUSED": {
+      "expect": "green",
+      "greenSince": "CODE-SLICE-MISSING-IS-REFUSED",
+      "reason": "parseHeteroBodyContract refuses a contract missing code_slice by name while still parsing both the old list form and the new mapping form."
+    }
+  }
+}

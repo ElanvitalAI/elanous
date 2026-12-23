@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-8AE57491DCF96266723E": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "FU-MAIN-8AE57491DCF96266723E: legacyVersions sorts semver ascending so history() and retitle() import unvisited legacy checklist.json boards in deterministic version order."
+    }
+  }
+}

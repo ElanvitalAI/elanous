@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SESSION-LOCK-OUTLIVES-RESTART
+    module: src/ux-sim/sim-world/supervisors/SESSION-LOCK-OUTLIVES-RESTART.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: MAIN-ASKS-FOR-A-GATE
+    module: src/ux-sim/sim-world/land/MAIN-ASKS-FOR-A-GATE.ts

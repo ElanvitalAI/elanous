@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49749-2": {
+      "expect": "green",
+      "reason": "Native stop must respond while the input backend is stalled.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

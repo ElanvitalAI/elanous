@@ -1,13 +1,20 @@
 import type { ResidenceReceipt } from '../../worker/residence.js';
+import { givesNoPr } from './no-pr-goals.js';
 import type { FailureOutcome, FleetConductorPolicy } from './index.js';
 
 export type ExecutionPath = 'mission' | 'capsule' | 'subagent';
 export type HostClass = 'local' | 'spot';
 
 export interface GoalOutcome {
-  goal: string; class: 'no-change' | 'environment' | 'pr' | 'closed-with-evidence' | 'verified-elsewhere' | 'lost' | FailureOutcome;
-  reason: string; wallMin: number | null; peakRssMb: number | null; body: 'child-harness' | 'subagent';
+  goal: string; class: 'no-change' | 'environment' | 'pr' | 'handed-over' | 'closed-with-evidence' | 'verified-elsewhere' | 'lost' | FailureOutcome;
+  reason: string; wallMin: number | null; peakRssMb: number | null; /** the same peak split: without its type checks, and those checks */ bodyPeakMb?: number | null; checkPeakMb?: number | null; body: 'child-harness' | 'subagent';
   failureClass?: string;
+  /** What the body did on its graph, step by step (run-table/walks.ts). Absent = it did not walk it. */ walk?: string;
+  /** the brain the capsule's receipt names (a mission's is on its batch) */ brainRan?: string;
+  /** Why it failed, what to do and who does it (fleet-failure-causes.yaml). Absent on work that did not fail. */
+  cause?: string; action?: string; owner?: string;
+  /** The owner of a failure no rule names has been told. */
+  told?: boolean;
   /** The process this body lived in; goals with the same id shared it. */
   residence?: ResidenceReceipt;
 }
@@ -20,29 +27,42 @@ export interface ExecutionBatch {
   hostClass?: HostClass;
   goalKinds?: Record<string, string>;
   produced?: Record<string, string>;
+  preflightRefused?: Record<string, string>;
   explored?: string[];
 }
 
 type PathTotals = { goals: number; outputs: number; rate: number | null };
 export type YieldSegments = Record<HostClass, Record<string, Record<ExecutionPath, PathTotals>>>;
 
-export function executionYield(batches: readonly ExecutionBatch[], since: string): YieldSegments {
+/** PR routing counts only recorded PR artifacts; the default also counts evidence-only closures. */
+export function executionYield(batches: readonly ExecutionBatch[], since: string, metric: 'outputs' | 'pr' = 'outputs', until?: string): YieldSegments {
   const segments: YieldSegments = { local: Object.create(null), spot: Object.create(null) };
   const seen = new Set<string>();
-  const finished = batches.filter(b => b.finishedAt && b.finishedAt >= since)
-    .sort((a, b) => a.finishedAt!.localeCompare(b.finishedAt!));
+  const start = Date.parse(since), end = until === undefined ? Infinity : Date.parse(until);
+  const finished = batches.filter(b => metric === 'pr'
+    ? Number.isFinite(start) && (until === undefined || Number.isFinite(end)) && Number.isFinite(Date.parse(b.finishedAt ?? '')) && Date.parse(b.finishedAt!) >= start && Date.parse(b.finishedAt!) <= end
+    : b.finishedAt && b.finishedAt >= since)
+    .sort((a, b) => metric === 'pr' ? Date.parse(a.finishedAt!) - Date.parse(b.finishedAt!) : a.finishedAt!.localeCompare(b.finishedAt!));
   for (const b of finished) {
     if (!b.executionPath || !b.hostClass) continue;
+    if (metric === 'pr' && b.produced !== undefined && (b.produced === null || typeof b.produced !== 'object' || Array.isArray(b.produced))) continue;
     const kinds = segments[b.hostClass];
     for (const [id, kind] of Object.entries(b.goalKinds ?? {})) {
+      if (givesNoPr(id)) continue;
+      if (b.executionPath !== 'mission' && (b.preflightRefused?.[id] || b.outcomes?.some(r => r.goal === id && r.class === 'preflight'))) continue;
+      const produced = b.produced?.[id];
+      const prArtifact = typeof produced === 'string' && /^(?:pr:[1-9]\d*|proposal:[1-9]\d*:[1-9]\d*|head:[1-9]\d*:[a-f0-9]{7,40})$/i.test(produced) ? produced : undefined;
+      // A broken recorded artifact is unreadable, not evidence that a PR was not made.
+      if (metric === 'pr' && b.produced && Object.prototype.hasOwnProperty.call(b.produced, id) && !prArtifact) continue;
       const paths = kinds[kind] ??= {
         capsule: { goals: 0, outputs: 0, rate: null },
         subagent: { goals: 0, outputs: 0, rate: null },
         mission: { goals: 0, outputs: 0, rate: null },
       };
       const path = paths[b.executionPath];
+      if (b.executionPath === 'capsule' && b.outcomes?.some(r => r.goal === id && r.class === 'preflight')) continue;
       path.goals++;
-      const evidence = b.produced?.[id] ?? (b.outcomes?.some(r => r.goal === id && r.class === 'closed-with-evidence') ? `evidence:${id}` : undefined);
+      const evidence = metric === 'pr' ? prArtifact : produced ?? (b.outcomes?.some(r => r.goal === id && r.class === 'closed-with-evidence') ? `evidence:${id}` : undefined);
       if (evidence && !seen.has(evidence)) {
         path.outputs++;
         seen.add(evidence);
@@ -62,7 +82,7 @@ export function preferredExecution(
   const mission = rates?.mission.rate ?? null;
   const capsule = rates?.capsule.rate ?? null;
   if (mission === null || capsule === null || mission === capsule) {
-    return { path: previous ?? 'capsule', reason: `insufficient separation (mission=${mission}, capsule=${capsule})` };
+    return { path: previous ?? 'mission', reason: `insufficient separation (mission=${mission}, capsule=${capsule})` };
   }
   const higher = mission > capsule ? 'mission' : 'capsule';
   const gap = Math.abs(mission - capsule);
@@ -73,7 +93,7 @@ export function preferredExecution(
 }
 
 export function dispatchPath(preferred: ExecutionPath, ordinal: number, share: number): ExecutionPath {
-  const explore = Math.ceil((ordinal + 1) * share) > Math.ceil(ordinal * share);
+  const explore = Math.floor((ordinal + 1) * share) > Math.floor(ordinal * share);
   return explore ? (preferred === 'mission' ? 'capsule' : 'mission') : preferred;
 }
 

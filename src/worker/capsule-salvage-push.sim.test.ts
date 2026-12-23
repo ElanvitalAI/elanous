@@ -160,7 +160,8 @@ test('S1 done without its PR, uncommitted green work → commit · push capsule/
   expect(needsSalvagePush(e0, false)).toBe(true);
   const s = salvagePush({ id: 'cap1', goal: 'fix the lane test\nmore', baseSha: 'base0', end: e0, policy: SP, ops: f.ops });
   expect(s).toEqual({ pushed: true, branch: 'capsule/cap1', prUrl: 'https://github.com/o/r/pull/50001', line: 'salvaged to https://github.com/o/r/pull/50001 (draft · capsule/cap1)' });
-  expect(f.calls).toEqual(['status --porcelain', 'add -A', '-c -c commit -q --no-verify -m …', 'rev-list --count base0..HEAD',
+  expect(f.calls).toEqual(['status --porcelain', 'add -A', '-c -c commit -q --no-verify -m …', 'rev-list --count base0..HEAD', 'rev-parse --verify -q refs/remotes/origin/main',
+    'rev-list --count base0..HEAD ^refs/remotes/origin/main', 'rev-list --count --no-merges base0..HEAD ^refs/remotes/origin/main',
     'push -q origin HEAD:refs/heads/capsule/cap1', 'symbolic-ref --quiet --short refs/remotes/origin/HEAD']);
   expect(f.prs).toEqual([{ head: 'capsule/cap1', base: 'main', title: 'capsule salvage: fix the lane test' }]);
   const e1 = endAfterSalvage(e0, s);

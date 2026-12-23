@@ -155,6 +155,19 @@ export async function exerciseDeployRetry(root: string) {
     assert(out.restore.ok);
   }
 
+  // A genuine script failure must be reported and the snapshot restored as well.
+  {
+    const fake = fakePrl({ fail: 'script' });
+    const out = await withSnapshot(target, fake.run, async () =>
+      guest(fake.run, target.vm, 1000, undefined, { retry: po.retry, sleep: () => assert.fail() }).script('probe.ps1'));
+    assert.match(out.error ?? '', /guest script/);
+    assert(!fake.files.has('probe.json'));
+    assert.equal(fake.execs(), 2);
+    assert.equal(out.restore.ok, true);
+    assert.equal(fake.state(), 'suspended');
+    assert.equal(fake.calls.filter(c => c[0] === 'snapshot-switch').length, 2);
+  }
+
   // G · the share path refuses a guest that also sees the carrier's home share.
   const home2 = await (async () => {
     const fake = fakePrl({ homeShare: true });

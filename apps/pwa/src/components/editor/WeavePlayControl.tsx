@@ -53,7 +53,7 @@ export async function runPlayAB(client: WeavePlayClient, graphId: string, epoch:
     comparison.push({ set, response });
   }
   const phase = phaseOf(comparison[1]!.response);
-  onSession(s => mine(s) ? { ...s, phase, comparison } : s);
+  onSession(s => mine(s) ? { ...s, set: sets[1], phase, comparison } : s);
   const result = resultOf(phase);
   onStatus(result ? canvasStatusOf(result) : undefined);
 }

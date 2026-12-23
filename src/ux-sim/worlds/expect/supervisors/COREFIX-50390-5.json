@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50390-5": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-50390",
+      "reason": "Non-council approver receives exactly one gap notice directly instead of routing it to p.handoff."
+    }
+  }
+}

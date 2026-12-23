@@ -10,7 +10,7 @@ const repo = resolve(import.meta.dir, '../../../..');
 const raw = Bun.YAML.parse(readFileSync(join(repo, 'graphs/policies/hq-backup-chain.yaml'), 'utf8')) as any;
 const policy = recoveryPolicy(raw);
 const id = 'GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF';
-export async function scene(kind: 'overrun' | 'killed' | 'overload' | 'send-failed' | 'push-cut' | 'apply-cut' | 'stage-then-hash') {
+export async function scene(kind: 'overrun' | 'killed' | 'overload' | 'send-failed' | 'push-cut' | 'apply-cut' | 'stage-then-hash' | 'long-step') {
   const root = mkdtempSync(join(tmpdir(), 'mirror-recovery-'));
   const put = (path: string, text: string) => { mkdirSync(resolve(path, '..'), { recursive: true }); writeFileSync(path, text); };
   let now = Date.now(); let age: number | null = raw.rpo.mirror_min + 1;
@@ -21,9 +21,14 @@ export async function scene(kind: 'overrun' | 'killed' | 'overload' | 'send-fail
   const calls: string[][] = []; const copies: string[] = []; let failed = kind === 'send-failed';
   const src = join(root, 'source'); const ledger = join(root, 'LEDGER.tsv');
   const mirror = (name: string) => join(root, name, 'mirror');
+  const longDbRel = `payload/${'a'.repeat(120)}/${'b'.repeat(120)}/${'c'.repeat(120)}/${'d'.repeat(120)}/${'e'.repeat(120)}/corrupt.db`;
   put(join(src, 'payload/a'), 'new-a'); put(join(src, 'payload/b'), 'new-b');
+  if (kind === 'long-step') put(join(src, longDbRel), 'not-a-sqlite-db');
   put(join(mirror('standby-a'), 'last-good'), 'keep');
-  put(join(root, 'graph.json'), JSON.stringify([{ host: 'standby', path: 'payload', tags: ['backup', 't1', 'path'] }]));
+  put(join(root, 'graph.json'), JSON.stringify([
+    { host: 'standby', path: 'payload', tags: ['backup', 't1', 'path'] },
+    ...(kind === 'long-step' ? [{ host: 'standby', path: longDbRel, tags: ['backup', 't1', 'sqlite'] }] : []),
+  ]));
   const bin = join(root, 'bin'); mkdirSync(bin);
   // Synthetic copier death at the real rsync boundary: only the first file reaches the unpublished mirror.
   const realRsync = Bun.which('rsync');
@@ -50,7 +55,7 @@ exec '${realRsync}' "$@"
   for (const name of ['shasum', 'sha1sum']) {
     const real = Bun.which(name);
     if (!real) continue;
-    put(join(bin, name), `#!/bin/bash\nif [ -f '${root}/nohash' ]; then rm -f '${root}/nohash'; echo 'checksum tool stopped' >&2; exit 1; fi\nexec '${real}' "$@"\n`);
+    put(join(bin, name), `#!/bin/bash\nif [ -f '${root}/nohash' ]; then rm -f '${root}/nohash'; printf 'checksum tool stopped: %02400d\\n' 0 >&2; exit 1; fi\nexec '${real}' "$@"\n`);
     chmodSync(join(bin, name), 0o755);
   }
   chmodSync(join(bin, 'rsync'), 0o755);
@@ -68,6 +73,7 @@ exec '${realRsync}' "$@"
         HQ_BACKUP_STANDBY_ROOT: join(root, name, 'tiers'), HQ_BACKUP_MIRROR: mirror(name), HQ_FORCE_APPLY_MIRROR: '1',
       }, timeoutMs);
       age = existsSync(ledger) ? mirrorAgeMin(readFileSync(ledger, 'utf8'), now) : null;
+      if (kind === 'long-step' && copies.length === 1) rmSync(join(src, longDbRel), { force: true });
       return r;
     },
   };
@@ -75,6 +81,7 @@ exec '${realRsync}' "$@"
   try {
     if (kind === 'overload') hosts[0] = host('standby-a', policy.loadRatio * 2);
     await tick();
+    const firstIncident = JSON.parse(readFileSync(join(root, 'recovery/incident.json'), 'utf8'));
     const preserved = readdirSync(join(root, 'standby-a')).some(name => existsSync(join(root, 'standby-a', name, 'last-good')));
     const unpublished = !existsSync(join(mirror('standby-a'), 'payload/b'));
     const partialKept = existsSync(join(mirror('standby-a') + '.incoming', 'payload/a'));
@@ -90,6 +97,8 @@ exec '${realRsync}' "$@"
     // the event, the ledger and the mail all say the same first failure
     const said = (first: RegExp, never: RegExp) => copies.length === 2 && [events.find(e => e.event === 'copy').data.reason, readFileSync(ledger, 'utf8').split('\n')[1]!, calls[0]!.join(' ')]
       .every((text, i) => first.test(text) && (i === 0 || !never.test(text)));
+    const ledgerRow = readFileSync(ledger, 'utf8').split('\n')[1] ?? '';
+    const fullStep = ledgerRow.includes('step=') ? ledgerRow.slice(ledgerRow.indexOf('step=')) : '';
     const checks = {
       recovered: state.closed === true && age !== null && age <= raw.rpo.mirror_min,
       complete: readFileSync(join(mirror(target), 'payload/b'), 'utf8') === 'new-b',
@@ -99,6 +108,9 @@ exec '${realRsync}' "$@"
           .every(said => /step=push after \d+s: .*timeout in data send\/receive \(code 30\).* · peer /u.test(said)) && calls[0]!.join(' ').includes('recovery copy 1 of')
         : kind === 'apply-cut' ? said(/step=apply after \d+s: .*No space left on device \(28\)/u, /vanished/u)
         : kind === 'stage-then-hash' ? said(/step=stage after \d+s: .*Input\/output error \(5\)/u, /step=hash/u)
+        : kind === 'long-step' ? copies.length === 2 && fullStep.startsWith('step=snapshot:') && fullStep.length > 600
+          && events.find(e => e.event === 'copy').data.reason.split('\n').includes(fullStep)
+          && String(firstIncident.lastCopy ?? '').includes(fullStep) && calls[0]!.join(' ').includes(fullStep)
         : kind === 'overload' ? copies.join(',') === 'standby-b' && events.some(e => e.event === 'retargeted')
         : backoff && events.some(e => e.data.reason === 'missing OP mail receipt') && events.some(e => e.event === 'send-failed' && e.data.reason === 'synthetic transport unavailable'),
       oneAlert: events.filter(e => e.event === 'sent').length === 1 && !calls.some(c => c[0] === 'notify'),
@@ -106,7 +118,7 @@ exec '${realRsync}' "$@"
     return { ok: Object.values(checks).every(Boolean), checks };
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
-export const simWorldScenarios: readonly SimWorldScenario[] = (['overrun', 'killed', 'overload', 'send-failed', 'push-cut', 'apply-cut', 'stage-then-hash'] as const).map(kind => ({
+export const simWorldScenarios: readonly SimWorldScenario[] = (['overrun', 'killed', 'overload', 'send-failed', 'push-cut', 'apply-cut', 'stage-then-hash', 'long-step'] as const).map(kind => ({
   id: kind === 'overrun' ? id : `${id}-${kind}`, title: `Mirror recovery: ${kind}`,
   async run(ctx) { const r = await scene(kind); ctx.recorder.event('mirror-recovery', r.checks); return r.ok ? { ok: true } : { ok: false, diff: JSON.stringify(r.checks) }; },
 }));

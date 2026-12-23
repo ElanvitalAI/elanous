@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-E3F42D6500178E296C97-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-E3F42D6500178E296C97",
+      "reason": "Reproduces no-act-door refusal without intent and verifies explicit informational intent round-trip via ops/FU-MAIN-E3F42D6500178E296C97, and FU-MAIN-E3F42D6500178E296C97 is re-placed after its first capsule aborted and harvested with PR #49528 open."
+    }
+  }
+}

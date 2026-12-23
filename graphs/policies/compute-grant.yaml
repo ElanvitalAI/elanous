@@ -11,6 +11,13 @@ rehearsal:
   bind: 127.0.0.1
   ttl_minutes: 30
 
+# OFFICE-PC-DOOR — `eln grant serve-office`: the relay for enrolled office PCs only. Closed as shipped; the live values are
+# operating values (ops-values.yaml). pcs = the enrolled PCs that may use it, separated by commas.
+office_door:
+  enabled: false
+  port: 7462
+  pcs: ''
+
 desktop_hint:
   pointer_cache_ms: 60000
   record_min_interval_ms: 60000
@@ -31,6 +38,11 @@ relay:
   #      Only failed redeem/preview tries count; successes are never counted.
   redeem_fail_per_device_per_min: 10
   redeem_fail_per_peer_per_min: 120
+  # CLASS-REDEEM-REBIND-UNUSED — desktops up to 0.4.24 drop their retry key when an answer is cut in the middle, and the code is then
+  # refused on the very PC that holds the seat. The same device id may take its own seat back this long after the first redeem, only on
+  # a one-seat code whose token and keys were never used. The device id is not a secret; «never used» is what protects the seat.
+  # 0 = off (per-host overlay too).
+  redeem_rebind_ms: 600000
   # Socket addresses of a local TLS proxy allowed to name the caller via X-Forwarded-For (a public relay behind Caddy: the
   # proxy's loopback). Empty = the socket address is the caller. Per-host values (public_base · this list · a classroom NAT's
   # higher limit) go in the host overlay named by ELANOUS_GRANT_RELAY_LOCAL (`relay:` keys only), not here.
@@ -177,9 +189,9 @@ llm_keys:
     pending_mint_grace_sec: 60
     delivery: relay
     relay_surfaces:
-      openai: # Codex — Responses API only (wire_api = responses)
+      openai: # Codex Responses and Elanous brain chat
         upstream: https://openrouter.ai/api
-        paths: ['v1/responses', 'v1/models']
+        paths: ['v1/responses', 'v1/chat/completions', 'v1/models']
         # CLASS-CODEX-402-MAXTOKENS: the 402 came from the app's own model (Astra · $40/M out) × 65536. The relay pins the class
         # model, so the hold is cap × class-model price (luna $0.5/M → 16384 ≈ $0.008 · terra $5/M ≈ $0.08). 2048 cut real class
         # work (a one-file three.js booth page ended «Incomplete response · max_output_tokens», 12-20 rehearsal) — keep 16384.
@@ -248,6 +260,8 @@ worker:
     mission: [mission]
     # The enrolled Windows desktop (browser-member.ts) is the only browser body.
     browser: ['os:windows', 'body:browser']
+    office-check: ['os:windows']
+  office_check: { timeout_ms: 30000, poll_ms: 100, version_chars: 128 }
 
 spot:
   nonce_s: 60

@@ -71,7 +71,7 @@ export function bodyReady(f: HostFact, body: string, brains: BrainEvidence, nowM
     const maxAge = contract.capabilityAge?.get(id);
     return !!m && m.ok && !m.fresh && m.last_pass === m.at && maxAge !== undefined && m.age_s >= 0 && m.age_s <= maxAge + rules.missedSweepS;
   }).map(([id]) => id);
-  const lacks = (ids: readonly string[]) => missingCapabilities(ids, [...view.capabilities, ...late], view.tier === 'spot', contract);
+  const lacks = (ids: readonly string[]) => missingCapabilities(ids, [...view.capabilities, ...late], view.tier, contract);
   const named = (id: string) => asked[id]?.ok ? `${id} (last pass ${Math.round(asked[id]!.age_s / 60)}m ago)` : id;
   const failed = (ids: readonly string[]) => lacks(ids).filter(id => !tolerated || asked[id]);
   const missing = failed(rule.requires);

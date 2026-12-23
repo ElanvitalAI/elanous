@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-HARVEST-REGARDLESS-OF-HEALTH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "HQ takes finished work back by identity; a health mark only steers new work."
+    }
+  }
+}

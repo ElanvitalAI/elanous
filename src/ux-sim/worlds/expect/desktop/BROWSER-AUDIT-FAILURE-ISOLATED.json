@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-AUDIT-FAILURE-ISOLATED": {
+      "expect": "green",
+      "greenSince": "BROWSER-AUDIT-FAILURE-ISOLATED",
+      "reason": "A code, a sign-in and a captured key each finish once while the audit store fails. The step stays a success, the missing record is told, and a closed app is still told as closed."
+    }
+  }
+}

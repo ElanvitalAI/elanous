@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TC-RX-MULTI-SUBJECT-AND-SUBJECT-FIELD-PROOF": {
+      "expect": "green",
+      "reason": "TC-RX-MULTI-SUBJECT-AND-SUBJECT-FIELD ④ entry-point proof: reviewerSwapLever (rx-levers-bodies.ts, shipped code) on synthetic two-dead-reviewer state excludes BOTH dead reviewers in ONE pull, keeps a one-stray-run reviewer, and refuses to swap the last reviewer standing — the behaviour TC-FLOW-S2-REVIEWER-DEATH (green since 2026-12-20) depends on.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

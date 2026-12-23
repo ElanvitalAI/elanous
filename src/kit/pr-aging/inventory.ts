@@ -18,11 +18,13 @@
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { prAgingPolicyPath, type HeadAt } from './index.js';
+import type { PassedWaiting, PassedWaitingRow } from './passed-waiting.js';
 
 export interface PrInventoryPolicy {
   readonly draftStaleHours: number;
   readonly untouchedAfterFailHours: number;
   readonly agePercentile: number;
+  readonly passedWaitingHours: number;
   /** pr-triage.json older than this = the inventory is not measured (null) */
   readonly maxAgeMin: number;
 }
@@ -38,7 +40,7 @@ export function parsePrInventoryPolicy(text: string): PrInventoryPolicy {
   };
   return {
     draftStaleHours: num('draft_stale_hours'), untouchedAfterFailHours: num('untouched_after_fail_hours'),
-    agePercentile: num('age_percentile', 100), maxAgeMin: num('max_age_min'), // not-policy: a percentile is at most 100
+    agePercentile: num('age_percentile', 100), maxAgeMin: num('max_age_min'), passedWaitingHours: num('passed_waiting_hours'), // not-policy: a percentile is at most 100
   };
 }
 
@@ -67,6 +69,9 @@ export interface PrInventory {
   readonly pr_age_p90_h: number | null;
   readonly draft_stale_24h: number | null;
   readonly red_fail_untouched_4h: number | null;
+  /** PASSED-PR-WAITING (kit/pr-aging/passed-waiting) · null = not measured */
+  readonly passed_waiting_1h: number | null;
+  readonly passedWaiting: readonly PassedWaitingRow[];
   /** PRs whose fact was unknown — any unknown makes that number null (a partial count is never shown as the whole set's) */
   readonly unknown: { readonly created: number; readonly draftHead: number; readonly failAt: number };
   /** the PR numbers behind the two «act on these» counts among the known PRs (DSP / triage read them) */
@@ -98,9 +103,9 @@ function failRead(p: InventoryPr, pol: PrInventoryPolicy, nowMs: number): FailRe
   return { pr: p.pr, state: nowMs - at >= pol.untouchedAfterFailHours * HOUR_MS ? 'hit' : 'miss' };
 }
 
-/** The four inventory numbers over the open set. A number with any unknown fact among its PRs is null (unmeasured), never a partial
- *  count passed off as the whole set's · an empty open set is a real 0. */
-export function prInventory(prs: readonly InventoryPr[], pol: PrInventoryPolicy, nowMs: number): PrInventory {
+/** The four inventory numbers over the open set. A number with any unknown fact among its PRs (or an incomplete snapshot) is null
+ *  (unmeasured), never a partial count passed off as the whole set's · an empty open set is a real 0. */
+export function prInventory(prs: readonly InventoryPr[], pol: PrInventoryPolicy, nowMs: number, passed?: PassedWaiting, complete = true): PrInventory {
   const open = [...new Map(prs.map(p => [p.pr, p] as const)).values()];
   const ages = open.flatMap(p => (typeof p.createdAt === 'number' && Number.isFinite(p.createdAt) ? [Math.max(0, nowMs - p.createdAt) / HOUR_MS] : []));
   const drafts = open.filter(p => p.draft);
@@ -112,18 +117,19 @@ export function prInventory(prs: readonly InventoryPr[], pol: PrInventoryPolicy,
   return {
     at: new Date(nowMs).toISOString(),
     open_pr_inventory: open.length,
-    pr_age_p90_h: unknown.created ? null : ages.length ? oneDecimal(percentile(ages, pol.agePercentile)) : 0,
-    draft_stale_24h: unknown.draftHead ? null : staleDrafts.length,
-    red_fail_untouched_4h: unknown.failAt ? null : untouched.length,
-    unknown, staleDrafts, untouchedAfterFail: untouched,
+    pr_age_p90_h: !complete || unknown.created ? null : ages.length ? oneDecimal(percentile(ages, pol.agePercentile)) : 0,
+    draft_stale_24h: !complete || unknown.draftHead ? null : staleDrafts.length,
+    red_fail_untouched_4h: !complete || unknown.failAt ? null : untouched.length,
+    passed_waiting_1h: !complete || !passed || passed.unknown ? null : passed.rows.length,
+    unknown, staleDrafts, untouchedAfterFail: untouched, passedWaiting: passed?.rows ?? [],
   };
 }
 
 /** The situation measures (src/kit/liaison Situation keys) from pr-triage.json's `inventory` — absent / stale / future / malformed = null each. */
 export interface PrInventoryMeasures {
-  readonly openPrInventory: number | null; readonly prAgeP90H: number | null; readonly draftStale24h: number | null; readonly redFailUntouched4h: number | null;
+  readonly openPrInventory: number | null; readonly prAgeP90H: number | null; readonly draftStale24h: number | null; readonly redFailUntouched4h: number | null; readonly passedWaiting1h: number | null;
 }
-export const NO_INVENTORY: PrInventoryMeasures = { openPrInventory: null, prAgeP90H: null, draftStale24h: null, redFailUntouched4h: null };
+export const NO_INVENTORY: PrInventoryMeasures = { openPrInventory: null, prAgeP90H: null, draftStale24h: null, redFailUntouched4h: null, passedWaiting1h: null };
 
 export function inventoryMeasures(raw: unknown, pol: PrInventoryPolicy | null, nowMs: number): PrInventoryMeasures {
   if (!pol || !raw || typeof raw !== 'object') return NO_INVENTORY;
@@ -132,7 +138,7 @@ export function inventoryMeasures(raw: unknown, pol: PrInventoryPolicy | null, n
   // older than max_age_min = stale · as far in the future = a wrong clock (writer or reader) — both unmeasured
   if (!Number.isFinite(at) || Math.abs(nowMs - at) > pol.maxAgeMin * 60_000) return NO_INVENTORY; // not-policy: unit conversion
   const n = (k: string): number | null => (typeof inv[k] === 'number' && Number.isFinite(inv[k]) ? inv[k] as number : null);
-  return { openPrInventory: n('open_pr_inventory'), prAgeP90H: n('pr_age_p90_h'), draftStale24h: n('draft_stale_24h'), redFailUntouched4h: n('red_fail_untouched_4h') };
+  return { openPrInventory: n('open_pr_inventory'), prAgeP90H: n('pr_age_p90_h'), draftStale24h: n('draft_stale_24h'), redFailUntouched4h: n('red_fail_untouched_4h'), passedWaiting1h: n('passed_waiting_1h') };
 }
 
 /** Live read: <stateRoot>/land-graph/pr-triage.json → measures (unreadable = all null). */
@@ -145,5 +151,5 @@ export function prInventoryLine(m: PrInventoryMeasures, wants: Readonly<Record<s
   const cell = (label: string, key: keyof PrInventoryMeasures, unit = ''): string =>
     `${label} ${m[key] === null ? '미측정' : `${m[key]}${unit}`}${wants[key] ? `/${wants[key]}` : ''}`;
   if (Object.values(m).every(v => v === null)) return 'PR 재고 (PR-LEAD): UNMEASURED (no fresh land-graph/pr-triage.json inventory)';
-  return `PR 재고 (PR-LEAD): ${[cell('열린', 'openPrInventory'), cell('나이 p90', 'prAgeP90H', 'h'), cell('24h 묵은 draft', 'draftStale24h'), cell('RED/FAIL 4h 방치', 'redFailUntouched4h')].join(' · ')}`;
+  return `PR 재고 (PR-LEAD): ${[cell('열린', 'openPrInventory'), cell('나이 p90', 'prAgeP90H', 'h'), cell('24h 묵은 draft', 'draftStale24h'), cell('RED/FAIL 4h 방치', 'redFailUntouched4h'), cell('통과 뒤 1h 대기', 'passedWaiting1h')].join(' · ')}`;
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PR-TRIAGE-FLEET-REPO-PATH": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Routed facts retry after one observation per failure streak and close an absorbed head after readiness checkout recovery."
+    }
+  }
+}

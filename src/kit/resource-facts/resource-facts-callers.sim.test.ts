@@ -2,7 +2,7 @@
 // host unhealthy (or an owner declaring it off) removes it from every one of them; the next line brings it back.
 // Callers: land-graph retry rotation (red-receipt · land-graph-cli retryHosts incl. a configured list) · throughput
 // controller pregate hosts · RES policy pre-approved test hosts · ops dashboard probe list ·
-// placement shadow candidates · steward/guardian read hostsFor directly (covered by the kit sim).
+// steward/guardian read hostsFor directly (covered by the kit sim).
 // Seeds: ① msb1 unhealthy → gone everywhere → healthy → back · ② minim5 declared off → gone everywhere ·
 // ③ a new host registered with roles joins every caller without code change.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
@@ -16,7 +16,6 @@ import { pregateHosts } from '../../loops/throughput-controller-live.js';
 import { DEFAULT_RES_POLICY, resolveResPolicy } from '../../res-policy/policy.js';
 import { preapprovedPool } from '../../seat/resource-preapproval.js';
 import { dashboardHosts } from '../../ops-dashboard/operating-dashboard.js';
-import { filterPlacementCandidates, type PlacementSnapshot } from '../../guardian/placement-shadow.js';
 import { resetResourceFactsCache } from './facts.js';
 import { liveHostSpreadPolicy } from './host-spread.js';
 
@@ -44,23 +43,17 @@ const write = (host: string, extra: Record<string, unknown>) => {
   resetResourceFactsCache(); // the TTL elapsed (the kit sim proves the TTL path)
 };
 
-const green = (name: string): PlacementSnapshot['hosts'][number] => ({
-  host: name, load1Pct: 12, load15Pct: 15, memoryAvailablePct: 55, diskUsedPct: 40, // Source: R-TST36 synthetic green-host fixture (placement-shadow.test.ts)
-  tools: ['repo', 'bun', 'node_modules', 'codex'], ssh: true, maintenance: false, runningKinds: [], tabCount: 0, trainRows: 0, warmPoolPods: 0,
-});
-const placement = (hosts: string[]) => filterPlacementCandidates({ workKind: 'test', hosts: hosts.map(green) }).map(c => c.host);
-
+const probe = (host: string) => ({ host, reachable: true, load1: 1, ncpu: 10, diskFreeMb: liveHostSpreadPolicy().minDiskFreeMb });
 const CALLERS: Record<string, () => readonly string[]> = {
   'red-receipt defaultRetryHosts': () => defaultRetryHosts(),
   'red-receipt nextHost': () => [nextHost(undefined), nextHost(undefined, undefined, 1), nextHost(undefined, undefined, 2)],
   'red-receipt tscHostsFor': () => tscHostsFor(0).split(' '),
   'land-graph-cli retryHosts (configured list)': () => retryHosts({ retryHosts: ['msb1', 'minim5', 'mbp'] }),
   'land-graph-cli retryHosts (default)': () => retryHosts({}),
-  'throughput pregateHosts': () => pregateHosts(),
+  'throughput pregateHosts': () => pregateHosts(probe),
   'res-policy default preApprovedTestHosts': () => DEFAULT_RES_POLICY.preApprovedTestHosts,
   'res-policy resolved preApprovedTestHosts': () => resolveResPolicy(undefined).preApprovedTestHosts,
-  'ops dashboard probe list': () => dashboardHosts(),
-  'placement shadow candidates': () => placement(['msb1', 'minim5', 'mbp', 'mshq', 'studio9']),
+  'ops dashboard probe list': () => dashboardHosts(probe),
 };
 const seen = (host: string) => Object.fromEntries(Object.entries(CALLERS).map(([k, f]) => [k, f().includes(host)]));
 const none = (o: Record<string, boolean>) => Object.entries(o).filter(([, v]) => v).map(([k]) => k);

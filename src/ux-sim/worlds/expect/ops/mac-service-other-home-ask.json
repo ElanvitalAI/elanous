@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/MAC-SERVICE-OTHER-HOME-ASK": {
+      "expect": "green",
+      "greenSince": "MAC-SERVICE-OTHER-HOME-ASK",
+      "reason": "Different-home launchd service asks interactively, stops and records reason when headless, and relaunches when same home."
+    }
+  }
+}

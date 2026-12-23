@@ -12,8 +12,9 @@
 import { opsNumber } from '../ops-values/reader.js';
 import { spawnTailnetStatus } from '../tailnet-status.js';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { withFileLockSync } from '../../storage/file-lock.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { parse } from 'yaml';
 import { spotTailnetTag } from './spot-tailnet.js';
@@ -195,11 +196,16 @@ export function readTailnetStatus(
   // Keep only exclusions across read errors. Presence still falls back to SSH.
   if (status.probeError && previous) return { ...status, transient: previous };
   const tag = spotTailnetTag();
-  const transient = new Set<string>();
+  // Ephemeral peers disappear from successful status reads too; retain trusted identities
+  // until a current non-transient peer explicitly reuses one.
+  const transient = new Set(previous);
   for (const peer of status.peers) {
-    if (!peer.ephemeral && !(tag && peer.tags?.includes(tag))) continue;
+    const isTransient = peer.ephemeral || !!(tag && peer.tags?.includes(tag));
     for (const name of [peer.hostName, peer.dnsName, peer.dnsName.split('.')[0], ...peer.ips]) {
-      if (name) transient.add(name.toLowerCase());
+      if (name) {
+        if (isTransient) transient.add(name.toLowerCase());
+        else transient.delete(name.toLowerCase());
+      }
     }
   }
   return { ...status, transient };
@@ -208,7 +214,29 @@ export function readTailnetStatus(
 let peersMemo: ({ at: number } & ReturnType<typeof readTailnetStatus>) | null = null;
 function tailnetStatus(policy: AvailabilityPolicy, nowMs: number) {
   if (!peersMemo || nowMs - peersMemo.at >= policy.tailnetStatusTtlSec * 1000) {
-    peersMemo = { at: nowMs, ...readTailnetStatus(peersMemo?.transient) };
+    const result = spawnTailnetStatus({ timeout: 5_000 });
+    const path = join(effectiveInstanceRoot(), 'loop-agents', 'guardian', 'tailnet-transient.json');
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+      const status = withFileLockSync(`${path}.lock`, () => {
+        let previous = peersMemo?.transient;
+        try {
+          const data: unknown = JSON.parse(readFileSync(path, 'utf8'));
+          if (Array.isArray(data)) previous = new Set(data.filter((v): v is string => typeof v === 'string'));
+        } catch { /* first observation */ }
+        const next = readTailnetStatus(previous, result);
+        if (!next.probeError) {
+          const tmp = `${path}.${process.pid}.tmp`;
+          writeFileSync(tmp, JSON.stringify([...next.transient]), { mode: 0o600 });
+          renameSync(tmp, path);
+        }
+        return next;
+      });
+      peersMemo = { at: nowMs, ...status };
+    } catch {
+      // A read-only state directory must not stop host probing.
+      peersMemo = { at: nowMs, ...readTailnetStatus(peersMemo?.transient, result) };
+    }
   }
   return peersMemo;
 }

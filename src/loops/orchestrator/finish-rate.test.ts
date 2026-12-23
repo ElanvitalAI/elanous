@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from 'bun:test';
+import { EVERY_OPEN_PR } from '../../git-fs/every-open-pr.js';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -50,15 +51,28 @@ test('failed landed collector yields null with reason, not zero; other collector
 });
 
 test('read failures are independent and a truncated PR list never masquerades as a complete count', () => {
-  const source = deps(20, 15, [], [pr(1, { mergeable: 'MERGEABLE' })]);
+  const cut = pr(1, { mergeable: 'MERGEABLE' }), source = deps(20, 15, [], [cut]);
   const metrics = measureFinish({ ...source, listStarts: () => { throw new Error('ledger unreadable'); }, runGh: args => {
     if (args.includes('--draft')) throw new Error('draft query failed');
     if (args.includes('merged')) return source.runGh!(args);
-    return JSON.stringify(Array.from({ length: 1000 }, (_, i) => pr(i, { mergeable: 'MERGEABLE' })));
+    return JSON.stringify(Array.from({ length: EVERY_OPEN_PR }, () => cut));
   } }, now);
   expect(metrics).toMatchObject({ launched: null, landed: 15, landingRate: null, staleDrafts: null, conflictRatio: null, unknownMergeable: null });
   expect(metrics.reasons).toMatchObject({ launched: 'ledger unreadable', staleDrafts: 'draft query failed', conflictRatio: 'incomplete or invalid PR observation' });
   expect(finishAdvice(metrics, 20)).toMatchObject({ state: 'unknown', finishSlots: 6, launchSlots: 14 });
+});
+
+test('1021 open pull requests are a complete list (12-23)', () => {
+  const metrics = measureFinish(deps(20, 15, [], Array.from({ length: 1021 }, (_, i) => pr(i, { mergeable: i % 2 ? 'MERGEABLE' : 'CONFLICTING' }))), now);
+  expect(metrics.reasons.conflictRatio).toBeUndefined();
+  expect(metrics.conflictRatio).toBeCloseTo(511 / 1021);
+});
+
+test('a search for merged pull requests that reaches 1000 rows is cut', () => {
+  const source = deps(20, 15, [], []);
+  const metrics = measureFinish({ ...source, runGh: args => args.includes('merged')
+    ? JSON.stringify(Array.from({ length: 1000 }, (_, i) => pr(i, { mergedAt: '2026-10-04T15:00:00Z' }))) : source.runGh!(args) }, now);
+  expect(metrics.landed).toBeNull();
 });
 
 test('zero denominator and no known mergeability remain unknown', () => {

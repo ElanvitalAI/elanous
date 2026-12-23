@@ -2,6 +2,7 @@
 // (graph file walked over the real node bodies with fake ports · src/ux-sim/sim-world/fleet/fleet-conductor-as-elan.ts).
 import { admittedWorkers } from '../../ux-sim/sim-world/fleet/admitted-workers.js';
 import { describe, expect, test } from 'bun:test';
+import { contractFromDocument } from '../goal-contract/index.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -46,19 +47,28 @@ describe('fleet conductor verbs', () => {
       { id: 'X-P1', priority: 'P1', status: 'yellow', doneCriterion: '' },
       { id: 'X-P0', priority: 'P0', status: 'yellow', doneCriterion: '' },
       { id: 'DOCS-A', priority: 'P0', status: 'yellow', doneCriterion: '' },
-      { id: 'X-EV', priority: 'P0', status: 'yellow', doneCriterion: 'see eln sim run ops/X-EV' },
+      { id: 'X-EV', priority: 'P0', status: 'yellow', doneCriterion: 'proof: eln sim run ops/X-EV (sim 장면 PR #7)' },
+      { id: 'X-PLANNED', priority: 'P1', status: 'yellow', doneCriterion: 'see eln sim run ops/X-PLANNED' }, // a planned proof is no proof (#51574)
       { id: 'X-TAKEN', priority: 'P0', status: 'yellow', doneCriterion: '' },
       { id: 'X-GREEN', priority: 'P0', status: 'green', doneCriterion: '' },
       { id: 'LAND-REPAIR-42432', priority: 'P0', status: 'yellow', doneCriterion: '' },
     ];
     const c = pickCandidates('0.4.5', items, new Set(['X-TAKEN']), policy, 10);
-    expect(c.map(x => [x.id, x.kind, x.world])).toEqual([['LAND-REPAIR-42432', 'land-repair', 'land'], ['X-P0', 'implement', 'ops'], ['X-P1', 'implement', 'ops']]);
+    expect(c.map(x => [x.id, x.kind, x.world])).toEqual([['LAND-REPAIR-42432', 'land-repair', 'land'], ['X-P0', 'implement', 'ops'], ['X-P1', 'implement', 'ops'], ['X-PLANNED', 'implement', 'ops']]);
   });
 
   test('goal floor refuses a contract for a different goal', () => {
     const cand = { id: 'OP-Y', version: '0.4.5', priority: 'P0', title: 'small fix', done: '', kind: 'sim-scene', world: 'ops', contract: { ...simCellContract('OP-Y'), goal: 'OTHER' } };
     const goal = writeGoal(cand, 'Make it so.', policy);
     expect(verifyGoal('OP-Y', goal, policy)).toContain('contract: goal OTHER does not match OP-Y');
+  });
+
+  test('a PR repair goal carries the taken-over contract under its own id · claims and proofs stay', () => {
+    const original = { ...simCellContract('OTHER'), goal: 'OTHER' };
+    const cand = { id: 'LAND-REPAIR-91001', version: '0.4.25', priority: 'P0', title: 't', done: '', kind: 'land-repair', world: 'land', contract: original };
+    const goal = writeGoal(cand, 'Fix it.', policy);
+    expect(contractFromDocument(goal)).toEqual({ value: { ...original, goal: 'LAND-REPAIR-91001' } });
+    expect(verifyGoal('LAND-REPAIR-91001', goal, policy)).toEqual([]);
   });
 
   test('route: organ live → decompose · RFC → human · else goal', () => {
@@ -218,7 +228,7 @@ describe('fleet conductor verbs', () => {
     expect(nextPregateHost(['g1', 'g2'], [], { g1: 1 })).toBe('g2');
     expect(nextPregateHost(['g1'], ['g1'], {})).toBeNull();
     expect(evidenceDone('old', 'C', 'w', 7, policy)).toBe('old · 완료 증거 명령: eln sim run w/C --cell C (sim 장면 PR #7 · 착지 뒤 유효)');
-    expect(evidenceDone('x eln sim run w/C --cell C', 'C', 'w', 7, policy)).toBeNull();
+    expect(evidenceDone('x eln sim run w/C --cell C (sim 장면 PR #6)', 'C', 'w', 7, policy)).toBeNull();
   });
 });
 

@@ -1,0 +1,116 @@
+import { expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { measureOnHost, measureProposals, sceneRunner, type Proposal } from './measure.js';
+import type { execOnHost } from '../host-exec/index.js';
+import { readUndoStore } from './store.js';
+import { runTestCli } from '../../../test/helpers/cli.js';
+import type { spawnElanousSync } from '../../instance/spawn-elanous.js';
+
+/** The child that starts a scene, answered here; what the real command prints is read in the test with runTestCli. */
+const answers = (stdout: string) => (() => ({ stdout, stderr: '', status: 0, signal: null })) as unknown as typeof spawnElanousSync;
+const receipt = (verdict: string, summaryPath: string, firstDiff: string | null = null) => JSON.stringify({ schema: 'simkit-receipt@1', verdict, runs: [{ seed: 1, runId: 'r1', status: verdict === 'green' ? 'pass' : 'fail', firstDiff, summaryPath }] });
+
+test('shares baseline and identical undo runs, refuses bad patches and restores worktree', () => {
+  const root = mkdtempSync(join(tmpdir(), 'undo-measure-test-'));
+  const repo = join(root, 'repo'), stateRoot = join(root, 'state'); mkdirSync(join(repo, 'src'), { recursive: true });
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  try {
+    git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid');
+    writeFileSync(join(repo, 'src/a.ts'), 'export const n = 1;\n');
+    writeFileSync(join(repo, 'src/a.test.ts'), 'test\n');
+    git('add', '.'); git('commit', '-qm', 'fixture (#101)'); git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const commit = git('rev-parse', 'HEAD');
+    const patch = (path: string, from: string, to: string) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
+    const undo = patch('src/a.ts', 'export const n = 1;', 'export const n = 2;');
+    const parts = [{ text: 'count', patch: undo }, { text: 'test', patch: patch('src/a.test.ts', 'test', 'bad') }, { text: 'throw', patch: patch('src/a.ts', 'export const n = 1;', 'throw Error();') }, { text: 'noapply', patch: patch('src/a.ts', 'absent', 'changed') }];
+    const rows: Proposal[] = [{ cell: 'A', row: 'C1', text: 'row', scene: 'demo/example', parts }, { cell: 'A', row: 'C2', text: 'row 2', scene: 'demo/example', parts: [{ text: 'count', patch: undo }] }];
+    const calls: string[] = [];
+    const result = measureProposals({ repo, stateRoot, rows, commit, evidenceOf: () => '#101 landed' }, {
+      hashes: () => ({ sceneFiles: { 'scene': 's' }, productFiles: { 'src/a.ts': 'p' } }),
+      run: (checkout, _scene, seeds) => { const product = readFileSync(join(checkout, 'src/a.ts'), 'utf8'); calls.push(`${seeds.join(',')}:${product.trim()}`); return { status: product.includes('= 1') ? 'green' : 'red', firstRedLine: 'expected one', runId: `run-${calls.length}`, numbers: { count: product.includes('= 1') ? 1 : 2 } }; },
+    });
+    expect(calls).toEqual(['1,2,3,4,5:export const n = 1;', '1:export const n = 2;']);
+    expect(result.map(r => r.record.without)).toEqual(['red', 'green', 'green', 'green', 'red']);
+    expect(result[0]!.record.number).toEqual({ withFix: 1, withoutFix: 2 });
+    expect(result[1]!.reason).toContain('test'); expect(result[2]!.reason).toContain('throw'); expect(result[3]!.reason).toBeTruthy();
+    expect(readUndoStore(stateRoot).records).toHaveLength(5);
+    expect(git('status', '--porcelain')).toBe('');
+    expect(git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('scene runner reads undo.number events from the actual receipt artifacts', () => {
+  const root = mkdtempSync(join(tmpdir(), 'undo-receipt-test-'));
+  try {
+    mkdirSync(join(root, 'events'));
+    writeFileSync(join(root, 'events', 'events.jsonl'), JSON.stringify({ kind: 'undo.number', data: { part: 'count', value: 7 } }) + '\n');
+    writeFileSync(join(root, 'summary.json'), JSON.stringify({ scenarios: [{ dir: join(root, 'events') }] }));
+    const result = sceneRunner(join(root, 'missing-dependencies'), 1000, answers(receipt('green', join(root, 'summary.json'))))(root, 'demo/a', [1]);
+    expect(result.status).toBe('green'); expect(result.runId).toBe('r1'); expect(result.numbers).toEqual({ count: 7 });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+const SHIPPED_SCENE = 'supervisors/JUDGE-NO-ROWS-NO-SIGN';
+test('the runner reads what the shipped sim run command prints', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'undo-real-test-'));
+  try {
+    const shipped = await runTestCli(['sim', 'run', SHIPPED_SCENE, '--seeds', '1', '--json'], { mode: 'spawn', allowPaths: [['sim', 'run']], stateRoot: join(root, 'state'), timeoutMs: 100_000 });
+    expect(shipped.exitCode).toBe(0);
+    expect(sceneRunner(join(root, 'missing-dependencies'), 1000, answers(shipped.stdout))(root, SHIPPED_SCENE, [1])).toMatchObject({ status: 'green', runId: expect.stringMatching(/./u) });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 120_000);
+
+test('a patch that does not load is no red', () => {
+  const root = mkdtempSync(join(tmpdir(), 'undo-load-test-'));
+  try {
+    writeFileSync(join(root, 'summary.json'), JSON.stringify({ scenarios: [] }));
+    const run = (firstDiff: string) => sceneRunner(join(root, 'missing-dependencies'), 1000, answers(receipt('red', join(root, 'summary.json'), firstDiff)))(root, 'demo/a', [1]);
+    expect(run('module load failed: Unexpected }')).toMatchObject({ status: 'error', firstRedLine: expect.stringContaining('does not load') });
+    expect(run('expected 1, saw 2')).toMatchObject({ status: 'red', firstRedLine: 'expected 1, saw 2' });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('product lines of desktop and graph files can be taken out, scene worlds cannot', () => {
+  const root = mkdtempSync(join(tmpdir(), 'undo-paths-test-'));
+  const repo = join(root, 'repo');
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  try {
+    const files = ['apps/desktop/src/a.ts', 'graphs/policies/a.yaml', 'src/ux-sim/worlds/packs/demo/a.yaml'];
+    for (const f of files) { mkdirSync(join(repo, f, '..'), { recursive: true }); writeFileSync(join(repo, f), 'a: 1\n'); }
+    git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid'); git('add', '.'); git('commit', '-qm', 'fixture');
+    const parts = files.map(f => ({ text: f, patch: `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n@@ -1 +1 @@\n-a: 1\n+a: 2\n` }));
+    const out = measureProposals({ repo, stateRoot: join(root, 'state'), rows: [{ cell: 'A', row: 'C1', text: 'row', scene: 'demo/a', parts }], commit: git('rev-parse', 'HEAD'), noStore: true },
+      { hashes: () => ({ sceneFiles: {}, productFiles: {} }), run: (_c, _s, seeds) => ({ status: seeds.length === 5 ? 'green' : 'red', firstRedLine: 'broken', runId: 'r', numbers: {} }) });
+    expect(out.map(r => r.record.without)).toEqual(['red', 'red', 'green']);
+    expect(out[2]!.reason).toContain('patch touches scene');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('remote records are checked against local main and git hashes before writing', () => {
+  const root = mkdtempSync(join(tmpdir(), 'undo-remote-test-'));
+  const repo = join(root, 'repo'), stateRoot = join(root, 'state');
+  const put = (path: string, content: string) => { const p = join(repo, path); mkdirSync(p.slice(0, p.lastIndexOf('/')), { recursive: true }); writeFileSync(p, content); };
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  try {
+    mkdirSync(repo); git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid');
+    put('src/a.ts', 'export const n = 1;\n'); put('src/ux-sim/scenes/a.ts', 'export const scene = 1;\n');
+    put('src/ux-sim/worlds/packs/demo/a.yaml', 'scenarios:\n  - id: a\n    module: src/ux-sim/scenes/a.ts\n');
+    git('add', '.'); git('commit', '-qm', 'fixture (#101)'); git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const patch = 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-export const n = 1;\n+export const n = 2;\n';
+    const rows: Proposal[] = [{ cell: 'C', row: 'R', text: 'row', scene: 'demo/a', parts: [{ text: 'part', patch }] }];
+    const remote = measureProposals({ repo, stateRoot, rows, noStore: true }, { run: (_c, _s, seeds) => ({ status: seeds.length === 5 ? 'green' : 'red', firstRedLine: seeds.length === 5 ? '' : 'broken', runId: 'run', numbers: {} }) });
+    const transport = (body: unknown) => ((request: { purpose?: string }) => { expect(request.purpose).toBe('test-run'); return { status: 'ok', stdoutTruncated: false, stdout: JSON.stringify(body), stderr: '' }; }) as unknown as typeof execOnHost;
+    const bad = [{ ...remote[0]!, record: { ...remote[0]!.record, productFiles: { 'src/a.ts': 'forged' } } }];
+    expect(() => measureOnHost({ repo, stateRoot, rows, host: 'worker', evidenceOf: () => '#101 landed' }, transport(bad))).toThrow('hash mismatch');
+    expect(readUndoStore(stateRoot).records).toHaveLength(0);
+    expect(measureOnHost({ repo, stateRoot, rows, host: 'worker', evidenceOf: () => '#101 landed' }, transport(remote))[0]!.record.without).toBe('red');
+    expect(readUndoStore(stateRoot).records).toHaveLength(1);
+    put('src/a.ts', 'export const n = 9;\n'); git('add', '.'); git('commit', '-qm', 'not on main');
+    const offMain = [{ ...remote[0]!, record: { ...remote[0]!.record, commit: git('rev-parse', 'HEAD') } }];
+    expect(() => measureOnHost({ repo, stateRoot, rows, host: 'worker', evidenceOf: () => '#101 landed' }, transport(offMain))).toThrow();
+    expect(readUndoStore(stateRoot).records).toHaveLength(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

@@ -33,6 +33,10 @@ mail_wake:
   cos_urgent_min_priority: 1
   # 다음 턴 입력에 싣는 보류 우편 목록 줄 수 상한(나머지는 «외 n»).
   carry_max: 20
+  # ORGAN-WAKE-READS-TEST-WORLD (12-22): nexus organs' knocks were dropped as «test universe» from 12-20 16:58 KST (438 by DSP alone). Now
+  # that they reach the panes, at most this many different seats are knocked in one 5-minute window (0 = none) and a watched pane is left alone.
+  knock_seats_max: 6
+  person_idle_min: 30
   seats:
     OP: crown-urgent-cos
     COS: all

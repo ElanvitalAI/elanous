@@ -101,8 +101,27 @@ describe('CONFIG-CAS-DOOR', () => {
   test('a missing file · a prototype key → nothing written', () => {
     const c = fresh();
     try {
-      expect(casUserConfigPath({ path: join(c.dir, 'nope.json'), key: 'a', expected: null, next: 1 }).ok).toBe(false);
-      expect(casUserConfigPath({ path: c.path, key: '__proto__.x', expected: null, next: 1 }).ok).toBe(false);
+      expect(casUserConfigPath({ path: join(c.dir, 'nope.json'), key: 'a', expected: null, next: 1 })).toMatchObject({ ok: false, wrote: false });
+      expect(casUserConfigPath({ path: c.path, key: '__proto__.x', expected: null, next: 1 })).toMatchObject({ ok: false, wrote: false });
+    } finally { rmSync(c.dir, { recursive: true, force: true }); }
+  });
+  test('rename succeeds but directory fsync fails → wrote=true, ok=false, reports "written but not finalized"', () => {
+    const c = fresh();
+    try {
+      const next = 'pool-msb1@msb1:0#k3d-elanous-registry:5050';
+      const r = casUserConfigPath({
+        path: c.path,
+        key: 'harness.podPool',
+        expected: SPEC,
+        next,
+        fsyncDir: () => { throw new Error('EIO: dir fsync failed'); },
+      });
+      expect(r.ok).toBe(false);
+      expect(r.wrote).toBe(true);
+      expect(r.current).toBe(next);
+      expect(r.line).toContain('written but not finalized');
+      expect(r.line).not.toContain('nothing written');
+      expect(c.read().harness.podPool).toBe(next);
     } finally { rmSync(c.dir, { recursive: true, force: true }); }
   });
 });

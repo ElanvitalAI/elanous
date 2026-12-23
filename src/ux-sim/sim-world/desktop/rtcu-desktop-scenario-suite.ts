@@ -1,8 +1,8 @@
 // RTCU-DESKTOP-SCENARIO-SUITE — the scene. Test universe = recorded screens (one JSON per OS × flow under ctx.universeRoot) and a
 // fake vault, fed through the shipped suite runner (runDesktopScenarioSuite → the ledger of flow receipts ⊕ one gate table).
-//   U1  a synthetic release candidate (cut sha) → 8 flows × Windows · macOS = 16 flow-receipt rows ⊕ 1 gate-table row in the ledger
-//       (one flow failing: the other 15 still pass, the table names the failed flow and the last frame hash)
-//   E1  a flow that throws → fail row, the rest continue · no host for an OS → its 8 rows are «missing» (verdict missing, no pass) ·
+//   U1  a synthetic release candidate (cut sha) → 10 flows × Windows · macOS = 20 flow-receipt rows ⊕ 1 gate-table row in the ledger
+//       (one flow failing: the other 19 still pass, the table names the failed flow and the last frame hash)
+//   E1  a flow that throws → fail row, the rest continue · no host for an OS → its 10 rows are «missing» (verdict missing, no pass) ·
 //       login = vault injection only (the screen never sees the credential, a failed injection → needs-human) · menu entries are
 //       judged against the OS's own declaration · the same cut again appends new rows (the old lines stay byte-identical)
 //   C1  declaration: a typing step, a credential key, vault_login without `credential: vault` are refused
@@ -16,12 +16,12 @@ import { simWorldFailure, type SimWorldScenario } from '../types.js';
 const SUITE_YAML = resolve(import.meta.dir, '../../../../graphs/policies/desktop-scenarios/suite.yaml');
 const SECRET = 'S3CR3T-vault-only-literal';
 const FAIL_FRAME_HASH = '9314dff5986d4d4f85528b721970e72cdac32cc8355525bc0d026335bb0940bf'; // sha256('LAST-FRAME-darwin-auto-update-offer')
-const FLOWS = ['atelier-3d-card', 'auto-update', 'chat-turn', 'first-run', 'login', 'menu-two-level', 'right-browser', 'wsl'];
+const FLOWS = ['atelier-3d-card', 'auto-update', 'chat-turn', 'first-run', 'first-run-korean-name', 'login', 'menu-two-level', 'press-icon-while-open', 'right-browser', 'wsl'];
 const AT = () => new Date('2026-12-21T00:00:00Z');
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'RTCU-DESKTOP-SCENARIO-SUITE',
-  title: 'Desktop scenario suite: eight first-class flows x Windows and macOS per release candidate -> 16 receipts and one gate table',
+  title: 'Desktop scenario suite: ten first-class flows x Windows and macOS per release candidate -> 20 receipts and one gate table',
   async run(ctx) {
     const diffs: string[] = [];
     const expectEq = (what: string, got: unknown, want: unknown) => {
@@ -38,7 +38,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     for (const [os, wsl] of Object.entries({ win32: ['add', 'back'], darwin: ['chat'] })) {
       mkdirSync(join(rec, os), { recursive: true });
-      for (const [flow, keys] of Object.entries({ ...tape, wsl })) {
+      for (const [flow, keys] of Object.entries({ ...tape, wsl,
+        'first-run-korean-name': ['launch', 'account-question', 'no-failed-step', 'eln-in-terminal', 'eln-answers'],
+        'press-icon-while-open': ['launch', 'first-window', 'other-window', 'other-in-front', 'press-again', 'in-front', 'no-error'] })) {
         const steps = Object.fromEntries(keys.map(id => [id, { ok: true, frame: `frame:${os}:${flow}:${id}` }]));
         if (os === 'darwin' && flow === 'auto-update') steps.offer = { ok: false, frame: 'LAST-FRAME-darwin-auto-update-offer' };
         writeFileSync(join(rec, os, `${flow}.json`), JSON.stringify(steps));
@@ -66,7 +68,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const both = Object.fromEntries(suite.os.map((os, i) => [os, facts[i]!.host]));
     const base = { dir, now: AT };
 
-    // U1 — release candidate A: 16 receipts + 1 gate table, one flow failing.
+    // U1 — release candidate A: 20 receipts + 1 gate table, one flow failing.
     const stateRoot = ctx.universeRoot;
     const version = '0.4.23';
     const cut = 'a1b2c3d4e5f6';
@@ -97,14 +99,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     expectEq('gate input', tick.events.filter(e => e.kind === 'desktop-gate-input').map(e => e.table), [table]);
     const a = { receipts: rows.filter(r => r.kind === 'flow-receipt'), table, runId: table.runId };
     const lines1 = ledgerText().split('\n').filter(Boolean);
-    expectEq('U1 ledger rows', lines1.length, 17);
-    expectEq('U1 receipt rows', a.receipts.length, 16);
-    expectEq('U1 kinds', [lines1.filter(l => (JSON.parse(l) as { kind: string }).kind === 'flow-receipt').length, lines1.filter(l => (JSON.parse(l) as { kind: string }).kind === 'gate-table').length], [16, 1]);
+    expectEq('U1 ledger rows', lines1.length, 21);
+    expectEq('U1 receipt rows', a.receipts.length, 20);
+    expectEq('U1 kinds', [lines1.filter(l => (JSON.parse(l) as { kind: string }).kind === 'flow-receipt').length, lines1.filter(l => (JSON.parse(l) as { kind: string }).kind === 'gate-table').length], [20, 1]);
     for (const os of ['win32', 'darwin']) expectEq(`U1 flows on ${os}`, a.receipts.filter(r => r.os === os).map(r => r.flow).sort(), FLOWS);
     expectEq('U1 backends', [a.receipts.find(r => r.os === 'win32')!.backend, a.receipts.find(r => r.os === 'darwin')!.backend], ['uia', 'ax']);
-    expectEq('U1 counts', a.table.counts, { pass: 15, fail: 1, missing: 0, 'needs-human': 0 });
+    expectEq('U1 counts', a.table.counts, { pass: 19, fail: 1, missing: 0, 'needs-human': 0 });
     expectEq('U1 verdict', a.table.verdict, 'fail');
-    expectEq('U1 table rows', a.table.rows.length, 16);
+    expectEq('U1 table rows', a.table.rows.length, 20);
     const failed = a.table.rows.filter(r => r.result === 'fail');
     expectEq('U1 failed row', failed, [{ slot: 1, flow: 'auto-update', os: 'darwin', result: 'fail', failedStep: 'offer', lastFrameHash: FAIL_FRAME_HASH }]);
     expectEq('U1 passing rows carry no frame hash', a.table.rows.filter(r => r.result === 'pass' && r.lastFrameHash).length, 0);
@@ -117,27 +119,40 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     expectEq('E1 no credential-ish key in the ledger', /"(password|username|secret|token|user)"/i.test(ledgerText()), false);
     const nh = await runDesktopScenarioSuite({ ...base, cut: 'c0ffee123456', hosts: both, screen: screen(), vault: vault(false) });
     expectEq('E1 failed vault → login needs-human on both OS', nh.receipts.filter(r => r.result === 'needs-human').map(r => `${r.os}/${r.flow}/${r.failedStep}`).sort(), ['darwin/login/vault-sign-in', 'win32/login/vault-sign-in']);
-    expectEq('E1 failed vault does not stop the others', nh.table.counts, { pass: 13, fail: 1, missing: 0, 'needs-human': 2 });
+    expectEq('E1 failed vault does not stop the others', nh.table.counts, { pass: 17, fail: 1, missing: 0, 'needs-human': 2 });
 
     // E1 same cut again → new rows, old lines untouched.
     const again = await runDesktopScenarioSuite({ ...base, cut: 'a1b2c3d4e5f6', hosts: both, screen: screen(), vault: vault() });
     const lines3 = ledgerText().split('\n').filter(Boolean);
-    expectEq('E1 rerun appends 17 more rows', lines3.length, 17 + 17 + 17);
-    expectEq('E1 rerun keeps the first rows byte-identical', lines3.slice(0, 17), lines1);
+    expectEq('E1 rerun appends 21 more rows', lines3.length, 21 + 21 + 21);
+    expectEq('E1 rerun keeps the first rows byte-identical', lines3.slice(0, 21), lines1);
     expectEq('E1 rerun run id', again.runId, 2);
 
-    // E1 no host for macOS → its 8 flows are missing, never pass.
+    // E1 no host for macOS → its 10 flows are missing, never pass.
     const absent = await runDesktopScenarioSuite({ ...base, cut: 'abcdef012345', hosts: { win32: both.win32 }, screen: screen(), vault: vault() });
-    expectEq('E1 absent host rows', absent.receipts.filter(r => r.os === 'darwin').map(r => r.result), Array(8).fill('missing'));
+    expectEq('E1 absent host rows', absent.receipts.filter(r => r.os === 'darwin').map(r => r.result), Array(10).fill('missing'));
     expectEq('E1 absent host never a pass', absent.receipts.filter(r => r.os === 'darwin' && r.result === 'pass').length, 0);
-    expectEq('E1 present host still runs', absent.receipts.filter(r => r.os === 'win32' && r.result === 'pass').length, 8);
+    expectEq('E1 present host still runs', absent.receipts.filter(r => r.os === 'win32' && r.result === 'pass').length, 10);
     expectEq('E1 absent host verdict', absent.table.verdict === 'pass', false);
 
-    // E1 one flow throws → fail row, the other 15 continue.
+    // E1 one flow throws → fail row, the other 19 continue.
     const thrown = await runDesktopScenarioSuite({ ...base, cut: 'deadbeef0123', hosts: both, screen: screen('win32/chat-turn'), vault: vault() });
     expectEq('E1 thrown flow', thrown.receipts.filter(r => r.result === 'fail').map(r => `${r.os}/${r.flow}:${r.reason}`).sort(),
       ['darwin/auto-update:step offer did not hold', 'win32/chat-turn:screen driver failed']);
-    expectEq('E1 thrown flow leaves the rest', thrown.table.counts.pass, 14);
+    expectEq('E1 thrown flow leaves the rest', thrown.table.counts.pass, 18);
+
+    // C2 — no false green: a terminal that opened but gave no answer, or an app that was in front all along, fails on every OS.
+    for (const [flow, held] of [['first-run-korean-name', 'eln-answers'], ['press-icon-while-open', 'other-in-front']] as const) {
+      const replayed = screen();
+      const broken = await runDesktopScenarioSuite({ ...base, dir: join(dir, flow), cut: 'fa15e6ee1234', hosts: both, vault: vault(), screen: {
+        async play(os, f, step) {
+          const row = await replayed.play(os, f, step);
+          return f === flow && step.id === held && row ? { ...row, ok: false } : row;
+        },
+      } });
+      expectEq(`C2 ${flow} without ${held}`, broken.receipts.filter(x => x.flow === flow).map(x => `${x.os}/${x.result}/${x.failedStep}`).sort(),
+        [`darwin/fail/${held}`, `win32/fail/${held}`]);
+    }
 
     const fleet = await desktopAtCut(cut, dir, [
       ...facts, { ...facts[0]!, host: String(facts.length + 1) }, { ...facts[1]!, registryHealth: 'down' },
@@ -146,9 +161,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (req.step.do === 'vault_login') throw new Error(SECRET);
       return replay.play(req.os, req.flow, req.step);
     });
-    expectEq('fleet fanout, offline, throwing vault', fleet.counts, { pass: 20, fail: 1, missing: 8, 'needs-human': 3 });
+    expectEq('fleet fanout, offline, throwing vault', fleet.counts, { pass: 26, fail: 1, missing: 10, 'needs-human': 3 });
     const disconnected = await desktopAtCut(cut, dir, facts, async () => undefined);
-    expectEq('offline transport cannot pass a declaration-only menu', disconnected.counts.missing, 16);
+    expectEq('offline transport cannot pass a declaration-only menu', disconnected.counts.missing, 20);
     expectEq('exceptions stay private', ledgerText().includes(SECRET), false);
 
     // E1 menu — the OS's own declaration.
@@ -183,7 +198,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     expectEq('C1 login flow declares the vault', suite.flows.find(f => f.id === 'login')!.credential, 'vault');
 
     ctx.recorder.event('suite', { receipts: a.receipts.length, verdict: a.table.verdict, rerun: again.runId });
-    ctx.recorder.event('simkit.metric', { tasks: 16, completed: a.table.counts.pass, hints: 0 });
+    ctx.recorder.event('simkit.metric', { tasks: 20, completed: a.table.counts.pass, hints: 0 });
     return diffs.length ? simWorldFailure(diffs.slice(0, 6).join(' | '), 'suite expectations differ') : { ok: true };
   },
 }];

@@ -20,8 +20,9 @@ import { dirname, join } from 'node:path';
 import { withFileLockSync } from '../storage/file-lock.js';
 import { fileURLToPath } from 'node:url';
 import { isReady, loadReady, loadLeases, markReady, receipt, registerBurstHost, type Lease, type ReadyRow } from './burst.js';
-import { sanitizeSourceTree, type CloudVmCheckResult } from '../kit/remote-hand/cloud-vm-ready.js';
-import { resourceFacts } from '../kit/resource-facts/facts.js';
+import { sanitizeSourceTree, sanitizeSourceTreeAsync, type CloudVmCheckResult } from '../kit/remote-hand/cloud-vm-ready.js';
+import { readPolicyFile, resourceFacts } from '../kit/resource-facts/facts.js';
+import { loadHostTagSchema, tagError } from '../kit/resource-facts/host-tags.js';
 import { fixedVm } from '../kit/resource-facts/sweep-hosts.js';
 import { workerHosts } from '../kit/resource-facts/route.js';
 import { readinessCurrent } from '../kit/host-readiness/index.js';
@@ -51,6 +52,8 @@ export interface OnboardDeps {
   now?: () => Date;
   sourceTree?: (host: string) => CloudVmCheckResult;
   registryHealth?: (host: string, health: 'onboarding' | 'ready', reason: string) => void;
+  /** GATE-ROLE-LOST-ON-SPOT-ROTATION: the registry row a non-spot onboard writes (declared policy tags ⊕ health ready). */
+  registryRow?: (host: string, tags: readonly string[], reason: string) => void;
   registryLedgerPath?: string;
   policyFile?: string;
 }
@@ -144,6 +147,11 @@ export function onboardHost(root: string, target: string | undefined, input: { r
   while (!next.done) {
     const request = next.value;
     if (Array.isArray(request)) { next = steps.next(act(...request)); continue; }
+    if ('source' in request) {
+      try { next = steps.next(sourceResult((deps.sourceTree ?? (h => sanitizeSourceTree(h, 'linux')))(request.source))); }
+      catch (error) { next = steps.next({ status: 1, stdout: '', stderr: String(error) }); }
+      continue;
+    }
     const error = request.register();
     next = steps.next(error ? { status: 1, stdout: '', stderr: error } : { status: 0, stdout: '', stderr: '' });
   }
@@ -167,6 +175,12 @@ export async function onboardHostAsync(root: string, host: string, input: { requ
   let next = steps.next();
   while (!next.done) {
     const request = next.value;
+    if ('source' in request) {
+      // Never synchronous here: it held every other machine of the process for a clone each (12-23 14:47: 57, 61, 49 and 44 s in a row).
+      try { next = steps.next(sourceResult(await (opts.sourceTree ?? (h => sanitizeSourceTreeAsync(h, 'linux')))(request.source))); }
+      catch (error) { next = steps.next({ status: 1, stdout: '', stderr: String(error) }); }
+      continue;
+    }
     if (!Array.isArray(request)) {
       try {
         if (opts.commitRegister) await opts.commitRegister(request.detection, request.register);
@@ -183,12 +197,22 @@ export async function onboardHostAsync(root: string, host: string, input: { requ
   return next.value;
 }
 
+const sourceResult = (check: CloudVmCheckResult): ActResult => ({ status: 0, stdout: JSON.stringify(check), stderr: '' });
+
 /** The spot source-tree seams (GUARDIAN-SANITIZE-SOURCE-TREE) both drivers pass through. */
-export type OnboardSafety = Pick<OnboardDeps, 'sourceTree' | 'registryHealth' | 'registryLedgerPath'>;
+export type OnboardSafety = Pick<OnboardDeps, 'registryHealth' | 'registryLedgerPath' | 'registryRow' | 'policyFile'> & {
+  sourceTree?: (host: string) => CloudVmCheckResult | Promise<CloudVmCheckResult> };
+
+/** GATE-ROLE-LOST-ON-SPOT-ROTATION: the tags a host's policy row declares (the tag YAML) that the registry schema accepts. */
+export function declaredPolicyTags(host: string, policyFile?: string): string[] {
+  const tags = readPolicyFile(policyFile).policy?.hosts?.[host]?.tags;
+  const schema = loadHostTagSchema();
+  return Array.isArray(tags) ? tags.filter(t => typeof t === 'string' && !tagError(t, schema)) : [];
+}
 
 function* onboardSteps(root: string, host: string, input: { requester: string; reason: string }, now: Date,
   smokePr: string | undefined, deps: OnboardSafety = {}, spot = input.requester === 'guardian-spot'):
-  Generator<[string, string, string] | { detection: Detection; register: OnboardRegister }, OnboardOutcome, ActResult> {
+  Generator<[string, string, string] | { source: string } | { detection: Detection; register: OnboardRegister }, OnboardOutcome, ActResult> {
   if (!HOST_RE.test(host.trim().toLowerCase())) return { outcome: 'incident', host, step: 'detect', rc: 2, reason: `host «${host}» is not a plain token (a-z0-9._-)` };
   const h = host.trim().toLowerCase();
   const runId = `onboard-${h}-${now.toISOString().replace(/[-:]/g, '').slice(0, 13)}`;
@@ -203,6 +227,12 @@ function* onboardSteps(root: string, host: string, input: { requester: string; r
   };
   const registryHealth = deps.registryHealth ?? ((host: string, health: 'onboarding' | 'ready', reason: string) => {
     const result = writeHost({ op: health === 'onboarding' ? 'add' : 'set', host, kind: 'vm', by: 'GUARDIAN', health, reason }, { now, ledgerPath: deps.registryLedgerPath });
+    if (result.result !== 'applied' && result.result !== 'noop') throw new Error(result.why);
+  });
+  // GATE-ROLE-LOST-ON-SPOT-ROTATION: a host whose role lived only in the tag YAML had no registry row after onboarding; the next
+  // registry write (ledger over policy) dropped its role:gate — with the gate spots rotated out, no gate host was left.
+  const registryRow = deps.registryRow ?? ((host: string, tags: readonly string[], reason: string) => {
+    const result = writeHost({ op: 'add', host, by: 'GUARDIAN', health: 'ready', reason, ...(tags.length ? { addTags: [...tags] } : {}) }, { now, ledgerPath: deps.registryLedgerPath });
     if (result.result !== 'applied' && result.result !== 'noop') throw new Error(result.why);
   });
   if (spot) {
@@ -221,8 +251,10 @@ function* onboardSteps(root: string, host: string, input: { requester: string; r
   steps.push({ step: 'sanitize', rc: 0, tail: tailOf(sRes.stdout) });
   if (spot) {
     if (!detection.os.toLowerCase().startsWith('linux')) return incident('sanitize', 1, 'spot source tree requires Linux');
+    const sourced = yield { source: h };
     try {
-      const check = (deps.sourceTree ?? ((host: string) => sanitizeSourceTree(host, 'linux')))(h);
+      if (sourced.status !== 0) throw sourced.stderr;
+      const check = JSON.parse(sourced.stdout) as CloudVmCheckResult;
       if (!check.ok) return incident('sanitize', 1, `source_tree_fresh: ${check.detail}`);
       receipt(root, { kind: 'onboard-source-tree', host: h, runId, remediated: check.remediated, detail: check.detail }, now);
     } catch (e) { return incident('sanitize', 1, `source_tree_fresh: ${String(e)}`); }
@@ -260,6 +292,7 @@ function* onboardSteps(root: string, host: string, input: { requester: string; r
         prepared = true;
         return null;
       }
+      if (!spot) registryRow(h, declaredPolicyTags(h, deps.policyFile), `onboard passed ${runId}`);
       markReady(root, h, 'ready', `onboard ${runId} · detect → sanitize → catchup → auth → smoke ok · ${detection.os}/${detection.cpus}c/${detection.ramGiB}G`, now);
       // registerBurstHost expects a lease row; onboarding synthesizes one (pregate pool membership only — no lease
       // lifecycle: the graph never starts/stops an onboarded machine, so no row is added to leases.json).

@@ -416,12 +416,12 @@ export function addLesson(mem: AgentMemory, text: string, pattern: string, from:
   return l;
 }
 
-export function decideLesson(mem: AgentMemory, id: string, approve: boolean, by: string, now: Date): Lesson | null {
+export function decideLesson(mem: AgentMemory, id: string, approve: boolean, by: string, now: Date, options: { retainApproved?: boolean } = {}): Lesson | null {
   const rows = mem.lessons();
   const l = rows.find(r => r.id === id.trim().toUpperCase());
   if (!l || l.status !== 'candidate') return null;
   l.status = approve ? 'active' : 'rejected'; l.decidedBy = by.toUpperCase(); l.decidedAt = now.toISOString();
-  mem.writeLessons(enforceCap(rows, now));
+  mem.writeLessons(enforceCap(rows, now, approve && options.retainApproved ? l : undefined));
   return l;
 }
 
@@ -444,11 +444,16 @@ export function maintainLessons(mem: AgentMemory, now: Date, promoteAfterH = PRO
 }
 
 /** Keep at most LESSON_CAP active lessons: the least used / oldest decay first. Rejected/decayed beyond 100 rows are dropped. */
-export function enforceCap(rows: Lesson[], _now: Date): Lesson[] {
+export function enforceCap(rows: Lesson[], _now: Date, retained?: Lesson): Lesson[] {
   const active = rows.filter(r => r.status === 'active');
   if (active.length > LESSON_CAP) {
     const score = (l: Lesson) => l.hits * 1e13 + Date.parse(l.lastUsedAt ?? l.decidedAt ?? l.at);
-    for (const l of [...active].sort((a, b) => score(a) - score(b)).slice(0, active.length - LESSON_CAP)) l.status = 'decayed';
+    // On explicit approval, make room among unapproved lessons first. Otherwise a
+    // second approval can immediately evict the first before it is ever recalled.
+    const approved = (l: Lesson): number => Number(l.from === 'outcome' && !!l.decidedBy && l.decidedBy !== 'silence');
+    const ranked = active.filter(l => l !== retained).sort((a, b) =>
+      (retained ? approved(a) - approved(b) : 0) || score(a) - score(b));
+    for (const l of ranked.slice(0, active.length - LESSON_CAP)) l.status = 'decayed';
   }
   const dead = rows.filter(r => r.status === 'rejected' || r.status === 'decayed');
   const dropDead = new Set(dead.slice(0, Math.max(0, dead.length - 100)));

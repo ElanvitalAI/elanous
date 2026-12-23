@@ -12,6 +12,7 @@ import {
 const shipped = readFileSync(resolve(import.meta.dir, '../..', PATH_REQUIRED_SCENES_POLICY_PATH), 'utf8');
 const scene = 'src/ux-sim/sim-world/fleet/capsule-e2e-chain.sim.test.ts';
 const repair = 'src/ux-sim/sim-world/fleet/capsule-e2e-repair.sim.test.ts';
+const boot = 'apps/desktop/scripts/boot-smoke.test.ts';
 
 test('shipped fleet policy covers each boundary and matches files exactly', () => {
   const policy = parsePathRequiredScenesPolicy(shipped);
@@ -21,14 +22,26 @@ test('shipped fleet policy covers each boundary and matches files exactly', () =
   }
   for (const file of [
     'src/worker/nested/a.ts', 'src/self-implement/seams.ts', 'src/kit/fleet-conductor/index.ts',
-    'src/cli/universe-flags.ts', 'src/llm/brain-relay/policy.ts', 'src/kit/brain-supply/fleet.ts',
+    'src/llm/brain-relay/policy.ts', 'src/kit/brain-supply/fleet.ts',
     'src/git-fs/worktree.ts', 'graphs/policies/fleet-conductor.yaml', 'graphs/policies/remote-universe.yaml',
   ]) {
     expect(resolveRequiredScenes(policy, [file], () => true)).toMatchObject({
-      matched: ['fleet-capsule-chain'], tests: [scene, repair],
+      matched: ['fleet-capsule-chain', 'desktop-main-boot'], tests: [boot, scene, repair],
     });
   }
-  expect(resolveRequiredScenes(policy, ['src/workers/a.ts', 'src/git-fs/worktree.ts.bak'], () => true).tests).toEqual([]);
+  const light = 'src/ux-sim/sim-world/ops/doctor-light-entry.sim.test.ts';
+  for (const file of ['src/cli/universe-flags.ts', 'src/worker/fleet-capsule-brain.ts']) {
+    expect(resolveRequiredScenes(policy, [file], () => true)).toMatchObject({
+      matched: ['fleet-capsule-chain', 'light-cli-entry', 'desktop-main-boot'], tests: [boot, scene, repair, light],
+    });
+  }
+  for (const file of ['src/light-cli.ts', 'src/cli/doctor-entry.ts', 'src/cli/test-live-llm.ts']) {
+    expect(resolveRequiredScenes(policy, [file], () => true)).toMatchObject({ matched: ['light-cli-entry', 'desktop-main-boot'], tests: [boot, light] });
+  }
+  expect(resolveRequiredScenes(policy, ['src/workers/a.ts', 'src/git-fs/worktree.ts.bak'], () => true).tests).toEqual([boot]);
+  // The change that stopped every desktop build (#50525) touched none of apps/desktop.
+  expect(resolveRequiredScenes(policy, ['src/rtcu/office-recipe.ts', 'graphs/policies/office-recipe.yaml'], () => true).tests).toEqual([boot]);
+  expect(resolveRequiredScenes(policy, ['docs/a.md', 'scripts/a.ts'], () => true).tests).toEqual([]);
 });
 
 const rule = { id: 'test', paths: ['src/'], scenes: ['z.test.ts', 'a.test.ts'] };

@@ -1,4 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - { id: GOAL-DESKTOP-BROWSER-AGENT-DOOR-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-DESKTOP-BROWSER-AGENT-DOOR-PROOF.ts, packages: [apps/desktop] }

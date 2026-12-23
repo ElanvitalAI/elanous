@@ -104,7 +104,7 @@ describe('notify capability provider', () => {
     }]);
   });
 
-  test('runGraph default provider reaches the Telegram router and reports confirmed delivery', async () => {
+  test('runGraph default provider replays the original Telegram delivery receipt', async () => {
     const root = mkdtempSync(join(tmpdir(), 'notify-router-sim-'));
     roots.push(root);
     process.env.ELANOUS_STATE_DIR = join(root, 'state');
@@ -128,12 +128,20 @@ describe('notify capability provider', () => {
       actions: [{ id: 'suggest_accept', label: 'OK' }],
     };
     try {
-      const state = await runGraph(graph(root, input), {
+      const run = () => runGraph(graph(root, input), {
         input, quiet: true, deps: { root: join(root, 'graph-state'), capabilityProviders: notifyCapabilityProviders },
       });
+      const first = await run();
+      const second = await run();
+      expect(second.runId).not.toBe(first.runId);
+      expect(first.status).toBe('done');
+      expect(second.status).toBe('done');
+      expect(first.nodes[0]!.output).toBe(second.nodes[0]!.output);
+      expect(JSON.parse(first.nodes[0]!.output as string)).toMatchObject({
+        outcome: 'done', result: { delivered: true },
+        evidence: { idempotencyKey: expect.any(String), effectId: expect.any(String) },
+      });
       expect(reportEvents).toEqual([{ event: 'sent', data: expect.objectContaining({ kind: 'notify' }) }]);
-      expect(state.status).toBe('done');
-      expect(JSON.parse(state.nodes[0]!.output as string)).toMatchObject({ outcome: 'done', result: { delivered: true } });
       expect(requests).toHaveLength(1);
       expect(requests[0]!.url).toContain('/bot123:test-token/sendMessage');
       expect(requests[0]!.body).toMatchObject({ chat_id: 77, text: input.text, reply_markup: { inline_keyboard: [[{ text: 'OK', callback_data: 'suggest_accept:proposal-7' }]] } });

@@ -182,4 +182,9 @@ test('cleanup requires matching current evidence and uses the newest activity fo
   expect(plan({ held: true }, { landed: 'cell TEST-CELL' })).toBeUndefined();
   expect(plan({ reviewFail: null }, { conflict: true })).toBeUndefined();
   expect(plan({ body: 'Cell: DIFFERENT-CELL' }, { landed: 'cell TEST-CELL' })).toBe('recover');
+  // TRIAGE-CLOSE-NEEDS-GIT-PROOF: same cell and shared files only → a live PR is not closed; git proof → closed
+  expect(plan({ sameHeadRed: false }, { landed: 'cell TEST-CELL' })).toBeUndefined();
+  expect(plan({ sameHeadRed: false }, { landed: 'scene fleet/TEST-SCENE' })).toBeUndefined();
+  expect(plan({ sameHeadRed: false }, { landed: 'cell TEST-CELL', patchIdInMain: true })).toBe('close');
+  expect(plan({ sameHeadRed: false }, { landed: 'cell TEST-CELL', inMain: true })).toBe('close');
 });

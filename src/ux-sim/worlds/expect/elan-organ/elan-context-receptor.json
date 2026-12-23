@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-CONTEXT-RECEPTOR-TURN": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "OP receives KPI, mail, bus, open signals, memory and rules across two turns with bounded deltas and no repeated delivery."
+    }
+  }
+}

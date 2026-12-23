@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/M5-ARG-BUDGET-CARD": {
+      "expect": "green",
+      "reason": "ARG node budget exhaustion opens exactly one task card displaying the budget cap via /v1/task-cards and reuses it on repeated cap hits.",
+      "greenSince": "2026-12-22 M5-ARG-BUDGET-CARD"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HOST-CHECK-FAILS-ALONE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 HOST-CHECK-FAILS-ALONE",
+      "reason": "An error while one server is checked is reported for that server only. The others still get their verdicts, and the server is not called unreachable."
+    }
+  }
+}

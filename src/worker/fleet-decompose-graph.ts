@@ -2,7 +2,7 @@
 // (runGoalDecompose). Pure over ports: the sim pack passes fakes, src/worker/fleet-decompose-live.ts the live ones.
 import type { InProcessHandler, InProcessHandlerRegistry } from '../graph-runner/in-process-registry.js';
 import { GOAL_DECOMPOSE_GRAPH_PATH, type DecomposeGoal, type DecomposeLane, type DecomposePlan, type SizeVerdict } from './fleet-decompose.js';
-import { errText, goalOf, isObj, planOf, resultOf, type FleetDecomposePorts } from './fleet-decompose-context.js';
+import { HQ_TAKES_SPLIT, errText, goalOf, isObj, planOf, resultOf, type FleetDecomposePorts } from './fleet-decompose-context.js';
 import type { CarriedCell } from '../kit/fleet-conductor/split-harvest.js';
 import { createDecomposePlanningHandlers } from './fleet-decompose-planning.js';
 import { createDecomposeFanOutHandler } from './fleet-decompose-fanout.js';
@@ -128,6 +128,7 @@ export async function runGoalDecompose(goal: DecomposeGoal, ports: FleetDecompos
     : terminal === 'decomposed' ? `decompose ${id}: ${plan?.subcells.length ?? 0} sub-cells in ${lanes.length} lanes → PRs ${Object.entries(prs).map(([k, v]) => `${k}=${v ?? 'none'}`).join(' ')}`
       : terminal === 'needs-design' ? `decompose ${id}: needs design → decision card ${card ?? '(none)'} · not launched`
         : terminal === 'indivisible' ? `decompose ${id}: big but indivisible — no valid split after ${(resultOf(outputs['verify-plan'])?.replans as number | undefined) ?? '?'} replans (${((resultOf(outputs['verify-plan'])?.reasons as string[] | undefined) ?? []).slice(0, 2).join(' · ')}) → launchable as one capsule (the batch reports whether it ran)`
+        : split.length && rows.every((r) => r.detail === HQ_TAKES_SPLIT) ? `decompose ${id}: split into ${split.length} pieces → HQ writes and places them, this goal waits for them`
         : terminal === 'blocked' ? `decompose ${id}: blocked — ${autopsy ?? ''}`
           : `decompose ${id}: needs a person (${run.path.join(' → ')}${run.reason ? ` · ${run.reason}` : ''}${unregistered.length ? ` · board rows not written: ${unregistered.join(' · ')} — no sub-cell launched` : ''})`;
   return { goal: goal.id, terminal, runId: run.runId, path: run.path, size, plan, lanes, prs, card, autopsy, ...(split.length ? { split } : {}), summary: retryCauses.length ? `${summary} · previous errors: ${retryCauses.join(' | ')}` : summary };

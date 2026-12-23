@@ -2,15 +2,39 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { checkEvidence, claudeBackend, codexBackend, runAgentMission, setAgentMissionTimingForTest, terminateMissionProcessTree, type AgentMissionDeps, type AgentMissionSpec } from './driver.js';
 import { runClaudeHeadless } from './claude-headless.js';
 import type { PtyHandle } from '../pty-shell/registry.js';
 import { debug } from '../debug/log.js';
+import { resetLlmAccountPackCache } from '../kit/resource-facts/llm-accounts.js';
+import { resetLlmDecisionCache } from '../kit/resource-facts/llm-decide.js';
+import { llmAccountsViewYaml } from '../kit/resource-facts/llm-pack.js';
 
 let restoreMissionTiming: (() => void) | undefined;
-beforeAll(() => { restoreMissionTiming = setAgentMissionTimingForTest({ readyQuietMs: 20, pollMs: 5, keystrokeGapMs: 0 }); });
-afterAll(() => { restoreMissionTiming?.(); });
+// A codex mission launch applies the account policy before its PTY (CODEX-CLI-BODY-ACCOUNT-HOME): give this universe the shipped
+// pack (no live ledger, every account L0) and one fixture host whose `team` login is the pinned home — never the operator's own.
+const POLICY_ENV = ['HOME', 'LLM_ACCOUNT_POLICY_PACK', 'LLM_ACCOUNT_POLICY_OVERLAY', 'RESOURCE_FACTS_LEDGER', 'ELANOUS_CODEX_ACCOUNT', 'ELANOUS_CODEX_ACCOUNT_HOME'] as const;
+const savedPolicyEnv = Object.fromEntries(POLICY_ENV.map(k => [k, process.env[k]]));
+let policyRoot = '';
+beforeAll(() => {
+  restoreMissionTiming = setAgentMissionTimingForTest({ readyQuietMs: 20, pollMs: 5, keystrokeGapMs: 0 });
+  policyRoot = mkdtempSync(join(tmpdir(), 'mission-workdir-policy-'));
+  writeFileSync(join(policyRoot, 'pack.yaml'), llmAccountsViewYaml());
+  mkdirSync(join(policyRoot, 'codex-team'));
+  writeFileSync(join(policyRoot, 'codex-team', 'auth.json'), '{}');
+  Object.assign(process.env, {
+    HOME: policyRoot, LLM_ACCOUNT_POLICY_PACK: join(policyRoot, 'pack.yaml'), LLM_ACCOUNT_POLICY_OVERLAY: join(policyRoot, 'overlay.yaml'),
+    RESOURCE_FACTS_LEDGER: join(policyRoot, 'events.jsonl'), ELANOUS_CODEX_ACCOUNT: 'team', ELANOUS_CODEX_ACCOUNT_HOME: join(policyRoot, 'codex-team'),
+  });
+  resetLlmAccountPackCache(); resetLlmDecisionCache();
+});
+afterAll(() => {
+  restoreMissionTiming?.();
+  for (const k of POLICY_ENV) { if (savedPolicyEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedPolicyEnv[k]; }
+  resetLlmAccountPackCache(); resetLlmDecisionCache();
+  if (policyRoot) rmSync(policyRoot, { recursive: true, force: true });
+});
 
 async function fixture(action: 'old' | 'write' | 'abort' | 'outside') {
   const root = mkdtempSync(join(tmpdir(), 'mission-workdir-'));
@@ -592,6 +616,9 @@ test('a workdir outside any repository is not failed by writes in the launcher t
   const workdir = mkdtempSync(join(tmpdir(), 'mission-media-'));
   execFileSync('git', ['init', '-q', launcher]);
   const cwd = process.cwd();
+  // A mission host's temp dir can sit inside a checkout (preload-isolation): stop git discovery above the fixtures.
+  const savedCeiling = process.env.GIT_CEILING_DIRECTORIES;
+  process.env.GIT_CEILING_DIRECTORIES = dirname(workdir);
   process.chdir(launcher);
   try {
     const result = await runAgentMission({ mission: 'clip', workdir, agent: codexBackend,
@@ -605,6 +632,7 @@ test('a workdir outside any repository is not failed by writes in the launcher t
     });
     expect(result).toMatchObject({ ok: true });
   } finally {
+    if (savedCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES; else process.env.GIT_CEILING_DIRECTORIES = savedCeiling;
     process.chdir(cwd);
     rmSync(launcher, { recursive: true, force: true }); rmSync(workdir, { recursive: true, force: true });
   }

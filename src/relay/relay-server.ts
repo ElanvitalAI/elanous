@@ -471,12 +471,15 @@ const BARE_WEBCHAT_LOGIN_GUIDE_HTML = `<!doctype html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>엘라누스 회원 로그인</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#f4f9f6;color:#192e35;font:16px/1.6 system-ui,-apple-system,sans-serif}main{max-width:560px;margin:clamp(32px,10vh,100px) auto;padding:32px;border:1px solid #d9e4e2;border-radius:20px;background:white}h1{font-size:clamp(24px,5vw,32px);line-height:1.3}p{color:#526971}.brand{font-weight:750;color:#087866}.action{display:inline-block;margin-top:12px;padding:12px 18px;border-radius:10px;background:#087866;color:white;text-decoration:none;font-weight:700}.action:focus-visible{outline:3px solid #095bdb;outline-offset:3px}@media(max-width:600px){main{margin:24px 16px;padding:24px}}</style>
 </head>
-<body style="font-family: system-ui, sans-serif; max-width: 640px; margin: 4rem auto; text-align: center">
+<body>
 <main>
+  <span class="brand">elanous</span>
   <h1>엘라누스 회원 로그인 → 내 엘라누스에서 웹채팅 열기</h1>
   <p>이 핸들 주소는 회원 로그인 후 이용할 수 있습니다.</p>
-  <p><a href="https://elanous.ai/members/"><button>엘라누스 회원 로그인</button></a></p>
+  <p>회원 페이지에서 로그인한 뒤 내 계정의 ‘웹채팅 시작’을 눌러 주세요. 연결이 준비되지 않았다면 내 계정에서 다음 단계를 확인할 수 있어요.</p>
+  <a class="action" href="https://elanous.ai/members/">엘라누스 회원 로그인</a>
 </main>
 </body>
 </html>`;

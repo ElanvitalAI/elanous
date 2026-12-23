@@ -48,7 +48,7 @@
     },
     "land/LAND-TRAIN-V2-PREEMPTED-SHARD": {
       "expect": "green",
-      "reason": "A shard preempted on a spot host is unmeasured: the cars go back and nobody is blamed.",
+      "reason": "A shard preempted on a spot host is unmeasured: it is asked again, and then no car is held or blamed.",
       "greenSince": "2026-12-04"
     },
     "land/LAND-TRAIN-V2-QUEUE-VS-V1": {

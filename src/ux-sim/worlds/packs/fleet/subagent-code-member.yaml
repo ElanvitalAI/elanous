@@ -3,6 +3,8 @@ world: fleet
 scenarios:
   - id: GOAL-SUBAGENT-CODE-MEMBER-FINISH-PROOF
     module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: SUBAGENT-CODE-MEMBER-PUSHES-PAST-AN-OLD-COPY
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
   - id: SUBAGENT-CODE-MEMBER-FLEET-PUSHES
     module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
   - id: CHILD-HARNESS-CODE-MEMBER-FLEET-PUSHES
@@ -54,4 +56,52 @@ scenarios:
   - id: BODY-WRAP-CHILD-SAME-SESSION
     module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
   - id: BODY-WRAP-CHILD-NO-SESSION
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-CHILD-NO-SESSION-GRAPH-BREAKS
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-DRIVER-UNDO
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-DRIVER-MIXED-BATCH
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-EMPTY-WORK
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-EMPTY-WORK-TWICE
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-EMPTY-WORK-SAID
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-FALSE-BLOCK
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-GRAPH-BREAKS
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-POLICY-UNREADABLE
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-TOOLS-OUT
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-MAIN-CONFLICT
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-BRAIN-LIMIT
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-CHILD-DIES
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-CONDITIONS-LINE-BY-LINE
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-SELF-CHECK
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-SELF-CHECK-NEVER
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-SELF-CHECK-NO-END-LINE
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-SELF-CHECK-AFTER-REPAIR
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-SELF-CHECK-GRAPH-BREAKS
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-SELF-CHECK-GRAPH-ENGINE
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-GOES-ON-AFTER-A-GRAPH
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: SUBAGENT-CODE-MEMBER-LEAVES-IT-TO-HQ
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: CHILD-HARNESS-CODE-MEMBER-LEAVES-IT-TO-HQ
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: CHILD-HARNESS-CODE-MEMBER-GOES-ON
     module: src/ux-sim/sim-world/fleet/subagent-code-member.ts

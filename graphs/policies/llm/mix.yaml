@@ -178,16 +178,29 @@ hq_relay:
     grok:   { route: grok, payer: grok, max_sessions: 1 }                  # native grok subscription (subscription-only)
   queue_wait_sec: 60               # how long a turn may wait for a seat in all
   full_retry_sec: 10               # every brain full: the capsule is told so at once and asks again after this long
+  # A body in the middle of its work waits this long for a seat before it gives its work back (12-24: 263 refusals in six minutes ended bodies after 60 s).
+  body_full_wait_sec: 900
   turn_timeout_sec: 900
   tool_result_wait_sec: 300
   cooldown_sec: 300
   per_capsule_max: 1
+  # A relayed conversation takes the codex account with the most left and keeps it to its end. At its line (accounts.yaml) an account gets no
+  # new conversation; one already there goes on up to this percent and then waits. An account that may spend credits stops at its line for all.
+  codex_hold_percent: 97
+  codex_pin_keep_hours: 24
   listen_port: 7841
   max_request_mb: 8                # the whole conversation travels with each relayed turn
+  # A body on the relay only knows `hq:<backend>`, and a full brain hands its turn to the next one, so its conversation must fit every
+  # backend above. Their windows in the model catalog (12-22): claude:opus 200,000 · codex gpt-6.1-terra 500,000 · grok-4.7 500,000 ·
+  # agy gemini-4-hydrogen-medium 1,000,000. Keep this at or below the smallest (RELAY-BRAIN-WINDOW checks it).
+  context_tokens: 200000
   fallback_provider: openrouter
   # SPOT-AGY-RELAY (crown, 12-22 17:3x: agy only, 3 at once over all hosts): each spot gets its own key, good for turns on this backend
-  # and nothing else. It ends with the machine or its reclaim notice. Turn on with `eln ops-value set llm/mix.yaml#hq_relay.spot_key.enabled`.
-  spot_key: { enabled: false, backend: agy, ttl_min: 120 }
+  # and nothing else. SPOT-KEY-BACKENDS (crown, 12-23 07:18): the key may open agy and codex, each only when listed here; a full brain hands
+  # the turn to another one on this list or it waits. Codex joins after three spots worked on agy. It ends with the machine or its reclaim notice. Turn on with `eln ops-value set llm/mix.yaml#hq_relay.spot_key.enabled`.
+  # notice = what the machine may say about itself: how large, how often for each signal, for how long HQ asks the cloud about a
+  # reclaim, and for how long advice (64 minutes before the reclaim on 12-23) keeps new work away before the machine takes work again.
+  spot_key: { enabled: false, backends: [agy], ttl_min: 120, notice: { max_bytes: 2048, per_min: 6, ask_min: 5, advice_min: 90 } }
   # BRAIN-DOOR (대표 12-06 15:1x «원격이든 본부든 LLM 크레덴셜 문제가 한 번에»): per body kind, its brain is the relay — off · remote (a
   # body on a host that is not HQ) · all (HQ too: it reaches the relay at its own tailnet address). Readers: src/llm/brain-relay/
   # policy.ts relayBrainFor ⊕ each body's launcher (WORKER-UNIFY §20-7). A body whose relay is not serving keeps its own brain.

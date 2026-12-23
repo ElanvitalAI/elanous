@@ -10,17 +10,19 @@
 //    the live pool every hand-pool tick from live facts — a brain whose subscription is out → 0 · a credits-billed brain → 0 unless
 //    `paid: allow` · size = min(max seats, live hand panes, Σ open caps) — and persists it under the STATE root
 //    (<state>/loop-agents/guardian/active-pool.json) ③ DSP reads that record clamped to the current limits; with no record yet it
-//    reads the limits. An install never touches the state root, so the last pool is inherited until the next tick recomputes.
+//    only legacy fixed pools read the limits. Paced supply expires even across installs.
 //
 // 세 얼굴: 관측 = the record (why[] per brain · facts) ⊕ `hand-pool` tick outcome `activePool` · 판단 근거 = the limits YAML ⊕ the
 //          status-line usage snapshot (<state>/status/llm-usage.json) ⊕ the tick's live pane count · 수복과 인계 = the next tick
-//          recomputes (5 min) · a missing/garbled record = the limits (fail-open to policy, never to 0).
+//          recomputes (5 min) · legacy fixed pools inherit limits, paced pools require a fresh allocation.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ActivePoolPolicy } from './llm-pack.js';
 
 /** The live pool record (GUARDIAN writes · DSP reads). */
 export interface ActivePoolRecord {
+  readonly expiresAt?: string;
+  readonly supply?: { pool: ActivePoolPolicy; accounts: Record<string, string>; order: string[] };
   readonly v: 1;
   readonly at: string;
   readonly by: string;
@@ -78,11 +80,24 @@ export function clampToLimits(rec: Pick<ActivePoolRecord, 'size' | 'models'>, li
   return { ...limits, size: Math.max(0, Math.min(Math.floor(rec.size), limits.size)), models };
 }
 
-export function readActivePoolRecord(path: string): ActivePoolRecord | null {
+export function readActivePoolRecord(path: string, now = Date.now()): ActivePoolRecord | null {
   try {
     if (!existsSync(path)) return null;
     const r = JSON.parse(readFileSync(path, 'utf8')) as Partial<ActivePoolRecord>;
     if (r?.v !== 1 || typeof r.size !== 'number' || !r.models || typeof r.models !== 'object') return null;
+    if (r.supply || r.expiresAt !== undefined) {
+      if (!r.supply?.pool?.paced || !r.supply.pool.ttlMs || !r.supply.accounts || !r.at || !r.expiresAt) return null;
+      const { pool, order } = r.supply;
+      if (!Array.isArray(order) || order.length !== r.size || r.size > pool.size) return null;
+      const counts: Record<string, number> = {};
+      for (const word of order) {
+        if (!Object.hasOwn(pool.modelSpecs, word) || !Object.hasOwn(r.models, word)) return null;
+        counts[word] = (counts[word] ?? 0) + 1;
+      }
+      if (Object.entries(r.models).some(([word, n]) => n !== (counts[word] ?? 0) || n > (pool.models[word] ?? 0))) return null;
+      const at = Date.parse(r.at), end = Date.parse(r.expiresAt);
+      if (!(at <= now && now < end && end <= at + r.supply.pool.ttlMs)) return null;
+    }
     return r as ActivePoolRecord;
   } catch { return null; }
 }
@@ -97,10 +112,10 @@ export function writeActivePoolRecord(path: string, rec: ActivePoolRecord): bool
   } catch { return false; }
 }
 
-/** DSP's read: the persisted live pool clamped to the current limits · no record → the limits · no limits → null (no gate). */
+/** DSP's read: the persisted live pool clamped to the current limits · no record → the limits · missing policy → fresh paced mix or zero. */
 export function activePoolFrom(limits: ActivePoolPolicy | null, rec: ActivePoolRecord | null): ActivePoolPolicy | null {
-  if (!limits) return null;
-  if (limits.paced && !rec) return { ...limits, size: 0, models: {} };
+  limits ??= rec?.supply?.pool ?? { paced: true, size: 0, models: {}, modelSpecs: {}, others: 'no-new-cell', spread: 'any' };
+  if (limits.paced && !rec?.supply) return { ...limits, size: 0, models: {} };
   return rec ? clampToLimits(rec, limits) : limits;
 }
 
@@ -113,11 +128,11 @@ function liveStateRoot(): string {
 }
 
 /** The live pool DSP gates by (hand-steward readActivePool). Never throws. */
-export function liveActivePool(opts: { readonly stateRoot?: string; readonly dir?: string } = {}): ActivePoolPolicy | null {
+export function liveActivePool(opts: { readonly stateRoot?: string; readonly dir?: string; readonly now?: number } = {}): ActivePoolPolicy | null {
   let limits: ActivePoolPolicy | null;
-  try { limits = liveLimits(opts.dir); } catch { return null; }
+  try { limits = liveLimits(opts.dir); } catch { limits = null; }
   let rec: ActivePoolRecord | null = null;
-  try { rec = readActivePoolRecord(activePoolStatePath(opts.stateRoot ?? liveStateRoot())); } catch { rec = null; }
+  try { rec = readActivePoolRecord(activePoolStatePath(opts.stateRoot ?? liveStateRoot()), opts.now); } catch { rec = null; }
   return activePoolFrom(limits, rec);
 }
 
@@ -128,10 +143,10 @@ export function refreshActivePool(opts: {
 }): { readonly record: ActivePoolRecord | null; readonly wrote: boolean; readonly line: string } {
   try {
     const limits = liveLimits(opts.dir);
-    if (!limits) return { record: null, wrote: false, line: 'active pool: no limits (hands.yaml active_pool absent) — no gate' };
-    if (limits.paced) {
-      const record = latestHandSupply(opts.stateRoot);
-      return { record, wrote: false, line: supplyLine(record) };
+    if (!limits || limits.paced) {
+      const record = latestHandSupply(opts.stateRoot, opts.now?.getTime());
+      const line = limits ? supplyLine(record) : record ? 'Policy unavailable, using fresh mix' : 'Policy unavailable, no fresh mix';
+      return { record, wrote: false, line };
     }
     // the live fuel ports load only when the caller did not inject them (the sims do)
     const m = opts.usedShare && opts.cap !== undefined ? null : require('../../seat/model-by-difficulty.js') as typeof import('../../seat/model-by-difficulty.js');
@@ -148,6 +163,9 @@ export function refreshActivePool(opts: {
   }
 }
 
-export const latestHandSupply = (root = liveStateRoot()) => readActivePoolRecord(activePoolStatePath(root));
+export function latestHandSupply(root = liveStateRoot(), now = Date.now()) {
+  const record = readActivePoolRecord(activePoolStatePath(root), now);
+  return record?.supply ? record : null;
+}
 export const supplyLine = (r: ActivePoolRecord | null) => r
   ? `Hand supply ${r.at} ${JSON.stringify(r.models)}\n  ${r.why.join('\n  ')}` : 'Hand supply pending convergence';

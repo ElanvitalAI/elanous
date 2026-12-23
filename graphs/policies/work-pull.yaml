@@ -44,7 +44,8 @@ ownership:
 
 # The one claim order: roster cells first (OP's roster rank · `eln work roster`), then these priorities in this order,
 # then cells without one. Consumer tie-breaks (deadline version · oldest change · id) come after.
-roster: { must: 50, main: 150, reserve: 100 } # MUST is included in main
+# carry_days: OP's order for one board also orders the boards after it for this long (12-23: work goes by leverage, not by version).
+roster: { must: 50, main: 150, reserve: 100, carry_days: 3 } # MUST is included in main
 order:
   priorities: [P0, P1, P2]
   # Evidence first-line prefixes (ROSTER-<v>.md rules 2 · 4). Reserve = offered only when no roster cell is claimable.
@@ -179,20 +180,3 @@ stimulus:
     clock_min: 30
     detector: WORK-STIMULUS-PULL
     owner_fallback: DSP
-
-# WORK-CLAIM-FREEZE-UNTIL-PR-CLEAN (0.4.20 P0 · CEO 12-19 17:1x «오늘 로스터는 얼려서 내일 할 일로 · 오늘은 기존 PR 처리만»).
-# S: 413 open PRs (target ≤ 150) while `eln work next` kept claiming new roster cells — no switch.
-# A: the values below are the YAML defaults; `enabled` moves only through the ledger (`eln work freeze on|off|status` — a thin wrapper
-# over `eln ops-value set|unset work-pull.yaml#new_claim_freeze.enabled` · graphs/policies/ops-values.yaml registers it).
-# Reader: src/kit/work-pull/claim-freeze*.ts. DSP restores the freeze-time roster after consecutive clean ticks. Manual override: eln work freeze off.
-# enabled          on = `work next` claims no new cell: own WIP / own open PR continue as before (above the freeze), and the only
-#                  claims are PR repair work — repair_lanes cells and cells whose open PR has no live writer (adopt the PR), through
-#                  the pool's own guards (judge lanes · requires · seat areas · leases · busy) · none = «동결 중 · PR 수리 일 없음» + reasons.
-# repair_lanes     id globs of PR repair cells a frozen hand may take (the land repair lane).
-# adopt_draft_prs  an ownerless DRAFT PR (author hold over · no live writer) is adoptable too · false = ready PRs only.
-new_claim_freeze:
-  enabled: false
-  release_open_pr_max: 120
-  release_ticks: 2
-  repair_lanes: ['LAND-REPAIR-*']
-  adopt_draft_prs: true

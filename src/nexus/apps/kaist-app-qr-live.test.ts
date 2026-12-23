@@ -61,7 +61,7 @@ async function fetchMountedAppThroughRelay(
   const next = (): Promise<RelayMessage> => inbox.length
     ? Promise.resolve(inbox.shift()!)
     : new Promise(resolve => waiters.push(resolve));
-  const tagged = (clientId: number, bytes: Uint8Array): Uint8Array => {
+  const tagged = (clientId: number, bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
     const result = new Uint8Array(bytes.length + 4);
     new DataView(result.buffer).setUint32(0, clientId, false);
     result.set(bytes, 4);

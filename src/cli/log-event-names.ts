@@ -1447,6 +1447,7 @@ export const KNOWN_LOG_EVENT_NAMES: ReadonlySet<string> = new Set([
   "stage-enter",
   "stage.route",
   "stages",
+  "stalled",
   "start",
   "start.controller.refused",
   "start.enter",

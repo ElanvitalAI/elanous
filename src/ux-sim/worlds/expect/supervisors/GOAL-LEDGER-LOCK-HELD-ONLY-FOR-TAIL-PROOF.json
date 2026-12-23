@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LEDGER-LOCK-HELD-ONLY-FOR-TAIL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 LEDGER-LOCK-HELD-ONLY-FOR-TAIL",
+      "reason": "The ledger lock is held for the lines added since the read before it; a write made while waiting, a compaction and a torn line are all judged right."
+    }
+  }
+}

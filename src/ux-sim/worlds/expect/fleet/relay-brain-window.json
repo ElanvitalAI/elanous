@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/RELAY-BRAIN-WINDOW": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A body on any HQ relay brain reads fourteen files once, keeps them and writes."
+    },
+    "fleet/RELAY-BRAIN-WINDOW-FITS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The declared conversation is at or below the window of every backend that may serve the next turn."
+    },
+    "fleet/RELAY-BRAIN-WINDOW-STILL-BOUNDED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A conversation past the declared size is still shortened, and the body goes on."
+    },
+    "fleet/UNKNOWN-BRAIN-WINDOW-SAID": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A brain nobody knows, a relay name nobody declared too, gets the smallest window, and the log says so once."
+    },
+    "fleet/RELAY-POLICY-UNREADABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "With no readable relay policy no name is declared: every relay brain gets the smallest window, and one row names the file and what is wrong."
+    }
+  }
+}

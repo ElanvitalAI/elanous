@@ -1,0 +1,4 @@
+schema: 1
+world: ops
+scenarios:
+  - { id: MIRROR-KEEPS-ITS-BASE, module: src/ux-sim/sim-world/ops/mirror-keeps-its-base.ts }

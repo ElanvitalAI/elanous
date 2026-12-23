@@ -26,7 +26,7 @@ export function pullLoop(base: string, token: string, send: (url: string, init: 
     await call('checkpoint', { ...current, ...data, receipt });
   } };
   async function park() {
-    stop = true;
+    retired = stop = true;
     try {
       if (hooks.checkpoint) await hooks.checkpoint(true);
       else if (current) await hooks.save({ park: true });

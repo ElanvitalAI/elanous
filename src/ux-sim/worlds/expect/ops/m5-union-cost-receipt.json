@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/M5-UNION-COST-RECEIPT": {
+      "expect": "green",
+      "reason": "Measured subscription pace persists with union recovery and lessons.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

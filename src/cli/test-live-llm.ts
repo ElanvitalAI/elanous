@@ -1,5 +1,4 @@
 import { join } from 'node:path';
-import { policiesDir } from '../kit/ops-values/reader.js';
 import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../llm/types.js';
 import type { SubscriptionFallbackStep } from '../llm/acp-llm/subscription-fallback.js';
 import { estimateMessagesTokens, estimateTokens } from '../tokens.js';
@@ -38,6 +37,8 @@ export function configureTestLive(kind: string, fixture?: TestLiveFixture) {
   delete process.env[testLiveOption.env];
   const { readFileSync } = require('node:fs') as typeof import('node:fs');
   const { parse } = require('yaml') as typeof import('yaml');
+  // Every light CLI route loads this file: the operating-value reader brings the world ledger with it, so it loads only here.
+  const { policiesDir } = require('../kit/ops-values/reader.js') as typeof import('../kit/ops-values/reader.js');
   const policy = parse(readFileSync(join(policiesDir(), 'test-live-llm.yaml'), 'utf8'));
   run = new LiveRun(liveLimits({ ...policy, ...fixture?.limits }), fixture?.resolve);
 }

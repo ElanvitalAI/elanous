@@ -33,8 +33,13 @@
     },
     "supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF-stage-then-hash": {
       "expect": "green",
-      "reason": "#50624 review: the stage step and then the hash fail. The first failure stays in the ledger, the event and the mail. RED before: only «hash-failed».",
+      "reason": "#50624/#50661 review: the stage step and then the hash fail with >2000 chars of hash stderr. The first failure stays in the ledger, the event and the mail. RED before: only «hash-failed» or tail-truncated stderr.",
       "greenSince": "2026-12-22 MIRROR-REASON-KEPT"
+    },
+    "supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF-long-step": {
+      "expect": "green",
+      "reason": "#50661 review: a >600 char step= line (long snapshot path) is delivered in full to ledger, event, incident and mail. RED before: recoverMirror sliced step at 600 chars.",
+      "greenSince": "2026-12-23 EDGE23-06"
     }
   }
 }

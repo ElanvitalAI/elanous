@@ -6,7 +6,7 @@ import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'JUDGE-BUTLER-THINK-LANE-STARVED',
-  title: 'Judge-butler launches while six ordinary think children remain active',
+  title: 'Judge-butler launches while all ordinary think children remain active',
   async run(ctx) {
     const repo = resolve(import.meta.dir, '../../../..');
     const now = new Date('2026-12-20T08:06:00Z');
@@ -25,7 +25,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     deps.vars.seatState = ctx.universeRoot;
     const db = openTriggerRegistry(ctx.universeRoot);
     async function fire(graphId: string) {
-      registerTrigger(db, graphId === judge.graphId ? judge : { ...judge, graphId, owner: graphId }, { now, packageRoot: repo });
+      registerTrigger(db, graphId === judge.graphId ? judge : { ...judge, graphId, owner: graphId, group: graphId }, { now, packageRoot: repo });
       requestFire(db, graphId, now);
       const events = await tickTriggers(db, deps, { only: graphId });
       ctx.recorder.event('trigger.tick', { graphId, events });
@@ -35,8 +35,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     try {
       if (judge.lane === 'reflex') return { ok: false, diff: 'Judge must retain think timeouts' };
       for (let i = 0; i < limit; i++) {
-        await fire('ordinary-' + i);
-        if (started[i] !== 'ordinary-' + i) return { ok: false, diff: 'Failed to fill the ordinary slots' };
+        const events = await fire('ordinary-' + i);
+        if (started[i] !== 'ordinary-' + i) return { ok: false, diff: 'Failed to fill the ordinary slots: ' + JSON.stringify(events) };
       }
       const events = await fire('judge-butler');
       if (started[limit] !== 'judge-butler' || !events.some(e => e.event === 'launched'))

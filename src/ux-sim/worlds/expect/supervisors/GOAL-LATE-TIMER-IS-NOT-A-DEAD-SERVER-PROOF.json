@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LATE-TIMER-IS-NOT-A-DEAD-SERVER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 LATE-TIMER-IS-NOT-A-DEAD-SERVER",
+      "reason": "An answer that arrived while the sweep was blocked is read. A server that hangs still ends. Servers that got no turn are first in the next sweep."
+    }
+  }
+}

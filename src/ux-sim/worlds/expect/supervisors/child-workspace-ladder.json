@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CHILD-HARNESS-WORKSPACE-LADDER-PROOF": {
+      "expect": "green",
+      "greenSince": "CHILD-HARNESS-WORKSPACE-LADDER",
+      "reason": "Four children share one pinned snapshot; writes stay private and common cleanup releases every checkout."
+    },
+    "supervisors/CHILD-WORKSPACE-UNSUPPORTED": {
+      "expect": "green",
+      "greenSince": "CHILD-HARNESS-WORKSPACE-LADDER",
+      "reason": "Unsupported cloning falls back to worktrees with measured receipts and no snapshot leak."
+    },
+    "supervisors/CHILD-WORKSPACE-PARTIAL": {
+      "expect": "green",
+      "greenSince": "CHILD-HARNESS-WORKSPACE-LADDER",
+      "reason": "Partial clone is removed before fallback; synthetic residue cannot reach the child."
+    }
+  }
+}

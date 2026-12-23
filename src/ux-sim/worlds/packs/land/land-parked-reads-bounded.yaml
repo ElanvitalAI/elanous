@@ -1,0 +1,13 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-PARKED-READS-BOUNDED-CAP-REACHED
+    module: src/ux-sim/sim-world/land/land-parked-reads-bounded.ts
+  - id: LAND-PARKED-READS-BOUNDED-SLOW-READS
+    module: src/ux-sim/sim-world/land/land-parked-reads-bounded.ts
+  - id: LAND-PARKED-READS-BOUNDED-ALREADY-ASKED
+    module: src/ux-sim/sim-world/land/land-parked-reads-bounded.ts
+  - id: LAND-PARKED-READS-BOUNDED-RED-IS-AN-ANSWER
+    module: src/ux-sim/sim-world/land/land-parked-reads-bounded.ts
+  - id: LAND-PARKED-READS-BOUNDED-SLOW-REDS-IN-FRONT
+    module: src/ux-sim/sim-world/land/land-parked-reads-bounded.ts

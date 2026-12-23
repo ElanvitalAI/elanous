@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49144-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The real afterSign hook rejects unsigned Helpers and retains Invalid logs; landing rejects missing and stale receipts."
+    }
+  }
+}

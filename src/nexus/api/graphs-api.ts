@@ -15,6 +15,35 @@ import { parseWizardSteps, readWizardSteps, withWizardSteps } from '../../graph-
 import type { WizardNodeStep } from '../../graph-wizard/steps.js';
 import { jsonResponse } from './json-response.js';
 import { clearPeerEdit, peerEditRefusalBody, peerEditRunGate, readPeerEdit, writePeerEdit } from './graph-peer-edit.js';
+import { decideGraphApproval, readGraphRun, runGraph } from '../../graph-runner/runner.js';
+
+const DESIGN_GRAPH = 'design-one-line';
+const designGraphPath = () => join(defaultGraphsDir(), 'demo', DESIGN_GRAPH, `${DESIGN_GRAPH}.yaml`);
+
+/** Only the bundled design graph is exposed by the Design board actions. */
+export const designRunEngine = {
+  /** The drafts take minutes, so the caller gets the number now and asks for the state after. */
+  start: async (root: string, runId: string, person: string, ask: string, project: string) => {
+    void runGraph(designGraphPath(), { runId, verifiedOwnerId: person, quiet: true, deps: { root },
+      input: { ask, project, context: { memberId: person, drafts: [
+        { id: 'draft-a', goal: `${ask} — A`, role: 'canvas' },
+        { id: 'draft-b', goal: `${ask} — B`, role: 'canvas' },
+      ] } } }).catch((error: unknown) => debug.log('nexus.graphs', 'design-run-failed', { runId, error: error instanceof Error ? error.message : String(error) }, { level: 'warn' }));
+    return { runId, status: 'running' };
+  },
+  /** `starting` = the run has an owner and has not written its first line yet. */
+  state: (root: string, runId: string) => {
+    try { return readGraphRun(DESIGN_GRAPH, runId, root); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { runId, status: 'starting' };
+      throw error;
+    }
+  },
+  pick: async (root: string, runId: string, person: string, choice: 'A' | 'B') => {
+    decideGraphApproval(DESIGN_GRAPH, runId, choice === 'A' ? 'approved' : 'rejected', person, root);
+    return runGraph(designGraphPath(), { resumeRunId: runId, verifiedOwnerId: person, quiet: true, deps: { root } });
+  },
+};
 
 /** Declared graph ids only. A user string is never joined onto a filesystem path. */
 const GRAPH_ID = /^[a-z0-9-]+$/;

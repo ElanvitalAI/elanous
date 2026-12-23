@@ -49,7 +49,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await flush();
       assert.ok(socket);
       socket.onopen?.();
-      assert.deepEqual(sent.at(-1), { type: 'account-pairing', browser: 'Synthetic browser', version: '0', relayDrive: true });
+      assert.deepEqual(sent.at(-1), { type: 'account-pairing', browser: 'Synthetic browser', version: '0', browserVersion: '', relayDrive: true });
       socket.receive({ type: 'account-pairing-pending', requestId: 'synthetic-request' });
       await flush();
       assert.equal(elements.get('account-request')!.hidden, false);

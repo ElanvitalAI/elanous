@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HOST-POOL-SEPARATION-LEDGER": {
+      "expect": "green",
+      "reason": "HOST-POOL-SEPARATION-LEDGER: gate · implementation pools are host_pools ledger rows and GUARDIAN rebalances them by load.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

@@ -160,6 +160,29 @@ export function seatResearchSkipReason(userText: string | undefined, seat: strin
   return null;
 }
 
+/** DIR-ROUTE-PIN-COORD — the core-turn origin of a caller's message-source kind (`human` · anything else = machine). */
+export function coreTurnOriginOf(kind: string | undefined): 'human' | 'machine' | undefined {
+  return kind === undefined ? undefined : kind === 'human' ? 'human' : 'machine';
+}
+
+/** DIR-ROUTE-PIN-COORD — the core-turn origin of an input source the caller already carries (daemon prompt · ACP `_meta`):
+ *  `scheduled` (Automations/triggers) and `llm-tool` are machine; a person's device or channel is human; `daemon-api` and an
+ *  absent source stay unknown (nothing is stripped). */
+const MACHINE_INPUT_SOURCES: ReadonlySet<string> = new Set(['scheduled', 'llm-tool']);
+const HUMAN_INPUT_SOURCES: ReadonlySet<string> = new Set(['keyboard', 'mouse', 'voice', 'browser', 'terminal', 'telegram', 'discord', 'pwa', 'native', 'glass']);
+export function coreTurnOriginOfInputSource(kind: string | null | undefined): 'human' | 'machine' | undefined {
+  if (!kind) return undefined;
+  return MACHINE_INPUT_SOURCES.has(kind) ? 'machine' : HUMAN_INPUT_SOURCES.has(kind) ? 'human' : undefined;
+}
+
+/** Cell-ledger membership (lazy · read-only): a ledger that cannot be read answers null and nothing is stripped. */
+function defaultRegisteredCellIds(ids: readonly string[]): ReadonlySet<string> | null {
+  try {
+    const { registeredCellIds } = require('../release-loop/feature-store.js') as typeof import('../release-loop/feature-store.js');
+    return registeredCellIds(ids);
+  } catch { return null; }
+}
+
 /** The HQ coordinator seat federation.yaml declares (lazy; only a turn with an orchestration tool asks). */
 function declaredHqCoordinatorSeat(): string | undefined {
   const { loadFederationLadder } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
@@ -290,6 +313,9 @@ export interface RunCoreTurnOptions {
    *  The same seat decides ELN-RESEARCH-TURN-SEAT-REPLY: a seat's research turn keeps MsgPost/MsgAck; `null` = not a seat. */
   stallMailer?: TurnStallMailer;
   stallSeat?: string | null;
+  /** DIR-ROUTE-PIN-COORD seam: cell-ledger membership for id-shaped tokens before route-pin intent (default: the release
+   *  ledger, read-only). Tests pass a fake ledger. */
+  registeredCellIds?: (ids: readonly string[]) => ReadonlySet<string> | null;
 }
 
 /** Evidence gathered so far while research is still running; never a completed result. */
@@ -894,7 +920,12 @@ export async function runCoreTurn(
   // research question — with a web tool in the pool, research used to be entered by default and the pin below was then
   // skipped, so the web chat (and any surface with web tools) answered «만들어 배포해줘» as research. Same verdict on
   // every surface: the pin decides first, like an obvious local command.
-  const forcedRoutePin = resolveTurnRoutePin(surfaceUserText, ctx.tools)?.mode === 'force';
+  // DIR-ROUTE-PIN-COORD (r1f): registered cell ids are removed only from machine-opened turns (the caller's origin, or our
+  // own queue-notice head). A person's line keeps every word; an unknown origin removes nothing.
+  const machineTurn = ctx.turnOrigin === 'machine'
+    || (ctx.turnOrigin === undefined && !!surfaceUserText && queueNoticeHead(surfaceUserText) !== null);
+  const cellLedger = machineTurn ? options.registeredCellIds ?? defaultRegisteredCellIds : undefined;
+  const forcedRoutePin = resolveTurnRoutePin(surfaceUserText, ctx.tools, undefined, { seat: stallSeat, ...(cellLedger ? { registeredCellIds: cellLedger } : {}) })?.mode === 'force';
   // DEMO-FANOUT-LIVE-OP-SEAT: an orchestration request (a coordinator seat with ElsControl/Agent in the pool, or a line
   // naming one of those tools) is handed to the ordinary tool loop — never answered by the research/grounding route.
   const seatSkip = options.researchRouteOverride === undefined
@@ -1018,11 +1049,11 @@ export async function runCoreTurn(
   // (policy in plugins/core/turn-route-pin). Manifest routes are always deferred, so
   // the pinned route is taken from the live pool, exposed and forced like skill_exec.
   const routePin = routedSkillTools.length === 0 && !researchTurn
-    ? resolveTurnRoutePin(surfaceUserText, ctx.tools)
+    ? resolveTurnRoutePin(surfaceUserText, ctx.tools, undefined, { seat: stallSeat, ...(cellLedger ? { registeredCellIds: cellLedger } : {}) })
     : undefined;
   if (routePin) {
     debug.log('capability.resolve', routePin.mode === 'force' ? 'route-pin-forced' : 'route-pin-exposed', {
-      sessionId: ctx.sessionId, tool: routePin.tool.name, pluginId: routePin.pluginId, reason: routePin.reason, mode: routePin.mode,
+      sessionId: ctx.sessionId, tool: routePin.tool.name, pluginId: routePin.pluginId, reason: routePin.reason, mode: routePin.mode, seat: stallSeat,
       wasDeferred: !tieredTools.some((tool) => tool.name === routePin.tool.name),
     });
   }

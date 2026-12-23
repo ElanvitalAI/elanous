@@ -115,6 +115,8 @@ export class AgentRegistry {
    *  tools / dispatcher / provider. Dropped with the task (prune / clear). */
   private spawnOpts = new Map<string, AgentSpawnOpts>();
   private taskResumeListeners = new Set<(task: AgentTask) => void>();
+  /** Persistent reset subscribers (e.g. background fan-out slot ledger) — NOT cleared by clear(). */
+  private clearListeners = new Set<() => void>();
 
   /** Create a task, start its run, and return handle. The generator is
    *  lazy — the run doesn't progress until the caller starts iterating
@@ -419,14 +421,28 @@ export class AgentRegistry {
     return removed;
   }
 
+  /** Subscribe to full registry resets (clear()). Observer isolation; survives clear(). */
+  onClear(listener: () => void): { dispose(): void } {
+    this.clearListeners.add(listener);
+    return { dispose: () => { this.clearListeners.delete(listener); } };
+  }
+
   /** Forget every task unconditionally. Tests use this for isolation. */
   clear(): void {
+    for (const task of this.tasks.values()) {
+      if (task.state === 'pending' || task.state === 'running') {
+        try { task.controller.abort(); } catch { /* best-effort stop */ }
+      }
+    }
     this.tasks.clear();
     this.spawnOpts.clear();
     this.taskResumeListeners.clear();
     this.toolCallListeners.clear();
     this.taskProgressListeners.clear();
     this.taskDoneListeners.clear();
+    for (const listener of this.clearListeners) {
+      try { listener(); } catch { /* observer isolation */ }
+    }
   }
 
   get size(): number {

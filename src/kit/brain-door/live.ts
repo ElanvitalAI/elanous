@@ -10,7 +10,9 @@
 // report() folds its fact into the view at once, so the very next ask on this process already routes around it.
 import { hostname } from 'node:os';
 import { debug } from '../../debug/log.js';
-import { brainFor, classifyBrainError, holdOf, holdsOf, paidSuspects, renamedPool, type PaidSuspect, type BrainAsk, type BrainCandidate, type BrainChoice, type BrainNeeds, type DoorFacts, type Tried } from './door.js';
+import { codexRefusedAccount } from '../resource-facts/codex-account-refusal.js';
+import { capOf, brainFor, classifyBrainError, holdOf, holdsOf, paidSuspects, renamedPool, type PaidSuspect, type BrainAsk, type BrainCandidate, type BrainChoice, type BrainNeeds, type DoorFacts, type Tried } from './door.js';
+import { loginBan } from './claude-logins.js';
 import { foldBrainFacts, successRates, tailBrainFacts, type BrainBook, type BrainFact, type TailState } from './ledger.js';
 import { loadBrainDoorPolicy, signinOfUsage, type BrainDoorPolicy, type HoldClass, type PaceOrderState } from './policy.js';
 
@@ -134,7 +136,7 @@ export class BrainDoor {
       const d = known ? undefined : v.routerRoutes[step];
       return known ?? (d ? routerCandidate(policy, step, d) : { id: step, provider: '?', accounts: [], billing: 'subscription', model: '?', signin: null, unresolved: `«${step}» names no route in llm/catalog.yaml` });
     };
-    if (r.order) return r.order.map(route);
+    if (r.order) return r.order.map(id => r.relayOnly?.includes(id) ? { ...route(id), relayOnly: true } : route(id));
     const steps = r.use ? this.io.roleSteps?.(r.use) : null;
     if (steps) return steps.map(route);
     if (r.use) return (v.routerUses[r.use] ?? []).map(id => { const d = v.routerRoutes[id]; return d ? routerCandidate(policy, id, d) : route(id); });
@@ -149,13 +151,13 @@ export class BrainDoor {
   }
 
   /** brainFor over the live facts. Synchronous · memory only between refreshes. */
-  ask(input: { role: string; host?: string; candidates?: readonly BrainCandidate[]; tried?: readonly Tried[]; needs?: BrainNeeds; admit?: BrainAsk['admit'];
+  ask(input: { role: string; host?: string; candidates?: readonly BrainCandidate[]; tried?: readonly Tried[]; needs?: BrainNeeds; running?: BrainAsk['running']; inBody?: BrainAsk['inBody']; admit?: BrainAsk['admit'];
     /** a refusal here is not a supply outage (some brains are only busy) — no all-out card */ quiet?: boolean }): BrainChoice {
     const { policy, errors } = this.policy();
     const host = input.host ?? thisHost();
     if (!policy) return { ok: false, role: input.role, host, refused: `brain-door.yaml invalid: ${errors.join(' · ')}`, skipped: [], allOut: false };
     const v = this.ensure(policy);
-    const ask: BrainAsk = { role: input.role, host, candidates: input.candidates ?? this.candidatesFor(input.role), ...(input.tried ? { tried: input.tried } : {}), ...(input.needs ? { needs: input.needs } : {}), ...(input.admit ? { admit: input.admit } : {}), nowMs: this.io.now() };
+    const ask: BrainAsk = { role: input.role, host, candidates: input.candidates ?? this.candidatesFor(input.role), ...(input.tried ? { tried: input.tried } : {}), ...(input.needs ? { needs: input.needs } : {}), ...(input.running ? { running: input.running } : {}), ...(input.inBody ? { inBody: input.inBody } : {}), ...(input.admit ? { admit: input.admit } : {}), nowMs: this.io.now() };
     const choice = brainFor(ask, { ...v.facts, book: v.book }, policy);
     for (const c of ask.candidates) {
       const gone = renamedPool(c, v.facts.usage);
@@ -178,22 +180,32 @@ export class BrainDoor {
   forHostRoute(host: string, route: string, rows: readonly StatusRow[], requireMeasuredWindow = false, accounts?: readonly string[]): BrainChoice {
     const { policy } = this.policy();
     const candidate = policy && catalogCandidate(policy, route);
+    // LOGIN-NAMED-BY-WHO-MAY-USE-IT (12-23): a host-wide sign-in was read as the login of `default`. Where `default` may not think (its
+    // login stays on the owner host) the pool's other accounts are what the host can have; every server was refused with «no account».
+    const veto = candidate?.provider === 'codex' && policy ? this.ensure(policy).facts.veto : undefined; // only codex logins are lent from the owner host
+    const defaultAway = !!candidate && !!veto?.({ ...candidate, accounts: ['default'] }, host);
     const candidates = candidate ? rows.flatMap(row => {
       if (row.host !== host || row.provider !== candidate.provider || row.factAccount !== row.account ||
           (row.signedIn !== true && !row.lastOkAt)) return [];
-      if (row.account === '*' && rows.some(r => r.host === host && r.provider === row.provider &&
+      if (row.account === '*' && !defaultAway && rows.some(r => r.host === host && r.provider === row.provider &&
           r.account === 'default' && r.factAccount === r.account)) return [];
       // REMOTE-CODEX-ACCOUNT-ROWS (12-09 21:3x P0 · msb1/minim5 carried only the host `*` fact → «default» → codex:default 100%
       // → no terra on any remote host while their live lease was `third` at 25%): a host-level fact thinks with the account its
       // live lease names, not «default».
-      const account = row.account === '*' ? this.io.leasedAccount?.(host, row.provider, this.io.now()) ?? 'default' : row.account;
-      if (candidate.accounts.length && !candidate.accounts.includes(account)) return [];
-      if (accounts && !accounts.includes(account)) return [];
-      // a restricted consumer: the account's own «not signed in» newer than its last success takes it out (logged-out home)
-      if (accounts && row.account !== '*' && row.signedIn === false && (!row.lastOkAt || Date.parse(row.signinAt ?? '') >= Date.parse(row.lastOkAt))) return [];
-      const window = rows.find(r => r.host === host && r.provider === row.provider && r.account === account) ?? row;
-      if (requireMeasuredWindow && window.usedPercent === null) return [];
-      return [{ ...candidate, accounts: [account] }];
+      const leased = row.account === '*' ? this.io.leasedAccount?.(host, row.provider, this.io.now()) : null;
+      const names = row.account !== '*' ? [row.account] : leased ? [leased] : !defaultAway ? ['default']
+        // an account with a sign-in or a success of its own comes by its own row · one that only failed is judged by its hold, not dropped
+        : rows.filter(r => r.host === host && r.provider === row.provider && r.account !== '*' && r.account !== 'default' &&
+          (r.factAccount === '*' || r.signedIn === null && !r.lastOkAt)).map(r => r.account);
+      return names.flatMap(account => {
+        if (candidate.accounts.length && !candidate.accounts.includes(account)) return [];
+        if (accounts && !accounts.includes(account)) return [];
+        // a restricted consumer: the account's own «not signed in» newer than its last success takes it out (logged-out home)
+        if (accounts && row.account !== '*' && row.signedIn === false && (!row.lastOkAt || Date.parse(row.signinAt ?? '') >= Date.parse(row.lastOkAt))) return [];
+        const window = rows.find(r => r.host === host && r.provider === row.provider && r.account === account) ?? row;
+        if (requireMeasuredWindow && window.usedPercent === null) return [];
+        return [{ ...candidate, accounts: [account] }];
+      });
     }) : [];
     return this.ask({ role: 'review', host, candidates });
   }
@@ -203,7 +215,9 @@ export class BrainDoor {
     const { policy } = this.policy();
     const host = r.host ?? thisHost();
     const at = new Date(this.io.now()).toISOString();
-    const base = { at, by: 'brain-door', host, provider: r.candidate.provider, route: r.candidate.id, consumer: r.consumer.slice(0, 120), ...(r.candidate.account ? { account: r.candidate.account } : {}) };
+    // A refusal names its account. That one is held: not the vendor, and not the account that was asked for when another was refused.
+    const account = (r.result.ok ? null : codexRefusedAccount(r.result.error)) ?? r.candidate.account;
+    const base = { at, by: 'brain-door', host, provider: r.candidate.provider, route: r.candidate.id, consumer: r.consumer.slice(0, 120), ...(account ? { account } : {}) };
     let fact: BrainFact; let out: { class: HoldClass | 'ok'; resetAt: string | null };
     if (r.result.ok) { fact = { event: 'brain-observed', ...base, fact: 'ok' }; out = { class: 'ok', resetAt: null }; }
     else {
@@ -266,10 +280,12 @@ export class BrainDoor {
 
   /** Record a sign-in check (probe). `account` = one named account of the provider on this host (REVIEW-TERRA-LOCAL-SLOT) ·
    *  absent = the provider as a whole ('*'). */
-  signin(host: string, provider: string, signedIn: boolean, by: string, account?: string, login?: string | null): void {
+  signin(host: string, provider: string, signedIn: boolean, by: string, account?: string, login?: string | null): string | null {
     const fact: BrainFact = { event: 'brain-observed', at: new Date(this.io.now()).toISOString(), by, host, provider, fact: 'signin', signedIn, ...(account ? { account } : {}), ...(login ? { login } : {}) };
-    try { this.io.append(fact); } catch (e) { log('append-failed', { error: String(e).slice(0, 160) }, 'warn'); }
+    let error: string | null = null;
+    try { this.io.append(fact); } catch (e) { error = String(e).slice(0, 160); log('append-failed', { error }, 'warn'); }
     if (this.tail) foldBrainFacts([fact], this.tail.book);
+    return error;
   }
 
   /** Accounts that answered while measured full — one card each (kit/incident keeps one per key). */
@@ -311,7 +327,7 @@ export class BrainDoor {
           const cell = v.book.get(`${host}\u0000${provider}\u0000${account}`) ?? v.book.get(`${host}\u0000${provider}\u0000*`);
           const u = usageRows.find(x => x.account === account);
           const key = `${provider}:${account}`;
-          const cap = key in v.facts.caps ? v.facts.caps[key]! : (u && typeof u.leftUsd === 'number' ? null : v.facts.defaultCapPct);
+          const cap = u && typeof u.leftUsd === 'number' && !(key in v.facts.caps) ? null : capOf(v.facts, provider, account);
           const last = cell?.failures[cell.failures.length - 1] ?? null;
           rows.push({
             host, provider, account, factAccount: cell?.account ?? null,
@@ -349,12 +365,13 @@ export function statusCanThink(row: StatusRow): boolean {
 }
 
 /** The live io: every fact source wired to what exists. */
-export function liveDoorIo(stateRoot?: string): DoorIo {
+export function liveDoorIo(stateRoot?: string, readRoot?: string): DoorIo {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const rl = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
-  const ledgerPath = stateRoot ? rl.resourceLedgerPath(stateRoot) : rl.resourceLedgerPath();
+  const readLedgerPath = readRoot ? rl.resourceLedgerPath(readRoot) : (stateRoot ? rl.resourceLedgerPath(stateRoot) : rl.resourceLedgerPath());
+  const writeLedgerPath = stateRoot ? rl.resourceLedgerPath(stateRoot) : rl.resourceLedgerPath();
   return {
-    ledgerPath,
+    ledgerPath: readLedgerPath,
     now: () => Date.now(),
     buildFacts(policy, nowMs) {
       const rs = require('../../llm-route/route-store.js') as typeof import('../../llm-route/route-store.js');
@@ -362,7 +379,7 @@ export function liveDoorIo(stateRoot?: string): DoorIo {
       const mix = require('../resource-facts/llm-mix.js') as typeof import('../resource-facts/llm-mix.js');
       let routePolicy: import('../../llm-route/router.js').RoutePolicy | null = null;
       try { routePolicy = rs.loadRoutePolicy().policy; } catch { routePolicy = null; }
-      const snap = (() => { try { return rs.readAccountFacts(); } catch { return null; } })();
+      const snap = (() => { try { return rs.readAccountFacts(readRoot); } catch { return null; } })();
       const usage = (snap?.accounts ?? []).map(a => {
         const seen = (a as { quotaObservations?: readonly { observedAtMs?: number }[] }).quotaObservations?.flatMap(q => typeof q.observedAtMs === 'number' ? [q.observedAtMs] : []) ?? [];
         return { ...a, observedAtMs: seen.length ? Math.min(...seen) : snap!.ts };
@@ -372,17 +389,26 @@ export function liveDoorIo(stateRoot?: string): DoorIo {
       const toUsage = (payerId: string): string => { const [p, ...rest] = payerId.split(':'); return `${usageOf(policy, p!)}:${rest.join(':')}`; };
       try {
         const { loadLlmAccountPack } = require('../resource-facts/llm-accounts.js') as typeof import('../resource-facts/llm-accounts.js');
-        for (const [p, pp] of Object.entries(loadLlmAccountPack().pack?.providers ?? {})) for (const [a, ap] of Object.entries(pp.accounts)) caps[toUsage(`${p}:${a}`)] = ap.capPercent;
+        const pack = loadLlmAccountPack().pack;
+        // The ACP brains' stop lines (Claude 80 % = hands.yaml fuel.stop_at): the door read none and went on to the 95 % default (12-22).
+        for (const [brain, w] of Object.entries(pack?.acpWindows ?? {})) caps[`${usageOf(policy, brain)}:*`] = w.capPercent;
+        for (const [p, pp] of Object.entries(pack?.providers ?? {})) for (const [a, ap] of Object.entries(pp.accounts)) caps[toUsage(`${p}:${a}`)] = ap.capPercent;
       } catch { /* the default cap */ }
       try { for (const r of mix.livePacing(nowMs)?.rows ?? []) pace[toUsage(r.id)] = { state: r.state, endMs: r.endMs, ratio: r.pace }; } catch { /* unknown pace */ }
-      const state = (() => { try { return rs.readRouterState((require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot()); } catch { return { health: {}, alarms: {} }; } })();
+      const state = (() => { try { return rs.readRouterState(readRoot ?? (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot()); } catch { return { health: {}, alarms: {} }; } })();
       return {
         usage, ...(snap?.logins ? { logins: snap.logins } : {}), usageHost: thisHost(), caps, pace, defaultCapPct: routePolicy?.capPct ?? 100,
-        veto: (c: BrainCandidate) => {
+        veto: (c: BrainCandidate, host: string) => {
           const reverse = Object.entries(policy.providers).find(([, r]) => r.usage === c.provider)?.[0];
           const routeProvider = c.provider === 'codex' || reverse === 'openai-codex' ? 'codex' : c.provider;
+          if (routeProvider === 'codex') {
+            const { codexOwnerOnlyRefusal } = require('../resource-facts/codex-account-refusal.js') as typeof import('../resource-facts/codex-account-refusal.js');
+            const away = (c.accounts.length ? c.accounts : ['default']).map(a => codexOwnerOnlyRefusal(a, host));
+            if (away.every(Boolean)) return away[0]!;
+          }
           return rs.accountPolicyVeto({ provider: routeProvider, accounts: c.accounts.length ? c.accounts : ['default'], engine: c.id, model: c.model, cost: c.billing === 'subscription' ? 'subscription' : 'credits' });
         },
+        loginBan: (provider, login) => loginBan(provider, login, nowMs),
         routeDown: (id: string) => {
           if (!routePolicy?.routes[id]) return null;
           const h = router.routeHealthy(state.health[id], nowMs, { probeError: false });
@@ -405,11 +431,11 @@ export function liveDoorIo(stateRoot?: string): DoorIo {
       });
       return ids.filter((x, i) => typeof x !== 'string' || ids.indexOf(x) === i);
     },
-    append: (fact) => rl.recordBrainObservation(fact, ledgerPath),
+    append: (fact) => rl.recordBrainObservation(fact, writeLedgerPath),
     leasedAccount(host, provider, nowMs) {
       try {
         const ls = require('../../secret/lease-store.js') as typeof import('../../secret/lease-store.js');
-        const root = stateRoot ?? (require('../../autopilot/state-paths.js') as typeof import('../../autopilot/state-paths.js')).elanousStateRoot();
+        const root = stateRoot ?? readRoot ?? (require('../../autopilot/state-paths.js') as typeof import('../../autopilot/state-paths.js')).elanousStateRoot();
         return liveLeaseAccount(ls.readLeaseRecords(ls.secretLeaseStorePath(root)), host, provider, nowMs);
       } catch { return null; }
     },

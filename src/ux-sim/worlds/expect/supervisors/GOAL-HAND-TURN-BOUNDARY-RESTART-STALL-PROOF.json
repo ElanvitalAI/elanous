@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HAND-TURN-BOUNDARY-RESTART-STALL-PROOF": {
+      "expect": "green",
+      "greenSince": "HAND-TURN-BOUNDARY-RESTART-STALL",
+      "reason": "RUN-DOCTOR and guardian age hand TUIs from seat-control-relaunch, batch migrates per min-interval with ledger rows, and card turn-held queue deadlines without force-abort."
+    }
+  }
+}

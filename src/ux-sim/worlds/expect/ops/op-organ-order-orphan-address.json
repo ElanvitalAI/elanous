@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OP-ORGAN-ORDER-ORPHAN-ADDRESS": {
+      "expect": "green",
+      "greenSince": "2026-12-18 OP-ORGAN-ORDER-ORPHAN-ADDRESS",
+      "reason": "50 overload ticks, 126 legacy orders and 19 wake receipts through the OP ladder and message store."
+    }
+  }
+}

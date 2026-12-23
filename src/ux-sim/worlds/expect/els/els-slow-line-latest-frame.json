@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/ELS-SLOW-LINE-LATEST-FRAME": {
+      "expect": "green",
+      "greenSince": "0.4.25 ELS-SLOW-LINE-LATEST-FRAME",
+      "reason": "On a 10 KB/s line with 180 ms round trips and 20 percent loss, a typed character is drawn within a second at the median while a busy pane keeps streaming; the unpaced writer falls many seconds behind on the same line."
+    }
+  }
+}

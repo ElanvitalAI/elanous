@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48449-2": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-48449",
+      "reason": "Chair decisions connect to the real prescription path: when no Rx is open for the decided stage, minutes opens a real Rx, appends rx.jsonl, posts to the owner, tracks its ID, and lets review verify it at the next meeting."
+    }
+  }
+}

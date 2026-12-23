@@ -135,12 +135,14 @@ const reports = (root: string): { outputs?: Record<string, Result>; status?: str
   return existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean).slice(-10).map(l => JSON.parse(l)) : []; // not-policy: only the last few rows are compared
 };
 
-function cell(board: ReturnType<typeof liveBoard>, id: string, body: string, edge: boolean) {
+function cell(board: ReturnType<typeof liveBoard>, id: string, body: string, edge: boolean, found: readonly string[]) {
+  const what = found.slice(0, 3).join(' · '); // not-policy: a row names the first findings, the body holds all
   const done = 'Reproduce the finding on main and verify the fix in a test universe.';
   if (!board.has(id)) board.add({ id, title: id + ' verification and repair', body, owner: 'OP',
     priority: edge ? 'P2' : 'P0', dispatchKind: 'code', source: 'Four-hour clear sweep',
     origin: { by: 'generator', generator: 'four-hour-clear-sweep', purpose: 'work' },
-    doneCriterion: done, contract: elanGoalContract(id, done),
+    doneCriterion: done, contract: elanGoalContract(id, done, {
+      edge: `The repair is taken out and the finding comes back: ${what}`, event: `The next four-hour sweep reads main again for: ${what}` }),
     doneProof: { universe: 'test', command: 'bun test src/ux-sim/sim-world/supervisors/GOAL-' + id + '-PROOF.test.ts' } });
   return id;
 }
@@ -209,7 +211,7 @@ export async function clearNode(operation: string, { input, outputs }: Context, 
             if (!r.ok) throw Error(r.refused);
             repairs.push(r.workerId);
           }
-          if (e.edge.length) cells.push(cell(liveBoard(), 'CLEAR-FU-' + h.pr, JSON.stringify({ ...h, edge: e.edge }), true));
+          if (e.edge.length) cells.push(cell(liveBoard(), 'CLEAR-FU-' + h.pr, JSON.stringify({ ...h, edge: e.edge }), true, e.edge.map(String)));
         } catch (err) { pending.push(h); errors.push(String(err)); }
       }
       writeJsonAtomic(cursor, { at: batch.at, pending });
@@ -229,7 +231,7 @@ export async function clearNode(operation: string, { input, outputs }: Context, 
     for (const c of CHECKS) {
       const fresh = results[c]!.fresh ?? [];
       if (fresh.length) cells.push(cell(liveBoard(), 'CLEAR-' + c.toUpperCase() + '-' + main.slice(0, 12).toUpperCase(),
-        JSON.stringify({ main, check: c, fresh }), false));
+        JSON.stringify({ main, check: c, fresh }), false, fresh));
     }
     const all = { ...outputs, ...results };
     const red = !!incident || !!outputs.review?.repairs?.length || CHECKS.some(c => results[c]!.outcome === 'fail');

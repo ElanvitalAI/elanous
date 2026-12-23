@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OFFICE-FANOUT-PC-OFFLINE": {
+      "expect": "green",
+      "reason": "Silent PCs release capacity; one receipt retains failures and ignores late answers.",
+      "greenSince": "2026-12-22 OFFICE-FANOUT-PC-OFFLINE"
+    }
+  }
+}

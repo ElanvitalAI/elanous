@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-ONE-BAD-PR-KEEPS-TRAIN
+    module: src/ux-sim/sim-world/land/land-one-bad-pr-keeps-train.ts

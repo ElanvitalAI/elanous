@@ -14,7 +14,7 @@ from unittest.mock import patch
 source = Path(__file__).with_name('uia_runner.py').read_text(encoding='utf-8')
 tree = ast.parse(source)
 nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))
-         and n.name in ('CaptureError', 'save_masked', 'physical_pixels', 'screen_frame', 'failure_snapshot')]
+         and n.name in ('CaptureError', 'save_masked', 'physical_pixels', 'screen_frame', 'snapshot', 'failure_snapshot')]
 namespace = {'threading': threading, 'hashlib': hashlib, 'capture': {'stop_timeout_sec': 0.02},
              'ctypes': types.SimpleNamespace(c_void_p=object), 'masks': lambda wins: [],
              'guard': lambda: None, 'user32': types.SimpleNamespace(GetForegroundWindow=lambda: 0)}
@@ -24,6 +24,8 @@ real_screen_frame = namespace['screen_frame']
 
 class FailureSnapshotTest(unittest.TestCase):
     def setUp(self):
+        original = namespace.copy()
+        self.addCleanup(lambda: (namespace.clear(), namespace.update(original)))
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         self.frame = Path(self.folder.name) / 'step.png'
@@ -127,6 +129,68 @@ class FailureSnapshotTest(unittest.TestCase):
                 if time.monotonic() >= deadline:
                     raise
                 time.sleep(0.05)
+
+    def test_window_frame_survives_blocked_optional_tree(self):
+        release = threading.Event()
+        finished = threading.Event()
+        rect = types.SimpleNamespace(left=10, top=20, right=110, bottom=120)
+        class Image:
+            size = (100, 100)
+            def paste(self, *args):
+                pass
+            def save(self, path, fmt):
+                path.write_bytes(b'masked png')
+        class Window:
+            handle = 42
+            def rectangle(self):
+                return rect
+            def capture_as_image(self):
+                return Image()
+        window = Window()
+        namespace['Desktop'] = lambda **kwargs: types.SimpleNamespace(windows=lambda **kw: [window])
+        namespace['physical_pixels'] = lambda: None
+        namespace['masks'] = lambda wins: [{'rect': [10, 20, 12, 22], 'kind': 'policy'}]
+        def blocked_tree(target):
+            release.wait(2)
+            finished.set()
+            return {'role': 'Window', 'children': []}
+        namespace['control_tree'] = blocked_tree
+        vision = {}
+        try:
+            with patch.dict(sys.modules, {'pythoncom': self.com}):
+                shot, reason = namespace['failure_snapshot'](window, self.frame, vision)
+            self.assertIsNone(reason)
+            self.assertEqual(shot, (hashlib.sha256(b'masked png').hexdigest(),
+                                    [{'rect': [10, 20, 12, 22], 'kind': 'policy'}] * 2, 'window'))
+            self.assertEqual(self.frame.read_bytes(), b'masked png')
+            self.assertEqual(vision, {})
+        finally:
+            release.set()
+            self.assertTrue(finished.wait(1))
+        self.assertEqual(vision, {})
+
+    def test_window_frame_publishes_completed_tree(self):
+        rect = types.SimpleNamespace(left=0, top=0, right=1, bottom=1)
+        class Image:
+            size = (1, 1)
+            def save(self, path, fmt):
+                path.write_bytes(b'png')
+        class Window:
+            handle = 1
+            def rectangle(self):
+                return rect
+            def capture_as_image(self):
+                return Image()
+        window = Window()
+        namespace['Desktop'] = lambda **kwargs: types.SimpleNamespace(windows=lambda **kw: [window])
+        namespace['physical_pixels'] = lambda: None
+        namespace['control_tree'] = lambda target: {'role': 'Window', 'children': []}
+        vision = {}
+        with patch.dict(sys.modules, {'pythoncom': self.com}):
+            shot, reason = namespace['failure_snapshot'](window, self.frame, vision)
+        self.assertIsNone(reason)
+        self.assertEqual(shot, (hashlib.sha256(b'png').hexdigest(), [], 'window'))
+        self.assertEqual(vision, {'origin': [0, 0], 'tree': {'role': 'Window', 'children': []}})
 
     def test_success_is_published(self):
         def save(screen, frame, phase=None):

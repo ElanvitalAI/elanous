@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WEB-SCREEN-BUILT-ONCE": {
+      "expect": "red",
+      "reason": "WEB-SCREEN-BUILT-ONCE: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

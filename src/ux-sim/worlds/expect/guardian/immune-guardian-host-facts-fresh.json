@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/IMMUNE-GUARDIAN-HOST-FACTS-FRESH": {
+      "expect": "green",
+      "reason": "Synthetic stale facts about the guardian's own host trigger exactly one refresh; fresh facts and a repeat pulse write nothing.",
+      "greenSince": "2026-12-22 IMMUNE-GUARDIAN-HOST-FACTS-FRESH simulation"
+    }
+  }
+}

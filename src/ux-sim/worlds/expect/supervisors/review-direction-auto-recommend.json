@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-DIRECTION-AUTO-RECOMMEND": {
+      "expect": "green",
+      "greenSince": "2026-12-21 REVIEW-DIRECTION-AUTO-RECOMMEND",
+      "reason": "The live review body records decisions on current-head facts and routes the corresponding repair."
+    }
+  }
+}

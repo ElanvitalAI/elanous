@@ -10,12 +10,12 @@ import { parseMainThreadRecipe } from '../main-thread.js';
 import { parsePromptOutputSpec, type PromptOutputSpec } from '../prompt-output.js';
 
 /** MAIN-THREAD-BUDGET: `main_thread` = the node's main-thread budget — past budget_ms the command becomes a sub-thread (main-thread.ts). */
-export type CommandRecipe = { command: string; dry_run_command?: string; timeout_ms?: number; main_thread?: { budget_ms: number; sub_timeout_ms: number } };
+export type CommandRecipe = { command: string; dry_run_command?: string; timeout_ms?: number; main_thread?: { budget_ms: number; sub_timeout_ms: number; start_next?: boolean } };
 /** GRAPH-LLM-JSON-OUTPUT — `output` declares the reply JSON (prompt-output.ts); without it the reply is stored as text. */
 export type PromptRecipe = { prompt: string; output?: PromptOutputSpec };
 /** In-process recipe. Nodes call it as `handler:<name>`; it must not be rejected while parsing sibling command recipes. */
 export type HandlerRecipe = { handler: string; timeout_ms?: number };
-export type Recipe = CommandRecipe | PromptRecipe | HandlerRecipe | ({ approval: string } & Partial<CommandRecipe>);
+export type Recipe = CommandRecipe | PromptRecipe | HandlerRecipe | ({ approval: string; irreversible?: boolean } & Partial<CommandRecipe>);
 
 export function requiredContractForNode(node: GraphNodeSpec): string | undefined {
   if (node.requires !== undefined) {
@@ -50,7 +50,7 @@ export function resolveNodeRecipe(
   recipes: Record<string, Recipe>,
   catalogRoles: ReadonlySet<string>,
   manifest?: GraphManifestDeclaration | null,
-): { command?: CommandRecipe; prompt?: PromptRecipe; approval?: { approval: string } } {
+): { command?: CommandRecipe; prompt?: PromptRecipe; approval?: { approval: string; irreversible?: boolean } } {
   if (node.recipe.startsWith('hitl:')) {
     if (node.kind !== 'hitl' || !manifest?.hitl.includes(node.nodeId) || !/^hitl:[a-z][a-z0-9-]*$/.test(node.recipe)) return {};
     const input = node.input && typeof node.input === 'object' && !Array.isArray(node.input)
@@ -141,8 +141,10 @@ export function recipesFor(path: string, recipeSource: string): Record<string, R
         (item.timeout_ms !== undefined && (!Number.isSafeInteger(item.timeout_ms) || (item.timeout_ms as number) < 0)) ||
         (item.dry_run_command !== undefined && (typeof item.dry_run_command !== 'string' || !item.dry_run_command.trim())) ||
         (item.command === undefined && (item.timeout_ms !== undefined || item.dry_run_command !== undefined)) ||
-        Object.keys(item).some(key => !['approval', 'command', 'dry_run_command', 'timeout_ms'].includes(key))) throw new Error(`invalid recipe: ${id}`);
+        (item.irreversible !== undefined && typeof item.irreversible !== 'boolean') ||
+        Object.keys(item).some(key => !['approval', 'command', 'dry_run_command', 'timeout_ms', 'irreversible'].includes(key))) throw new Error(`invalid recipe: ${id}`);
       recipes[id] = { approval: item.approval,
+        ...(item.irreversible === undefined ? {} : { irreversible: item.irreversible as boolean }),
         ...(item.command === undefined ? {} : { command: item.command as string }),
         ...(item.dry_run_command === undefined ? {} : { dry_run_command: item.dry_run_command as string }),
         ...(item.timeout_ms === undefined ? {} : { timeout_ms: item.timeout_ms as number }) };

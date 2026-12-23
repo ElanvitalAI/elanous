@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { prodInstanceRoot } from '../instance/resolve.js';
 import { Command } from 'commander';
 import { registerFreezeCommands } from '../cli/freeze-cli.js';
-import { awaitLandingMergesDrained, beginLandingMerge, disableLandingFreeze, enableLandingFreeze, inFlightLandingMerges, landingFreezePath, landingFreezeState, readLandingFreeze } from './landing-freeze.js';
+import { awaitLandingMergesDrained, beginLandingMerge, disableLandingFreeze, enableLandingFreeze, inFlightLandingMerges, landingFreezeFault, landingFreezePath, landingFreezeState, readLandingFreeze } from './landing-freeze.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { recordGraphRevision, resolveGraphRevisionState, revisionLedgerPath } from './graph-revision-guard.js';
 import { admitLandingMerge } from '../self-implement/frozen-merges.js';
@@ -42,8 +42,19 @@ test('L1 freeze state follows the producer across enable, expiry, and disable', 
     expect(landingFreezeState(readLandingFreeze(root, at))).toBe('on');
     disableLandingFreeze(root);
     expect(landingFreezeState(readLandingFreeze(root, at))).toBe('off');
+    // no end was named: it ends by itself after an hour, also one an older version wrote with no end
+    const open = enableLandingFreeze({}, root, at);
+    expect(open.until).toBe(new Date(+at + 3_600_000).toISOString());
+    writeFileSync(landingFreezePath(root), JSON.stringify({ ...open, until: null }));
+    expect(landingFreezeState(readLandingFreeze(root, new Date(+at + 3_599_000)))).toBe('on');
+    expect(landingFreezeState(readLandingFreeze(root, new Date(+at + 3_600_000)))).toBe('off');
+    // a broken file is named and holds nothing
     writeFileSync(landingFreezePath(root), '{}');
-    expect(() => readLandingFreeze(root, at)).toThrow('invalid landing freeze');
+    expect(readLandingFreeze(root, at)).toBeNull();
+    expect(landingFreezeFault(root)).toContain('invalid landing freeze');
+    const merge = beginLandingMerge(root, at, root);
+    expect(merge.frozen).toBeNull();
+    merge.end();
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -62,7 +73,8 @@ test('holdLaunches persists when opted in; legacy missing field reads false and 
     expect(guard.frozen).toEqual({ ...legacy, holdLaunches: false });
     for (const invalid of [null, 0, 'true', {}, []]) {
       writeFileSync(landingFreezePath(root), JSON.stringify({ ...legacy, holdLaunches: invalid }));
-      expect(() => readLandingFreeze(root, at)).toThrow('invalid landing freeze');
+      expect(readLandingFreeze(root, at)).toBeNull();
+      expect(landingFreezeFault(root)).toContain('invalid landing freeze');
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

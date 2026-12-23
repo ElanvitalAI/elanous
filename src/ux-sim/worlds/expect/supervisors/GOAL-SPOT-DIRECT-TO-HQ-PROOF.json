@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-SPOT-DIRECT-TO-HQ-PROOF":{"expect":"green","greenSince":"2026-12-23","reason":"A spot sends UDP to HQ's own address only, and only while the switch is on"}}}

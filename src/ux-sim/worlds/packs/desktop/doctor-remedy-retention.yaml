@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DOCTOR-REMEDY-RETENTION
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-RETENTION.ts

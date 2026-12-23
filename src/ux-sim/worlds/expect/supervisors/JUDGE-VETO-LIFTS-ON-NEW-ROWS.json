@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-VETO-LIFTS-ON-NEW-ROWS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A signed cell that a judge set back is judged again once its rows are written again after that signature; without new rows the set-back stands."
+    }
+  }
+}

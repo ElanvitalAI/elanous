@@ -13,4 +13,5 @@ fixture:
     hq_relay:
       order: [agy, codex, claude]
       queue_wait_sec: 0
+      body_full_wait_sec: 0
       bodies: { spot-capsule: remote }

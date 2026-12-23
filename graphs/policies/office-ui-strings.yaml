@@ -25,6 +25,8 @@ locales:
     office.rollout.retry: Retry from this stage
     office.rollout.retryFailed: Retry could not be submitted. Try again.
     office.rollout.needsHuman: Open assistance card
+    office.rollout.unknownStage: Unknown stage
+    office.rollout.unknownFailure: Unknown failure
     office.threePane.title: Three-pane live desktop
     office.threePane.waiting: Waiting for three-PC live streams
     office.threePane.live: Live
@@ -67,6 +69,8 @@ locales:
     office.rollout.retry: 이 단계부터 다시 시도
     office.rollout.retryFailed: 다시 시도하지 못했습니다. 한 번 더 시도해 주세요.
     office.rollout.needsHuman: 도움 요청 카드 열기
+    office.rollout.unknownStage: 알 수 없는 단계
+    office.rollout.unknownFailure: 알 수 없는 실패
     office.threePane.title: 3분할 실시간 데스크톱
     office.threePane.waiting: 3대 PC 실시간 화면을 기다리는 중
     office.threePane.live: 실시간

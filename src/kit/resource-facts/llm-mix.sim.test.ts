@@ -100,7 +100,7 @@ describe('effective mix — declared factors', () => {
     // every subscription slowed by pace (× 0.5) → only the share the pace took away spills to OpenRouter
     expect(effectiveMix(base, shipped, { 'openai-codex': 0.5, zai: 0.5, grok: 0.5 })).toEqual({ luna: 24.4, glm: 18.3, grok: 12.2, 'or-hydrogen': 45 });
     // every subscription at cap → the OpenRouter stage, split GLM-led by the shipped base weights
-    const out = { 'openai-codex': 0, zai: 0, grok: 0, claude: 0, agy: 0 };
+    const out = { 'openai-codex': 0, zai: 0, grok: 0, claude: 0, [shipped.payers.agy!]: 0 };
     expect(effectiveMix(shipped.mix['hand-hard']!.subscription!, shipped, out)).toMatchObject({ 'or-glm': 50, 'or-hydrogen': 30, 'or-luna': 20 });
     expect(effectiveMix(shipped.mix['hand-medium']!.subscription!, shipped, out)).toMatchObject({ 'or-glm': 40, 'or-glm-flash': 30, 'or-luna': 20, 'or-hydrogen': 10 });
     expect(effectiveMix(shipped.mix['hand-easy']!.subscription!, shipped, out)).toMatchObject({ 'or-glm-flash': 50, 'or-luna': 30, 'or-glm': 20 });

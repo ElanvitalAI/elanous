@@ -1,0 +1,37 @@
+schema: 1
+world: graph
+scenarios:
+  - id: RUN-WITHOUT-A-HAND-ALONE
+    module: src/ux-sim/sim-world/graph/run-without-a-hand.ts
+  - id: RUN-WITHOUT-A-HAND-A-PERSON-LANDED
+    module: src/ux-sim/sim-world/graph/run-without-a-hand.ts
+  - id: RUN-WITHOUT-A-HAND-TYPED
+    module: src/ux-sim/sim-world/graph/run-without-a-hand.ts
+  - id: RUN-WITHOUT-A-HAND-START-UNKNOWN
+    module: src/ux-sim/sim-world/graph/run-without-a-hand.ts
+  - id: RUN-WITHOUT-A-HAND-ONLY-LOOKED-AND-FAILED
+    module: src/ux-sim/sim-world/graph/run-without-a-hand.ts
+  - id: RUN-WITHOUT-A-HAND-DONE-WITH-A-REFUSED-STEP
+    module: src/ux-sim/sim-world/graph/run-without-a-hand.ts
+  - id: RUN-WITHOUT-A-HAND-NOTHING-DONE-AND-A-REPLAY
+    module: src/ux-sim/sim-world/graph/run-without-a-hand.ts
+  - id: RUN-WITHOUT-A-HAND-ONLY-MEASURES
+    module: src/ux-sim/sim-world/graph/run-without-a-hand.ts
+  - id: RUN-WITHOUT-A-HAND-OLD-RUN-WITH-AN-APPROVAL
+    module: src/ux-sim/sim-world/graph/run-without-a-hand.ts
+  - id: RUN-WITHOUT-A-HAND-SHIPPED-AXES
+    module: src/ux-sim/sim-world/graph/run-without-a-hand.ts
+  - id: RUN-WITHOUT-A-HAND-TYPED-WITH-A-WINDOW
+    module: src/ux-sim/sim-world/graph/run-without-a-hand.ts
+  - id: RUN-WITHOUT-A-HAND-APPROVED-WITHOUT-A-NAME
+    module: src/ux-sim/sim-world/graph/run-without-a-hand.ts
+  - id: RUN-WITHOUT-A-HAND-A-PERSON-AND-A-FAILURE
+    module: src/ux-sim/sim-world/graph/run-without-a-hand.ts
+  - id: RUN-WITHOUT-A-HAND-STOPPED-FROM-OUTSIDE
+    module: src/ux-sim/sim-world/graph/run-without-a-hand.ts
+  - id: RUN-WITHOUT-A-HAND-NEVER-REACHED-THE-WORK
+    module: src/ux-sim/sim-world/graph/run-without-a-hand.ts
+  - id: RUN-WITHOUT-A-HAND-SHIPPED-WORDS-ARE-EXITS
+    module: src/ux-sim/sim-world/graph/run-without-a-hand.ts
+  - id: RUN-WITHOUT-A-HAND-AN-ANSWER-THAT-CHANGED-NOTHING
+    module: src/ux-sim/sim-world/graph/run-without-a-hand.ts

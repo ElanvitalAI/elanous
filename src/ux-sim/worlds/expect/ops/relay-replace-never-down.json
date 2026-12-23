@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RELAY-REPLACE-NEVER-DOWN": {
+      "expect": "red",
+      "reason": "RELAY-REPLACE-NEVER-DOWN: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

@@ -7,10 +7,11 @@ import { catchTick } from '../../../kit/director-catch/live.js';
 import { nodeExecution, nodePlace, readLedger, type ConductorPorts, type GoalRow, type Ledger } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { writeJsonAtomic } from '../../../kit/homeostasis/ledger.js';
 import { fleetSlotsFrom, stageSlotsTick } from '../../../kit/stage-slots/index.js';
-import { liveFleetSlots, liveStageSlotsPolicy, stageSlotsSnapshotPath, writeStageSlotsSnapshot } from '../../../kit/stage-slots/live.js';
+import { fleetInflight, liveFleetSlots, liveStageSlotsPolicy, stageSlotsSnapshotPath, writeStageSlotsSnapshot } from '../../../kit/stage-slots/live.js';
 import { queueSignals } from '../../../kit/stage-slots/queues.js';
 import { liveStageVerification } from '../../../kit/stage-slots/verify-demand.js';
 import { rig } from '../fleet/spot-edge-conductor.js';
+import { missionFact } from '../supervisors/GOAL-FLEET-COMMON-RESOURCE-CHECK-V2-PROOF.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 function seedUniverse(root: string, now: Date, freeHosts: string[]) {
@@ -103,7 +104,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const fixedRoot = join(ctx.universeRoot, 'fixed');
       const fixed = seedUniverse(fixedRoot, now, freeHosts);
       const fallback = liveFleetSlots({ now: +now, stateRoot: fixedRoot, inflight: new Map() });
-      assert.match(fallback.why, /stage table 6 \(no fresh table\)/);
+      assert.match(fallback.why, /^host room \d+ · ceiling \d+$/);   // no table is read: the room is measured now
 
       const signals = queueSignals(fixedRoot, +now, slotPolicy, null);
       const fleetSignal = signals.find(s => s.stage === 'fleet-impl');
@@ -121,8 +122,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.equal(verification?.capRoom, 3);
       assert.equal(verification?.work?.running, 5);
 
+      // The table on disk is now older and lower than the room: 6 with 5 running would leave one place for three waiting goals.
+      const stale = JSON.parse(readFileSync(stageSlotsSnapshotPath(fixedRoot), 'utf8'));
+      stale.stages['fleet-impl'].cap = 6;
+      writeJsonAtomic(stageSlotsSnapshotPath(fixedRoot), stale);
+      const facts = [{ ...missionFact('free-host-0', +now, false), paid: false, ncpu: 16, load1: 1, memAvailGb: 92, loadAt: now.toISOString() }];
+      const caps: ReturnType<typeof liveFleetSlots>[] = [];
       nodeExecution({ dir: fixed.dir, now, policy: fixed.basePolicy, runId: 'fixed', ports: fixed.ports });
-      const placed = nodePlace({ dir: fixed.dir, now, policy: fixed.basePolicy, runId: 'fixed', ports: { ...fixed.ports, implementationCap: () => Math.min(measured!.cap, 20) } });
+      const placed = nodePlace({ dir: fixed.dir, now, policy: fixed.basePolicy, runId: 'fixed', ports: { ...fixed.ports,
+        implementationCap: (at, ledger) => { const cap = liveFleetSlots({ now: at, stateRoot: fixedRoot, inflight: fleetInflight(ledger), facts }); caps.push(cap); return cap; } } });
+      assert.equal(caps[0]?.limit, 'host-room');
+      assert.ok(caps[0]!.cap >= 8, JSON.stringify(caps[0]));
       assert.equal(placed.outcome, 'placed');
       assert.equal(fixed.launched.length, 3);
 

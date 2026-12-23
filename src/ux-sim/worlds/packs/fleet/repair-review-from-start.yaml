@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: REPAIR-REVIEW-KEEPS-THE-TEST
+    module: src/ux-sim/sim-world/fleet/repair-review-from-start.ts
+  - id: REPAIR-REVIEW-STILL-FINDS-EXTRAS
+    module: src/ux-sim/sim-world/fleet/repair-review-from-start.ts

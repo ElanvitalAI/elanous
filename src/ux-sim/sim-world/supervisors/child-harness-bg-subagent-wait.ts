@@ -2,7 +2,10 @@
 // pushed nothing — see src/worker/capsule-background-wait.ts). This synthetic scene drives the SHIPPED logic through
 // three seeds: a representative turn end, multiple concurrent background children, and a wait-spent handover that names
 // the still-running subagent. The head, the command and the result of every seed are recorded in the events ledger.
-import { backgroundResultsTurn, liveBackgroundTasks, waitForBackgroundTasks, type BackgroundTaskView } from '../../../worker/capsule-background-wait.js';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { runGitCommand } from '../../../git-fs/runner.js';
+import { backgroundResultsTurn, liveBackgroundTasks, loadBackgroundWaitPolicy, waitForBackgroundTasks, type BackgroundTaskView } from '../../../worker/capsule-background-wait.js';
 import type { SimWorldScenario } from '../types.js';
 
 const POLICY = { pollMs: 1, maxWaitMs: 4, maxRounds: 3, resultChars: 40 };
@@ -61,6 +64,55 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       && turn2.includes('- subagent c2 · still running past the wait')
       && JSON.stringify(record3.finished) === JSON.stringify([['a3', 'done']]) && record3.stillRunning.join() === 'b3'
       && turn3.includes('- subagent b3 (long study) · still running past the wait');
-    return ok ? { ok: true } : { ok: false, reason: 'The shipped background-wait behavior diverged from the turn-end contract', diff: JSON.stringify({ record1, record2, record3 }) };
+    if (!ok) return { ok: false, reason: 'The shipped background-wait behavior diverged from the turn-end contract', diff: JSON.stringify({ record1, record2, record3 }) };
+
+    // Real child-harness turn-end entry point (continueAfterBackgroundSubagents) across concurrent completion orders and seeds.
+    const { continueAfterBackgroundSubagents } = await import('../../../cli/agent-cli.js');
+    const { HARNESS_POLICY_ENV } = await import('../../../self-implement/harness-policy.js');
+    const { buildUserConfig } = await import('../../../user-config.js');
+    const head = runGitCommand(import.meta.dir, ['rev-parse', 'HEAD'], { encoding: 'utf-8' }).stdout.trim();
+    if (!/^[0-9a-f]{40}$/.test(head)) return { ok: false, reason: 'Missing checkout head', diff: head };
+    const policyPath = join(ctx.universeRoot, 'wait.yaml');
+    writeFileSync(policyPath, 'drivers:\n  child-harness:\n    background_wait: { poll_ms: 1000, max_wait_min: 0.05, max_rounds: 1, result_chars: 200 }\n');
+    const timeout = ctx.seed % 3 === 0;
+    const order = ctx.seed % 3 === 2 ? ['check', 'scene'] : ['scene', 'check'];
+    const tasks = new Map<string, BackgroundTaskView>([
+      ['scene', view('scene', 'running')],
+      ['check', view('check', 'running')],
+    ]);
+    const results: string[][] = [];
+    let elapsed = 0;
+    const previous = process.env[HARNESS_POLICY_ENV];
+    process.env[HARNESS_POLICY_ENV] = 'CHILD_HARNESS_END';
+    try {
+      await continueAfterBackgroundSubagents(buildUserConfig(join(ctx.universeRoot, 'config.yaml')), false, {
+        registry: { list: () => [...tasks.values()], get: (id) => tasks.get(id) },
+        sessionId: 'capsule-wait',
+        policyPath,
+        now: () => elapsed,
+        sleep: async (ms) => {
+          elapsed += ms;
+          const id = order.shift();
+          if (id && !(timeout && id === 'check')) {
+            tasks.set(id, view(id, 'done', { result: `${id} verified` }));
+          }
+        },
+        runTurn: async (text) => { results.push(text.split('\n').filter((line) => line.startsWith('- subagent '))); },
+      });
+    } finally {
+      if (previous === undefined) delete process.env[HARNESS_POLICY_ENV];
+      else process.env[HARNESS_POLICY_ENV] = previous;
+    }
+    ctx.recorder.event('capsule.turn-end', { head, command, seed: ctx.seed, elapsed, results });
+    const expected = [[
+      '- subagent scene · done: scene verified',
+      timeout ? '- subagent check · still running past the wait — finish without it or report it.'
+        : '- subagent check · done: check verified',
+    ]];
+    const expectedElapsed = timeout ? loadBackgroundWaitPolicy(policyPath).maxWaitMs : 2000;
+    if (elapsed !== expectedElapsed || JSON.stringify(results) !== JSON.stringify(expected)) {
+      return { ok: false, reason: 'Real child-harness turn-end did not wait and hand over concurrent subagents', diff: `After ${elapsed}ms expected ${JSON.stringify(expected)}, got ${JSON.stringify(results)}` };
+    }
+    return { ok: true };
   },
 }];

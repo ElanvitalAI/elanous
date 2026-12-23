@@ -75,7 +75,11 @@ export function checkFourRuleAlignment(paths: {
   const opQueueA = String(asObj(rnrDomains['op-대기열']).A ?? '').toUpperCase();
   const opWakeA = String(asObj(rnrDomains['op-깨움']).A ?? '').toUpperCase();
   const assignA = String(asObj(rnrDomains['배정']).A ?? '').toUpperCase();
-  const missingPrimary = batch.primaryQuestionOwners.filter(owner => !Object.hasOwn(actors, owner));
+  const actorAliases = new Set<string>(Object.keys(actors));
+  for (const actor of Object.values(actors)) {
+    for (const alias of asUpperList(asObj(actor).aliases)) actorAliases.add(alias);
+  }
+  const missingPrimary = batch.primaryQuestionOwners.filter(owner => !actorAliases.has(owner.toUpperCase()));
   const requiredResp = ['org', 'kpi', 'message_structure', 'rnr'];
   const hasAllResp = requiredResp.every(r => batch.opResponsibilities.includes(r));
   const ownersOk = opQueueA === batch.ownerA

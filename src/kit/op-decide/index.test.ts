@@ -37,7 +37,7 @@ test('an inbox case orders the sub deputy (delegated: the sender deputy) · an u
 
 test('worktree sweep keeps anything not provably safe and caps per tick', () => {
   const old = 0; const now = 10 * 24 * 3_600_000;
-  const w = (n: number, o: Record<string, unknown> = {}) => ({ path: `/s/wt/${n}`, branch: `b${n}`, clean: true, lastUsedMs: old + n, cwdInside: false, primary: false, ...o });
+  const w = (n: number, o: Record<string, unknown> = {}) => ({ path: `/s/wt/${n}`, branch: `b${n}`, clean: true, lastUsedMs: old + n, cwdInside: false, settled: true, primary: false, ...o });
   const many = Array.from({ length: p.worktree_sweep.per_tick_max + 3 }, (_, n) => w(n));
   const r = planWorktreeSweep([...many, w(900, { clean: null }), w(901, { lastUsedMs: null }), w(902, { branch: null })], p, now);
   expect(r.remove.length).toBe(p.worktree_sweep.per_tick_max);
@@ -80,9 +80,9 @@ test('real CEO overload tick uses ledger deadline and preserves capped decisions
     const swept: string[] = [];
     const door = (argv: readonly string[]) => { sent.push([...argv]); return { rc: 0, out: 'ok' }; };
     const decide = { crownConflict: () => false, deputyOf: () => null, triggerOf: () => null,
-      worktrees: (seat: string) => { swept.push(seat); return { repo: `/s/${seat}`, list: [{ path: `/s/${seat}/wt`, branch: 'b', clean: true, lastUsedMs: now - 7 * 86_400_000, cwdInside: false, primary: false }] }; } };
+      worktrees: (seat: string) => { swept.push(seat); return { repo: `/s/${seat}`, list: [{ path: `/s/${seat}/wt`, branch: 'b', clean: true, lastUsedMs: now - 7 * 86_400_000, cwdInside: false, settled: true, primary: false }] }; } };
     const facts = { fedKpi: () => ({ landedPerHour: 1000, aux: { greens: 1000 } }), loadPerCpu: () => 3,
-      hqCauses: () => [{ cause: 'worktrees', subject: 'OP', value: 164 }, { cause: 'worktrees', subject: 'TC', value: 140 }, { cause: 'tests-gates', value: 3 }] };
+      hqCauses: () => [{ cause: 'worktrees', subject: 'OP', value: 164, costPerRun: 4.1, runsPerHour: 40 }, { cause: 'worktrees', subject: 'TC', value: 140, costPerRun: 3.5, runsPerHour: 40 }, { cause: 'tests-gates', value: 3, costPerRun: 0.3, runsPerHour: 10 }] };
     const first = await runCeoTick({ root, nowMs: now, version: '0.4.19', door, ports: facts, decide });
     expect(first.heal?.symptom).toBe('hq-overload');
     expect(sent.some(a => a[0] === 'release' && a.includes('HQ-LOCAL-CHECKS-MOVE-OFF') && a.some(v => v.includes('기한 12분')))).toBe(true);
@@ -113,9 +113,9 @@ test('real grouped overload causes consume the ledger tick budget before the inb
     const sent: string[][] = [];
     const door = (argv: readonly string[]) => { sent.push([...argv]); return { rc: 0, out: 'ok' }; };
     const decide = { crownConflict: () => false, deputyOf: () => null, triggerOf: () => 'example',
-      worktrees: (seat: string) => ({ repo: `/s/${seat}`, list: [{ path: `/s/${seat}/wt`, branch: 'b', clean: true, lastUsedMs: now - 7 * 86_400_000, cwdInside: false, primary: false }] }) };
+      worktrees: (seat: string) => ({ repo: `/s/${seat}`, list: [{ path: `/s/${seat}/wt`, branch: 'b', clean: true, lastUsedMs: now - 7 * 86_400_000, cwdInside: false, settled: true, primary: false }] }) };
     const facts = { fedKpi: () => ({ landedPerHour: 1000, aux: { greens: 1000 } }), loadPerCpu: () => 3,
-      hqCauses: (mandate: typeof m) => groupLoadCauses(mandate.hq_overload, [{ pcpu: 300, cmd: 'bun test' }], [{ seat: 'OP', count: 164 }, { seat: 'TC', count: 140 }]) };
+      hqCauses: (mandate: typeof m) => [{ cause: 'worktrees', subject: 'OP', value: 164, costPerRun: 4.1, runsPerHour: 40 }, ...groupLoadCauses(mandate.hq_overload, [{ pcpu: 300, cmd: 'bun test' }], []).map(c => ({ ...c, costPerRun: c.value, runsPerHour: 1 }))] };
     const first = await runCeoTick({ root, nowMs: now, version: '0.4.19', door, ports: facts, decide });
     expect(first.heal?.symptom).toBe('hq-overload');
     expect(sent.some(a => a[0] === 'release' && a.includes('HQ-LOCAL-CHECKS-MOVE-OFF') && a.some(v => v.includes('기한 12분')))).toBe(true);

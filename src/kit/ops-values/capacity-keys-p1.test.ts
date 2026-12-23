@@ -92,6 +92,13 @@ describe('one ledger row moves each P1 reader', () => {
     expect(p.capacity.ask.maxExtra).toBe(6);
     expect(JSON.stringify(p)).toContain('"goalsPerTickMax":40');
   });
+  // 12-23 15:32: subagent_share went to 0 to stop bodies whose shell could not run a test; 15:41 four more went to spots, which do not read it.
+  test('fleet conductor: subagents can be stopped on spots too', async () => {
+    expect(loadFleetConductorPolicy().yield.spotSubagentFirst).toBe(true);
+    await set('fleet-conductor.yaml#yield.subagent_share', '0');
+    await set('fleet-conductor.yaml#yield.spot_subagent_first', 'false');
+    expect(loadFleetConductorPolicy().yield).toMatchObject({ spotSubagentFirst: false, subagentShare: 0 });
+  });
   test('burst lanes (memoised) · spot watch/demand · ready pool · stage-capacity rate and levers', async () => {
     liveBurstActuatorPolicy();
     await set('burst-actuators.yaml#max_units_per_pulse', '6');

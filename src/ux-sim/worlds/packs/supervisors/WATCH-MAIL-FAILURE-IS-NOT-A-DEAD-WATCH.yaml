@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: WATCH-MAIL-FAILURE-IS-NOT-A-DEAD-WATCH
+    module: src/ux-sim/sim-world/supervisors/WATCH-MAIL-FAILURE-IS-NOT-A-DEAD-WATCH.ts

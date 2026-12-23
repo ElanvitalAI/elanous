@@ -60,7 +60,7 @@ describe('remote hand wrapper — HQ gate first, ssh on any miss', () => {
   test('a claim (409) → the ssh path runs the CLI', async () => {
     const r = await runWrapper('HAND-CLAIM', ['work', 'next'], `http://127.0.0.1:${server.port}`);
     expect([r.rc, r.out]).toEqual([0, 'via ssh\n']);
-    expect(r.ssh).toContain('ssh -o BatchMode=yes -o ConnectTimeout=8 mshq');
+    expect(r.ssh).toMatch(/ssh .*-o BatchMode=yes -o ConnectTimeout=8 mshq/);
     expect(r.ssh).toContain('ELANOUS_TRACK=HAND-CLAIM');
   });
   test('timed-out walk → real 503 → wrapper falls back to ssh CLI', async () => {

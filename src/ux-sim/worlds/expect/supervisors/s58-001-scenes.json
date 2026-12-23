@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/higgsfield-seat-cap-configurable-budget": { "expect": "green", "reason": "A funded seat can produce only one video.", "greenSince": "2026-12-22" },
+    "supervisors/higgsfield-policy-duration-15": { "expect": "green", "reason": "The relay applies the explicit grant duration limit before upload and releases the hold.", "greenSince": "2026-12-22" },
+    "supervisors/S58-001-SCENES": { "expect": "green", "reason": "The available repaired finding scenes pass together.", "greenSince": "2026-12-22" }
+  }
+}

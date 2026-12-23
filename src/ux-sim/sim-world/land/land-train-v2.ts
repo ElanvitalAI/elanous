@@ -290,13 +290,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'LAND-TRAIN-V2-PREEMPTED-SHARD',
-    title: 'a shard preempted on a spot host is unmeasured: the cars go back, nobody is blamed',
+    title: 'a shard preempted on a spot host is unmeasured: asked again, and then nobody is blamed or held for it',
     async run(ctx) {
       const queue = [car(1801, ['src/ps/a.ts']), car(1802, ['src/ps/b.ts'])];
       const { res, ledger } = await run(ctx, queue, { pool: [{ host: 'wk-s', spot: true }], preemptSpot: true });
       ctx.recorder.event('preempt', { ...brief(res), shards: ledger.filter((e) => e.event === 'train.shard').map((e) => e.verdict) });
-      if (res.status !== 'done' || res.culprits.length || res.refused.length || res.landed.length || prs(res.sentBack) !== '1801,1802' || res.trains[0]?.verdict !== 'unmeasured')
-        return fail('preemption treated as red', 'unmeasured · 1801,1802 sent back · no culprit', brief(res));
+      if (res.status !== 'done' || res.culprits.length || res.refused.length || res.sentBack.length || prs(res.landed) !== '1801,1802' || res.trains[0]?.verdict !== 'unmeasured' || !ledger.some(e => e.event === 'train.unmeasured-lands'))
+        return fail('preemption treated as red', 'unmeasured · asked again · 1801,1802 land and are named · no culprit', brief(res));
       return { ok: true };
     },
   },

@@ -76,31 +76,31 @@ describe('ChatInput · seat requests', () => {
       else Reflect.deleteProperty(globalThis, 'HTMLElement');
     }
   });
-  test('CTO ask obeys disabled and in-flight submit gates', async () => {
-    const calls: string[] = [];
-    let finish!: (reply: { reply: string }) => void;
-    const client = {
-      listSeatRequests: async () => ({ items: [], seats: [] }),
-      submitSeatAsk: (text: string) => { calls.push(text); return new Promise<{ reply: string }>((resolve) => { finish = resolve; }); },
-    };
-    const daemon = { client: client as never, config: { baseUrl: '', token: '', provider: '' },
-      sessionId: '', setSessionId: () => {}, setConfig: () => {} };
+  test('a selection sends a structured recipient and attachment, preserving literal text', async () => {
+    const posts: unknown[] = [];
+    const client = { connectAcp: () => ({
+      ready: Promise.resolve('chat'), close() {},
+      async send(method: string, args: unknown) {
+        if (method === 'elanous/mail/thread') return { seats: [{ id: 'OP', title: 'COO' }], items: [] };
+        posts.push(args);
+        return { id: 42, items: [{ id: 42, from: 'HUMAN-WEB', to: 'OP', body: '@MK 그대로' }] };
+      },
+    }) };
+    const daemon = { client: client as never, config: { baseUrl: 'http://daemon', token: '', provider: '' },
+      sessionId: 'chat', setSessionId: () => {}, setConfig: () => {} };
     let tree!: ReturnType<typeof create>;
-    const view = (disabled: boolean) => <DaemonContext.Provider value={daemon}>
-      <ChatInput onSubmit={() => {}} disabled={disabled} />
-    </DaemonContext.Provider>;
-    await act(async () => { tree = create(view(true)); });
+    await act(async () => { tree = create(<DaemonContext.Provider value={daemon}>
+      <ChatInput onSubmit={() => { throw new Error('unexpected chat'); }} attachments={[{ id: 'att-a-b', filename: 'note' } as never]} />
+    </DaemonContext.Provider>); });
     try {
-      await act(async () => { tree.root.findByType('textarea').props.onChange({ target: { value: 'CTO에게 물어봐 상태?' } }); });
-      const enter = async () => { await act(async () => { tree.root.findByType('textarea').props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} }); }); };
-      await enter();
-      expect(calls).toHaveLength(0);
-      await act(async () => { tree.update(view(false)); });
-      await enter();
-      expect(calls).toEqual(['CTO에게 물어봐 상태?']);
-      await enter();
-      expect(calls).toHaveLength(1);
-      await act(async () => { finish({ reply: '기다립니다' }); });
+      const type = async (value: string) => act(async () => { tree.root.findByType('textarea').props.onChange({ target: { value } }); });
+      await type('@o');
+      await act(async () => { tree.root.findByProps({ 'aria-label': '받는 자리' }).findByType('button').props.onClick(); });
+      expect(tree.root.findByType('textarea').props.value).toBe('');
+      await type('@MK 그대로');
+      await act(async () => { tree.root.findByProps({ 'aria-label': 'Send' }).props.onClick(); });
+      expect(posts).toEqual([{ sessionId: 'chat', recipientId: 'OP', body: '@MK 그대로', attachmentIds: ['att-a-b'] }]);
+      expect(tree.root.findByProps({ role: 'log' }).findByType('strong').children.join('')).toContain('OP');
     } finally { await act(async () => { tree.unmount(); }); }
   });
   test('daemon client sends authenticated GET/POST with the request key and surfaces server errors', async () => {
@@ -127,7 +127,7 @@ describe('ChatInput · seat requests', () => {
     } finally { globalThis.fetch = original; }
   });
 
-  test('routes an addressed message with trailing newline to seat requests without a chip', async () => {
+  test('keeps literal @ text in chat without a chip', async () => {
     const chats: string[] = [];
     const calls: Array<{ seat?: string; text: string }> = [];
     const client = {
@@ -145,8 +145,8 @@ describe('ChatInput · seat requests', () => {
       expect(tree.root.findAllByType('button').filter((button) => button.props['aria-pressed'] === true)).toHaveLength(0);
       await act(async () => { tree.root.findByType('textarea').props.onChange({ target: { value: '@cmo 작업\n' } }); });
       await act(async () => { tree.root.findAllByType('button').at(-1)!.props.onClick(); });
-      expect(calls).toEqual([{ text: '@cmo 작업' }]);
-      expect(chats).toEqual([]);
+      expect(calls).toEqual([]);
+      expect(chats).toEqual(['@cmo 작업']);
     } finally { await act(async () => { tree.unmount(); }); }
   });
 
@@ -305,6 +305,8 @@ test('RTCU voice callback sends one screen task without pressing Send', async ()
   const universe = mkdtempSync(join(tmpdir(), 'chat-voice-callback-'));
   const voice = harness(universe, 1);
   const chat: string[] = [];
+  const calls: Array<{ text: string; via: 'voice' | 'text' }> = [];
+  const gate = { ...voice.gate, submit: (input: { text: string; via: 'voice' | 'text' }) => { calls.push(input); return voice.gate.submit(input); } };
   const daemon = {
     client: { listSeatRequests: async () => ({ items: [], seats: [] }) } as never,
     config: { baseUrl: '', token: '', provider: '' }, sessionId: '',
@@ -314,13 +316,14 @@ test('RTCU voice callback sends one screen task without pressing Send', async ()
   try {
     await act(async () => {
       tree = create(<DaemonContext.Provider value={daemon}>
-        <ChatInput screenGate={voice.gate} onSubmit={(text) => { chat.push(text); }} />
+        <ChatInput screenGate={gate} onSubmit={(text) => { chat.push(text); }} />
       </DaemonContext.Provider>);
     });
     await act(async () => {
       await tree!.root.findByType(KoreanDictation).props.onTranscript(':screen Notes: new note');
     });
     expect(voice.runs()).toBe(1);
+    expect(calls).toEqual([{ text: ':screen Notes: new note', via: 'voice' }]);
     expect(voice.events.filter(event => event.type === 'card')).toHaveLength(1);
     expect(tree!.root.findByType('textarea').props.value).toBe('');
     expect(chat).toEqual([]);
@@ -331,6 +334,60 @@ test('RTCU voice callback sends one screen task without pressing Send', async ()
     expect(voice.runs()).toBe(1);
   } finally {
     if (tree) await act(async () => { tree!.unmount(); });
+    rmSync(universe, { recursive: true, force: true });
+  }
+});
+
+test('onListFiles populates @ file picker and inserts selected relPath', async () => {
+  const queries: string[] = [];
+  const daemon = {
+    client: {} as never,
+    config: { baseUrl: '', token: '', provider: '' }, sessionId: '',
+    setSessionId: () => {}, setConfig: () => {},
+  };
+  let tree: ReturnType<typeof create> | undefined;
+  try {
+    await act(async () => {
+      tree = create(<DaemonContext.Provider value={daemon}>
+        <ChatInput onSubmit={() => {}} onListFiles={async (q) => {
+          queries.push(q);
+          return { cwd: '/repo', entries: [{ name: 'README.md', isDir: false, relPath: 'README.md' }] };
+        }} />
+      </DaemonContext.Provider>);
+    });
+    await act(async () => {
+      tree!.root.findByType('textarea').props.onChange({ target: { value: '@read' } });
+    });
+    await act(async () => { await new Promise((r) => setTimeout(r, 250)); });
+    expect(queries).toEqual(['read']);
+    const items = tree!.root.findAll((node) => node.type === 'li' && node.props?.role === 'button');
+    expect(items).toHaveLength(1);
+    await act(async () => {
+      items[0]!.props.onMouseDown({ preventDefault() {} });
+    });
+    expect(tree!.root.findByType('textarea').props.value).toBe('@README.md ');
+  } finally {
+    if (tree) await act(async () => { tree!.unmount(); });
+  }
+});
+
+test('busy screen task keeps the submitted draft and reports why', async () => {
+  const universe = mkdtempSync(join(tmpdir(), 'chat-screen-busy-'));
+  const voice = harness(universe, 1);
+  const gate = { ...voice.gate, submit: async () => ({ state: 'busy' as const }) };
+  const daemon = { client: { listSeatRequests: async () => ({ items: [], seats: [] }) } as never,
+    config: { baseUrl: '', token: '', provider: '' }, sessionId: '', setSessionId: () => {}, setConfig: () => {} };
+  let tree!: ReturnType<typeof create>;
+  try {
+    await act(async () => { tree = create(<DaemonContext.Provider value={daemon}>
+      <ChatInput screenGate={gate} onSubmit={() => { throw new Error('unexpected chat'); }} />
+    </DaemonContext.Provider>); });
+    await act(async () => { tree.root.findByType('textarea').props.onChange({ target: { value: ':screen Notes: type "hello"' } }); });
+    await act(async () => { tree.root.findByType('textarea').props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} }); });
+    expect(tree.root.findByType('textarea').props.value).toBe(':screen Notes: type "hello"');
+    expect(tree.root.findAllByProps({ role: 'alert' }).some(node => node.children.join('').includes('screen task is already running'))).toBe(true);
+  } finally {
+    if (tree) await act(async () => { tree.unmount(); });
     rmSync(universe, { recursive: true, force: true });
   }
 });

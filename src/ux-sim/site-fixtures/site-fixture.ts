@@ -83,7 +83,7 @@ export function saveSiteFixture(srcDir: string, outDir: string) {
       const dom = new JSDOM(data.toString('utf8'));
       for (const el of dom.window.document.querySelectorAll('*')) {
         if (['SCRIPT', 'IFRAME', 'FRAME', 'OBJECT', 'EMBED', 'BASE', 'META'].includes(el.tagName)) references.add(`unsupported element: ${el.tagName}`);
-        for (const attr of Array.from(el.attributes)) {
+        for (const attr of Array.from<{ name: string; value: string }>(el.attributes)) {
           const key = attr.name.toLowerCase();
           if (key.startsWith('on') || key === 'srcset' || key === 'srcdoc') references.add(`unsupported attribute: ${key}`);
           else if (['src', 'href', 'poster', 'action', 'formaction', 'data', 'xlink:href'].includes(key)) el.setAttribute(attr.name, check(attr.value, name));

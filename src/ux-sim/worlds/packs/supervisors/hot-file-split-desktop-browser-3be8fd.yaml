@@ -1,5 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - id: HOT-FILE-SPLIT-DESKTOP-BROWSER-3BE8FD
-    module: src/ux-sim/sim-world/supervisors/hot-file-split-desktop-browser-3be8fd.ts

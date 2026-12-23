@@ -29,7 +29,16 @@ export function recordIntake(root: string, input: IntakeInput): IntakeRow | null
       const map = loadLiaisonMap();
       if (!map) throw new Error('liaison map unavailable');
       const row = intakeLedgerRow(input, history, map, input.at);
-      appendFileSync(join(dir, 'intake.jsonl'), JSON.stringify(row) + '\n');
+      const path = join(dir, 'intake.jsonl');
+      // A valid final JSON record need not have a newline. Separate it before appending.
+      let separator = '';
+      try {
+        const contents = readFileSync(path, 'utf8');
+        if (contents && !contents.endsWith('\n')) separator = '\n';
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      appendFileSync(path, separator + JSON.stringify(row) + '\n');
       return row;
     } finally {
       lock.release();

@@ -160,6 +160,8 @@ export interface MailQueueState {
   threadOver?: Record<string, number>;
   /** PRESCRIPTION-TO-OWNER-KPI ②: ask id → when its «미회신» row went out (one row per ask · pruned with state_keep_h). */
   unansweredNoted?: Record<string, string>;
+  /** SEAT-ASSIGN-ALERTS-TO-ASSIGNER: `<assigner>:<hand>` → when a folded SEAT-ASSIGN «미회신» row went out (30m fold across ticks). */
+  unansweredHandFoldAt?: Record<string, string>;
 }
 const emptyState = (): MailQueueState => ({ handled: {}, held: {}, crownDrafted: {}, llmAt: [], stewardTickAt: null, lastBundleAt: {}, lastBundleDigest: {} });
 const statePath = (home: string): string => join(home, 'mail-queue-state.json');
@@ -180,6 +182,7 @@ function prune(st: MailQueueState, nowMs: number): void {
   for (const [k, r] of Object.entries(st.handled)) if (nowMs - Date.parse(r.at) > keepMs) delete st.handled[k];
   for (const [k, at] of Object.entries(st.crownDrafted)) if (nowMs - Date.parse(at) > keepMs) delete st.crownDrafted[k];
   for (const [k, at] of Object.entries(st.unansweredNoted ?? {})) if (nowMs - Date.parse(at) > keepMs) delete st.unansweredNoted![k];
+  for (const [k, at] of Object.entries(st.unansweredHandFoldAt ?? {})) if (nowMs - Date.parse(at) > keepMs) delete st.unansweredHandFoldAt![k];
   if (st.lastBundleAt) {
     for (const [k, at] of Object.entries(st.lastBundleAt)) {
       if (nowMs - Date.parse(at) > keepMs) {
@@ -285,7 +288,7 @@ export interface MailQueueDeps {
   clock?(): number;
   /** PRESCRIPTION-TO-OWNER-KPI ②: the «미회신» rows due now (graphs/policies/prescription-mail.yaml overdue — an ask with a reply duty
    *  past its deadline · no reply · no terminal receipt) · `noted` = ask ids that already got a row · null/absent = not watched. */
-  unanswered?(now: Date, noted: ReadonlySet<number>): Array<{ readonly id: number; readonly to: string; readonly key: string; readonly refs: string[]; readonly body: string }> | null;
+  unanswered?(now: Date, noted: ReadonlySet<number>, handFoldedAt?: ReadonlyMap<string, number>): Array<{ readonly id: number; readonly ids?: readonly number[]; readonly foldedHands?: readonly string[]; readonly suppressedIds?: readonly number[]; readonly to: string; readonly key: string; readonly refs: string[]; readonly body: string }> | null;
   /** COS-MAIL-TICK-V4: resolves after `ms` of that clock (sims advance their clock) · absent = a real timer. A heavy call (steward
    *  tick · Jev · the upper model) that has not answered when the tick budget runs out is left behind — the tick never waits on it. */
   wait?(ms: number): Promise<void>;
@@ -303,7 +306,7 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
   let st: MailQueueState = readQueueState(home);
   let work: Planned[] = [];
   let crownTodo: CrownItem[] = [];
-  let unansweredTodo: Array<{ readonly id: number; readonly to: string; readonly key: string; readonly refs: string[]; readonly body: string }> = [];
+  let unansweredTodo: Array<{ readonly id: number; readonly ids?: readonly number[]; readonly foldedHands?: readonly string[]; readonly suppressedIds?: readonly number[]; readonly to: string; readonly key: string; readonly refs: string[]; readonly body: string }> = [];
   let observedLastSentAt = new Map<string, number>();
   /** COS-LOOP-V4: the last news card (ref steward-mail:card) per recipient — the hourly news cadence reads its own kind only. */
   let observedLastFoldAt = new Map<string, number>();
@@ -480,7 +483,18 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
     }
     // ⑤ PRESCRIPTION-TO-OWNER-KPI ②: an ask with a reply duty past its deadline and no answer → one «미회신» row to its writer
     unansweredTodo = [];
-    try { unansweredTodo = deps.unanswered?.(now, new Set(Object.keys(st.unansweredNoted ?? {}).map(Number))) ?? []; } catch { unansweredTodo = []; }
+    const handFolded = new Map<string, number>();
+    for (const [k, at] of Object.entries(st.unansweredHandFoldAt ?? {})) {
+      const ms = Date.parse(at);
+      if (Number.isFinite(ms)) handFolded.set(k, ms);
+    }
+    try {
+      const raw = deps.unanswered?.(now, new Set(Object.keys(st.unansweredNoted ?? {}).map(Number)), handFolded) ?? [];
+      for (const u of raw) {
+        if (u.suppressedIds?.length) for (const sid of u.suppressedIds) (st.unansweredNoted ??= {})[String(sid)] = now.toISOString();
+        if (u.to) unansweredTodo.push(u);
+      }
+    } catch { unansweredTodo = []; }
     if (unansweredTodo.length) facts.push(`미회신 ${unansweredTodo.length}건(기한 지난 요청 · 답 0) → ${[...new Set(unansweredTodo.map(u => u.to))].join('·')} 행`);
     save();
     const by = (c: TriageClass) => work.filter(w => w.t.cls === c).length;
@@ -740,7 +754,8 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
         for (const r of rows) {
           const id = deps.post({ from: actor(), to: r.to, kind: 'alert', intent: 'alert', refs: r.refs, body: r.body, key: r.key });
           if (id === null) { out.push(`#${r.id} 실패`); continue; }
-          (st.unansweredNoted ??= {})[String(r.id)] = ctx.now.toISOString();
+          for (const aid of (r.ids?.length ? r.ids : [r.id])) (st.unansweredNoted ??= {})[String(aid)] = ctx.now.toISOString();
+          for (const hk of r.foldedHands ?? []) (st.unansweredHandFoldAt ??= {})[hk] = ctx.now.toISOString();
           out.push(`#${r.id} → #${id}`);
         }
         save();
@@ -808,8 +823,8 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
         const kinds = [...new Set(rows.map(w => w.t.route!.kind))];
         const dueMin = Math.min(...rows.map(w => w.t.route!.dueMin).filter(n => n > 0), 24 * 60);
         const seats = [...new Set(rows.map(w => w.item.to))];
-        const lines = rows.slice(0, 6).map(w => `#${w.item.id} ${w.item.from} ${w.t.route!.kind} ${flat(w.item.body, 120)}`);
-        const body = `[${actor()} · 주인 위임 · ${kinds.join('·')} → ${target} · 기한 ${dueMin}분] ${seats.join('·')} 앞으로 온 결정 ${rows.length}건 — 결정 등급 표상 주인이 ${target}(OP 아님) · 닫고 답은 보낸 이에게 · 못 닫으면 사다리 한 칸 위 — ${lines.join(' │ ')}${rows.length > 6 ? ` │ 그 밖 ${rows.length - 6}건` : ''} · 근거 msg:${ids.slice(0, 12).join(' msg:')}`;
+        const lines = rows.map(w => `#${w.item.id} ${w.item.from} ${w.t.route!.kind} ${flat(w.item.body, 120)}`);
+        const body = `[${actor()} · 주인 위임 · ${kinds.join('·')} → ${target} · 기한 ${dueMin}분] ${seats.join('·')} 앞으로 온 결정 ${rows.length}건 — 결정 등급 표상 주인이 ${target}(OP 아님) · 닫고 답은 보낸 이에게 · 못 닫으면 사다리 한 칸 위 — ${lines.join(' │ ')} · 근거 msg:${ids.slice(0, 12).join(' msg:')}`;
         const { DELEGATED_FROM_REF, DECISION_KIND_REF } = runtime.delegation();
         const refs = ['steward-mail:delegate', ...seats.map(s => `${DELEGATED_FROM_REF}${s}`), ...kinds.map(k => `${DECISION_KIND_REF}${k}`), ...ids.map(i => `msg:${i}`)];
         const out = deps.post({ from: actor(), to: target, kind: 'request', intent: 'decision', refs, body, key: `steward-mail:delegate:${target}:${ids.join(',')}`.slice(0, 200), deadlineAt: new Date(ctx.now.getTime() + dueMin * 60_000).toISOString() });
@@ -955,11 +970,11 @@ export interface LiveMailQueueOptions {
 /** The live doors. `o.storePath` / `o.ladder` = a sim universe's own ledger and ladder (the doors stay the real ones). */
 export function liveMailQueueDeps(env: MailQueueEnv, o: LiveMailQueueOptions = {}): MailQueueDeps {
   const home = runtime.memory().agentHome(env.stateRoot, env.card.id);
-  type MsgMod = { defaultMsgStorePath(): string; openMsgStore(p: string): MsgStore; openMsgStoreReadOnly(p: string): MsgStore };
+  type MsgMod = { defaultMsgStorePath(): string; openMsgStore(p: string): MsgStore; openMsgStoreReadOnly(p: string): MsgStore; messageBodySha256(body: string): string };
   const msg = (): MsgMod => load(['..', '..', 'msg', 'msg-store.js'].join('/')) as unknown as MsgMod;
   const path = () => o.storePath ?? msg().defaultMsgStorePath();
   type MsgRow = Record<string, unknown> & { id: number; from: string; createdAt: string; body: string; refs?: string[]; replyTo?: number | null; kind?: string | null; intent?: string | null; needsAck?: boolean | null; priority?: string | null; crownDirective?: unknown; origin?: { delegatedByCrown?: boolean; kind?: string } | null; correlationId?: string | null; doneWhen?: string | null; deadlineAt?: string | null };
-  type MsgStore = { close(): void; list(to: string, after: number, limit: number): MsgRow[]; getCursor(to: string): number; getMessage(id: number): MsgRow | null; unreadCount(to: string): number; db: { query(sql: string): { all(...a: unknown[]): unknown[]; get(...a: unknown[]): unknown } }; appendWithProvenance(row: Record<string, unknown>, key: string): { id: number }; recordReceipt(row: Record<string, unknown>): { recorded: boolean }; messageStatus(seat: string, id: number): string | null };
+  type MsgStore = { close(): void; list(to: string, after: number, limit: number): MsgRow[]; getCursor(to: string): number; getMessage(id: number): MsgRow | null; unreadCount(to: string): number; db: { query(sql: string): { all(...a: unknown[]): unknown[]; get(...a: unknown[]): unknown; run(...a: unknown[]): unknown }; transaction<T>(fn: () => T): () => T }; appendWithProvenance(row: Record<string, unknown>, key: string): { id: number }; recordReceipt(row: Record<string, unknown>): { recorded: boolean }; messageStatus(seat: string, id: number): string | null };
   const withStore = <T>(write: boolean, fn: (s: MsgStore) => T): T => {
     const m = msg(); const store = write ? m.openMsgStore(path()) : m.openMsgStoreReadOnly(path());
     try { return fn(store); } finally { store.close(); }
@@ -1129,18 +1144,35 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: LiveMailQueueOptions = {
       try { return withStore(true, store => store.appendWithProvenance({ from: m.from, to: m.to, kind: m.kind, intent: m.intent as 'info', refs: m.refs, body: m.body, ...(m.deadlineAt ? { deadlineAt: m.deadlineAt } : {}) }, m.key).id); }
       catch { return null; }
     },
-    unanswered(now, noted) {
+    unanswered(now, noted, handFoldedAt) {
       try {
-        type Ask = { id: number; from: string; to: string; deadlineAt: string; createdAt: string; body: string };
+        type Ask = { id: number; from: string; to: string; deadlineAt: string; createdAt: string; body: string; kind?: string; refs?: readonly string[] };
         const pm = load(['..', '..', 'kit', 'mail-door', 'prescription-mail.js'].join('/')) as unknown as {
           readPrescriptionMailPolicy(): unknown | null;
           overdueAsks(db: MsgStore['db'], policy: unknown, now: Date, exclude: ReadonlySet<number>): Ask[];
-          unansweredRows(asks: readonly Ask[], policy: unknown, actor: string, now: Date): Array<{ to: string; key: string; refs: string[]; body: string }> };
+          unansweredRows(asks: readonly Ask[], policy: unknown, actor: string, now: Date, handFoldedAt?: ReadonlyMap<string, number>): Array<{ to: string; key: string; refs: string[]; body: string; ids?: readonly number[]; foldedHands?: readonly string[]; suppressedIds?: readonly number[] }>;
+          suppressedAssignIds(asks: readonly Ask[], policy: unknown, now: Date, handFoldedAt?: ReadonlyMap<string, number>): number[] };
         const policy = pm.readPrescriptionMailPolicy();
         if (!policy) return null;
         const asks = withStore(false, store => pm.overdueAsks(store.db, policy, now, noted));
-        const rows = pm.unansweredRows(asks, policy, env.card.address, now);
-        return rows.map((r, i) => ({ id: asks[i]!.id, ...r }));
+        const candidates = new Set(pm.suppressedAssignIds(asks, policy, now, handFoldedAt));
+        const sup = withStore(true, store => store.db.transaction(() => {
+          const merged: number[] = [];
+          for (const ask of asks.filter(a => candidates.has(a.id))) {
+            const alert = store.list(ask.from, store.getCursor(ask.from), 1000).reverse().find(m =>
+              up(m.from) === up(env.card.address) && m.refs?.includes('cos:unanswered:assign') && m.refs.includes(`owner:${up(ask.to)}`));
+            if (!alert) continue;
+            const refs = [...new Set([...(alert.refs ?? []), `msg:${ask.id}`, ...(ask.refs ?? []).filter(r => r.startsWith('cell:'))])];
+            const body = alert.refs?.includes(`msg:${ask.id}`) ? alert.body : `${alert.body} · 추가 #${ask.id} ${(ask.refs ?? []).find(r => r.startsWith('cell:')) ?? ''}→${up(ask.to)}`;
+            store.db.query('UPDATE msg_messages SET refs_json = ?, body = ?, body_sha256 = ? WHERE id = ?').run(JSON.stringify(refs), body, msg().messageBodySha256(body), alert.id);
+            merged.push(ask.id);
+          }
+          return merged;
+        })());
+        const rows = pm.unansweredRows(asks.filter(a => !sup.includes(a.id)), policy, env.card.address, now);
+        const out: Array<{ id: number; ids?: readonly number[]; foldedHands?: readonly string[]; suppressedIds?: readonly number[]; to: string; key: string; refs: string[]; body: string }> = rows.map(r => ({ id: r.ids?.[0] ?? 0, ...r }));
+        if (sup.length) out.push({ id: sup[0]!, suppressedIds: sup, to: '', key: '', refs: [], body: '' });
+        return out;
       } catch (e) { lastReadError = runtime.failures().errorLine(e); return null; }
     },
     alreadyDelegated(ids, now) {

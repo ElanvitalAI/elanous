@@ -164,10 +164,22 @@ test('HTTP cancel, reconnect, concurrent process commits and overflow', async ()
     expect(ids).toEqual(Array.from({ length: 20 }, (_, i) => i + 2));
     await reader.cancel(); reader = undefined;
     store.appendEvent({ workerId: 'x'.repeat(70_000), type: 'output' });
-    const over = await fetch(url, { headers: { 'Last-Event-ID': '20' } });
-    const overflowReader = over.body!.getReader();
-    // The server must terminate, never emit a truncated oversized frame as success.
-    let output = ''; try { for (;;) { const r = await overflowReader.read(); if (r.done) break; output += text(r.value); } } catch {}
+    // The server must terminate, never emit a truncated oversized frame as success. Bun 1.5 ends it before the headers (ECONNRESET), 1.4 after.
+    let output = '', overflowRes: Response | undefined;
+    try {
+      overflowRes = await fetch(url, { headers: { 'Last-Event-ID': '20' } });
+    } catch (e) {
+      if ((e as { code?: string } | null)?.code !== 'ECONNRESET') throw e;
+    }
+    if (overflowRes) {
+      const overflowReader = overflowRes.body!.getReader();
+      try {
+        for (;;) { const r = await overflowReader.read(); if (r.done) break; output += text(r.value); }
+      } catch (e) {
+        const code = (e as { code?: string } | null)?.code;
+        if (code !== 'ECONNRESET' && !String(e).includes('closed')) throw e;
+      }
+    }
     expect(output).not.toContain('id: 22');
   } finally { abort.abort(); await reader?.cancel().catch(() => {}); server.stop(true); store.close(); }
 }, 15000);

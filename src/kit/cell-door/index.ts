@@ -11,7 +11,9 @@ import { spawnSync } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
 import type { Command } from 'commander';
 import { parse, stringify } from 'yaml';
-import { missingContractBlocks, parseGoalContract, type GoalContract, type GoalProof } from '../goal-contract/index.js';
+import { contractFromCard, missingContractBlocks, parseGoalContract, type GoalContract, type GoalProof } from '../goal-contract/index.js';
+import { isCodeCell } from '../contract-intake/draft.js';
+import type { ChecklistDispatchKind, ChecklistKind } from '../../release-loop/checklist.js';
 import { authorOrgGoalContract } from '../../org/org-contract.js';
 import { CELL_ID_RE, CONTRACT_SCENE_PLAN, SCENE_REF_RE, formatContractScene, parseContractScene, runContractScenes, type ContractScene, type ContractSceneVerdict } from '../contract-gate/index.js';
 import type { SimWorldPackId } from '../../ux-sim/sim-world/types.js';
@@ -386,7 +388,7 @@ export function cellCheckRefusal(cell: string, gaps: readonly SceneGap[], e4Miss
 }
 
 // ── board backfill: cells whose contract scenes are missing, by owner ───────────────────────────────────────────────────────
-export interface BoardCell { readonly id: string; readonly owner?: string; readonly status?: string; readonly contract?: unknown; readonly doneProof?: { universe: string; command: string }; readonly evidence?: string; readonly doneCriterion?: string }
+export interface BoardCell { readonly id: string; readonly title?: string; readonly owner?: string; readonly status?: string; readonly dispatchKind?: ChecklistDispatchKind; readonly kind?: ChecklistKind; readonly disposition?: string; readonly contract?: unknown; readonly doneProof?: { universe: string; command: string }; readonly evidence?: string; readonly doneCriterion?: string }
 export interface ProofGapsReport { readonly cells: number; readonly gapCells: number; readonly noE4: number; readonly byOwner: Record<string, { cells: string[]; scenes: number; noE4: string[] }> }
 export function proofGaps(items: readonly BoardCell[], registry: ReadonlyMap<string, SceneRow>, policy: CellDoorPolicy, opts: { includeRed?: boolean } = {}): ProofGapsReport {
   const byOwner: ProofGapsReport['byOwner'] = {};
@@ -442,6 +444,187 @@ export function retargetCell(cell: BoardCell, contract: GoalContract, registry: 
   return { cell: cell.id, owner, cls, changes, scenesStillMissing: left, ...(changes.length ? { contract: next } : {}), ...(universeSwapped ? { e4 } : {}) };
 }
 
+export function isCompleteGoalContract(raw: unknown): boolean {
+  if (!raw) return false;
+  const parsed = parseGoalContract(raw);
+  return 'value' in parsed && !parsed.legacy && !parsed.incomplete?.length;
+}
+
+export type BackfillOutcome = 'backfilled' | 'non-placeable' | 'already-non-placeable';
+export interface BackfillRow {
+  readonly cell: string;
+  readonly owner: string;
+  readonly outcome: BackfillOutcome;
+  readonly reason: string;
+  readonly contract?: GoalContract;
+  readonly e4?: string;
+  readonly e4Universe?: 'sim' | 'test';
+}
+export interface BackfillReport {
+  readonly total: number;
+  readonly backfilled: number;
+  readonly nonPlaceable: number;
+  readonly alreadyNonPlaceable: number;
+  readonly rows: readonly BackfillRow[];
+}
+
+export function backfillContractlessCell(
+  cell: BoardCell,
+  registry: ReadonlyMap<string, SceneRow>,
+  passedTests: readonly string[],
+  policy: Pick<CellDoorPolicy, 'testProvesRows' | 'e4' | 'defaultWorld' | 'proofKinds'>,
+  resolveCommand?: (cell: BoardCell) => string | null,
+): BackfillRow {
+  const owner = (cell.owner ?? '').split('/')[0] || '(none)';
+  if (cell.disposition === 'block' || cell.disposition === 'move') {
+    return { cell: cell.id, owner, outcome: 'already-non-placeable', reason: `disposition already ${cell.disposition}` };
+  }
+  const named = `${cell.evidence ?? ''}\n${cell.doneCriterion ?? ''}\n${cell.doneProof?.command ?? ''}`;
+  const tests = [...new Set(passedTests)].sort((a, b) => Number(named.includes(b)) - Number(named.includes(a)) || a.localeCompare(b));
+  const defaultResolve = (c: BoardCell): string | null => {
+    const { evidenceCommandResolution } = require('../../release-loop/checklist.js') as typeof import('../../release-loop/checklist.js');
+    return evidenceCommandResolution(c).command;
+  };
+  const cmd = (resolveCommand ?? defaultResolve)(cell);
+
+  let proofSpec: string | null = null;
+  let e4 = '';
+  let e4Universe: 'sim' | 'test' = 'test';
+  let world: string | undefined;
+
+  if (tests.length > 0) {
+    proofSpec = `test:${tests[0]!}`;
+    e4 = policy.e4.test.replaceAll('{ref}', tests[0]!);
+    e4Universe = 'test';
+  } else if (cmd) {
+    const { parseEvidenceRunCommand } = require('../../release-loop/checklist-evidence-run.js') as typeof import('../../release-loop/checklist-evidence-run.js');
+    const parsedCmd = parseEvidenceRunCommand(cmd);
+    if (!('refused' in parsedCmd)) {
+      if (parsedCmd.argv[0] === 'eln' && parsedCmd.argv[1] === 'sim' && parsedCmd.argv[2] === 'run' && parsedCmd.argv[3]) {
+        const ref = parsedCmd.argv[3];
+        const m = SCENE_REF.exec(ref);
+        if (m && sceneAt(registry, m[1]!, m[2]!)) {
+          proofSpec = `scene:${ref}`;
+          world = m[1]!;
+        } else {
+          proofSpec = `synthetic:${cmd}`;
+        }
+        e4 = cmd;
+        e4Universe = 'sim';
+      } else if (parsedCmd.argv[0] === 'bun' && parsedCmd.argv[1] === 'test' && parsedCmd.argv[2]) {
+        proofSpec = `test:${parsedCmd.argv[2]}`;
+        e4 = cmd;
+        e4Universe = 'test';
+      } else {
+        proofSpec = `synthetic:${cmd}`;
+        e4 = cmd;
+        e4Universe = 'sim';
+      }
+    }
+  }
+
+  if (!proofSpec) {
+    return { cell: cell.id, owner, outcome: 'non-placeable', reason: 'no runnable command or landed test' };
+  }
+
+  const fallbackCore = (): GoalContract['core'] => {
+    const claim = (cell.doneCriterion ?? cell.title ?? cell.id).replace(/\s+/gu, ' ').trim() || cell.id;
+    const plan = planCellNew({
+      id: cell.id,
+      claims: [claim],
+      proofs: [proofSpec!],
+      edges: ['a cell whose done-when has no runnable command'],
+      ...(world ? { world } : {}),
+      dispatchKind: 'code',
+      universeEvent: `synthetic event at the real entry point — ${e4}`,
+    }, policy, registry);
+    return plan.contract.core.map(row => ({ ...row, security4: 'unknown' as const }));
+  };
+  let parsed = cell.contract ? parseGoalContract(cell.contract) : contractFromCard(cell);
+  if (cell.contract && 'error' in parsed) {
+    let raw: unknown = cell.contract;
+    if (typeof raw === 'string') { try { raw = parse(raw); } catch { raw = null; } }
+    if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as Record<string, unknown>).contract === 'goal-contract@1') {
+      const rec = raw as Record<string, unknown>;
+      if (!Array.isArray(rec.core) || rec.core.length === 0) {
+        parsed = parseGoalContract({ ...rec, core: fallbackCore() });
+      }
+    }
+  }
+  let contract: GoalContract;
+  if ('value' in parsed) {
+    const retargeted = tests.length ? retargetCell(cell, parsed.value, registry, tests, policy).contract ?? parsed.value : parsed.value;
+    const targetWorld = (world ?? retargeted.sim?.device ?? policy.defaultWorld) as SimWorldPackId;
+    const edgeScene = `${targetWorld}/${cell.id}`;
+    const sim = retargeted.sim ?? { device: targetWorld, status: 'exists' as const };
+    const edges = retargeted.edges.length && !retargeted.edges_none_reason
+      ? retargeted.edges
+      : [{ id: 'E1', case: 'a cell whose done-when has no runnable command', expect: 'pinned' as const,
+        proof: { kind: 'sim' as const, ref: edgeScene, status: (sceneAt(registry, targetWorld, cell.id) ? 'exists' : 'new') as GoalProof['status'] } }];
+    const universe = retargeted.universe?.length
+      ? retargeted.universe
+      : [{ id: 'U1', universe: 'test' as const, event: `synthetic event at the real entry point — ${e4}`,
+        proof: { kind: 'synthetic' as const, ref: e4, status: 'exists' as const } }];
+    const core = retargeted.core.length ? retargeted.core : fallbackCore();
+    contract = {
+      contract: 'goal-contract@1',
+      ...(retargeted.goal ? { goal: retargeted.goal } : { goal: cell.id }),
+      core,
+      sim,
+      edges,
+      universe,
+      ...(retargeted.live_proof ? { live_proof: retargeted.live_proof } : {}),
+      ...(retargeted.proof_budget ? { proof_budget: retargeted.proof_budget } : {}),
+    };
+  } else {
+    contract = {
+      contract: 'goal-contract@1',
+      goal: cell.id,
+      core: fallbackCore(),
+      sim: { device: (world ?? policy.defaultWorld) as SimWorldPackId, status: 'exists' },
+      edges: [{ id: 'E1', case: 'a cell whose done-when has no runnable command', expect: 'pinned',
+        proof: { kind: 'sim', ref: `${world ?? policy.defaultWorld}/${cell.id}`, status: (sceneAt(registry, world ?? policy.defaultWorld, cell.id) ? 'exists' : 'new') as GoalProof['status'] } }],
+      universe: [{ id: 'U1', universe: 'test', event: `synthetic event at the real entry point — ${e4}`,
+        proof: { kind: 'synthetic', ref: e4, status: 'exists' } }],
+    };
+  }
+
+  if (!isCompleteGoalContract(contract)) {
+    return { cell: cell.id, owner, outcome: 'non-placeable', reason: 'generated contract incomplete' };
+  }
+
+  return {
+    cell: cell.id,
+    owner,
+    outcome: 'backfilled',
+    reason: tests.length ? `landed test ${tests[0]!}` : 'runnable command',
+    contract,
+    e4,
+    e4Universe,
+  };
+}
+
+export function backfillContractlessCells(
+  items: readonly BoardCell[],
+  registry: ReadonlyMap<string, SceneRow>,
+  passedTestsByCell: ReadonlyMap<string, readonly string[]>,
+  policy: Pick<CellDoorPolicy, 'testProvesRows' | 'e4' | 'defaultWorld' | 'proofKinds'>,
+  resolveCommand?: (cell: BoardCell) => string | null,
+): BackfillReport {
+  const rows: BackfillRow[] = [];
+  for (const item of items) {
+    if (item.status !== 'yellow' || !isCodeCell(item) || isCompleteGoalContract(item.contract)) continue;
+    rows.push(backfillContractlessCell(item, registry, passedTestsByCell.get(item.id) ?? [], policy, resolveCommand));
+  }
+  return {
+    total: rows.length,
+    backfilled: rows.filter(r => r.outcome === 'backfilled').length,
+    nonPlaceable: rows.filter(r => r.outcome === 'non-placeable').length,
+    alreadyNonPlaceable: rows.filter(r => r.outcome === 'already-non-placeable').length,
+    rows,
+  };
+}
+
 export interface CellNewInput {
   readonly id: string;
   readonly claims: readonly string[];
@@ -463,7 +646,7 @@ export interface CellNewPlan {
   readonly e4: { readonly universe: 'sim' | 'test'; readonly command: string };
   readonly doneCriterion: string;
 }
-export function planCellNew(input: CellNewInput, policy: CellDoorPolicy, registry: ReadonlyMap<string, SceneRow> = new Map()): CellNewPlan {
+export function planCellNew(input: CellNewInput, policy: Pick<CellDoorPolicy, 'e4' | 'proofKinds' | 'defaultWorld'>, registry: ReadonlyMap<string, SceneRow> = new Map()): CellNewPlan {
   if (!CELL_ID.test(input.id)) throw new Error(`cell new: id must be UPPER-KEBAB (A-Z0-9-): ${input.id}`);
   if (!input.claims.length) throw new Error('cell new: at least one --claim (what must be true when the cell is done)');
   // settlement (kit/goal-contract/settled.ts) never passes the edges slot on edges_none_reason outside docs-only — a cell without an
@@ -706,7 +889,11 @@ async function runRetarget(repo: string, policy: CellDoorPolicy, o: { version?: 
     if (!mayWriteReleaseChecklist(cmd)) return null;
     const { requireChecklistContract, setItem } = await import('../../release-loop/checklist.js');
     const by = process.env.ELANOUS_TRACK?.trim() || 'cell-door';
-    return (id: string, text: string, e4: string | undefined) => setItem(version, id, { contract: requireChecklistContract(text), ...(e4 ? { doneProof: { universe: 'test', command: e4 } } : {}), origin: { by: 'hand', via: 'cli' } }, by);
+    return {
+      contract: (id: string, text: string, e4: string | undefined, e4Universe: 'sim' | 'test' = 'test') =>
+        setItem(version, id, { contract: requireChecklistContract(text), ...(e4 ? { doneProof: { universe: e4Universe, command: e4 } } : {}), origin: { by: 'hand', via: 'cli' } }, by),
+      nonPlaceable: (id: string) => setItem(version, id, { disposition: 'block' }, by),
+    };
   })() : undefined;
   if (o.apply && !writer) return 1;
   const registry = sceneRegistry(repo, policy);
@@ -716,27 +903,51 @@ async function runRetarget(repo: string, policy: CellDoorPolicy, o: { version?: 
   for (const item of items) {
     if (!item.contract || item.status === 'green' || item.status === 'done') continue;
     const parsed = parseGoalContract(item.contract);
-    if (!('value' in parsed) || !contractSceneGaps(parsed.value, registry, { sceneExpectGreen: false }).length) continue;
+    if (!('value' in parsed) || parsed.legacy || parsed.incomplete?.length || !contractSceneGaps(parsed.value, registry, { sceneExpectGreen: false }).length) continue;
     rows.push(retargetCell(item, parsed.value, registry, tests.get(item.id) ?? [], policy));
   }
+  const backfill = backfillContractlessCells(items, registry, tests, policy);
   const outDir = o.outDir ?? (await import('node:fs')).mkdtempSync(join((await import('node:os')).tmpdir(), 'cell-retarget-'));
   const applied: string[] = []; const failed: string[] = [];
+  const backfillApplied: string[] = []; const nonPlaceableApplied: string[] = [];
   for (const r of rows) {
     if (r.cls !== 'green-capable' || !r.contract) continue;
     const file = join(outDir, `${r.cell}.contract.yaml`);
     writeFileSync(file, `# ${r.cell} — eln work cell proof-gaps --retarget (${r.changes.join(' · ')})\n${stringify(r.contract)}`);
     if (!writer) continue;
-    try { writer(r.cell, readFileSync(file, 'utf8'), r.e4); applied.push(r.cell); }
+    try { writer.contract(r.cell, readFileSync(file, 'utf8'), r.e4); applied.push(r.cell); }
     catch (e) { failed.push(`${r.cell}: ${e instanceof Error ? e.message : String(e)}`); }
   }
+  for (const r of backfill.rows) {
+    if (r.outcome === 'backfilled' && r.contract) {
+      const file = join(outDir, `${r.cell}.contract.yaml`);
+      writeFileSync(file, `# ${r.cell} — eln work cell proof-gaps --retarget backfill (${r.reason})\n${stringify(r.contract)}`);
+      if (!writer) continue;
+      try { writer.contract(r.cell, readFileSync(file, 'utf8'), r.e4, r.e4Universe); backfillApplied.push(r.cell); }
+      catch (e) { failed.push(`${r.cell}: ${e instanceof Error ? e.message : String(e)}`); }
+    } else if (r.outcome === 'non-placeable' && writer) {
+      try { writer.nonPlaceable(r.cell); nonPlaceableApplied.push(r.cell); }
+      catch (e) { failed.push(`${r.cell}: ${e instanceof Error ? e.message : String(e)}`); }
+    }
+  }
   const count = (c: RetargetClass) => rows.filter(r => r.cls === c).length;
-  if (o.json) { console.log(JSON.stringify({ gapCells: rows.length, greenCapable: count('green-capable'), needsScene: count('needs-scene'), noLandedTest: count('no-landed-test'), outDir, applied, failed, rows: rows.map(({ contract: _c, ...r }) => r) })); return failed.length ? 1 : 0; }
+  const backfillSummary = {
+    total: backfill.total,
+    backfilled: backfill.backfilled,
+    nonPlaceable: backfill.nonPlaceable,
+    alreadyNonPlaceable: backfill.alreadyNonPlaceable,
+    applied: backfillApplied,
+    nonPlaceableApplied,
+    rows: backfill.rows.map(({ contract: _c, ...r }) => r),
+  };
+  if (o.json) { console.log(JSON.stringify({ gapCells: rows.length, greenCapable: count('green-capable'), needsScene: count('needs-scene'), noLandedTest: count('no-landed-test'), outDir, applied, failed, rows: rows.map(({ contract: _c, ...r }) => r), backfill: backfillSummary })); return failed.length ? 1 : 0; }
   console.log(`proof-gaps --retarget${o.apply ? ' --apply' : ' (dry-run)'} · gap cells ${rows.length} · green-capable ${count('green-capable')} · needs scene ${count('needs-scene')} · no landed test ${count('no-landed-test')} · contracts ${outDir}`);
+  console.log(`  backfill contractless ${backfill.total} · backfilled ${backfill.backfilled} · non-placeable ${backfill.nonPlaceable} · already non-placeable ${backfill.alreadyNonPlaceable}`);
   const byOwner = new Map<string, Record<RetargetClass, number>>();
   for (const r of rows) { const b = byOwner.get(r.owner) ?? { 'green-capable': 0, 'needs-scene': 0, 'no-landed-test': 0 }; b[r.cls]++; byOwner.set(r.owner, b); }
   for (const [owner, b] of [...byOwner].sort((x, y) => y[1]['green-capable'] - x[1]['green-capable'])) console.log(`  ${owner}: green-capable ${b['green-capable']} · needs scene ${b['needs-scene']} · no landed test ${b['no-landed-test']}`);
   for (const r of rows.filter(x => x.cls === 'needs-scene')) console.log(`  needs scene ${r.cell} (${r.owner}): ${r.scenesStillMissing.join(', ')}`);
-  if (o.apply) console.log(`  applied ${applied.length}${failed.length ? ` · failed ${failed.length}: ${failed.join(' | ')}` : ''}`);
+  if (o.apply) console.log(`  applied ${applied.length} · backfill applied ${backfillApplied.length} · non-placeable marked ${nonPlaceableApplied.length}${failed.length ? ` · failed ${failed.length}: ${failed.join(' | ')}` : ''}`);
   return failed.length ? 1 : 0;
 }
 async function boardItems(version?: string): Promise<BoardCell[]> {

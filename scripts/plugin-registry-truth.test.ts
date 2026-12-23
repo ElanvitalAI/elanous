@@ -2,7 +2,7 @@ import { afterEach, expect, setDefaultTimeout, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { installDefaultPluginGroup } from '../src/plugins/install/plugin-install.js';
+import { DEFAULT_PLUGIN_GROUP, installDefaultPluginGroup } from '../src/plugins/install/plugin-install.js';
 import { compilePluginYaml } from '../src/plugins/core/plugin-yaml.js';
 import { auditPluginRegistry } from './plugin-registry-truth.js';
 
@@ -146,10 +146,20 @@ test('an installed manifest with no provided asset is not green', () => {
 test('isolated installation of the shipped default group has a ledger and real skill files', async () => {
   const root = mkdtempSync(join(tmpdir(), 'plugin-registry-shipped-'));
   roots.push(root);
-  await installDefaultPluginGroup({ root });
+  const consentRequests: string[][] = [];
+  await installDefaultPluginGroup({ root, consent: capabilities => {
+    consentRequests.push(capabilities);
+    return true;
+  } });
+  expect(consentRequests).not.toEqual([]);
+  for (const capabilities of consentRequests) expect(capabilities).not.toEqual([]);
   const report = auditPluginRegistry(root);
-  expect(report.status).toBe('pass');
-  expect(report.plugins).toHaveLength(6);
+  expect(report.status).toBe('unmeasured');
+  expect(report.plugins.map(plugin => plugin.key.split('/')[1]).sort())
+    .toEqual(DEFAULT_PLUGIN_GROUP.map(plugin => plugin.id).sort());
+  expect(report.problems).toEqual([]);
+  expect(report.plugins.every(plugin => plugin.problems.length === 0)).toBe(true);
+  expect(report.plugins.some(plugin => plugin.runtimeClaims.includes('aiTools'))).toBe(true);
   expect(report.plugins.every(plugin => plugin.providedFiles.includes('skill-root') || plugin.providedFiles.some(file => file.startsWith('skill:')))).toBe(true);
   expect(report.plugins.every(plugin => plugin.codeEntry === 'undeclared')).toBe(true);
 });

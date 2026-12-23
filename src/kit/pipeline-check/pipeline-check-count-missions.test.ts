@@ -69,6 +69,7 @@ test('counts relay and native missions persisted by conductor placement', async 
       : { door: 'native', why: 'native available' },
     prepareRelayMission: () => ({ ok: true, url: 'http://relay.example' }),
     launchMission: (_host, _batch, _goal, launch) => ({ ok: true, id: launch.agent }),
+    readMission: (_host, batchId, missionId) => ({ status: 'running' as const, id: missionId ?? batchId }),
   };
   const goals: Record<string, GoalRow> = {};
   for (const id of ['first', 'second']) {

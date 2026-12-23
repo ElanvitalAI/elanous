@@ -1,0 +1,65 @@
+'use client';
+
+// SKYDIVE-APP-ENTRY — Start Card (app, text, save, single-use approval) and Stop button while running.
+import type { ScreenStartPrompt } from '@/lib/chat-screen-entry';
+
+export interface ScreenStartCardProps {
+  readonly prompt: ScreenStartPrompt | null;
+  readonly running: boolean;
+  readonly planning?: boolean;
+  readonly onApprove: () => void;
+  readonly onDecline: () => void;
+  readonly onStop: () => void;
+}
+
+/** Renders the screen run approval card before start, or a Stop control while active. */
+export function ScreenStartCard({ prompt, running, planning = false, onApprove, onDecline, onStop }: ScreenStartCardProps) {
+  if (planning && !prompt) return <div role="status" data-elanous-screen-planning className="mx-4 mb-2 px-3 py-2 text-xs text-muted-foreground">Preparing the list for you to check… Nothing is typed yet.</div>;
+  if (!prompt && !running) return null;
+  if (running && !prompt) {
+    return (
+      <div data-elanous-screen-running className="mx-4 mb-2 flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2 text-xs text-card-foreground">
+        <span>Screen task running… Press Esc twice or Stop to cancel.</span>
+        <button type="button" onClick={onStop} data-elanous-action="screen-stop" className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1 font-medium text-destructive hover:bg-destructive/20">Stop</button>
+      </div>
+    );
+  }
+  if (!prompt) return null;
+  return (
+    <section data-elanous-screen-start-card className="mx-4 mb-2 rounded-lg border border-border bg-card p-3 text-sm text-card-foreground">
+      <div className="font-semibold">Run on screen: {prompt.app}</div>
+      <div className="mt-1 space-y-1 text-xs text-muted-foreground">
+        {prompt.window && <div>Window: <span data-elanous-screen-window className="text-foreground">{prompt.window}</span></div>}
+        {prompt.text !== null && <div>Type: <span className="font-mono text-foreground">{prompt.text}</span></div>}
+        {prompt.cells && (
+          <div>
+            <div>{prompt.cells.rows.length} rows, starting at {prompt.cells.start} {prompt.cells.file ? 'of a new file.' : 'of the open worksheet. Only empty cells are filled.'}</div>
+            {prompt.cells.file ? <div>New file: <span data-elanous-screen-file className="break-all text-foreground">{prompt.cells.file}</span>. An existing file is never replaced.</div>
+              : <div data-elanous-screen-method>Elanous writes the cells directly, or types them if Excel does not allow it. Undo in Excel may not take them back.</div>}
+            {prompt.cells.saved && <div data-elanous-screen-saved>Same list as last time in this file.</div>}
+            <table data-elanous-screen-cells className="mt-1 border-collapse font-mono text-foreground">
+              <tbody>{prompt.cells.rows.map((row, r) => <tr key={r}>{row.map((text, c) => {
+                const added = prompt.cells?.added.includes(`${String.fromCharCode(65 + c)}${r + 1}`);
+                return <td key={c} data-added={added || undefined} className={`border border-border px-2 py-0.5 ${added ? 'bg-primary/10 font-semibold' : ''}`}>{text}</td>;
+              })}</tr>)}</tbody>
+            </table>
+            {prompt.cells.added.length > 0 && <div className="mt-1">Highlighted cells are not in your message. Elanous added them.</div>}
+          </div>
+        )}
+        {prompt.sites && prompt.sites.length > 0 && <div>Sites: {prompt.sites.join(', ')}</div>}
+        {!prompt.cells?.file && <div>Save: {prompt.save ? 'Yes (Ctrl+S)' : 'No'}</div>}
+        <div>{prompt.cells?.file ? 'This approval covers this one file, once.' : 'This approval covers this window, once. Elanous asks again if the window or the list changes.'}</div>
+        {prompt.disclosure && (
+          <div className="mt-2 rounded border border-border/60 bg-muted/40 p-2">
+            <div className="font-medium text-foreground">{prompt.disclosure.title}</div>
+            {prompt.disclosure.lines.map((line, i) => <div key={i}>{line}</div>)}
+          </div>
+        )}
+      </div>
+      <div className="mt-3 flex items-center gap-2">
+        <button type="button" onClick={onApprove} data-elanous-action="screen-approve" className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:opacity-90">Approve once</button>
+        <button type="button" onClick={onDecline} data-elanous-action="screen-decline" className="rounded-md border border-border px-3 py-1 text-xs hover:bg-muted">Cancel</button>
+      </div>
+    </section>
+  );
+}

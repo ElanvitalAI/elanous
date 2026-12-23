@@ -29,7 +29,7 @@ export function composeFeaturePrompt(feature: string, cwd: string | undefined, c
     ...(preImplementSections ?? []).filter((section) => section.trim()).flatMap((section) => [section, '']),
     ...planStepsInstruction,
     CLEAN_BUILD_ANCHOR,
-    '- 완료를 선언하기 전에 **네가 바꾼/추가한 테스트 파일 경로만** 지정해 `bun test <파일>`(또는 `run_tests` 툴)로 통과를 확인하라(실패하면 통과까지 고쳐라). ⚠️ **경로 없는 전체 `bun test` 스위트는 돌리지 마라** — 통합/네트워크 테스트를 포함해 격리 worktree 에서 매우 느려 시간초과로 미완 처리된다(게이트도 변경 파일만 스코프하니 전체 불요·self typecheck 스코프와 대칭).',
+    '- 고친 뒤마다, 그리고 완료를 선언하기 전에 `bun bin/elanous.mjs --test self tests` 를 돌려라. **네가 바꾼 시험과, 네가 바꾼 코드를 쓰는 다른 시험**을 게이트와 같은 기준으로 골라 돌린다(타입 검사 없음 · 보통 1분 안). 전에 초록이던 시험이 깨지면 그 시험이 아니라 원인을 고쳐라. 이 명령이 없는 저장소면 바꾼 시험과 바꾼 코드를 쓰는 시험의 경로를 지정해 `bun test <파일>`(또는 `run_tests` 툴)로 확인하라. ⚠️ **경로 없는 전체 `bun test` 스위트는 돌리지 마라** — 통합/네트워크 테스트를 포함해 격리 worktree 에서 매우 느려 시간초과로 미완 처리된다(게이트도 변경 파일만 스코프하니 전체 불요·self typecheck 스코프와 대칭).',
     // ★ #2 tsc 수렴(2026-07-21) — F1 dogfood: refFacts 를 소비만 하고 정의 안 한 tsc-깨진 코드가 gate 까지
     //   갔다. + 잘못된 경로 `bun test` 의 "Ran 0 tests"(=0 fail)를 거짓 통과로 오인. 이를 명시 차단.
     // ⛔⛔ #3 상한 미달로 완주가 죽었다(2026-07-30 실측): 자식이 이 명령에 `timeoutMs: 120000` 을 골랐고

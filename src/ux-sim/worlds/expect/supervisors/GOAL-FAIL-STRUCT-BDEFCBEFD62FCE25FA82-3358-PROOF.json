@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-BDEFCBEFD62FCE25FA82-3358-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FAIL-STRUCT-BDEFCBEFD62FCE25FA82-3358",
+      "reason": "The 3358 held sweep (22×/12PR · hold by OP · sec-review-hold: until a43d review) is a line at the op-hold door, not an unclassified refusal; a real refusal in the same ledger still counts."
+    }
+  }
+}

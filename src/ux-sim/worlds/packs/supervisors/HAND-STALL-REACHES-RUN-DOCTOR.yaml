@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HAND-STALL-REACHES-RUN-DOCTOR
+    module: src/ux-sim/sim-world/supervisors/HAND-STALL-REACHES-RUN-DOCTOR.ts

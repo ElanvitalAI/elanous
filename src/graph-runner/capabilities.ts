@@ -538,7 +538,7 @@ function validatedContractInput(contractId: string, schema: GraphContractSchema,
   const { __validatedWrite: expected, ...actual } = input as Record<string, unknown>;
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === 'object' && !Array.isArray(value);
-  const fields = ['op', 'collection', 'owner', 'key', 'value', 'ownerScoped', 'status'] as const;
+  const fields = ['op', 'collection', 'owner', 'key', 'value', 'ownerScoped', 'status', 'idempotencyKey'] as const;
   const actualFields = Object.keys(actual).sort();
   const expectedFields = isRecord(expected) ? Object.keys(expected).sort() : [];
   if (!isRecord(expected) || actualFields.length !== expectedFields.length

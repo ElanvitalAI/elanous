@@ -161,6 +161,39 @@ export function capsuleBaseSyncPolicy() {
 }
 
 export type CapsuleGit = (cwd: string, args: readonly string[], timeoutMs?: number) => string;
+
+/** Read the current remote main and materialize that immutable commit through the capsule base door. */
+export function freshCapsuleMain(repo: string, git: CapsuleGit): string {
+  const p = capsuleBaseSyncPolicy();
+  try {
+    const line = git(repo, ['ls-remote', p.remote, 'refs/heads/main'], p.timeoutMs).trim();
+    const match = /^([a-f0-9]{40})\s+refs\/heads\/main$/.exec(line);
+    if (!match) throw Error('invalid main response');
+    const sha = match[1]!;
+    ensureCapsuleCommit(repo, sha, git);
+    return sha;
+  } catch {
+    throw Error('subagent-main-unavailable: cannot read or prepare remote main');
+  }
+}
+
+/** Resolve a named immutable commit before materializing either kind of capsule workspace. */
+export function ensureCapsuleCommit(repo: string, sha: string, git: CapsuleGit): void {
+  if (!/^[a-f0-9]{40}$/.test(sha)) return;
+  const p = capsuleBaseSyncPolicy();
+  let release: (() => void) | null = null;
+  try {
+    const common = git(repo, ['rev-parse', '--git-common-dir'], p.timeoutMs).trim();
+    if (!common) throw Error('missing common git directory');
+    release = acquireBaseFetchLock(join(resolve(repo, common), 'elanous-fetch-coalesce', 'repository-fetch.lock'), p.lockMs);
+    if (!release) throw Error('repository lock timed out');
+    try { git(repo, ['cat-file', '-e', `${sha}^{commit}`], p.timeoutMs); return; } catch { /* fetch only the missing object */ }
+    git(repo, ['fetch', '-q', '--no-tags', '--no-write-fetch-head', '--refmap=', 'origin', sha], p.timeoutMs);
+    git(repo, ['cat-file', '-e', `${sha}^{commit}`], p.timeoutMs);
+  } catch {
+    throw new Error(`Unable to prepare capsule base commit ${sha} from the local repository or origin`);
+  } finally { release?.(); }
+}
 /** The common object store is the host's warm mirror, including for linked fleet checkouts.
  * No remote-tracking ref or FETCH_HEAD is written. Lock covers history and worktree registration. */
 export function withCapsuleBase<T>(repo: string, head: string, repair: string | null, git: CapsuleGit, ready: () => T): T {
@@ -184,7 +217,7 @@ export function withCapsuleBase<T>(repo: string, head: string, repair: string | 
       }
     };
     for (const sha of [head, ...(repair ? [repair] : [])]) {
-      if (!/^[a-f0-9]{40}$/.test(sha)) throw Error('invalid pinned SHA');
+      if (!/^[a-f0-9]{40}$/.test(sha)) throw Object.assign(Error('a name'), { named: sha });
       try { call(['cat-file', '-e', `${sha}^{commit}`]); } catch { fetch(sha, false); }
     }
     if (repair) {
@@ -200,6 +233,7 @@ export function withCapsuleBase<T>(repo: string, head: string, repair: string | 
   } catch (error) {
     // Do not include raw transport stderr: it can contain credentials.
     debug.log('fleet.worktree', 'base-sync-failed', { head, repair });
-    throw new Error('git worktree base sync failed — pinned base/history unavailable', { cause: error });
+    const named = (error as { named?: string }).named;
+    throw new Error('git worktree base sync failed — ' + (named !== undefined ? `the base is a name, not a commit: ${named}` : 'pinned base/history unavailable'), { cause: error });
   } finally { release?.(); }
 }

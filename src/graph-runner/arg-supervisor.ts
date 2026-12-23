@@ -14,6 +14,7 @@ import { ArgFeedbackDurabilityError, readArgFeedback, type ArgFeedbackLedgerPort
 import { readGraphRun, runGraph, type GraphRunState } from './runner.js';
 import { advanceWeaveBreaker } from './runner/organ-unit.js';
 import { assertReleaseKnownIssueWaiverApproval, T6_WAIVER_DOCUMENT_SHA, T6_WAIVER_TABLE_SHA } from './release-known-issue-waiver.js';
+import { CardStore } from '../task-cards/card-store.js';
 export {
   freezeRunSupervisorBindings,
   loadSupervisorBindPolicy,
@@ -308,6 +309,8 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
   let applied = false;
   let durabilityUnknown = false;
   let terminalFailure: Error | undefined;
+  let inputRequiredReason: string | undefined;
+  let budgetCapHit: { readonly used: number; readonly maxAddedNodes: number } | undefined;
   const restore = async (): Promise<ArgStepResult> => {
     return runWithIncidentClaim(activeClaim.claimToken, async () => {
       request.mutableState.graphRevision = initialState.graphRevision;
@@ -332,8 +335,14 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
         return { outcome: 'input_required', evidence: `cap L${cap} forbids ARG ${effect.kind} (L${CAP_REQUIREMENT.structureAppend} required)` };
       if (effect.kind === 'clone-node') {
         const edits = [...(request.mutableState.adaptiveNodeAdjustments ?? []), effect];
-        if (edits.length > argAdjustmentPolicy().maxAddedNodes)
-          return { outcome: 'input_required', evidence: 'ARG node budget exhausted; approve additional capacity' };
+        const maxAddedNodes = argAdjustmentPolicy().maxAddedNodes;
+        if (edits.length > maxAddedNodes) {
+          budgetCapHit = { used: edits.length - 1, maxAddedNodes };
+          return {
+            outcome: 'input_required',
+            evidence: `ARG node budget exhausted (cap ${maxAddedNodes} added nodes); approve additional capacity`,
+          };
+        }
         withArgNodeAdjustments(applyAdaptiveSkipAndRewire(target.template!, request.mutableState), edits);
         request.mutableState.adaptiveNodeAdjustments = edits;
       } else if (effect.kind === 'retry-edge') {
@@ -610,6 +619,7 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
               ? await (async () => {
                   const { receipt } = await runArgVariantAb({
                     root: request.root, targetGraphPath: targetPath, edits: [plannedEffect],
+                    baselineGraph: withArgNodeAdjustments(applyAdaptiveSkipAndRewire(target.template!, initialState), initialState.adaptiveNodeAdjustments),
                     trials: request.variantAb!.trials, policyPath: request.variantAb!.policyPath,
                     supervisorId: identity as string, targetRunId: request.targetRunId,
                     gateEventId: request.gateEventId, createTrialHandlers: request.variantAb!.createTrialHandlers,
@@ -643,6 +653,7 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
         result = { outcome: 'fail', evidence: `reported revision differs from durable revision: ${result.evidence}`, graphRevision: actualRevision };
       if (verb === 'apply' && result.outcome === 'input_required' && actualRevision === beforeRevision) {
         // A validated high-risk effect may stop here without changing the graph.
+        inputRequiredReason = result.evidence;
       } else if (verb === 'apply' && (result.outcome !== 'ok' || actualRevision !== beforeRevision + 1))
         result = { outcome: actualRevision === beforeRevision ? 'fail' : 'rollback_required',
           evidence: `apply did not advance exactly one graphRevision: ${result.evidence}`, graphRevision: actualRevision };
@@ -699,6 +710,32 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
   // The legacy tick result has only complete/input_required; never turn its fallback
   // value into a completion event unless the graph actually reached done.
   const resultType = terminalNode === 'needs-human' ? 'input_required' as const : 'complete' as const;
+  let budgetCardId: string | undefined;
+  if (resultType === 'input_required' && budgetCapHit) {
+    const store = new CardStore(request.root);
+    try {
+      const card = store.createCard({
+        goalId: `arg-budget:${request.targetGraphId}:${request.targetRunId}`,
+        title: `ARG budget cap reached (${budgetCapHit.used}/${budgetCapHit.maxAddedNodes} added nodes) for ${request.targetGraphId}`,
+      });
+      store.appendSection(card.id, {
+        key: `incidents:arg-budget:${request.gateEventId}`,
+        owner: 'arg-supervisor',
+        content: JSON.stringify({
+          supervisorId: identity,
+          targetGraphId: request.targetGraphId,
+          targetRunId: request.targetRunId,
+          gateEventId: request.gateEventId,
+          used: budgetCapHit.used,
+          budgetCap: budgetCapHit.maxAddedNodes,
+          reason: inputRequiredReason,
+        }),
+      });
+      budgetCardId = card.id;
+    } finally {
+      store.close();
+    }
+  }
   if (terminalNode === 'done' || terminalNode === 'needs-human')
     await routeSupervisorEvent(request, identity as string, resultType, graphRun, revision);
   if (resultType === 'input_required') return { resultType, graphRun,
@@ -706,8 +743,9 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
     ...(knowhowClauseIds.length > 0 ? { knowhowClauseIds } : {}),
     requestState: { supervisorId: identity as string, targetGraphId: request.targetGraphId,
       targetRunId: request.targetRunId, gateEventId: request.gateEventId, graphRevision: revision,
+      ...(budgetCardId ? { budgetCardId } : {}),
       ...(openProposal ? { proposal: JSON.stringify(openProposal) } : {}) },
-    inputRequests: [{ kind: 'approval', prompt: openDecision?.reason ?? 'Approve the proposed release graph change' }] };
+    inputRequests: [{ kind: 'approval', prompt: openDecision?.reason ?? inputRequiredReason ?? 'Approve the proposed release graph change' }] };
   return { resultType, graphRun, graphRevision: revision, ...(knowhowClauseIds.length > 0 ? { knowhowClauseIds } : {}) };
 }
 

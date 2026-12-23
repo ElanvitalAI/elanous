@@ -90,3 +90,34 @@ test('a user PATH that cannot be written is a failure, not a silent success', as
   const w = world({ files: [`${ROOT}\\cmd\\git.exe`], ensurePath: () => ({ ok: false, error: 'could not write user PATH' }) });
   expect(await ensureWinUserGit(w.deps)).toMatchObject({ ok: false, action: 'failed', detail: 'Cannot update user PATH: could not write user PATH' });
 });
+
+const held = (code: string) => Object.assign(new Error(`${code}: rename`), { code });
+
+test('a folder Windows still holds after git ran is renamed as soon as it is free', async () => {
+  const w = world({ bundledRoot: BUNDLED, files: [`${BUNDLED}\\cmd\\git.exe`] });
+  const move = w.deps.move!;
+  let refused = 0;
+  let waited = 0;
+  const r = await ensureWinUserGit({ ...w.deps,
+    move: (from, to) => { if (refused < 12) { refused += 1; throw held('EPERM'); } move(from, to); },
+    wait: async ms => { waited += ms; } });
+  expect(r).toMatchObject({ ok: true, action: 'installed', source: 'bundled', gitDir: CMD });
+  expect(waited).toBe(3_000);
+  expect(w.files.has(`${ROOT}\\cmd\\git.exe`)).toBe(true);
+});
+
+test('a rename that never works ends, says why, and any other error is not retried', async () => {
+  const { bytes, sha } = goodZip();
+  for (const [code, perAttempt] of [['EPERM', 59], ['ENOSPC', 0]] as const) {
+    let waits = 0;
+    const w = world({ pin: { url: 'https://example.test/MinGit.zip', sha256: sha }, fetchArchive: async () => new Response(bytes),
+      move: () => { throw held(code); }, wait: async () => { waits += 1; } });
+    expect(await ensureWinUserGit(w.deps)).toMatchObject({ ok: false, detail: `MinGit download or installation failed (${code})` });
+    expect(waits).toBe(perAttempt * 2);
+  }
+});
+
+test('a stage folder that cannot be removed gives a reason instead of throwing', async () => {
+  const w = world({ remove: () => { throw held('EPERM'); } });
+  expect(await ensureWinUserGit(w.deps)).toMatchObject({ ok: false, detail: 'MinGit download or installation failed (EPERM)' });
+});

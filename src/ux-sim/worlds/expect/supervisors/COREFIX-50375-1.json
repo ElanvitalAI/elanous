@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50375-1": {
+      "expect": "green",
+      "reason": "Direct login only covers direct-capable slots; remaining impl demand is bounded by relay sessions.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

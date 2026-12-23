@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF": {
+      "expect": "green",
+      "reason": "Eight real answers of the night each get their cause, an action and an owner. RED before: 60 of 109 said only «unclassified».",
+      "greenSince": "2026-12-23 COUNT-FAILURE-CAUSES"
+    },
+    "fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF-UNNAMED-IS-TOLD": {
+      "expect": "green",
+      "reason": "A failure no rule names reaches its owner once, in the same tick, with its last words. RED before: it stayed in the ledger unread.",
+      "greenSince": "2026-12-23 COUNT-FAILURE-CAUSES"
+    },
+    "fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF-LETTER-LOST": {
+      "expect": "green",
+      "reason": "A letter that could not be sent goes out the next tick, once.",
+      "greenSince": "2026-12-23 COUNT-FAILURE-CAUSES"
+    },
+    "fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF-ON-ITS-WAY": {
+      "expect": "green",
+      "reason": "Work HQ is still publishing is a handover, not a failure. RED before: 14 finished goals were counted as failures.",
+      "greenSince": "2026-12-23 COUNT-FAILURE-CAUSES"
+    },
+    "fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF-PUBLISHED": {
+      "expect": "green",
+      "reason": "A refused try followed by a pull request ends as a pull request with no cause left behind.",
+      "greenSince": "2026-12-23 COUNT-FAILURE-CAUSES"
+    },
+    "fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF-REFUSED-FOR-GOOD": {
+      "expect": "green",
+      "reason": "When HQ gives up, the row says why and keeps the body's own answer once. RED before: the answer was overwritten.",
+      "greenSince": "2026-12-23 COUNT-FAILURE-CAUSES"
+    },
+    "fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF-NOTHING-TO-PUBLISH": {
+      "expect": "green",
+      "reason": "A branch without a commit becomes the failure the body described, not a handover for ever.",
+      "greenSince": "2026-12-23 COUNT-FAILURE-CAUSES"
+    },
+    "fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF-SPLIT-AT-HQ": {
+      "expect": "green",
+      "reason": "A goal whose pieces are on the board is not a failure.",
+      "greenSince": "2026-12-23 COUNT-FAILURE-CAUSES"
+    },
+    "fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF-WORDS-BEFORE-CLASS": {
+      "expect": "green",
+      "reason": "L2: a body cut by time that asked for a decision is a needs-decision failure: its words fit a later row than its class, and the words decide.",
+      "greenSince": "2026-12-23 COUNT-FAILURE-CAUSES"
+    },
+    "fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF-REFILL-TELLS": {
+      "expect": "green",
+      "reason": "The quick harvest of a refill tells the owner of an unnamed failure in the same tick, and the next full harvest does not tell again. RED before: it returned without telling.",
+      "greenSince": "2026-12-23 COUNT-FAILURE-CAUSES"
+    }
+  }
+}

@@ -1,0 +1,7 @@
+schema: 1
+world: land
+scenarios:
+  - { id: DECIDE-LOOKS-AT-EVERY-PR-IN-ONE-TICK, module: src/ux-sim/sim-world/land/decide-looks-at-every-pr.ts }
+  - { id: DECIDE-LOOKS-AT-EVERY-PR-NEXT-TICK-FIRST, module: src/ux-sim/sim-world/land/decide-looks-at-every-pr.ts }
+  - { id: DECIDE-LOOKS-AT-EVERY-PR-SAME-ANSWER, module: src/ux-sim/sim-world/land/decide-looks-at-every-pr.ts }
+  - { id: DECIDE-LOOKS-AT-EVERY-PR-MARK-STILL-HOLDS, module: src/ux-sim/sim-world/land/decide-looks-at-every-pr.ts }

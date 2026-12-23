@@ -10,6 +10,8 @@ top_n: 5
 cleared_ratio: 0.5          # the first class counts at most this share of the previous audit's count → verified
 acts_per_class_max: 3       # PRs acted on per class per audit (the oldest rows first)
 act_timeout_ms: 60000       # one eln door call
+door_fail_escalate_after: 3 # consecutive failures of the same door → escalate one human-readable line
+acts_budget_ms: 240000      # all calls of one audit (they run in one process); what is left waits for the next hour. Under the 300 s of its slot
 tail_bytes: 4000000         # read only the tail of each ledger (a 60-minute window is ~1 MB on the HQ · 12-09 measurement: 13 MB ledger)
 from: COS                   # every request row is sent by the organ captain (graphs/loop-agents/_organs/op/organ.yaml)
 escalate_to: OP             # the end of the succession = one think-layer card
@@ -19,6 +21,9 @@ receivers:                  # liveness = the mtime of this file under <state>/lo
   REVIEW-LOOP: { agent: review-loop, tick_file: last-tick.json, fresh_min: 60 }
   RUN-DOCTOR: { agent: run-doctor, tick_file: last-tick.json, fresh_min: 30 }
   FED-AUDITOR: { agent: fed-auditor, tick_file: last-tick.json, fresh_min: 60, consumes_prescriptions: false }  # ELAN-CENSUS-1209 #20: prescriptions unconsumed 1,973 min → its share goes to stand_in
+# PR-FIX-MAIL-REACHES-REPAIR (12-23): the pull requests RUN-DOCTOR was told about (one mail per PR and day) that are open and have no repair goal
+# an hour later. Counted on the row's `told`, read by the repair lines. The audit launches nothing for them.
+told: { to: RUN-DOCTOR, from: [LAND-GRAPH, REVIEW-ROUNDS], look_back_h: 24, answer_min: 60, goal_prefix: LAND-REPAIR- }
 # LANDING-AUDIT-CANDIDATES-ONLY (12-16): rows of PRs that are not landing candidates are dropped before any class is counted — 12-16
 # 07:24Z the top 5 carried #46982 (draft · «other:draft» #2), #46943 (MERGED 05:4xZ · counted stale-receipt + review-hold) and the
 # single-PR land graph's own claim park. Each drop is counted on the row's `excluded` (observed, never silent).
@@ -29,7 +34,7 @@ not_candidates:
   merged_why: ['state MERGED']                         # train.unpark-drop «state MERGED» (GitHub merged it outside the train)
 # LANDING-WAITS-NOT-REFUSALS (12-22): a row that says «still in line» is not a refusal. It is dropped before any class is counted and shown on
 # the row's `waits` instead (per door: count · oldest · owner). The train manager's refusal supervision reads the same rules.
-# code = the refusal class or the intake's skip reason · starts/ends = the sentence. First match wins. No target_min = counted only.
+# code = the refusal class or the intake's skip reason · starts/ends = the sentence. bare = nothing after the job key. First match wins. No target_min = counted only.
 waits:
   ended_by: [train.landed, train.unpark, train.unpark-drop, train.queue-drop, train.car-left]   # the PR left the line
   rules:
@@ -39,6 +44,7 @@ waits:
       match:
         - { starts: 'hold: cheap-check-', ends: ' queued' }
         - { starts: 'hold: cheap-check-', ends: ' running' }
+        - { starts: 'hold: cheap-check-', bare: true }   # the desk's answer carried no state word yet (12-22 20:24: 17 of the 28 «other:hold» rows)
         - { code: receipt-regate, starts: 're-gate in flight (in-flight)' }
         - { code: receipt-regate, starts: 're-gate in flight (requested)' }
     - id: train-queue          # a GREEN car waiting for a departure
@@ -48,6 +54,14 @@ waits:
     - id: draft                # its author has not marked it ready: no door owes it anything
       owner: author
       match: [{ code: draft }, { starts: 'hold: draft' }]
+    - id: op-hold              # FAIL-STRUCT-903BC685F2F958039A42-3462 (12-23 · «held» 13×/12PR): a hold a human set on purpose
+      owner: OP                # (hold by OP: 손 줄에서 옮김 · sec-review-hold: land-hold: out of today's bundle) is a line at a door
+      target_min: 240          # the hold owner closed, not a refusal — the owner owes the release; older than this = one incident to OP
+      match:
+        - { code: held }       # the queue's hold code on intake-skip envelopes and decision rows (no regex, the structured field)
+# LANDING-AUDIT-DOOR-STOP (12-22): an act that fails this many audits in a row for one cause is not tried again and one incident goes to the
+# owner. One act per probe_hours still tries it; the incident closes when the cause is over.
+door_stop: { after: 2, probe_hours: 6, owner: TC, severity: P1 }
 stand_in: RUN-DOCTOR        # a receiver that is up but does not consume prescriptions hands its share here
 # Classes — first match wins. match.cls = the ledger decision class · match.text = a phrase inside the train row's why (no regex).
 classes:
@@ -109,6 +123,16 @@ classes:
     match: { cls: [shard-red] }   # a train build red on every host it ran on — the train bisects it itself; this member only verifies and hands it on
     owner: TRAIN-MANAGER
     acts: []
+  - id: check-unmeasured       # the train's own check gave no answer (12-22: up to ten type checks on one host at once, all cut at 600 s) — neither
+    match: { text: ['pretsc-timeout', 'pre-tsc unmeasured', 'result=unmeasured', ':unmeasured:', ' unmeasured', 'Infrastructure retry exhausted'] }   # the PR nor
+    owner: TRAIN-MANAGER       # its author can fix it. The train retries the car itself; this member verifies the count falls and hands it on
+    acts: []
+  - id: check-red              # CHECK-RED-REACHES-REPAIR: 12-23 «other:pregate-red» was first with 12 PRs and had no rule. The PR's repair goal had
+    match: { cls: [pregate-red, baseline-failing-focused, tsc-preflight] }   # ended on an older head: the door starts it again for this head,
+    owner: RUN-DOCTOR          # with the names of what fails there
+    acts: [repair-goal]
+    acts_max: 15               # one ledger write each
+    door_act: true
   - id: ownerless-card
     match: { ownerless_card: true }
     owner: FED-AUDITOR
@@ -116,7 +140,8 @@ classes:
 # Acts — argv for the installed `eln` (src/instance/spawn-elanous.ts). Placeholders: {pr} {head} {head12} {owner} {from} {host} {class} {body} ⊕ {branch} (live).
 # An unclassified first class (`other:…`) has no act: the first class without a rule is a missing organ → escalate_to (think layer).
 acts:
-  repair-one: ['land', 'repair', 'one', '{pr}', '--head', '{head}', '--branch', '{branch}']   # {branch} = the remote branch whose tip is {head} (git ls-remote · live.ts) — unknown = the act is skipped «branch-unknown»
+  repair-one: ['repair-wake', '{pr}', '--head', '{head}']   # queues PR@head into land-graph/repair-wake.json (never spawns land repair one directly)
+  repair-goal: ['autopilot', 'goal', 'repair', '{pr}', '--head', '{head}', '--by', '{from}', '--why', '{text}']   # rc 0 = started · 3 = a goal is in line, so the next audit asks again · 2 = refused with its why
   recheck-other-host: ['job', 'submit', '--kind', 'pregate-light', '--by', '{from}', '--param', 'pr={pr}', '--param', 'head={head}', '--param', 'avoid_hosts={host}']
   pregate-head: ['job', 'submit', '--kind', 'pregate-light', '--by', '{from}', '--param', 'pr={pr}', '--param', 'head={head}']   # host admission is the gate desk's (PREGATE-HOSTS ledger)
   reclassify-request: ['msg', 'post', '--from', '{from}', '--to', '{owner}', '--kind', 'request', '--body', '[landing-audit · {class}] #{pr} @{head12} — re-check the same red signature; if main is green and only this car repeats it, rule the car the culprit (train classify) · {body}']

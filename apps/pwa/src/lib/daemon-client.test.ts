@@ -682,7 +682,7 @@ describe('DaemonClient.listProgressFrames — GET /v1/logs', () => {
     const result = await client.listProgressFrames(200);
 
     expect(String(calls[0]!.url)).toBe(
-      'http://localhost:31415/v1/logs?event=headless.progress-frame&limit=200',
+      'http://localhost:31415/v1/logs?event=headless.progress-frame&since=30m&limit=200',
     );
     expect(new Headers(calls[0]!.init?.headers).get('authorization')).toBe('Bearer tok-logs');
     expect(result.logs).toEqual([]);
@@ -1207,4 +1207,33 @@ describe('describeSocketError — «[object Event]» 대신 언제·어디', () 
     expect(describeSocketError(1, 'ws://127.0.0.1:31415/v1/acp')).toBe('socket error while open — connection dropped (127.0.0.1:31415)');
     expect(describeSocketError(0, 'not a url')).toContain('unknown-host');
   });
+});
+
+// TERMINAL-FRAME-LOG-OFF — every debugLog line is posted back to the daemon, so a line per output chunk doubles the work.
+it('a burst of stream updates leaves no log line per frame, a request and its answer still do', () => {
+  const realWebSocket = globalThis.WebSocket;
+  const realDebug = console.debug;
+  const lines: string[] = [];
+  MockWebSocket.instances = [];
+  globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+  console.debug = (line: unknown) => { lines.push(String(line)); };
+  try {
+    const acp = makeClient().connectAcp({ sessionId: 'burst' });
+    acp.ready.catch(() => undefined);
+    let seen = 0;
+    acp.on('sessionUpdate', () => { seen += 1; });
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    lines.length = 0;
+    const data = JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'burst', update: {} } });
+    for (let i = 0; i < 1_000; i++) ws.dispatchEvent(new MessageEvent('message', { data }));
+    expect(seen).toBe(1_000);
+    expect(lines).toEqual([]);
+    ws.respondError(1, 'no');
+    expect(lines.some((line) => line.includes('webterm.acp.frame.in'))).toBe(true);
+    acp.close();
+  } finally {
+    globalThis.WebSocket = realWebSocket;
+    console.debug = realDebug;
+  }
 });

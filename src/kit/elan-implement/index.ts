@@ -85,8 +85,8 @@ export function loadElanImplementPolicy(path = ELAN_IMPLEMENT_POLICY): ElanImple
 export interface CellView { readonly id: string; readonly status: string; readonly owner?: string | null; readonly claimedBy?: string | null; readonly writer?: string | null; readonly updatedAt: string }
 /** An open PR (the open-PR snapshot row). */
 export interface PrView { readonly number: number; readonly head: string; readonly branch: string; readonly title?: string }
-export interface RxTaskRef { readonly id: string; readonly organ: string; readonly symptom: string }
-export interface RxTaskInput { readonly id: string; readonly organ: string; readonly actor: string; readonly door: string; readonly kpi: string; readonly symptom: string; readonly status: string }
+export interface RxTaskRef { readonly id: string; readonly organ: string; readonly symptom: string; readonly actor?: string; readonly step?: number }
+export interface RxTaskInput { readonly id: string; readonly organ: string; readonly actor: string; readonly door: string; readonly kpi: string; readonly symptom: string; readonly status: string; readonly step?: number }
 export interface Task { readonly cell: string; readonly pr: number | null; readonly kind: PrescriptionKind; readonly rx?: RxTaskRef }
 /** A body choice: the body ⊕ (a subagent) its brain. `key` = what «tried» remembers (a subagent may come back on another brain). */
 export interface BodyPick { readonly body: string; readonly door: BodyDoor; readonly brain?: string; readonly key: string }
@@ -114,7 +114,9 @@ export interface BodyObservation {
 export interface ClosedTask { readonly cell: string; readonly outcome: 'harvest' | 'giveup' | 'yield'; readonly at: string }
 /** A body door that refused a task's new lease (pool empty · door down) — the task tries the next body inside lease_wall_min. */
 export interface RefusedStart { readonly cell: string; readonly key: string; readonly at: string }
-export interface ElanImplementState { readonly leases: readonly Lease[]; readonly closed: readonly ClosedTask[]; readonly refused?: readonly RefusedStart[] }
+/** An Rx write still owed after a body action; retained across ticks independently of live leases. */
+export interface PendingRxOutcome { readonly cell: string; readonly rx: RxTaskRef; readonly outcome: 'done' | 'no-effect'; readonly why: string; readonly successionOnFailure?: boolean; readonly startedAt?: string }
+export interface ElanImplementState { readonly pendingRx?: readonly PendingRxOutcome[]; readonly pendingLedger?: readonly Record<string, unknown>[]; readonly leases: readonly Lease[]; readonly closed: readonly ClosedTask[]; readonly refused?: readonly RefusedStart[] }
 /** Recent outcome counts per body (from the Elan's ledger). */
 export type BodyRecord = Readonly<Record<string, { readonly harvest: number; readonly ended: number }>>;
 export type ElanImplementAction =
@@ -122,7 +124,7 @@ export type ElanImplementAction =
   | { do: 'relet'; cell: string; pr: number | null; kind: PrescriptionKind; rx?: RxTaskRef; from: Lease; pick: BodyPick; n: number; tried: readonly string[]; why: string }
   | { do: 'yield'; cell: string; pr: number | null; from: Lease; why: string }
   | { do: 'harvest'; cell: string; pr: number | null; from: Lease; head: string; commits: number }
-  | { do: 'giveup'; cell: string; pr: number | null; from?: Lease; why: string }
+  | { do: 'giveup'; cell: string; pr: number | null; from?: Lease; cause?: 'exhausted' | 'completed' | 'pr-closed'; why: string }
   | { do: 'keep'; cell: string; pr: number | null; from: Lease; why: string };
 
 const holderOf = (c: CellView): string => (c.writer || c.claimedBy || c.owner || '').trim();
@@ -157,13 +159,13 @@ export function rxTasks(rows: readonly RxTaskInput[], actor: string, board: stri
         : Number(/(?:pr\s*#?|#)(\d+)/iu.exec(`${r.symptom} ${r.door}`)?.[1] ?? NaN);
       if (!Number.isInteger(prRaw) || prRaw <= 0 || !prs.has(prRaw)) continue;
       seen.add(cell.id);
-      out.push({ cell: cell.id, pr: prRaw, kind: 'repair', rx: { id: r.id, organ: r.organ, symptom: r.symptom } });
+      out.push({ cell: cell.id, pr: prRaw, kind: 'repair', rx: { id: r.id, organ: r.organ, symptom: r.symptom, actor: r.actor, ...(r.step !== undefined ? { step: r.step } : {}) } });
       continue;
     }
     if (!p.rx.kinds.includes('implement') || !p.rx.implementDoors.some(d => door.startsWith(d))) continue;
     if (openPrForCell(cell.id, prs)) continue;
     seen.add(cell.id);
-    out.push({ cell: cell.id, pr: null, kind: 'implement', rx: { id: r.id, organ: r.organ, symptom: r.symptom } });
+    out.push({ cell: cell.id, pr: null, kind: 'implement', rx: { id: r.id, organ: r.organ, symptom: r.symptom, actor: r.actor, ...(r.step !== undefined ? { step: r.step } : {}) } });
   }
   return out;
 }
@@ -221,7 +223,8 @@ const failedAfter = (l: Lease): readonly string[] =>
 export function decideLease(l: Lease, cell: CellView | undefined, pr: PrView | undefined, o: BodyObservation, i: Pick<TickInput, 'weights' | 'record' | 'now' | 'policy'>): ElanImplementAction {
   const p = i.policy;
   const base = { cell: l.cell, pr: l.pr, from: l };
-  if ((l.pr !== null && !pr) || !cell || cell.status === 'done' || cell.status === 'green') return { do: 'giveup', ...base, why: l.pr !== null && !pr ? 'PR closed or merged' : 'cell gone or done' };
+  if (l.pr !== null && !pr) return { do: 'giveup', ...base, cause: 'pr-closed', why: 'PR closed or merged' };
+  if (!cell || cell.status === 'done' || cell.status === 'green') return { do: 'giveup', ...base, cause: 'completed', why: 'cell gone or done' };
   const holder = holderOf(cell).toUpperCase();
   const own = [l.holder ?? '', ...(l.released ?? [])].map(x => x.toUpperCase());
   if (holder && !own.includes(holder)) return { do: 'yield', ...base, why: `taken by ${holder}` };
@@ -230,7 +233,7 @@ export function decideLease(l: Lease, cell: CellView | undefined, pr: PrView | u
   if (l.pending) {
     const next = replacement();
     return next ? { do: 'relet', ...base, kind: l.kind, ...(l.rx ? { rx: l.rx } : {}), pick: next, n: l.n + 1, tried: [...l.tried, next.key], why: 'the body before was refused' }
-      : { do: 'giveup', ...base, why: l.n >= p.maxLeasesPerTask ? `max_leases_per_task ${p.maxLeasesPerTask}` : 'no body left' };
+      : { do: 'giveup', ...base, cause: 'exhausted', why: l.n >= p.maxLeasesPerTask ? `max_leases_per_task ${p.maxLeasesPerTask}` : 'no body left' };
   }
   const ended = o.state === 'ended' || o.state === 'gone';
   const commits = o.commits ?? 0;
@@ -244,14 +247,18 @@ export function decideLease(l: Lease, cell: CellView | undefined, pr: PrView | u
   if (!overWall && !noCommitWindow && quiet < p.stallTicks) return { do: 'keep', ...base, why: ended ? `ended · quiet ${quiet}/${p.stallTicks}` : o.state };
   const why = overWall ? `wall ${p.leaseWallMin}m · 0 commits` : noCommitWindow ? `no commit in ${stallMin}m` : `${o.note ?? 'ended'} after a turn · 0 commits`;
   const next = replacement();
-  if (!next) return { do: 'giveup', ...base, why: `${why} · ${l.n >= p.maxLeasesPerTask ? `max_leases_per_task ${p.maxLeasesPerTask}` : 'no body left'}` };
+  if (!next) return { do: 'giveup', ...base, cause: 'exhausted', why: `${why} · ${l.n >= p.maxLeasesPerTask ? `max_leases_per_task ${p.maxLeasesPerTask}` : 'no body left'}` };
   return { do: 'relet', ...base, kind: l.kind, ...(l.rx ? { rx: l.rx } : {}), pick: next, n: l.n + 1, tried: [...l.tried, next.key], why };
 }
 
 /** One tick: supervise every live lease, then lease new tasks up to per_tick_max / active_max. Pure. */
 export function elanImplementTick(i: TickInput): ElanImplementAction[] {
-  const actions = i.state.leases.map(l => decideLease(l, i.cells.get(l.cell), l.pr !== null ? i.prs.get(l.pr) : undefined, i.observe(l), i));
-  const busy = new Set(i.state.leases.map(l => l.cell));
+  const actions = i.state.leases.map(l => {
+    const pr = l.pr !== null ? i.prs.get(l.pr) : openPrForCell(l.cell, i.prs) ?? undefined;
+    const bound = l.pr === null && pr ? { ...l, pr: pr.number } : l;
+    return decideLease(bound, i.cells.get(l.cell), pr, i.observe(l), i);
+  });
+  const busy = new Set([...i.state.leases.map(l => l.cell), ...(i.state.pendingRx ?? []).map(r => r.cell)]);
   // a harvested or given-up task is not re-adopted inside success_window_h · a yield never blocks (the hand that took it may let it go)
   const closed = new Set(i.state.closed.filter(c => c.outcome !== 'yield' && i.now.getTime() - Date.parse(c.at) < i.policy.successWindowH * 3_600_000).map(c => c.cell));
   let alive = actions.filter(a => a.do === 'keep' || a.do === 'relet').length;
@@ -298,7 +305,7 @@ export function applyActions(s: ElanImplementState, actions: readonly ElanImplem
     } else closed.push({ cell: a.cell, outcome: a.do, at });
   }
   const cut = now.getTime() - 24 * 3_600_000; // not-policy: the refusal memory is trimmed after a day (unit bound, not a rule)
-  return { leases, closed: closed.slice(-500), refused: refused.filter(r => Date.parse(r.at) >= cut).slice(-500) };
+  return { pendingRx: s.pendingRx, ...(s.pendingLedger?.length ? { pendingLedger: s.pendingLedger } : {}), leases, closed: closed.slice(-500), refused: refused.filter(r => Date.parse(r.at) >= cut).slice(-500) };
 }
 
 /** The repair goal text a capsule body (harness child · subagent) receives — the land repair unit line (kit/elan-organ form-source

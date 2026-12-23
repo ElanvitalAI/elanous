@@ -1,3 +1,5 @@
+import { gradeReachable } from './approval-grade.js';
+import { loadApprovalGradePolicy, repositoryGraphFile } from './approval-grade-policy.js';
 import { fileBrowserProfileBooks } from '../graph-v2/browser-profile-port.js';
 import { RELEASE_CUT_NODE_IDS, RELEASE_RECEIPT_COMMIT_NODE_IDS } from '../../scripts/release-loop/release-node-ids.js';
 import { failedRunReason } from './failure-reason.js';
@@ -113,6 +115,7 @@ import {
   type KgsPackNodeContext,
 } from './kgs-pack-binding.js';
 import { classifyJsonOutput } from './classify-json-output.js';
+import { handMark } from './hand-mark.js';
 import { requireInProcessHandler, type EffectRecovery, type InProcessHandlerRegistry, type InProcessHandlerResult } from './in-process-registry.js';
 import { capabilityNameFromRecipe, dispatchGraphCapability, dispatchGraphContract, graphContractValueMatches } from './capabilities.js';
 import { prepareGraphPreconditions } from './graph-precondition.js';
@@ -978,6 +981,8 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
     if (!parsed.template || parsed.errors.length) throw new Error(parsed.errors.map((e) => `${e.path}: ${e.message}`).join('\n'));
     graph = parsed.template;
   }
+  /** The nodes the graph's author wrote. Variants, growth, appends and adjustments work on `graph`, never on this. */
+  const authoredNodes = new Map(graph.nodes.map(node => [node.nodeId, JSON.stringify(node)]));
   // GRAPH-CAP-ENFORCE — 층 RFC §1 상한: 변형 전환은 L1 선택이다. 유효 상한이 L1 미만이면
   // 시작·재개 모두 효과 앞에서 거부한다. v1 그래프(선언 없음)는 해석하지 않아 기존 동작을 유지한다.
   const requestedCap = graphRunCap(graph, options.inheritedCap);
@@ -1627,7 +1632,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
   const runnerOwner = { pid: process.pid, pidStartedAt: new Date(startMs ?? Date.now() - process.uptime() * 1_000).toISOString() };
   const state: GraphRunState = options.resumeRunId
     ? readGraphRun(graphId, runId, root)
-    : { graphId, runId, startedAt: new Date().toISOString(), ...runnerOwner, status: 'running', path: [], nodes: [], sourceHash: approvalSourceHash,
+    : { graphId, runId, startedAt: new Date().toISOString(), ...runnerOwner, status: 'running', path: [], nodes: [], sourceHash: approvalSourceHash, ...(options.deps?.startedBy ? { startedBy: options.deps.startedBy } : {}),
       ...(s2CorrectionBudget ? { s2CorrectionBudget, s2CorrectionOwnerId: options.verifiedOwnerId }
         : graphId === S2_GRAPH_IDENTITY.graphId && options.verifiedOwnerId ? { s2RunOwnerId: options.verifiedOwnerId } : {}),
       graphSnapshot: { graphSha: createHash('sha256').update(variantSource).digest('hex'), recipesSha: createHash('sha256').update(recipeSource).digest('hex') },
@@ -1641,6 +1646,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
       ...(options.launchKey === undefined ? {} : { launchKeySha256: createHash('sha256').update(options.launchKey).digest('hex') }),
       ...(options.boardEdition === undefined ? {} : { boardEdition: options.boardEdition }),
       executed: 0, dryRun: options.dryRun === true, graphRevision: 1, statePath };
+  if (options.resumeRunId && options.deps?.startedBy === 'person') state.handActs = [...state.handActs ?? [], 'resumed by a person'];
   if (runCap) state.effectiveCap = runCap.effective;
   if (options.resumeRunId && s2CorrectionBudget) state.s2CorrectionBudget = s2CorrectionBudget;
   if (options.resumeRunId && options.budgetUsd !== undefined) {
@@ -2159,6 +2165,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
   // the policy the supervisor node applies if it runs, not a record that it already refused.
   if (s2BudgetAbsent) s2Log('s2-correction-budget-absent', { graphId, runId,
     phase: options.resumeRunId ? 'resume' : 'start', maxCorrections: 0, expectedRefusal: 'TRUSTED_BUDGET_MISSING' });
+  const nodeKinds = new Map(graph.nodes.map(node => [node.nodeId, node.kind]));
   const kindCatalog = (() => {
     try {
       const { catalog } = shippedNodeKindCatalog();
@@ -2176,7 +2183,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
     const unclassified: Record<string, number> = Object.create(null);
     const other: Record<string, number> = Object.create(null);
     for (const nodeId of state.path) {
-      const kind = graph.nodes.find(node => node.nodeId === nodeId)?.kind;
+      const kind = nodeKinds.get(nodeId);
       if (!kind) continue;
       if (Object.hasOwn(counts, kind)) counts[kind as keyof typeof counts]++;
       else unclassified[kind] = (unclassified[kind] ?? 0) + 1;
@@ -2186,20 +2193,22 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
       else other[kind] = (other[kind] ?? 0) + 1;
     }
     state.kindDistribution = kindCatalog ? { counts: groups, other, catalog: kindCatalog.path } : null;
-    const branches = counts.decision === 0 ? state.path.slice(1).flatMap((to, index) => {
+    const branches = state.path.slice(1).flatMap((to, index) => {
       const from = state.path[index]!;
+      if (nodeKinds.get(from) === 'decision') return [];
       const conditional = graph.edges.some(edge => edge.from === from && edge.when) && graph.edges.some(edge => edge.from === from && edge.to === to);
       const outcome = graph.edges.some(edge => edge.from === from && edge.map && new Set(Object.values(edge.map)).size > 1 && Object.values(edge.map).includes(to));
       return conditional || outcome ? [{ from, to }] : [];
-    }) : [];
-    if (counts.decision === 0) for (const record of state.nodes) {
+    });
+    for (const record of state.nodes) {
+      if (nodeKinds.get(record.nodeId) === 'decision') continue;
       if (record.shellBranch && !branches.some(branch => branch.from === record.nodeId)) {
         const index = state.nodes.indexOf(record);
         branches.push({ from: record.nodeId, to: state.path[index + 1] ?? record.nodeId });
       }
     }
     state.kindUsage = { counts, unclassified, total: Object.values(counts).reduce((a, b) => a + b, 0) + Object.values(unclassified).reduce((a, b) => a + b, 0), hiddenDecision: { detected: branches.length > 0, branches } };
-    if (state.status === 'done' || state.status === 'failed' || state.status === 'cancelled' || state.status === 'budget-exceeded') state.finishedAt ??= new Date().toISOString();
+    if (state.status === 'done' || state.status === 'failed' || state.status === 'cancelled' || state.status === 'budget-exceeded') { state.finishedAt ??= new Date().toISOString(); state.hand = handMark(state); }
     persistEventState(state, runnerOwner);
   };
   let releaseOpCursor = 0;
@@ -3079,6 +3088,20 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
     }
     const approval = resolved.approval ? { approval: approvalMessage(resolved.approval.approval, state.input, isReleaseLoop) +
       (memoryApprovalItemId ? `\nMemory item ${memoryApprovalItemId}: ${memoryApprovalText}` : '') } : undefined;
+    // Reversible only when the recipe says `irreversible: false` for the very node the author wrote. A node added or changed
+    // while running (growth, append, variant, adjustment) borrows that recipe for something else. The grade is pinned with the
+    // pause it was shown for.
+    const gradeRefusal = resolved.approval?.irreversible === false
+      // What runs after a child graph is written in its parent, so a child's approval is never known to be safe.
+      ? options.unitContext ? { nodeId: node.nodeId, kind: 'child-run' } : gradeReachable(loadApprovalGradePolicy(), node.nodeId, graph.nodes, graph.edges, repositoryGraphFile(path),
+        candidate => {
+          if (candidate.recipe.startsWith('handler:')) requireInProcessHandler(candidate.recipe, candidate.nodeId, options.deps?.inProcessHandlers);
+          if (candidate.kind === 'capability') requiredContractForNode(candidate);
+          return resolveNodeRecipe(candidate, recipes, catalogRoles, graphManifest);
+        }, candidate => authoredNodes.get(candidate.nodeId) === JSON.stringify(candidate)) : undefined;
+    if (gradeRefusal) debug.log('graph.approval', 'grade-refused', { graphId, nodeId: gradeRefusal.nodeId, kind: gradeRefusal.kind });
+    const approvalGrade = resolved.approval?.irreversible === false && !gradeRefusal
+      && authoredNodes.get(node.nodeId) === JSON.stringify(node) ? { irreversible: false as const } : {};
     if (resumingPending && (!approval || approval.approval !== state.pending?.message)) {
       throw new Error(`pending approval no longer matches graph: ${current}`);
     }
@@ -3086,7 +3109,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
     if (approval && (!state.dryRun || document.dry_run_await_approval === true) && !state.pending?.decision) {
       if (!state.pending) {
         state.pending = { nodeId: current, message: approval.approval, since: new Date().toISOString(),
-          inputSha256: stableSha256(state.input), ...(memoryApprovalItemId ? { memoryItemId: memoryApprovalItemId } : {}), ...(portSourceNode && memoryApprovalTarget ? { memoryTarget: memoryApprovalTarget } : {}), ...pendingHitlChoices(node) };
+          inputSha256: stableSha256(state.input), ...(memoryApprovalItemId ? { memoryItemId: memoryApprovalItemId } : {}), ...(portSourceNode && memoryApprovalTarget ? { memoryTarget: memoryApprovalTarget } : {}), ...pendingHitlChoices(node), ...approvalGrade };
         state.approvalSourceHash = approvalSourceHash;
       }
       state.status = 'awaiting-approval';
@@ -3722,7 +3745,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
           throw new Error(`main_thread is not supported on ${isReleaseLoop ? 'release-loop' : 'output-schema'} node ${current} — its result must be inline`);
         const mainThread = command?.main_thread && !state.dryRun ? command.main_thread : undefined;
         const execute = mainThread ? mainThreadRunBash({ root, graphId, nodeId: current!, runId,
-          spec: { budgetMs: mainThread.budget_ms, subTimeoutMs: mainThread.sub_timeout_ms },
+          spec: { budgetMs: mainThread.budget_ms, subTimeoutMs: mainThread.sub_timeout_ms, startNext: mainThread.start_next },
           deps: liveMainThreadDeps(resolveProcessStartMs, START_TOLERANCE_MS, options.shellDeps) })
           : options.deps?.runBash ?? realRunBash((pid) => {
           debug.log('graph.run', 'command-spawn', { ...fingerprint, pid });
@@ -4249,7 +4272,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
         // The last successful record carrying every contracted output is the source;
         // intervening nodes (including terminal gates) need not reproduce those fields.
         const values = child.nodes.reduce<Record<string, unknown> | undefined>((found, record) => {
-          if (!record.ok || !record.executed) return found;
+          if ((!record.ok && childExit !== 'failed') || !record.executed) return found;
           const value = lastJsonObject(record.output) ??
             (record.output && typeof record.output === 'object' && !Array.isArray(record.output)
               ? record.output as Record<string, unknown> : undefined);
@@ -5358,7 +5381,7 @@ function runArtifacts(state: GraphRunState): string[] {
 /** Manage only an identity-checked ledger in this instance, never a caller-supplied path. */
 export function manageGraphRun(graphId: string, runId: string, action: 'stop' | 'pause' | 'cancel' | 'destroy',
   root = effectiveInstanceRoot(), processStartMs?: (pid: number) => number | null,
-  signal?: (pid: number) => void, shellDeps: ProcessTreeDeps = {}): GraphRunState {
+  signal?: (pid: number) => void, shellDeps: ProcessTreeDeps = {}, by?: string): GraphRunState {
   const resolveProcessStartMs = processStartMs ?? ((pid: number) => treeProcessStartMs(pid, shellDeps));
   const file = graphRunPath(safeSegment(graphId), safeSegment(runId), root);
   return withRunWriteLock(file, () => {
@@ -5445,6 +5468,8 @@ export function manageGraphRun(graphId: string, runId: string, action: 'stop' | 
       if (action === 'stop' || action === 'destroy') state.stoppedAt = state.finishedAt;
     }
     delete state.activeNode;
+    if (by === 'person') state.handActs = [...state.handActs ?? [], `${action} by a person`];
+    if (state.finishedAt) state.hand = handMark(state);
     persistGraphRun(state);
     try {
       if (live) (signal ?? ((pid) => process.kill(pid, 'SIGTERM')))(state.pid!);
@@ -5533,6 +5558,11 @@ export function forkGraphRun(graphId: string, runId: string, forkRunId: string, 
   persistGraphRun(fork);
   debug.log('graph.runs', 'fork', { graphId, runId, forkRunId, sourceCommit, targetCommit, status: fork.status });
   return fork;
+}
+
+// Home and status show a bounded sample. Full history remains available via listGraphRuns.
+export function sampleGraphRuns(root: string) {
+  return listGraphRunsWithReader(readGraphRun, root, { entries: 32, ledgers: 10 });
 }
 
 export function listGraphRuns(root = effectiveInstanceRoot()): { runs: GraphRunState[]; unreadable: number } {

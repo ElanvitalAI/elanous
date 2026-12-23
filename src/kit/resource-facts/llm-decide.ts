@@ -18,6 +18,7 @@ import { debug } from '../../debug/log.js';
 import type { LlmOverrideSet, LlmPolicyLedgerEvent, LlmStateEvent, OverrideActor } from '../../resource-ledger/llm-policy-events.js';
 import { remoteHandHqEln } from '../remote-hand/hq-ledger.js';
 import { readHqGuardianState } from './llm-state-watch.js';
+import { readReachedPolicy, type ReachedPolicy } from './policy-reach.js';
 import { loadLlmAccountPack, PACK_NAME, type Level, type LevelAction, type LlmAccountPack, type LlmUse, type LoadedPack, type UsePayment } from './llm-accounts.js';
 
 export type ClaimLayer = 'CEO' | 'safety' | 'OP' | 'RES' | 'GUARDIAN' | 'TRAIN-MANAGER' | 'phase' | 'level' | 'pack';
@@ -382,7 +383,9 @@ export function readLocalLlmPolicyEvents(now = Date.now()): { events: LlmPolicyL
       ledgerCache = { path, at: now, events: [] }; ledgerReadAt = new Date(now).toISOString();
       return { events: [], warning: null };
     }
-    const events = r.readResourceLedgerShared(path).filter((e): e is LlmPolicyLedgerEvent => e.event === 'llm-override' || e.event === 'llm-state');
+    // LEDGER-KIND-READER: a chat child lives for hours and needs only these rows, so the rest of the ledger is not kept
+    const { readResourceLedgerKinds } = require('../../resource-ledger/kind-reader.js') as typeof import('../../resource-ledger/kind-reader.js');
+    const events: LlmPolicyLedgerEvent[] = [...readResourceLedgerKinds(['llm-override', 'llm-state'], path)];
     ledgerCache = { path, at: now, events }; ledgerReadAt = new Date(now).toISOString();
     return { events, warning: null };
   } catch (e) {
@@ -394,17 +397,22 @@ export function resetLlmDecisionCache(): void { ledgerCache = null; }
 export const latestState = (events: readonly LlmPolicyLedgerEvent[]): LlmStateEvent | null =>
   [...events].reverse().find((e): e is LlmStateEvent => e.event === 'llm-state') ?? null;
 
-/** Remote hands keep their local overrides and replace all local guardian samples with HQ's snapshot. */
-export function readLlmPolicyEvents(now = Date.now()): ReturnType<typeof readLocalLlmPolicyEvents> & { hqStateUnavailable?: boolean } {
-  const local = readLocalLlmPolicyEvents(now);
+/** Remote hands keep their local overrides and replace all local guardian samples with HQ's snapshot. Where HQ's own answer is not
+ *  at hand (a host without the relay door, or the door is down), the bundle HQ last sent speaks for it (HQ-POLICY-REACH). */
+export function readLlmPolicyEvents(now = Date.now()): ReturnType<typeof readLocalLlmPolicyEvents> & { hqStateUnavailable?: boolean; hqPolicy?: ReachedPolicy['status'] } {
+  const own = readLocalLlmPolicyEvents(now);
   const hq = remoteHandHqEln();
-  if (!hq) return local;
-  const remote = readHqGuardianState(hq);
+  const remote = hq ? readHqGuardianState(hq) : null;
+  const reached = remote?.overrides ? null : readReachedPolicy(now);
+  // HQ's rows go last: a clear written on this host does not lift what HQ set.
+  const local = reached?.overrides.length ? { ...own, events: [...own.events, ...reached.overrides] } : own;
+  const hqPolicy = reached ? { hqPolicy: reached.status } : {};
+  if (!remote) return { ...local, ...hqPolicy };
   const events = [...local.events.filter(e => e.event !== 'llm-state'), ...(remote.overrides ?? [])];
   return {
     events: remote.state ? [...events, remote.state] : events,
     warning: [local.warning, remote.warning].filter(Boolean).join(' · ') || null,
-    hqStateUnavailable: remote.warning !== null,
+    hqStateUnavailable: remote.warning !== null, ...hqPolicy,
   };
 }
 

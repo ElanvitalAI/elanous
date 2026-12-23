@@ -134,4 +134,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     return f.mail.length === 3 && f.mail.every(m => m.includes('Owner: OP') && m.endsWith(command)) &&
       !f.mail[0]!.includes('P0') && f.mail[1]!.includes('P0') ? { ok: true } : { ok: false, diff: JSON.stringify(f.mail) };
   },
+}, {
+  id: id + '-BEFORE-CUT', title: 'The release after the next is scheduled before the cut, so hands have work the moment it is cut',
+  async run(ctx) {
+    const root = ctx.universeRoot, f = fixture(root), after = nextReleaseAfter(next, { ledgerRoot: root }).version;
+    await f.publish();
+    const seen: Array<string | undefined> = [];
+    for (const t of ['2026-12-22T16:59Z', '2026-12-22T17:00Z', expected.cutAt]) {
+      f.now.setTime(Date.parse(t));
+      await f.tick();
+      seen.push(readSchedule(after, root)?.cutAt);
+    }
+    ctx.recorder.event('next', { after, seen });
+    const want = [undefined, '2026-12-23T19:00:00.000Z', '2026-12-23T19:00:00.000Z'];
+    return JSON.stringify(seen) === JSON.stringify(want) ? { ok: true } : { ok: false, diff: JSON.stringify({ after, seen, want }) };
+  },
 }];

@@ -61,5 +61,5 @@ test('a finished batch prints its exit line and output', () => {
 });
 
 test('capsule launch checks for a nonempty batch.pid after running stdin', () => {
-  expect(nodes).toContain('remote(host, `bash -l -s && test -s ${remoteHomePath(`${work}/batch.pid`)}`, pl.launchTimeoutSec, script)');
+  expect(nodes).toContain('remote(host, `bash -l -s && test -s ${remoteHomePath(`${work}/batch.pid`)}`, pl.launchTimeoutSec, put + script)');
 });

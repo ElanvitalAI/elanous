@@ -26,6 +26,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const result = await check('commit-1', 'main', [], false);
     if (result.verdict !== 'green' || calls.join(',') !== 'busy,spare') return simWorldFailure('capacity retry failed', JSON.stringify({ result, calls }));
 
+    // E1 (verdict only): both eligible hosts really refuse this shard; never use the combined check.
+    // The missing capacity reason in the returned detail is a product gap, not a green assertion.
+    const heldCalls: string[] = [];
+    const held = createTrainCheck({ now: () => 0, ledger: row => ctx.recorder.event('train-held', row), check: async () => { throw Error('combined check'); },
+      shards: { pool: async () => [busy, spare], ratchetPool: () => [busy, spare], run: async (_, host) => {
+        heldCalls.push(host.host);
+        return { verdict: 'unmeasured', detail: 'ratchet: queued for guardian capacity', signature: 'ratchet:no-free-slot' };
+      } } }, policy);
+    const heldResult = await held('commit-held', 'main', [], false);
+    if (heldCalls.join(',') !== 'busy,spare' || heldResult.verdict !== 'unmeasured') return simWorldFailure('all hosts unmeasured must stay unmeasured', JSON.stringify({ result: heldResult, calls: heldCalls }));
+
     const dir = join(ctx.universeRoot, 'fleet', 'conductor');
     mkdirSync(dir, { recursive: true });
     const id = 'FU-RECOVERY-AA5A00AA9F5ADEAFAD4E-256';

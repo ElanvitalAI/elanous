@@ -8,13 +8,13 @@
 //    (the same job kind and params the train would submit, so a later train pass reuses it). The desk keeps the job after the PR
 //    merges, so the system verdict arrives even when the hand line landed first. Registration is best effort: any failure is a
 //    row with `registered: false` and the reason; the command never retries or waits. `eln land train compare` pairs the rows
-//    with the system verdicts (the head's latest individual.check or train.shadow-verdict row, else the desk's cheap-check job).
+//    with the system verdicts (a same-head red or the desk's complete pregate receipt; cheap-check green is not a full verdict).
 // Faces: observe = `train.hand-verdict` rows ⊕ `eln land train compare` / decide = pairs · agreement · system-green-hand-red ·
 //        hand-green-system-red / repair = an unregistered row names its reason; a pending pair turns into a pair when its job ends.
 import { execFileSync } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { HAND_COMPARE_BY, TERMINAL, type DeskStore, type JobKinds } from '../../kit/gate-desk/index.js';
-import { headVerdict, validCheapReceipt } from '../../kit/gate-desk/cheap-check.js';
+import { headCompareVerdict, headVerdict, validCheapReceipt } from '../../kit/gate-desk/cheap-check.js';
 
 export type HandVerdict = 'green' | 'red';
 export interface HandVerdictRow {
@@ -60,6 +60,24 @@ export function registerHandVerdict(input: { pr: number; head: string; verdict: 
 }
 
 export type CompareVerdict = 'green' | 'red' | 'unmeasured' | 'none';
+
+/** Full pregate takes precedence over cheap checks. Pregate is keyed by PR and head, not main;
+ * a red is still a rejection, while a green must explicitly measure the comparison's main. */
+export function wholeDeskVerdict(store: DeskStore, pr: number, head: string, main?: string | null): CompareVerdict {
+  const jobs = store.list('pregate-light-').filter(j => j.kind === 'pregate-light' && j.params.pr === String(pr) && j.params.head === head)
+    .sort((a, b) => (b.submittedAt).localeCompare(a.submittedAt));
+  if (!jobs.length) return headCompareVerdict(store, pr, head, main) === 'red' ? 'red' : 'none';
+  const job = jobs[0]!;
+  if (!TERMINAL.has(job.status)) return 'none';
+  if (job.status !== 'done' || !job.result?.receiptPath) return 'unmeasured';
+  try {
+    const r = JSON.parse(readFileSync(job.result.receiptPath, 'utf8'));
+    if (r.pr !== pr || r.head !== head || !Array.isArray(r.steps)) return 'unmeasured';
+    if (r.status === 'RED' && job.result.rc === 1) return 'red';
+    if (r.status === 'LIGHT_PASS_NOT_FULL_GATE' && job.result.rc === 0 && r.measuredMain === main) return 'green';
+    return 'unmeasured';
+  } catch { return 'unmeasured'; }
+}
 export interface ComparePair { readonly pr: number; readonly head: string; readonly hand: HandVerdict; readonly system: 'green' | 'red' }
 export interface CompareReport {
   readonly handRows: number; readonly unsampled: number; readonly unregistered: number; readonly pending: number;
@@ -95,9 +113,10 @@ export function compareHandSystem(rows: readonly Record<string, unknown>[], desk
   for (const [key, h] of hand) {
     const hasMain = typeof h.main === 'string' && h.main.length > 0;
     const sys = hasMain ? system.get(key) : undefined;
-    if (sys) { pairs.push({ pr: h.pr, head: h.head, hand: h.verdict, system: sys }); continue; }
     const dv = hasMain ? deskVerdict(h.pr, h.head, h.main) : 'none';
-    if (dv === 'green' || dv === 'red') pairs.push({ pr: h.pr, head: h.head, hand: h.verdict, system: dv });
+    // A cheap ledger green cannot override a full rejection or a receipt still awaited.
+    const verdict = sys === 'red' || dv === 'red' ? 'red' : dv;
+    if (verdict === 'green' || verdict === 'red') pairs.push({ pr: h.pr, head: h.head, hand: h.verdict, system: verdict });
     else if (dv === 'unmeasured' || (hasMain && unmeasuredKeys.has(key))) unmeasured++;
     else pending++;
   }

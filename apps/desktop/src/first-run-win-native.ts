@@ -15,12 +15,13 @@
 // repair & handover = the native install + wake; anything else keeps the kit's own failure line (and its IT line).
 import { spawnWindowsPowerShell } from '../../../src/platform/win-powershell-child.cjs';
 import { writePs1File } from '../../../src/platform/win-ps1-write.js';
+import { expandShimBun, healShims } from '../../../src/platform/win-shim-bun.js';
 import { execFile, spawn } from 'node:child_process';
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { DEFAULT_NEXUS_HTTP_PORT } from '../../../src/nexus/default-port.js';
 import { homedir } from 'node:os';
-import { join, posix, win32 } from 'node:path';
+import { dirname, join, posix, win32 } from 'node:path';
 import { createInterface } from 'node:readline';
 import { bundledGitPolicy } from '../../../src/platform/default-shell.js';
 import { withBundledPwsh } from './bundled-pwsh.js';
@@ -33,7 +34,7 @@ import { parseNexusShow, parseRuntimeSidecar, type DaemonConnection } from './da
 import { LIMITED_MODE_ENV, limitedModeLocale } from '../../../src/ui/windows-limited-mode.js';
 import { sanitizeLogLine, FirstRunSetup, type SetupDeps, firstRunPolicy, installerProgress, type CliOpts, type Detected, type FirstRunPolicy, type HealthAnswer, type KitResult, type KitRun, type RunResult, type SignInProcess } from './first-run-setup.js';
 import { windowsToWslPath } from './wsl-path.js';
-import { findPart, pruneStore, repairMissLine, repairPolicy, sha256File, type FetchLike, type RepairPolicy } from './doctor-remedy.js';
+import { findPart, pruneStore, storeKeepSet, repairMissLine, repairPolicy, sha256File, type FetchLike, type RepairPolicy } from './doctor-remedy.js';
 import { armInstallDeadline, attemptVerdict, type GuardSpawn } from './firstrun-install-guard.js';
 import { createWindowsHost, parseInstallJsonVersion, type WindowsHostDeps } from './first-run-win.js';
 
@@ -171,12 +172,15 @@ export function nativeInstallArgs(scriptPath: string, tarball?: string): string[
   return ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-NonInteractive', '-File', scriptPath, ...(tarball ? ['-Source', tarball] : [])];
 }
 
-/** bun.exe and the entry the installer's shim runs (`"<bun>" "%~dp0..\current\…\elanous.mjs" %*`), or null. */
-export function parseShim(text: string, shimPath: string): { bun: string; entry: string } | null {
+/** bun.exe and the entry the installer's shim runs (`"<bun>" "%~dp0..\current\…\elanous.mjs" %*`), or null.
+ *  Under a Korean account name the installer names bun from the shim's folder or %USERPROFILE% (install.ps1 Get-ShimBunPath). */
+export function parseShim(text: string, shimPath: string, env: NodeJS.ProcessEnv = process.env): { bun: string; entry: string } | null {
   if (!/^rem elanous-wrapper\r?$/m.test(text)) return null;
   const line = /^"([^"]+\.exe)"\s+"%~dp0([^"]+)"\s+%\*\s*$/m.exec(text);
   if (!line) return null;
-  return { bun: line[1]!, entry: win32.normalize(win32.join(win32.dirname(shimPath), line[2]!)) };
+  const bun = expandShimBun(line[1]!, shimPath, env);
+  if (!bun) return null;
+  return { bun, entry: win32.normalize(win32.join(win32.dirname(shimPath), line[2]!)) };
 }
 
 // The attempt's deadline, tree kill and verdict live in firstrun-install-guard.ts (re-exported for existing callers).
@@ -249,8 +253,7 @@ export function createNativeHost(deps: NativeHostDeps) {
       });
       if (!found.ok) { remedyMiss = repairMissLine(found, policy); run.onLine(remedyMiss); return undefined; }
       // the PC keeps the current part and one earlier generation (roll back) — never user files
-      const keep = [found.part.sha256, ...readdirSync(store).filter((n) => /^[0-9a-f]{64}$/.test(n) && n !== found.part.sha256)
-        .sort((a, b) => statSync(join(store, b)).mtimeMs - statSync(join(store, a)).mtimeMs).slice(0, policy.keepGenerations - 1)];
+      const keep = storeKeepSet(store, found.part.sha256, policy.keepGenerations, policy);
       for (const gone of pruneStore(store, keep)) run.onLine(`[repair] removed an older part ${gone.slice(0, 12)}…`);
       return found.path;
     } catch (error) {
@@ -411,6 +414,10 @@ export function createNativeHost(deps: NativeHostDeps) {
 
     /** Health, waking the daemon first when it is not running (the app's launch, after a restart of Windows). */
     async wake(waitMs = native.wakeWaitMs): Promise<HealthAnswer> {
+      // The launch and the setup both pass here: a terminal's `eln` works again even when the daemon is already up.
+      const healed = healShims(dirname(shimPath), env, undefined,
+        name => console.warn(`[desktop] command file left as it is (its bun is missing, and it is not exactly what the installer writes): ${name}`));
+      if (healed.length) console.log(`[desktop] command files repaired: ${healed.join(', ')}`);
       const first = await host.health();
       if (first.up) return first;
       if (!host.start()) return { up: false, reason: `Elanous is not installed on Windows (${shimPath} missing)` };

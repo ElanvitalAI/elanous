@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51755-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-51755",
+      "reason": "Check-pool syncs expiry with system_share_pct, converges both pool and ledger on host membership/health changes, and enforces route parity across hostsFor, hostAllowed, and pickHost."
+    }
+  }
+}

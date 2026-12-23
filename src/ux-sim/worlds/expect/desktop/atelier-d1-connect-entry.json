@@ -1,6 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/ATELIER-D1-CONNECT-ENTRY": { "expect": "green", "reason": "Settings IPC adds the managed server, observes disabled MCP and restores the original bytes.", "greenSince": "2026-12-16" }
-  }
-}

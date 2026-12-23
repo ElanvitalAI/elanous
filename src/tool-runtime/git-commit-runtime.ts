@@ -34,7 +34,7 @@ import type { LLMToolSpec } from '../llm/tool-spec.js';
 // come back as thrown exceptions; the tool-loop wraps them into an
 // isError tool_result for the LLM.
 
-import { spawnSync } from 'node:child_process';
+import { runGitCommand, type GitProcessHost } from '../git-fs/runner.js';
 import { basename } from 'node:path';
 
 import { getSessionCwd } from '../session/working-dir.js';
@@ -160,11 +160,12 @@ export function dispatchGitCommit(
   args: GitCommitArgs,
   opts: {
     cwd?: string;
+    gitHost?: GitProcessHost;
     runner?: (cmd: string, argv: string[], cwd: string) => { stdout: string; stderr: string; status: number };
   } = {},
 ): GitCommitResult {
   const cwd = opts.cwd ?? getSessionCwd();
-  const runner = opts.runner ?? defaultGitRunner;
+  const runner = opts.runner ?? ((cmd, argv, cwd) => defaultGitRunner(cmd, argv, cwd, opts.gitHost));
   const reject = harnessCommandWriteReject(['git', 'commit'], cwd, 'git-commit');
   if (reject) throw new Error(reject);
 
@@ -215,15 +216,15 @@ export function dispatchGitCommit(
 }
 
 function defaultGitRunner(
-  cmd: string,
+  _cmd: string,
   argv: string[],
   cwd: string,
+  host?: GitProcessHost,
 ): { stdout: string; stderr: string; status: number } {
-  const res = spawnSync(cmd, argv, {
-    cwd,
+  const res = runGitCommand(cwd, argv, {
     encoding: 'utf8',
     maxBuffer: 10 * 1024 * 1024,
-  });
+  }, undefined, host);
   return {
     stdout: res.stdout ?? '',
     stderr: res.stderr ?? '',

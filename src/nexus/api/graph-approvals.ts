@@ -1,3 +1,5 @@
+import { dangerKind } from '../../graph-runner/approval-grade.js';
+import { loadApprovalGradePolicy } from '../../graph-runner/approval-grade-policy.js';
 import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { join } from 'node:path';
 import { debug } from '../../debug/log.js';
@@ -18,6 +20,8 @@ interface GraphApprovalItem {
   since: string;
   path: string[];
   recent: Array<{ nodeId: string; ok: boolean; outcome?: string; summary?: string }>;
+  /** Same name as `/v1/decisions`. `false` only when the graph's recipe declares it; anything unknown is `true`. */
+  irreversible: boolean;
   /** N-way HITL (3+ declared options) — allowlisted key/exit/default only; answer with `{ decision, choice }`. */
   choices?: Array<{ key: string; exit: string; default?: true }>;
   /** EV10d — present only for a `{"kind":"feed-preview"}` approval whose run folder holds a valid draft. */
@@ -80,6 +84,8 @@ interface GraphApprovalsDeps {
   root?: string;
   /** Config dir whose `field/<slug>` folders may hold feed drafts (EV10d). */
   configDir?: string;
+  /** Tests move the run between the comparison and the claim. */
+  decide?: typeof decideGraphApproval;
 }
 
 const DECISION_AUTH_REASONS = new Set(['bearer-match', 'temp-token', 'noauth']);
@@ -122,6 +128,7 @@ function list(root: string, configDir: string): GraphApprovalItem[] {
     throw error;
   }
   const items: GraphApprovalItem[] = [];
+  const policy = loadApprovalGradePolicy();
   for (const graph of graphs) {
     if (!graph.isDirectory() || !validSegment(graph.name)) continue;
     for (const file of readdirSync(join(dir, graph.name), { withFileTypes: true })) {
@@ -133,7 +140,7 @@ function list(root: string, configDir: string): GraphApprovalItem[] {
       const feed = feedFor(state, configDir);
       items.push({
         graphId: state.graphId, runId: state.runId, nodeId: pending.nodeId, message: pending.message,
-        since: pending.since, path: state.path,
+        since: pending.since, path: state.path, irreversible: pending.irreversible !== false || !!dangerKind(policy, state.graphId, pending.nodeId, pending.message),
         recent: state.nodes.slice(-5).map((node) => {
           const output = lastJsonObject(node.output);
           return {
@@ -191,8 +198,18 @@ export async function handleGraphApprovals(req: Request, deps: GraphApprovalsDep
   if (!state) return jsonResponse({ error: 'not-found' }, 404);
   if (!undecided(state, root)) return jsonResponse({ error: 'already-decided' }, 409);
   const nodeId = state.pending!.nodeId;
+  // Optional: the step the person was looking at. A run that moved on to its next approval is never answered by the old card.
+  const seen = body as { nodeId?: unknown; since?: unknown };
+  const named = seen.nodeId !== undefined || seen.since !== undefined;
+  if (named && ((seen.nodeId !== undefined && seen.nodeId !== nodeId) || (seen.since !== undefined && seen.since !== state.pending!.since))) {
+    debug.log('approvals.graph', 'refused', { reason: 'changed', graphId, runId, nodeId });
+    return jsonResponse({ error: 'changed', message: 'this run is waiting on a different approval now' }, 409);
+  }
+  // The runner reads the run again and claims one visit from that single read: naming the visit compared above is what
+  // keeps this answer off a step the run reached in between.
+  const expected = named ? { nodeId, visit: state.path.filter(step => step === nodeId).length } : undefined;
   try {
-    decideGraphApproval(graphId, runId, decision, `pwa:${authReason}`, root, undefined, choice);
+    (deps.decide ?? decideGraphApproval)(graphId, runId, decision, `pwa:${authReason}`, root, expected, choice);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return jsonResponse({ error: 'not-found' }, 404);
     // The runner already logged graph.approval/choice-refused; the run stays undecided.

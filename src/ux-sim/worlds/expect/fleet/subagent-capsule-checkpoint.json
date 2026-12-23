@@ -15,6 +15,24 @@
       "expect": "green",
       "greenSince": "2026-12-22",
       "reason": "A body that fails right after writing a new file leaves that file in its checkpoint."
+    },
+    "fleet/SUBAGENT-CAPSULE-CHECKPOINT-AWS-ADDRESS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A notice that a body hears at the cloud's own address stops it and holds the next goal, also when the server's watch wrote no file.",
+      "redReason": "the next goal starts on a server that is being taken back"
+    },
+    "fleet/SUBAGENT-CAPSULE-CHECKPOINT-NO-COPY": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A body stops on the notice also when its copy could not be made.",
+      "redReason": "a body works on until its server is off because its copy failed"
+    },
+    "fleet/SUBAGENT-CAPSULE-CHECKPOINT-TOOL-LIVES": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "While a tool that the body started still works in its folder, the last copy does not say that the body stopped.",
+      "redReason": "the goal starts elsewhere while a tool of the first body still writes"
     }
   }
 }

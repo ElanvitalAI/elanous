@@ -1,0 +1,19 @@
+# RUN-WITHOUT-A-HAND — the graphs of each axis of 내부 문서 `OPERATING-NORTH-STAR`. `eln graph runs hands` reads it.
+# acted: by node, the outcomes that mean «it changed something». A run that ended well without one of them did nothing and is not counted; an
+#   answer with an empty `done` list neither. land counts only as `landed`: `shadow` merged nothing.
+# gaveUp: the graph ends «done» here after it gave up: a failure.
+# looks: the graph only measures. Its runs are no success of the axis; its failures are shown.
+schema: 1
+axes:
+  local-first:                # its act node calls an owner or asks for spots; no graph fills our own servers yet
+    - { graph: kpi-capacity-autoscale, looks: true }
+  repair-cycle:
+    - { graph: machine-lifecycle, acted: { provision: [ok], enroll: [done], live: [ok, recover, salvage, scale-out], repair: [ok, ready], cleanup: [ok], drain: [ok], retire: [done] } }
+    - { graph: host-readiness, looks: true }
+  hq-relief:                  # the graph measures and tells; no node moves work off the HQ yet
+    - { graph: cos-capacity, looks: true }
+  spot-demand:
+    - { graph: guardian-spot-workers, acted: { join: [ok], retire: [ok] } }
+  fleet-share:
+    - { graph: body-wrap, acted: { commit: [ok], push: [ok], pr: [ok] }, gaveUp: [up, failed] }
+    - { graph: goal-to-main, acted: { land: [landed] }, gaveUp: [person, failed] }

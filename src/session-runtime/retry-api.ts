@@ -21,7 +21,7 @@
 // raw `fetch`. This module is opt-in per call site.
 
 import { debug } from '../debug/log.js';
-import { llmNetworkFetch, type LlmCallContext } from './llm-call-gateway.js';
+import { llmNetworkFetch, notifyRequest, type LlmCallContext } from './llm-call-gateway.js';
 import {
   decideRetry,
   DoomLoopTracker,
@@ -199,6 +199,7 @@ export async function fetchApiWithRetry(
         bodyReadFailed: body.failed,
       });
     } catch (err: unknown) {
+      notifyRequest(opts.callContext?.requestHooks, 'onRequestFailed');
       lastErr = err;
       // User abort — never retry. Match both standard `AbortError` and
       // `(err as any).code === 'ABORT_ERR'` (some runtimes use the

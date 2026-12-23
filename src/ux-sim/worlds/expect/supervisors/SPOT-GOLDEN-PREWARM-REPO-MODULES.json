@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-GOLDEN-PREWARM-REPO-MODULES": {
+      "expect": "green",
+      "greenSince": "SPOT-GOLDEN-PREWARM-REPO-MODULES",
+      "reason": "The real image builder prewarms an offline synthetic repository and rejects incomplete or stale images."
+    }
+  }
+}

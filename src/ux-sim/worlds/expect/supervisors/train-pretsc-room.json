@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-PRETSC-ROOM": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Ten distinct cars use three bounded host slots through the live pre-tsc port."
+    },
+    "supervisors/GOAL-LAND-REPAIR-51482-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The live port detects duplicated and unknown car numbers at the runner, even when all ten results are green."
+    }
+  }
+}

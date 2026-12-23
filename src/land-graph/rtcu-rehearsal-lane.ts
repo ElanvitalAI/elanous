@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { resourceFacts } from '../kit/resource-facts/index.js';
@@ -32,16 +32,19 @@ export async function runRehearsal(o: Input) {
   const dir = join(o.root, 'rtcu-rehearsal');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const lock = join(dir, 'rehearsal.lock');
+  const recovery = 'Inspect guest and round receipt, stop remaining work, then remove rehearsal.lock before retrying';
   try { mkdirSync(lock); }
   catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'EEXIST')
-      return { result: 'blocked', reason: 'Rehearsal locked; inspect the guest before clearing the lock' };
+      return { result: 'blocked', reason: `Rehearsal locked; ${recovery}` };
     throw e;
   }
   const rounds: Round[] = [];
   const receipt = { host: host.host, pr: o.pr, head: o.head, scenario: o.scenario, rounds, result: 'running', reason: '' };
-  const save = () => writeFileSync(join(dir, 'lane.json'), JSON.stringify(receipt, null, 2), { mode: 0o600 });
+  let journal = '';
+  const save = () => writeFileSync(journal, JSON.stringify(receipt, null, 2), { mode: 0o600 });
   try {
+    journal = join(mkdtempSync(join(dir, 'run-')), 'lane.json');
     save();
     for (let round = 0; round < policy.rounds; round++) {
       const result = await runScenario(input);
@@ -49,7 +52,7 @@ export async function runRehearsal(o: Input) {
       save();
       if (result.result !== 'pass') {
         receipt.result = 'fail';
-        receipt.reason = 'Inspect guest and round receipt before clearing rehearsal.lock';
+        receipt.reason = recovery;
         save();
         return receipt;
       }
@@ -60,8 +63,8 @@ export async function runRehearsal(o: Input) {
     return receipt;
   } catch (error) {
     receipt.result = 'fail';
-    receipt.reason = `Inspect guest before clearing rehearsal.lock: ${String(error)}`;
-    save();
-    throw error;
+    receipt.reason = `${recovery}: ${String(error)}`;
+    try { if (journal) save(); } catch { /* Keep the original failure and the recovery instruction visible. */ }
+    throw new Error(receipt.reason, { cause: error });
   }
 }

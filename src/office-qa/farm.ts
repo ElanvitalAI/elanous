@@ -54,11 +54,21 @@ export function farmScheduler(ports: FarmPorts, policy = farmPolicy()) {
       !Number.isSafeInteger(event.pr) || event.pr <= 0 || !/^[a-f0-9]{40}$/.test(event.head)) throw Error('Invalid farm event');
     const key = event.kind === 'daily' ? `daily/${event.day}` : `landed/${event.pr}/${event.head}`;
     return ports.once(key, async () => {
-      const receipt: FarmReceipt = { key, event, build: await ports.build(), status: 'skipped', reason: '', rows: [] };
+      const receipt: FarmReceipt = { key, event, build: null, status: 'skipped', reason: '', rows: [] };
+      const portFailure = async (reason: string) => {
+        receipt.status = 'fail';
+        receipt.reason = reason;
+        await ports.commit(receipt);
+        return receipt;
+      };
+      try { receipt.build = await ports.build(); }
+      catch { return portFailure('build-failed'); }
       if (!receipt.build) {
         receipt.reason = 'build-missing';
       } else {
-        const clones = await ports.clones(policy.count);
+        let clones: Awaited<ReturnType<FarmPorts['clones']>>;
+        try { clones = await ports.clones(policy.count); }
+        catch { return portFailure('clones-failed'); }
         if (clones.length > policy.count || new Set(clones.map(c => c.handle)).size !== clones.length) {
           throw Error('Invalid clone allocation');
         }

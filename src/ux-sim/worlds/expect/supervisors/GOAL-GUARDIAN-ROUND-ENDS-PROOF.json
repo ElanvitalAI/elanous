@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-GUARDIAN-ROUND-ENDS-PROOF":{"expect":"green","greenSince":"2026-12-23","reason":"A guardian round keeps its results when a letter runs over, and a letter asks no server it does not need"}}}

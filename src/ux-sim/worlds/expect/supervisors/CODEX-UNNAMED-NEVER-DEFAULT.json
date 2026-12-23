@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CODEX-UNNAMED-NEVER-DEFAULT": {
+      "expect": "green",
+      "greenSince": "CODEX-UNNAMED-NEVER-DEFAULT",
+      "reason": "An unnamed fleet run refuses default on all three roads, while an explicit or personal login remains available."
+    }
+  }
+}

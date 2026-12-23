@@ -5,6 +5,10 @@ import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SshPort } from '../kit/host-readiness/live.js';
 
+/** A spot the guard rents and gives back by itself. A fixed machine that runs on a spot offer keeps its data like any fixed one, so ending it
+ *  needs a yes. Older on-demand rows have no fixed flag. */
+export const disposable = (w: { market: string; fixed?: boolean }): boolean => w.market === 'spot' && !w.fixed;
+
 /**
  * Work = a process ≥ 60 s old that descends from sshd, or whose current directory is inside a git work tree.
  * A host's residence runs goals inside one long-lived process, so its own row (active goals, heartbeat ≤ 60 s) is read as well.

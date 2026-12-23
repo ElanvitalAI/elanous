@@ -21,6 +21,12 @@ ship_timeout_sec: 600
 # A 4xx shape/peer refusal is never retried. HQ's step and reason ride back as `detail` and land in the mission's error.
 ship_attempts: 3
 ship_retry_sec: 20
+# SHIP-WAIT-WITHOUT-BODY: when HQ cannot confirm the host (shipment-peer-mismatch), end the agent/slot and let a small
+# sender retry for up to ship_wait_max_sec every ship_wait_retry_sec without holding a host seat.
+# SHIP-WAITS-NOT-LOST: a shipment HQ could not finish now (GitHub's limit, a busy desk) waits here too, after ship_attempts. The wait is
+# two of GitHub's hourly windows. On 12-23 ten finished missions failed within a minute while GitHub refused the PR list.
+ship_wait_max_sec: 7200
+ship_wait_retry_sec: 30
 # RELAY-LAST-ANSWER-IN-REASON (12-22: no-commit-after-2-nudges was 4 of 16 fleet outcomes in an hour and the answer that said why was
 # dropped). The last answer, secrets removed, is appended to the failure reason. An answer matching a list below also marks the reason
 # «needs-decompose», which the fleet places as a split instead of running the same goal again; `prerequisite` is read first.

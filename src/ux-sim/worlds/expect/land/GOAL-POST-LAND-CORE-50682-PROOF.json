@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-50682-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 POST-LAND-CORE-50682",
+      "reason": "The real hand cleanup preserves an unreadable orphan, a tag-only unpublished commit, and a clone with a stale remote-tracking ref, while deleting a saved clone."
+    }
+  }
+}

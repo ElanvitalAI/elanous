@@ -18,7 +18,7 @@
  *          인지 = seatBusDigest · busWakeKind · createBusWakeGate · busSearch (pure) ·
  *          수복과 인계 = fail-open everywhere (a broken bus never breaks a turn) · a missed raw line surfaces as «미소화» to OP.
  */
-import type { BusItem, BusType } from './bus.js';
+import type { BusAck, BusItem, BusType } from './bus.js';
 import { ackCursor, busAck, busSince, readAcks, readBus, BUS_DEFAULT_SPACE } from './bus.js';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -105,6 +105,8 @@ export function dispositions(items: readonly BusItem[]): Map<string, Disposition
 
 export interface SeatDigestOptions {
   readonly seat: string;
+  /** Historical or roster aliases that share this seat's bus reception and cursor. */
+  readonly aliases?: readonly string[];
   readonly now: number;
   /** Override the seat's ack cursor (tests). */
   readonly sinceId?: string | null;
@@ -139,6 +141,8 @@ export function buildSeatDigest(items: readonly BusItem[], cursor: string | null
     return { text: null, ackTo: null, counts: { todo: 0, raw: 0, handled: 0, other: 0, stale: 0 } };
   }
   const seat = up(opts.seat);
+  const seats = seatNames(opts.seat, opts.aliases);
+  const isAddressed = (i: BusItem): boolean => seats.some((s) => addressedTo(i, s));
   const coordinator = opts.view ? opts.view === 'full' : seat === BUS_COORDINATOR_SEAT;
   const disp = dispositions(items);
   const effectiveCursor = opts.sinceId !== undefined ? opts.sinceId : cursor;
@@ -146,14 +150,14 @@ export function buildSeatDigest(items: readonly BusItem[], cursor: string | null
   const newest = (a: BusItem, b: BusItem) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
 
   const todo = fresh
-    .filter((i) => DIGESTED.has(i.type) && addressedTo(i, seat) && !isBusMasked(i, qos, opts.overrideMask))
+    .filter((i) => DIGESTED.has(i.type) && isAddressed(i) && !isBusMasked(i, qos, opts.overrideMask))
     .sort((a, b) => qosRank(a, qos) - qosRank(b, qos) || Number(isUrgent(b)) - Number(isUrgent(a)) || newest(a, b));
   const rawAll = fresh.filter((i) => i.type === 'ceo-request');
   const raw = coordinator ? rawAll.filter((i) => !disp.has(i.id)).sort(newest) : [];
   const handled = coordinator ? rawAll.filter((i) => disp.has(i.id)).sort(newest) : [];
-  const otherRaw = fresh.filter((i) => !(DIGESTED.has(i.type) && addressedTo(i, seat)) && i.type !== 'ceo-request')
+  const otherRaw = fresh.filter((i) => !(DIGESTED.has(i.type) && isAddressed(i)) && i.type !== 'ceo-request')
     // An addressed view sees only what is addressed to it; nobody is shown its own writes back.
-    .filter((i) => coordinator && up(i.from) !== seat);
+    .filter((i) => coordinator && !seats.includes(up(i.from)));
   const otherPlan = planQosDigest(otherRaw, qos, {
     ...(opts.overrideMask ? { overrideMask: opts.overrideMask } : {}),
     emitLog: false,
@@ -223,11 +227,25 @@ export function buildSeatDigest(items: readonly BusItem[], cursor: string | null
   return projectionDelta ? { text: lines.join('\n'), ackTo, counts, projectionDelta } : { text: lines.join('\n'), ackTo, counts };
 }
 
+function seatNames(seat: string, aliases?: readonly string[]): string[] {
+  return [...new Set([up(seat), ...(aliases ?? []).map(up)].filter(Boolean))];
+}
+
+function latestAckCursor(acks: readonly BusAck[], seats: readonly string[]): string | null {
+  let best: string | null = null;
+  for (const s of seats) {
+    const c = ackCursor(acks, s);
+    if (c !== null && (best === null || c > best)) best = c;
+  }
+  return best;
+}
+
 /** Impure: read the bus and build this seat's digest. Fail-open (null text). */
 export function seatBusDigest(stateRoot: string, opts: SeatDigestOptions, space = BUS_DEFAULT_SPACE): SeatDigest {
   try {
     const items = readBus(stateRoot, space);
-    const d = buildSeatDigest(items, ackCursor(readAcks(stateRoot, space), opts.seat), opts, space);
+    const cursor = latestAckCursor(readAcks(stateRoot, space), seatNames(opts.seat, opts.aliases));
+    const d = buildSeatDigest(items, cursor, opts, space);
     if (d.text) log('bus.seat-digest', { seat: up(opts.seat), space, ...d.counts, chars: d.text.length });
     return d;
   } catch (error) {
@@ -262,7 +280,7 @@ export function seatBusDigests(stateRoot: string, opts: SeatDigestOptions & { re
     try { bounds = loadBusDigestPolicy(); } catch (error) { log('bus.digest-policy-unreadable', { seat: opts.seat, error: String(error).slice(0, 160) }); return { text: null, blocks: [] }; }
   }
   const blocks = spaces.map((s, i) => {
-    const d = seatBusDigest(stateRoot, { seat: opts.seat, now: opts.now, view: s.view,
+    const d = seatBusDigest(stateRoot, { seat: opts.seat, ...(opts.aliases ? { aliases: opts.aliases } : {}), now: opts.now, view: s.view,
       maxChars: opts.maxChars ?? (i === 0 ? bounds!.ownMaxChars : bounds!.otherMaxChars) }, s.space);
     return { space: s.space, view: s.view, ackTo: d.ackTo, text: d.text };
   });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-RED-WAVE-666": {
+      "expect": "green",
+      "greenSince": "MAIN-RED-WAVE-666",
+      "reason": "Reused hostnames preserve historical VM rates across guardian restarts."
+    }
+  }
+}

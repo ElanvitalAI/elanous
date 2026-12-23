@@ -13,9 +13,9 @@ test('a timed-out pregate reaches pass, notify and report, then the next tick re
     const { timeout, recovery, missingEdges } = await runPregateTicks(root, true);
     expect(timeout.tail).toEqual(['pregate', 'pass', 'notify', 'report', 'done']);
     expect(timeout.status).toBe('done');
-    expect(timeout.reason).toContain('timed out after 120000 ms');
+    expect(timeout.reason).toContain('timed out after 540000 ms');
     expect(timeout.ready).toEqual([81]);
-    expect(timeout.report).toMatchObject({ run: 'timeout-tick', pregateFailure: 'Command failed: timed out after 120000 ms' });
+    expect(timeout.report).toMatchObject({ run: 'timeout-tick', pregateFailure: 'Command failed: timed out after 540000 ms' });
     expect(timeout.lockReleased).toBe(true);
     expect(recovery?.status).toBe('done');
     expect(recovery?.ready).toEqual([81, 82]);

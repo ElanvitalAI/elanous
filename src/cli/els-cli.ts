@@ -45,6 +45,7 @@ import { sidebarWidthFor } from '../els/attach-view.js';
 import { watchOverlays } from '../els/overlay-watch-client.js';
 import { configPopupStyleSource } from '../els/popup-style.js';
 import { parseStack } from '../els/overlay-stack.js';
+import { lineText, openSlowLine, publishLine, readLines } from '../els/slow-line.js';
 import { buildBadge, changedRowsPaint, createAppFrameWriter, createPaneViewMouse, createKeyDecoder, createPrefixFilter, drawView, ENTER_PANE_VIEW, ENTER_VIEW, fitCells, LEAVE_PANE_VIEW, LEAVE_VIEW, lastScreenText, statusLine } from '../els/attach-view.js';
 import { attachRemote } from '../els/remote-attach-client.js';
 import { copyText } from '../els/pane-selection.js';
@@ -477,7 +478,7 @@ export function skillVerbs(side: Command): SkillVerb[] {
 /** `els ls` lines from the federated list JSON — one per pane: address, state, badge, title, build, cwd. The badge is the one the pane's own els server computed
  *  (its clock, so a remote host's stall is judged there); a list without it falls back to the stall rule on `lastEventAtMs` and `nowMs`. */
 export function paneListLines(listJson: string, nowMs: number): string[] {
-  const listed = JSON.parse(listJson) as { panes: { address: string; title: string; state: string; cwd: string; badgeLabel?: string; lastEventAtMs?: number; build?: { sha?: string | null; age?: string }; git?: GitLabelRow; status?: unknown; unreadMail?: { count?: unknown } | null }[] };
+  const listed = JSON.parse(listJson) as { panes: { address: string; title: string; state: string; cwd: string; viewerCount?: number; personKeyAt?: number; badgeLabel?: string; lastEventAtMs?: number; build?: { sha?: string | null; age?: string }; git?: GitLabelRow; status?: unknown; unreadMail?: { count?: unknown } | null }[] };
   // SIDETAB-TWO-MARKS: «⚪✋» (activity + attention) leads the title; a seat waiting on a person is listed first.
   const markOf = (row: (typeof listed.panes)[number]): { text: string; person: boolean } => {
     const status = parsePaneSeatStatus(row.status);
@@ -491,7 +492,7 @@ export function paneListLines(listJson: string, nowMs: number): string[] {
   const ordered = [...listed.panes].sort((a, b) => Number(markOf(b).person) - Number(markOf(a).person));
   return listed.panes.length === 0
     ? ['els: no panes yet — open one with `els new` (defaults: $SHELL, this folder)']
-    : ordered.map((row) => `${row.address}  ${row.state.padEnd(7)} ${row.badgeLabel ?? tabBadge({ state: row.state as PaneState, ...(row.lastEventAtMs === undefined ? {} : { lastEventAtMs: row.lastEventAtMs }) }, nowMs).label} ${gitBadge(row.git) ? `${gitBadge(row.git)} ` : ''}${markOf(row).text} ${row.title} ${buildBadge(row.build, '[자체보고·미인증:unknown unknown]')}  ${row.cwd}`);
+    : ordered.map((row) => `${row.address}  ${row.state.padEnd(7)} ${row.badgeLabel ?? tabBadge({ state: row.state as PaneState, ...(row.lastEventAtMs === undefined ? {} : { lastEventAtMs: row.lastEventAtMs }) }, nowMs).label} ${gitBadge(row.git) ? `${gitBadge(row.git)} ` : ''}${markOf(row).text} ${row.title} ${buildBadge(row.build, '[자체보고·미인증:unknown unknown]')}  ${row.cwd}  viewers=${row.viewerCount ?? 'unknown'} person-input=${row.personKeyAt === undefined ? 'unknown' : new Date(row.personKeyAt).toISOString()}`);
 }
 
 /** ELS-GIT-AWARENESS-HERDR (OP #139752) — the git label of a pane row as one display token: `[branch]`,
@@ -626,6 +627,12 @@ export function registerElsCommands(program: Command): void {
       if (result.exitCode !== 0 || options.json) { emit(result); return; }
       const layouts = JSON.parse(result.message) as ClientLayout[];
       emit({ ...result, message: layouts.length ? JSON.stringify(layouts, null, 2) : 'No els screen is attached.' });
+    });
+  side.command('line').description('How far behind each attached els screen is: bytes waiting, terminal answer time, key to screen time')
+    .option('--json', 'print compact JSON')
+    .action((options: { json?: boolean }) => {
+      const rows = readLines(elanousStateRoot());
+      emit({ exitCode: 0, message: options.json ? JSON.stringify(rows) : lineText(rows) });
     });
   const panel = side.command('side').description('Change the right panel of the attached els screen');
   const changePanel = (raw: unknown): Promise<void> | void => {
@@ -2128,6 +2135,8 @@ async function runAppView(sidebar: boolean | undefined, initialPane?: string, ti
       return readSubagentUxFromStore(workerRegistryReader);
     } catch { return undefined; }
   };
+  // ELS-SLOW-LINE-LATEST-FRAME: one write at a time, confirmed by the terminal itself — nothing piles up in ssh.
+  const line = openSlowLine((event, data) => debug.log('els', event, data));
   const app = attachApp().createAttachApp({
     // SIDETAB-LOOP-AGENTS-UNDER-SPACE: the side list's heartbeat rows read the trigger registry (cached ≥10 s, read-only).
     loopFacts: createLoopFactsSource(`${effectiveInstanceRoot()}/graph-trigger-registry.db`),
@@ -2158,7 +2167,7 @@ async function runAppView(sidebar: boolean | undefined, initialPane?: string, ti
     },
     // ELS-FIRST-RUN-FU3 ② · ELS-APP-RENDER-SINGLE-FRAME: an unchanged screen writes nothing; otherwise only the changed
     // rows, as one write inside a DEC 2026 synchronized update.
-    write: createAppFrameWriter((text) => { process.stdout.write(text); }),
+    write: createAppFrameWriter((text) => { process.stdout.write(text); }, line),
     size: () => ({ cols: process.stdout.columns || 80, rows: process.stdout.rows || 24 }),
     cwd: process.cwd(),
     buildLabel: ownBuildLabel(),
@@ -2178,7 +2187,11 @@ async function runAppView(sidebar: boolean | undefined, initialPane?: string, ti
     ...(sidebar === undefined ? {} : { sidebar }),
     ...(tile ? { tile } : { stageWatch: orchestrationStageWatch }),
   });
-  const onKey = (chunk: Buffer): void => app.key(decodeKeys(chunk));
+  const onKey = (chunk: Buffer): void => {
+    const text = decodeKeys(chunk);
+    const typed = line ? line.keys(text, (late) => app.key(late)) : text;
+    if (typed) app.key(typed);
+  };
   const onResize = (): void => app.resized();
   // ELS-MOUSE-RELEASE: LEAVE_VIEW goes out once — on the app's end, and also when the process dies under the view (SIGHUP/uncaught exception).
   const leaveGuard = guardLeave({ proc: realProcess, write: (text) => { process.stdout.write(text); }, bytes: LEAVE_VIEW });
@@ -2187,8 +2200,11 @@ async function runAppView(sidebar: boolean | undefined, initialPane?: string, ti
   process.stdin.resume();
   process.stdin.on('data', onKey);
   process.stdout.on('resize', onResize);
+  const unpublish = line ? publishLine(elanousStateRoot(), line, process.env.SSH_CONNECTION ? 'els over ssh' : 'els here', (error) => debug.log('els', 'line-publish-failed', { error: String(error) })) : undefined;
   void app.start(initialPane);
-  return app.done.then(({ code, message, relaunch }) => {
+  return app.done.then(async ({ code, message, relaunch }) => {
+    await line?.settle(1_000);
+    unpublish?.();
     process.stdin.off('data', onKey);
     process.stdout.off('resize', onResize);
     try { process.stdin.setRawMode(false); } catch { /* not a TTY any more */ }

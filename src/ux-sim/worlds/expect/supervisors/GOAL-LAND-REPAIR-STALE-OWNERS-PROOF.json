@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-STALE-OWNERS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "DSP waits for continuous absence and lease expiry, records one release and permits a repair claim."
+    }
+  }
+}

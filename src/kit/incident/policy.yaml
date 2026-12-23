@@ -31,7 +31,7 @@ families:
     coordinator: '$1'
 
 # Flood guard: a detector with open_per_detector_max unresolved incidents folds a further key of a kind it already holds into ONE
-# roll-up incident (flood:<detector>, owner = the detector's coordinator · folded count per kind and the newest key on the row). A kind
+# roll-up incident (flood:<detector>, owner = the detector · folded count per kind and the newest key on the row). A kind
 # it does not hold yet still opens under its own name, up to open_kinds_per_detector_max kinds (a detector inventing kinds) · ladder mails per tick() are capped, the rest climb next tick ·
 # 대표 cards per first detector per hour are capped too — a further incident from that detector escalates folded into the
 # latest card (no second card; the incident row names the card it joined).

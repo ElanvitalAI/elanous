@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-80CACEA6137A0BDB26FB-1490-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FAIL-STRUCT-80CACEA6137A0BDB26FB-1490",
+      "reason": "Reuses the landed cheap-check binding regression: repaired B-CHEAP-CHECK binding places spot workers with zero canary/failure rows, real cheap-check requirements stay enforced, and reverting the bundle to B-HAND reproduces the exact incident alarm and failure row (E1)."
+    }
+  }
+}

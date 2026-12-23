@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46911-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 LAND-REPAIR-46911",
+      "reason": "TC-SUBTARGET-PHASE-JUDGE-BUTLER returns SimWorldScenarioOutcome with diff via simWorldFailure, while tickLand rejects conflict/failing/mismatched heads and lands on a green same-head receipt."
+    }
+  }
+}

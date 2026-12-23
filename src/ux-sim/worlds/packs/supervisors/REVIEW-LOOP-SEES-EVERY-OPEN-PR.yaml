@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REVIEW-LOOP-SEES-EVERY-OPEN-PR
+    module: src/ux-sim/sim-world/supervisors/REVIEW-LOOP-SEES-EVERY-OPEN-PR.ts

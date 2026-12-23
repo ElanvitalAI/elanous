@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48449-4": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-48449",
+      "reason": "priorResultLine returns 'prior: none' on an empty ledger so the first meeting opens with 'prior: none'."
+    }
+  }
+}

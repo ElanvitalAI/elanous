@@ -55,6 +55,8 @@ export interface ShellRequest {
   signal?: AbortSignal;
   /** CAPSULE-A2 — called once the process is spawned (after any approval wait): the capsule sync clock starts here. */
   onSpawn?: () => void;
+  /** Optional concurrency-limiting wrapper around child spawn + exit (runs AFTER approval). */
+  withSpawnSlot?: <T>(fn: () => Promise<T>) => Promise<T>;
   /** Parent session identity for signed RunShell approvals. */
   runShellSessionId?: string;
   /** Max bytes captured per stream (stdout + stderr). Past this,

@@ -1,0 +1,175 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CANARY-DOORS-GRAPH-STOPS": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: graph stops.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-LANDS-WHAT-IS-NAMED": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: lands what is named.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-NO-RESULT": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: no result.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-HEAD-MOVED": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: head moved.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-CONFLICT": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: conflict.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-MAIN-RED-TYPES": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: main red types.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-MAIN-RED-TEST": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: main red test.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-HELD": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: held.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-HELD-DURING-CHECK": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: held during check.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-HELD-AT-THE-LOCK": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: held at the lock.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-REVIEW-FAIL": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: review fail.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-REVIEW-FAIL-AT-THE-LOCK": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: review fail at the lock.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-TWO-LINES": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: two lines.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-GITHUB-ERROR": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: github error.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-GITHUB-ERROR-AFTER-MERGE": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: github error after merge.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-DIES-BEFORE-MERGE": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: dies before merge.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-DIES-AFTER-MERGE": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: dies after merge.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-ONE-LEFT": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: one left.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-NONE-OPENED": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: none opened.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-ONE-LEFT-TWO-LINES": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: one left two lines.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-ONE-LEFT-RETRY": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: one left retry.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-TURNED-OFF": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: turned off.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-ONE-LEFT-LOST-AT-THE-LOCK": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: one left lost at the lock.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-COUNT-CHANGES-AT-THE-LOCK": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: count changes at the lock.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-ONE-MORE-WAKES": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: one more wakes.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-ONE-MORE-WAKES-FAST": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: one more wakes fast.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-ONE-MORE-WAKES-INDIVIDUAL": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: one more wakes individual.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-NO-COUNT-IN-THE-POLICY": {
+      "expect": "green",
+      "reason": "The train that lands by itself keeps this door: no count in the policy.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-TURNED-OFF-AT-THE-LOCK": {
+      "expect": "green",
+      "reason": "12-23 review of #51705: a car that waited at the lock still landed after the operator wrote 0.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-KIND-TAKEN-AT-THE-LOCK": {
+      "expect": "green",
+      "reason": "A kind that is taken away while the car waits stops that car.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-ONE-MORE-AFTER-A-FAILURE": {
+      "expect": "green",
+      "reason": "A failed merge used the last landing: the operator writes 1 again and one PR lands, never two.",
+      "greenSince": "2026-12-23 CANARY-DOORS"
+    },
+    "land/CANARY-DOORS-TWO-REASONS-AT-THE-LOCK": {
+      "expect": "green",
+      "reason": "A car refused twice at the merge lock waits for the reason of each refusal, never for a count that is not the cause.",
+      "greenSince": "2026-12-23 SHARE-READ-AT-THE-LOCK"
+    },
+    "land/CANARY-DOORS-EVERY-PR-HAS-A-LINE": {
+      "expect": "green",
+      "reason": "12-23 10:01: nine code PRs inside the share had no line, because the system takes docs and tests only. The hand line asks per PR and gets every PR the system may not land now.",
+      "greenSince": "2026-12-23 SHARE-LEAVES-NO-PR-ALONE"
+    },
+    "land/CANARY-DOORS-MAIN-RED-LANDS": {
+      "expect": "green",
+      "reason": "A red main holds no landing of the system; a car goes back only for a red of its own.",
+      "greenSince": "2026-12-23 SYSTEM-LANDS-ON-RED-MAIN"
+    }
+  }
+}

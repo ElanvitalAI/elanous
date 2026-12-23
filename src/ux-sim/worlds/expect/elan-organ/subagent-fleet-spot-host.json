@@ -4,17 +4,17 @@
     "elan-organ/GOAL-SUBAGENT-FLEET-SPOT-HOST-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-21",
-      "reason": "Real heartbeat, relay and pull entry with injected capsule runtime; missing deps refuse; preempt parks without changing goal attempts."
+      "reason": "Real heartbeat, relay and pull entry with production capsule binding and synthetic execution; subagent batch driver retained; missing deps refuse; preempt parks without changing goal attempts."
     },
     "elan-organ/SUBAGENT-FLEET-SPOT-HOST-PREEMPT": {
       "expect": "green",
       "greenSince": "2026-12-21",
-      "reason": "Real heartbeat, relay and pull entry with injected capsule runtime; missing deps refuse; preempt parks without changing goal attempts."
+      "reason": "Real heartbeat, relay and pull entry with production capsule binding and synthetic execution; subagent batch driver retained; missing deps refuse; preempt parks without changing goal attempts."
     },
     "elan-organ/SUBAGENT-FLEET-SPOT-HOST-MISSING-DEPS": {
       "expect": "green",
       "greenSince": "2026-12-21",
-      "reason": "Real heartbeat, relay and pull entry with injected capsule runtime; missing deps refuse; preempt parks without changing goal attempts."
+      "reason": "Real heartbeat, relay and pull entry with production capsule binding and synthetic execution; subagent batch driver retained; missing deps refuse; preempt parks without changing goal attempts."
     }
   }
 }

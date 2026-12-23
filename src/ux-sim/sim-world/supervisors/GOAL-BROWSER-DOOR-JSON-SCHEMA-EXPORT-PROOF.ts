@@ -3,6 +3,7 @@ import { Command } from 'commander';
 import { exportBrowserSchema } from '../../../browser-shared/sdk.js';
 import { registerDesktopVerbs } from '../../../cli/browser-door.js';
 import { handleMcpRequest } from '../../../mcp/server.js';
+import { validateBrowserSpecs } from '../../../tool-runtime/desktop-browser-runtimes.js';
 import { DESKTOP_BROWSER_TOOL_NAMES } from '../../../tool-runtime/desktop-browser-catalog.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -60,6 +61,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     const open = sdk.find(row => row.name === 'desktop_browser_open')!.inputSchema as ArgumentsSchema;
     assert.ok(open.required.includes('url'));
     assert.equal(open.properties.url?.type, 'string');
+    // E1: Startup validation must fail if any verb in the schema mismatches the catalog.
+    const specsMap = Object.fromEntries(sdk.map(row => [row.name, { name: row.name, description: row.description, parameters: row.inputSchema }]));
+    validateBrowserSpecs(specsMap as Parameters<typeof validateBrowserSpecs>[0]);
+    assert.throws(() => validateBrowserSpecs({
+      ...specsMap,
+      desktop_browser_open: { ...specsMap.desktop_browser_open!, name: 'desktop_browser_wrong' },
+    } as Parameters<typeof validateBrowserSpecs>[0]), /Browser schema mismatch/);
   }),
   scene(proof + '-UNKNOWN', 'Unknown and empty verb inputs fail without returning a misleading schema', async () => {
     for (const verb of ['', 'not-a-browser-verb', '__proto__']) {

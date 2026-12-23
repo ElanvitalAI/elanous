@@ -10,7 +10,8 @@
 // 세 얼굴: 관측 = <stateRoot>/gh-governor/{cooldown.json · ledger/<yyyymmdd>.jsonl} ⊕ debug `gh.governor` events /
 // 판단 근거 = the YAML (cooldown · budget) ⊕ the answer text GitHub gave (secondary / rate limit · Retry-After) /
 // 수복과 인계 = the cooldown expires by itself (escalating on repeat hits) · a refusal names the git alternative.
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { resolveCallerIdentity, type AllocEnv } from '../../allocation/identity.js';
@@ -24,10 +25,16 @@ export interface GhGovernorPolicy {
   readonly snapshot: {
     readonly ttlSec: number; readonly staleMaxSec: number; readonly waitForRefresherSec: number;
     readonly lockStaleSec: number; readonly failedRetrySec: number; readonly listLimit: number; readonly filesBatch: number; readonly mergeBatch: number; readonly mergeTimeoutSec: number;
+    /** Newest open PRs a work pull reads right before a claim made on an old copy. */
+    readonly claimRecheckLimit: number;
     /** WORK-NEXT-STALE-PR-SNAPSHOT-CLAIMABLE-ZERO: the work pull's last-file fallback age (0 / absent = off). */
     readonly workPullUnverifiedMaxSec?: number;
   };
-  readonly cooldown: { readonly defaultSec: number; readonly maxSec: number; readonly escalateFactor: number; readonly escalateWindowSec: number };
+  readonly cooldown: { readonly defaultSec: number; readonly maxSec: number; readonly escalateFactor: number; readonly escalateWindowSec: number; readonly graphqlBurstSec: number;
+    /** GH-COOLDOWN-EARLY-RELEASE: a hold ends early for a counter that refilled after it began and has more than this left · absent = off. */
+    readonly releaseRemainingMin?: number;
+    /** GH-REST-REFUSAL-KEEPS-OTHER-ROUTES: the first rest of one refused route · how many routes in how long make a burst. */
+    readonly routeFirstSec: number; readonly routeTogether: number; readonly routeTogetherSec: number };
   readonly budget: {
     readonly graphqlPerCallerPerHour?: Readonly<Record<string, number>>;
     readonly graphqlPerSeatPerHour: number; readonly overrides: Readonly<Record<string, number>>;
@@ -156,11 +163,17 @@ export function parseGhGovernorPolicy(text: string): GhGovernorPolicy {
       waitForRefresherSec: num('open_pr_snapshot', 'wait_for_refresher_sec', 0), lockStaleSec: num('open_pr_snapshot', 'lock_stale_sec'), failedRetrySec: num('open_pr_snapshot', 'failed_retry_sec', 0),
       listLimit: num('open_pr_snapshot', 'list_limit'), filesBatch: num('open_pr_snapshot', 'files_batch'),
       mergeBatch: num('open_pr_snapshot', 'merge_batch'), mergeTimeoutSec: num('open_pr_snapshot', 'merge_timeout_sec'),
+      claimRecheckLimit: num('open_pr_snapshot', 'claim_recheck_limit'),
       ...(v?.open_pr_snapshot?.work_pull_unverified_max_sec === undefined ? {} : { workPullUnverifiedMaxSec: num('open_pr_snapshot', 'work_pull_unverified_max_sec', 0) }),
     },
     cooldown: {
       defaultSec: num('cooldown', 'default_sec'), maxSec: num('cooldown', 'max_sec'),
       escalateFactor: num('cooldown', 'escalate_factor'), escalateWindowSec: num('cooldown', 'escalate_window_sec', 0),
+      graphqlBurstSec: v?.cooldown?.graphql_burst_sec === undefined ? num('cooldown', 'default_sec') : num('cooldown', 'graphql_burst_sec'),
+      // absent = one refused route is already a burst: every call rests, as before
+      ...(v?.cooldown?.route_together === undefined ? { routeFirstSec: num('cooldown', 'default_sec'), routeTogether: 1, routeTogetherSec: 1 }
+        : { routeFirstSec: num('cooldown', 'route_first_sec'), routeTogether: num('cooldown', 'route_together'), routeTogetherSec: num('cooldown', 'route_together_sec') }),
+      ...(v?.cooldown?.release_remaining_min === undefined ? {} : { releaseRemainingMin: num('cooldown', 'release_remaining_min', 0) }),
     },
     budget: {
       graphqlPerSeatPerHour: num('budget', 'graphql_per_seat_per_hour', 0), overrides,
@@ -200,7 +213,9 @@ export function liveGhGovernorPolicy(path = ghGovernorPolicyPath()): GhGovernorP
 export type GhCallKind = 'graphql' | 'rest' | 'meta';
 export interface GhCallClass { readonly kind: GhCallKind; readonly write: boolean; readonly label: string;
   /** REST only: the normalized route (rate-window.ts restRoute) — it decides which of the two REST counters the call spends. */
-  readonly route?: string }
+  readonly route?: string;
+  /** `gh api --paginate …/pulls` of the open PRs: gh asks once per page. The page size, and the repository when the call names one. */
+  readonly pages?: { readonly size: number; readonly slug?: string } }
 
 /** gh subcommands that never reach the API (or only the free rate_limit endpoint). */
 const META_TOP = new Set(['auth', 'config', 'alias', 'completion', 'help', 'version', '--version', 'extension']);
@@ -218,24 +233,38 @@ function methodOf(args: readonly string[]): string | undefined {
   }
   return undefined;
 }
-const hasField = (args: readonly string[]): boolean => args.some(a => /^(-f|-F|--raw-field|--field)(=|$)|^-[fF].+/.test(a));
+/** gh sends a POST when it is given fields or a body (`--input`) and no method. A POST read as a GET was answered from the read cache:
+ *  the second `gh api …/pulls --input -` of 12-23 returned the first one's pull request and created nothing. */
+const hasField = (args: readonly string[]): boolean => args.some(a => /^(-f|-F|--raw-field|--field|--input)(=|$)|^-[fF].+/.test(a));
+
+/** `gh api` options whose value is the next argument, so that value is never read as the endpoint. */
+const API_VALUE = new Set(['-R', '--repo', '-X', '--method', '-H', '--header', '-f', '-F', '--raw-field', '--field', '--input', '-q', '--jq', '-t', '--template', '-p', '--preview', '--cache', '--hostname']);
+
+function openListPages(args: readonly string[], path: string): Pick<GhCallClass, 'pages'> {
+  if (!args.includes('--paginate') || restRoute(path) !== 'pulls') return {};
+  const asked = new URLSearchParams([path.split('?')[1] ?? '', ...args.filter(a => /^(state|head|per_page)=/.test(a))].join('&'));
+  if ((asked.get('state') ?? 'open') !== 'open' || asked.has('head')) return {};
+  const slug = /repos\/([\w.-]+\/[\w.-]+)\/pulls/.exec(path)?.[1];
+  return { pages: { size: Number(asked.get('per_page')) || 100, ...(slug ? { slug } : {}) } }; // not-policy: gh itself adds per_page=100 under --paginate (GH_DEBUG=api)
+}
 
 /** What one gh argv costs: GraphQL or REST, read or write. `api graphql` with a mutation counts as a write. */
 export function classifyGhCall(args: readonly string[]): GhCallClass {
   const top = args[0] ?? '';
   if (!top || META_TOP.has(top)) return { kind: 'meta', write: false, label: top || '(none)' };
   if (top === 'api') {
-    const endpoint = args.slice(1).find(a => !a.startsWith('-') && !/^[A-Za-z_]+=/.test(a)) ?? '';
+    const endpoint = args.slice(1).find((a, i) => !a.startsWith('-') && !API_VALUE.has(args[i]!)) ?? '';
+    const m = methodOf(args);
     if (/^\/?rate_limit$/.test(endpoint)) return { kind: 'meta', write: false, label: 'api rate_limit' };
     if (endpoint === 'graphql') {
       const query = args.find(a => /^query=/.test(a)) ?? '';
-      return { kind: 'graphql', write: /^query=\s*mutation\b/.test(query), label: 'api graphql' };
+      // A body given by --input cannot be read here, so it may be a mutation, unless the method says it is a read.
+      return { kind: 'graphql', write: /^query=\s*mutation\b/.test(query) || (m !== 'GET' && args.some(a => /^--input(=|$)/.test(a))), label: 'api graphql' };
     }
     // The endpoint as written, wherever the flags stand (`-X POST <endpoint>` · `--method GET -f a=b <endpoint>`).
-    const path = args.slice(1).find(a => /^(https?:\/\/[^/]+)?\/?(repos\/|user$)/.test(a));
-    const m = methodOf(args);
+    const path = /^(https?:\/\/[^/]+)?\/?(repos\/|user$)/.test(endpoint) ? endpoint : undefined;
     const write = m !== undefined ? m !== 'GET' && m !== 'HEAD' : hasField(args);
-    return { kind: 'rest', write, label: 'api rest', ...(path ? { route: restRoute(path) } : {}) };
+    return { kind: 'rest', write, label: 'api rest', ...(path ? { route: restRoute(path) } : {}), ...(write || !path ? {} : openListPages(args, path)) };
   }
   const sub = args[1] && !args[1].startsWith('-') ? args[1] : '';
   // GH-QUOTA-BURN-1204: `gh pr diff` is REST (GET /repos/…/pulls/N with a diff media type), not GraphQL — measured with GH_DEBUG=api.
@@ -273,16 +302,26 @@ export interface GovernorDeps {
   readonly rateWindow?: () => RateWindow | null;
   /** GH-QUOTA-BURN-1204: re-read GitHub's counter now (after a primary hit: the true reset time) · absent = keep the marked window. */
   readonly refreshRateWindow?: () => void;
+  /** GH-COOLDOWN-EARLY-RELEASE: GitHub's counter, re-read through the free rate_limit endpoint at most once per refresh_sec per host. */
+  readonly freshRateWindow?: () => RateWindow | null;
 }
 
 export interface Cooldown {
   readonly until: number; readonly at: number; readonly durationSec: number; readonly reason: string;
   /** Seat that first observed the limit response in this cooldown window. */
   readonly firstHitBy: string; readonly label: string; readonly hits: number;
+  /** GraphQL only: this hold ran out and one call of this process is asking GitHub now; the others wait for its answer. */
+  readonly probe?: number;
+  /** The one call that asks (a process can have several running). */
+  readonly probeId?: string;
 }
 
 export const governorHome = (stateRoot: string): string => join(stateRoot, 'gh-governor');
 export const cooldownPath = (stateRoot: string): string => join(governorHome(stateRoot), 'cooldown.json');
+/** GH-GRAPHQL-REFUSAL-KEEPS-REST: GitHub refused GraphQL alone while its counter still had calls. It holds GraphQL only. */
+export const graphqlCooldownPath = (stateRoot: string): string => join(governorHome(stateRoot), 'cooldown-graphql.json');
+/** GH-REST-REFUSAL-KEEPS-OTHER-ROUTES: GitHub refused one REST route while both counters had calls left. It holds that route only. */
+export const routeCooldownPath = (stateRoot: string, route: string): string => join(governorHome(stateRoot), `cooldown-rest-${route.replace(/[^a-z0-9]+/giu, '-') || 'root'}.json`);
 export const budgetSnapshotPath = (stateRoot: string): string => join(governorHome(stateRoot), 'budget-snapshot.json');
 const ymd = (ms: number): string => new Date(ms).toISOString().slice(0, 10).replace(/-/g, '');
 export const ledgerPath = (stateRoot: string, ms: number): string => join(governorHome(stateRoot), 'ledger', `${ymd(ms)}.jsonl`);
@@ -302,40 +341,110 @@ function writeJsonAtomic(path: string, value: unknown): void {
   renameSync(tmp, path);
 }
 
-function readCooldownFile(stateRoot: string): Cooldown | null {
+function readCooldownFile(path: string): Cooldown | null {
   try {
-    const c = JSON.parse(readFileSync(cooldownPath(stateRoot), 'utf8')) as Partial<Cooldown> & { seat?: string };
+    const c = JSON.parse(readFileSync(path, 'utf8')) as Partial<Cooldown> & { seat?: string };
     return typeof c.until === 'number' && typeof c.at === 'number' && typeof c.durationSec === 'number'
-      ? { until: c.until, at: c.at, durationSec: c.durationSec, reason: String(c.reason ?? ''), firstHitBy: String(c.firstHitBy ?? c.seat ?? '?'), label: String(c.label ?? ''), hits: Number(c.hits ?? 1) }
+      ? { until: c.until, at: c.at, durationSec: c.durationSec, reason: String(c.reason ?? ''), firstHitBy: String(c.firstHitBy ?? c.seat ?? '?'), label: String(c.label ?? ''), hits: Number(c.hits ?? 1), ...(typeof c.probe === 'number' ? { probe: c.probe } : {}), ...(typeof c.probeId === 'string' ? { probeId: c.probeId } : {}) }
       : null;
   } catch { return null; }
 }
 
-/** The cooldown in force now · null = none (expired or absent). */
-export function activeCooldown(d: Pick<GovernorDeps, 'stateRoot' | 'now'>): Cooldown | null {
-  const c = readCooldownFile(d.stateRoot);
-  return c && c.until > d.now() ? c : null;
+/** A probe holds until it is answered (`until` = its longest time) or its process is gone. */
+const holds = (c: Cooldown, now: number): boolean => c.until > now && (c.probe === undefined || pidRuns(c.probe));
+const pidRuns = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== 'ESRCH'; } };
+
+const REST_LEFT_MIN = 500; // not-policy: under this many REST calls left, a refusal holds every call
+const SHARED_LIMIT = /secondary rate limit|abuse detection|too quickly|HTTP 429/i;
+/** GitHub names its hourly limit. A refusal in any other words is not narrowed to one route. */
+const HOURLY_LIMIT = /API rate limit (?:already )?exceeded/i;
+/** GitHub's own words for the hourly GraphQL limit alone, not a burst limit. */
+export const graphqlOwnLimit = (reason: string): boolean => /^GraphQL: API rate limit/i.test(reason) && !SHARED_LIMIT.test(reason);
+
+/** The cooldown in force now for calls of `kind` · null = none (expired or absent). Without a kind: the one that holds every call. */
+export function activeCooldown(d: Pick<GovernorDeps, 'stateRoot' | 'now'>, kind?: 'rest' | 'graphql', route?: string): Cooldown | null {
+  const all = readCooldownFile(cooldownPath(d.stateRoot)), own = kind === 'graphql' ? readCooldownFile(graphqlCooldownPath(d.stateRoot))
+    : kind === 'rest' && route !== undefined ? readCooldownFile(routeCooldownPath(d.stateRoot, route)) : null;
+  // A build before GH-GRAPHQL-REFUSAL-KEEPS-REST writes GitHub's GraphQL refusal into the shared file. Hosts and callers do not change builds
+  // at the same moment (12-23 10:03: one such row stopped REST for 8 minutes with 4,979 calls left), so it is read as what GitHub said.
+  // Any other reason, and a REST counter that is low or unread, still holds every call.
+  const on = [all && kind !== 'graphql' && graphqlOwnLimit(all.reason) && (readRateWindowFile(d.stateRoot)?.core?.remaining ?? 0) >= REST_LEFT_MIN ? null : all, own].filter((c): c is Cooldown => !!c && holds(c, d.now()));
+  return on.sort((a, b) => b.until - a.until)[0] ?? null;
 }
 
+const graphqlHold = <T>(d: Pick<GovernorDeps, 'stateRoot'>, act: (path: string, hold: Cooldown) => T, none: T): T => {
+  const path = graphqlCooldownPath(d.stateRoot);
+  if (!existsSync(path)) return none;
+  return withFileLockSync(`${path}.lock`, () => { const hold = readCooldownFile(path); return hold ? act(path, hold) : none; }, { breakDeadHolder: true });
+};
+
+/** The probe each running call took. */
+const probeIds = new WeakMap<GhCallClass, string>();
+/** The hold ran out: the first caller takes the probe; everyone else waits until GitHub answered it. A probe that hangs longer than
+ *  `max_sec` is given up: the next caller asks instead, and the late answer of the old one no longer changes the hold. */
+const takeGraphqlProbe = (d: Pick<GovernorDeps, 'stateRoot' | 'now' | 'policy'>, c: GhCallClass): boolean => graphqlHold(d, (path, hold) => {
+  if (holds(hold, d.now())) return false;
+  const probeId = randomUUID();
+  writeJsonAtomic(path, { ...hold, until: d.now() + d.policy.cooldown.maxSec * 1000, probe: process.pid, probeId });
+  probeIds.set(c, probeId);
+  return true;
+}, true);
+
+/** A GraphQL call ended without a refusal. Answered: the hold is forgotten. Failed for another reason: the next caller probes. A hold that
+ *  still runs stays: it is a newer refusal, or the probe of another call. */
+function endGraphqlHold(d: Pick<GovernorDeps, 'stateRoot' | 'now'>, c: GhCallClass, answered: boolean): void {
+  try { graphqlHold(d, (path, hold) => {
+    const mine = hold.probeId !== undefined && hold.probeId === probeIds.get(c);
+    if (!mine && holds(hold, d.now())) return;
+    if (answered) rmSync(path, { force: true });
+    else if (mine) writeJsonAtomic(path, { ...hold, probe: undefined, probeId: undefined, until: d.now() });
+  }, undefined); } catch { /* the hold runs out by itself */ }
+}
+
+/** Refusals of several routes at about the same time are a burst of the whole account, whatever its words. */
+function routesTogether(d: GovernorDeps, route: string): boolean {
+  const p = d.policy.cooldown, mine = routeCooldownPath(d.stateRoot, route), home = governorHome(d.stateRoot);
+  let names: string[] = [];
+  try { names = readdirSync(home).filter(n => n.startsWith('cooldown-rest-') && n.endsWith('.json')); } catch { return false; }
+  const others = names.filter(n => join(home, n) !== mine).filter(n => { const c = readCooldownFile(join(home, n)); return !!c && d.now() - c.at <= p.routeTogetherSec * 1000; });
+  return others.length + 1 >= p.routeTogether;
+}
+
+/** Both hourly REST counters were read just now and have calls left. Anything unread is no proof. */
+const restHasCalls = (w: RateWindow | null, now: number, refreshSec: number): boolean =>
+  !!w && now - w.at <= refreshSec * 1000 && (w.core?.remaining ?? 0) >= REST_LEFT_MIN
+  && w.core2At !== undefined && now - w.core2At <= refreshSec * 1000 && (w.core2?.remaining ?? 0) >= REST_LEFT_MIN;
+
 /** Record a limit hit: Retry-After when GitHub gave one, else the default; a repeat hit soon after the last one escalates. */
-export function noteRateLimit(d: GovernorDeps, hit: RateLimitHit, label: string, kind?: 'rest' | 'graphql'): Cooldown {
-  const path = cooldownPath(d.stateRoot);
+/** `route` = GitHub refused this REST route with calls left on both counters (12-23 16:02: one refused `pulls/:n/files` stopped every
+ *  GitHub call for 8 minutes with 4,983 and 4,997 calls left): only this route rests. */
+export function noteRateLimit(d: GovernorDeps, hit: RateLimitHit, label: string, kind?: 'rest' | 'graphql', route?: string): Cooldown {
+  // The user's GraphQL limit («API rate limit already exceeded for user ID …») says nothing about REST: 12-23 09:11 and 09:13 one refused
+  // `pr view` held REST too for 2 and 4 minutes, with 4,219 REST calls left, and every review stopped. A secondary limit holds all.
+  const alone = !hit.secondary && !SHARED_LIMIT.test(hit.text), 
+    ownRoute = alone && HOURLY_LIMIT.test(hit.text) && kind === 'rest' && route !== undefined && !routesTogether(d, route) ? route : undefined;
+  const own = alone && kind === 'graphql' || ownRoute !== undefined;
+  const path = ownRoute !== undefined ? routeCooldownPath(d.stateRoot, ownRoute) : own ? graphqlCooldownPath(d.stateRoot) : cooldownPath(d.stateRoot);
   mkdirSync(governorHome(d.stateRoot), { recursive: true });
   return withFileLockSync(`${path}.lock`, () => {
     const now = d.now();
-    const prev = readCooldownFile(d.stateRoot);
+    const prev = readCooldownFile(path);
     const p = d.policy.cooldown;
     // Still cooling: another caller's answer arrived late — keep the cooldown (no extension storm), count the hit.
-    if (prev && prev.until > now) {
+    // Except a GraphQL refusal of an older build: this one holds every call, so its words replace it.
+    const widens = !own && prev !== null && graphqlOwnLimit(prev.reason);
+    if (prev && prev.until > now && !prev.probe && !widens) {
       const kept = { ...prev, hits: prev.hits + 1 };
       writeJsonAtomic(path, kept);
       return kept;
     }
-    const repeat = prev !== null && now - prev.until <= p.escalateWindowSec * 1000;
-    const base = hit.retryAfterSec ?? (repeat ? prev!.durationSec * p.escalateFactor : p.defaultSec);
+    // GitHub names no release time for its own GraphQL refusal, so the hold is short and the next call is the probe: refused again = twice
+    // as long, answered = the hold is forgotten (observeGhCall).
+    const repeat = prev !== null && (prev.probe || now - prev.until <= p.escalateWindowSec * 1000);
+    const base = hit.retryAfterSec ?? (repeat ? prev!.durationSec * p.escalateFactor : ownRoute !== undefined ? p.routeFirstSec : own ? p.graphqlBurstSec : p.defaultSec);
     const durationSec = Math.min(p.maxSec, Math.max(1, Math.round(base)));
     const reason = (hit.text || 'rate limit') + (kind ? quotaGap(d, kind, now) : '');
-    const c: Cooldown = { until: now + durationSec * 1000, at: now, durationSec, reason, firstHitBy: d.seat, label, hits: 1 };
+    const c: Cooldown = { until: Math.max(now + durationSec * 1000, widens ? prev!.until : 0), at: now, durationSec, reason, firstHitBy: d.seat, label, hits: 1 };
     writeJsonAtomic(path, c);
     return c;
   }, { breakDeadHolder: true });
@@ -355,6 +464,12 @@ export interface LedgerRow {
   readonly k: GhCallKind; readonly w: 0 | 1; readonly l: string; readonly o: LedgerOutcome;
   /** REST rows: the normalized route · b = the call spent the second REST counter (GH-SECOND-REST-BUCKET). */
   readonly rt?: string; readonly b?: 'core2';
+  /** Requests of this one call when more than one: the pages of an open-PR list, from the size of the shared list. */
+  readonly n?: number;
+  /** 1 = such a list failed on the way: how many pages it had read is not known. */
+  readonly nu?: 1;
+  /** rate-limited rows: GitHub's own words. */
+  readonly x?: string;
 }
 
 export function appendLedger(d: Pick<GovernorDeps, 'stateRoot' | 'now' | 'requireLedger'>, row: Omit<LedgerRow, 't'>): void {
@@ -415,7 +530,7 @@ function quotaGap(d: GovernorDeps, kind: 'rest' | 'graphql', now: number): strin
     if (reset <= now || sample.at < start || sample.at > now) return unavailable;
 
     const sum = readLedgerWindow(d.stateRoot, start, sample.at)
-      .filter(r => reachedGitHub(r, kind) && r.b !== 'core2').length;
+      .filter(r => reachedGitHub(r, kind) && r.b !== 'core2').reduce((all, r) => all + (r.n ?? 1), 0);
     const gap = Math.max(0, bucket.limit - bucket.remaining - sum);
     return ` · possible raw-gh bypass gap: ${gap} (ledger sum ${sum}, remaining ${bucket.remaining}/${bucket.limit})`;
   } catch { return unavailable; }
@@ -538,7 +653,8 @@ export function liveGhGovernorDeps(): GovernorDeps | null {
     // primary hit refresh it.
     return { stateRoot, now: Date.now, seat: governorSeat(), actor: governorActor(), policy,
       ...(rw ? { rateWindow: () => readRateWindowFile(stateRoot),
-        refreshRateWindow: () => { currentRateWindow(stateRoot, Date.now(), rw, liveRateLimitFetch, true); } } : {}) };
+        refreshRateWindow: () => { currentRateWindow(stateRoot, Date.now(), rw, liveRateLimitFetch, true); },
+        freshRateWindow: () => currentRateWindow(stateRoot, Date.now(), rw, liveRateLimitFetch) } : {}) };
   } catch { return null; }
 }
 
@@ -624,11 +740,26 @@ function graphqlRateError(output: string): RateLimitHit | null {
   return null;
 }
 
+/**
+ * GH-COOLDOWN-EARLY-RELEASE (12-23 05:00:28Z): a REST refusal held every caller 4 minutes while `rate_limit` already showed REST 4,993
+ * and GraphQL 4,678 left. A hold ends early for one call when the counter that call spends was read after the hold began, started a new
+ * hour after it (GitHub's reset − 1 h), and has more than release_remaining_min left. A burst hold whose counter never refilled stays,
+ * and a secondary limit stays: `rate_limit` does not show that one. The file is not touched: the other kind still sees its hold.
+ */
+export function cooldownRefilled(d: Pick<GovernorDeps, 'now' | 'policy' | 'freshRateWindow'>, c: GhCallClass, cool: Cooldown): boolean {
+  const min = d.policy.cooldown.releaseRemainingMin;
+  if (min === undefined || !d.freshRateWindow || c.kind === 'meta' || SHARED_LIMIT.test(cool.reason)) return false;
+  let w: RateWindow | null = null;
+  try { w = d.freshRateWindow(); } catch { return false; }
+  const b = w?.[bucketOf(c.kind, c.route, d.policy.rateWindow, w)];
+  return !!w && !!b && w.at > cool.at && b.reset * 1000 > d.now() && b.reset * 1000 - 3_600_000 > cool.at && b.remaining > min;
+}
+
 /** Proxy cache hits pay no caller budget. The proxy reserves only at a cache miss. */
 export function checkGhLimits(d: GovernorDeps, c: GhCallClass): Preflight {
   if (c.kind === 'meta') return { allow: true };
-  const cool = activeCooldown(d);
-  if (cool) {
+  const cool = activeCooldown(d, c.kind, c.route);
+  if (cool && !cooldownRefilled(d, c, cool)) {
     appendLedger(d, { ...ledgerWho(d), k: c.kind, w: c.write ? 1 : 0, l: c.label, o: 'cooldown' });
     return { allow: false, outcome: 'cooldown', message: `[gh-governor] SKIPPED ${c.label} · GitHub cooldown until ${clock(cool.until)} (${Math.ceil((cool.until - d.now()) / 1000)}s left · ${cool.reason || 'rate limit'} · first observed by ${cool.firstHitBy} at ${clock(cool.at)}) — retry after cooldown · alternatives: ${GIT_ALTERNATIVES}` };
   }
@@ -672,6 +803,10 @@ export function checkGhLimits(d: GovernorDeps, c: GhCallClass): Preflight {
       if (use.seat >= cap) return refuse(`seat ${d.seat} GraphQL budget ${use.seat}/${cap}`);
     }
   }
+  if (c.kind === 'graphql' && !takeGraphqlProbe(d, c)) {
+    appendLedger(d, { ...ledgerWho(d), k: c.kind, w: c.write ? 1 : 0, l: c.label, o: 'cooldown' });
+    return { allow: false, outcome: 'cooldown', message: `[gh-governor] SKIPPED ${c.label} · another call is asking GitHub whether GraphQL answers again` };
+  }
   return { allow: true };
 }
 
@@ -688,6 +823,18 @@ export function writeBudgetSnapshot(d: Pick<GovernorDeps, 'stateRoot' | 'now' | 
   return snap;
 }
 
+/** How many requests a paginated open-PR list took: the open PRs in the shared list (open-prs-<repo>.json) by its page size. */
+function requestsOf(d: Pick<GovernorDeps, 'stateRoot'>, c: GhCallClass): number {
+  if (!c.pages) return 1;
+  try {
+    const home = governorHome(d.stateRoot), own = c.pages.slug && `open-prs-${c.pages.slug.replace(/[^A-Za-z0-9._-]/g, '_')}.json`;
+    const lists = own ? [own] : readdirSync(home).filter(f => /^open-prs-.*\.json$/.test(f));
+    const [newest] = lists.map(f => join(home, f)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+    const { prs } = JSON.parse(readFileSync(newest!, 'utf8')) as { prs?: object };
+    return Math.max(1, Math.ceil(Object.keys(prs ?? {}).length / c.pages.size));
+  } catch { return 1; }
+}
+
 /** After one gh call that reached GitHub: the ledger row, and a limit hit → the global cooldown. Returns the hit, if any. */
 export function observeGhCall(d: GovernorDeps, c: GhCallClass, r: { readonly exitCode: number; readonly output: string }): Cooldown | null {
   if (c.kind === 'meta') return null;
@@ -695,7 +842,9 @@ export function observeGhCall(d: GovernorDeps, c: GhCallClass, r: { readonly exi
     ?? (c.kind === 'graphql' ? graphqlRateError(r.output) : null);
   let which = bucketOf(c.kind, c.route, d.policy.rateWindow);
   try { which = bucketOf(c.kind, c.route, d.policy.rateWindow, d.rateWindow?.()); } catch { /* the policy list alone */ }
-  const row = (b: string): void => appendLedger(d, { ...ledgerWho(d), k: c.kind, w: c.write ? 1 : 0, l: c.label, ...(c.route !== undefined ? { rt: c.route } : {}), ...(b === 'core2' ? { b } : {}),
+  if (c.kind === 'graphql' && !hit) endGraphqlHold(d, c, r.exitCode === 0);
+  const n = r.exitCode === 0 ? requestsOf(d, c) : 1;
+  const row = (b: string): void => appendLedger(d, { ...ledgerWho(d), k: c.kind, w: c.write ? 1 : 0, l: c.label, ...(c.route !== undefined ? { rt: c.route } : {}), ...(b === 'core2' ? { b } : {}), ...(n > 1 ? { n } : {}), ...(c.pages && r.exitCode !== 0 ? { nu: 1 as const } : {}), ...(hit ? { x: hit.text } : {}),
     o: hit ? 'rate-limited' : r.exitCode === 0 ? 'ok' : STOPPED_LOCALLY.test(r.output) ? 'local' : 'fail' });
   const attributed = !!hit && !hit.secondary && c.kind === 'rest' && !!d.rateWindow && !!d.policy.rateWindow;
   if (!attributed) row(which); // a refused REST call is written below, with the counter that refused it
@@ -712,9 +861,9 @@ export function observeGhCall(d: GovernorDeps, c: GhCallClass, r: { readonly exi
       let win: RateWindow | null = null;
       try { win = d.rateWindow(); } finally { if (c.kind === 'rest') row(spentRestCounter(win, c.route, d.now(), d.policy.rateWindow) ?? which); }
       if (c.kind === 'rest') {
-        // GH-SECOND-REST-BUCKET: hold the counter that refused (and remember the route), never the whole door — unless both have calls left.
+        // GH-SECOND-REST-BUCKET: hold the counter that refused (and remember the route), never the whole door. Both were just read and have calls left: this route alone.
         const spent = spentRestCounter(win, c.route, d.now(), d.policy.rateWindow);
-        if (!spent) return noteRateLimit(d, hit, c.label, c.kind);
+        if (!spent) return noteRateLimit(d, hit, c.label, c.kind, restHasCalls(win, d.now(), d.policy.rateWindow.refreshSec) ? c.route : undefined);
         markExhausted(d.stateRoot, spent, d.now(), spent === 'core2' ? c.route : undefined);
         return null;
       }

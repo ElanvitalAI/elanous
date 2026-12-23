@@ -35,10 +35,13 @@ async function sweep(root: string, now: Date, helpers?: import('../../kit/failur
 
 // The manager wakes even without train failures. Only a measured result can refresh checkedAt.
 type Verifier = ReturnType<typeof mainVerifier>;
-export type MainVerifier = Omit<Verifier, 'fixed' | 'poll' | 'web'> & Partial<Pick<Verifier, 'fixed' | 'poll' | 'web'>>;
+export type MainVerifier = Omit<Verifier, 'fixed' | 'poll' | 'web' | 'types' | 'landed' | 'refusals'> & Partial<Pick<Verifier, 'fixed' | 'poll' | 'web' | 'types' | 'landed' | 'refusals'>>;
 export async function verifyMainTick(root: string, now: Date, verifier: MainVerifier, helpers?: import('../../kit/failure-inbox/index.js').Helpers | false, signal?: AbortSignal) {
   const { gate } = verifier;
   const current = () => verifier.ready() ? gate.tip() : '';
+  // First, and whatever becomes of the check of main: it takes minutes, it can end this tick, and main moves so often that its status is «stale» on
+  // most ticks. A failure a gate measured on main is no less true then. On 12-23, 513 reports waited behind it for hours without a repair goal.
+  await knownTests(root, now, verifier.fixed);
   await refreshMain(root, verifier, signal);
   if (signal?.aborted) return;
   const latest = current();
@@ -51,6 +54,11 @@ export async function verifyMainTick(root: string, now: Date, verifier: MainVeri
   return mainRedTick(root, end, gate.pin, verifier.fixed, helpers);
 }
 
+async function knownTests(root: string, now: Date, fixed?: (key: string, pr: number) => void) {
+  try { await knownTestTick(root, now, fixed); }
+  catch (error) { console.error('LAND test repair will retry', error); }
+}
+
 type MainRedResult = {
   sweep: Awaited<ReturnType<typeof sweep>>; breaches?: string[];
   main_red_detect_to_repair_pr_min?: number | null; main_red_to_green_min?: number | null;
@@ -60,8 +68,7 @@ type MainRedResult = {
 // Completed incidents plus the age of the open incident. Only daily exposure is clipped at UTC midnight.
 export async function mainRedTick(root: string, now: Date, pin: (retry: boolean) => Promise<number | undefined>, fixed?: (key: string, pr: number) => void, helpers?: import('../../kit/failure-inbox/index.js').Helpers | false): Promise<MainRedResult> {
   const swept = await sweep(root, now, helpers);
-  try { await knownTestTick(root, now, fixed); }
-  catch (error) { console.error('LAND test repair will retry', error); }
+  await knownTests(root, now, fixed);
   const at = now.toISOString();
   const path = historyPath(root, now);
   const file = join(root, 'land-graph', 'main-red-kpi.json');

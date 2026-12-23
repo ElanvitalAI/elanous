@@ -5,6 +5,7 @@ import { appendKnob, knobPath, loadElanLedgerPolicy } from '../../../kit/elan-le
 import { emptyReviewLoopState, runKey, writeReviewLoopState } from '../../../kit/review-loop/index.js';
 import { withElanOrgans } from '../../../kit/elan-resident/index.js';
 import { loadTickBudgetPolicy } from '../../../kit/loop-tick-budget/index.js';
+import { phaseLedgerPath } from '../../../kit/op-phase/live.js';
 import { stageSlotsSnapshotPath } from '../../../kit/stage-slots/live.js';
 import { cardsRoot, loadCard } from '../../../loop-agent/card.js';
 import { agentHome, fileAgentMemory } from '../../../loop-agent/memory.js';
@@ -14,12 +15,17 @@ import type { SimWorldScenario } from '../types.js';
 
 export async function runReviewCeilingTick(stateRoot: string, options: {
   slots: number; waits?: number; knob?: number; event?: boolean; completed?: number; expireAfterStart?: boolean;
-  slowAuthor?: boolean; recovery?: boolean;
+  slowAuthor?: boolean; recovery?: boolean; details?: boolean; full?: boolean; hostRoom?: number; priority?: boolean; phase?: 'ACCEL' | 'MAINT';
 }) {
   const now = new Date('2026-12-14T00:00:00Z');
   const at = now.toISOString();
-  // Keep the checkout's agent YAML and suppress the operating phase ledger in supervisorTick.
-  const root = cardsRoot() + '/';
+  // Keep the checkout's agent YAML and suppress the operating phase ledger in supervisorTick, unless the scene writes its own.
+  const root = cardsRoot() + (options.phase ? '' : '/');
+  if (options.phase) {
+    mkdirSync(dirname(phaseLedgerPath(stateRoot)), { recursive: true });
+    writeFileSync(phaseLedgerPath(stateRoot), JSON.stringify({ v: 1, type: 'desired', id: 'phase-fixture', at, by: 'OP', phase: options.phase,
+      targets: {}, budgets: {}, why: 'fixture', until: null, expiresAt: null, decision: 'approved' }) + '\n');
+  }
   const card = loadCard('review-loop', root);
   const env = { stateRoot, card };
   const rows = Array.from({ length: options.waits ?? 10 }, (_, index) => {
@@ -47,6 +53,7 @@ export async function runReviewCeilingTick(stateRoot: string, options: {
   let clock = now.getTime();
   const started: number[] = [];
   let authorFailures = 0;
+  let observedFacts: readonly string[] = [];
   const slots = liveReviewLoopDeps(env, {
     slotRoot: join(stateRoot, 'review-slots'),
     now: () => now.getTime(),
@@ -73,7 +80,9 @@ export async function runReviewCeilingTick(stateRoot: string, options: {
   const deps: ReviewLoopDeps = {
     nowMs: () => clock,
     landRows: options.event ? slots.landRows : () => rows,
-    landQueueP0: () => new Set(),
+    landQueueP0: () => new Set(options.priority ? [51025] : []),
+    mustToday: () => new Set(options.priority ? [51024] : []),
+    ...(options.hostRoom !== undefined ? { hostRoom: () => options.hostRoom! } : {}),
     decide: pr => ({ pr, primary: 'terra', reviewer: 'terra', order: ['terra'], fallback: [], blocked: {},
       claudeAccount: null, env: {}, slot: 0, total: 1, fingerprint: '', line: 'fixture reviewer available' }),
     ...(options.slowAuthor ? { authorFamilies: (pr: number) => {
@@ -82,7 +91,7 @@ export async function runReviewCeilingTick(stateRoot: string, options: {
       clock += loadTickBudgetPolicy(card.id).budgetMs;
       return null;
     } } : {}),
-    freeSlots: slots.freeSlots,
+    freeSlots: options.full ? () => 0 : slots.freeSlots,
     result: pr => completed.has(pr) ? { reviewer: 'terra', verdict: 'PASS', security: [], mustFix: [], shouldFix: [] } : null,
     alive: pid => started.includes(pid),
     logTail: () => '',
@@ -95,7 +104,12 @@ export async function runReviewCeilingTick(stateRoot: string, options: {
   };
   const memory = fileAgentMemory(stateRoot, card.id, card.supervisor);
   const tick = async (at: Date) => {
-    const body = createReviewLoopBody(env, deps);
+    const realBody = createReviewLoopBody(env, deps);
+    const body = { ...realBody, async observe(ctx: Parameters<typeof realBody.observe>[0]) {
+      const observation = await realBody.observe(ctx);
+      observedFacts = observation.facts ?? [];
+      return observation;
+    } };
     const spec = options.recovery ? supervisorDef(card, root).elan : null;
     if (options.recovery && !spec?.brain) throw new Error('missing review brain spec');
     // Isolate the candidate ceiling by allowing the fixture brain to select its entire review table.
@@ -114,7 +128,11 @@ export async function runReviewCeilingTick(stateRoot: string, options: {
       memory, post: () => null, beat: () => {}, speak: () => {}, llm: null,
     }, at, root);
   };
-  const { def, report } = await tick(now);
+  const saved = { ELANOUS_STATE_DIR: process.env.ELANOUS_STATE_DIR, ELANOUS_PHASE_OFF: process.env.ELANOUS_PHASE_OFF };
+  if (options.phase) { process.env.ELANOUS_STATE_DIR = stateRoot; delete process.env.ELANOUS_PHASE_OFF; }
+  const { def, report } = await tick(now).finally(() => {
+    for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  });
   deepStrictEqual(def.refused, undefined);
   deepStrictEqual(report.error, undefined);
   deepStrictEqual(report.failed, [], JSON.stringify(memory.cases().filter(c => c.kind === 'act-failed')));
@@ -131,6 +149,7 @@ export async function runReviewCeilingTick(stateRoot: string, options: {
       subjects: followup.report.subjects, waiting: followup.report.kpi };
   }
   if (options.recovery) deepStrictEqual(report.planned, started.length);
+  if (options.details) return { started: started.length, acted: report.acted.length, subjects: report.subjects, waiting: report.kpi, starts: started, actions: report.acted, facts: observedFacts };
   return { started: started.length, acted: report.acted.length, subjects: report.subjects, waiting: report.kpi };
 }
 
@@ -157,10 +176,21 @@ export const simWorldScenarios: SimWorldScenario[] = [
       await tick('lower', { slots: 8, knob: -5 }, 1);
       await tick('slots', { slots: 2, knob: 5 }, 2);
       await tick('fallback', { slots: 10 }, 8);
-      await tick('mixed', { slots: 8, knob: 5, completed: 2 }, 3, 5);
+      await tick('mixed', { slots: 8, knob: 5, completed: 2 }, 5, 7);
       await tick('recovery', { slots: 8, recovery: true }, 8);
       await tick('slow-author', { slots: 8, waits: 3, slowAuthor: true, completed: 1 }, 1, 2);
       await tick('deadline', { slots: 8, expireAfterStart: true }, 1);
+      return { ok: true };
+    },
+  },
+  {
+    id: 'REVIEW-LOOP-TICK-CEILING-PHASE',
+    title: 'The phase ledger sets how many reviews one supervisor tick starts: 12 in ACCEL, 4 in MAINT',
+    async run({ universeRoot }) {
+      for (const [phase, started] of [['ACCEL', 12], ['MAINT', 4]] as const) {
+        const tick = await runReviewCeilingTick(join(universeRoot, phase), { slots: 20, waits: 20, phase });
+        deepStrictEqual([tick.started, tick.waiting], [started, 20 - started], phase);
+      }
       return { ok: true };
     },
   },

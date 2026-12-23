@@ -56,12 +56,12 @@ function setup(ctx: SimWorldScenarioContext, name: string, policy: RunTimeoutPol
       start: async () => ({ pid: pid++, pidStartedAt: new Date(clock).toISOString() }),
     },
   };
-  const register = (graphId: string, owner: string, group?: string) => {
+  const register = (graphId: string, owner: string, group?: string, update = false) => {
     const file = `graphs/triggers/${graphId}.yaml`;
     writeFileSync(join(root, file), `graph_id: ${graphId}\n`);
     registerTrigger(db, { graphId, file, owner, group, cron: '* * * * *', timeZone: 'UTC',
       goal: { kind: 'file-mtime', path: `{stateRoot}/goals/${graphId}.json` }, goalDeadlineMin: policy.defaultSec / 60,
-      maxAttempts: 1, backoffSec: [policy.deferSec], cutoverAfter: 0, staleAfterMin: policy.defaultSec / 60 }, { now: new Date(t0 - 3 * minute), packageRoot: root });
+      maxAttempts: 1, backoffSec: [policy.deferSec], cutoverAfter: 0, staleAfterMin: policy.defaultSec / 60 }, { now: new Date(t0 - 3 * minute), packageRoot: root, update });
   };
   const aIds = Array.from({ length: crowd }, (_, i) => `sim-a-${String(i).padStart(2, '0')}`);
   // Reproduce the pre-cap registry. New admissions cannot create this overload.
@@ -70,7 +70,40 @@ function setup(ctx: SimWorldScenarioContext, name: string, policy: RunTimeoutPol
   return { db, deps, aIds, register, t0, root, stateRoot, setClock: (ms: number) => { clock = ms; } };
 }
 
+// An upgrade sees old launch rows without their original group. The tick must still
+// enforce the old group's budget after declarations change or a clock jumps ahead.
+async function upgradeTick(ctx: SimWorldScenarioContext, future: boolean) {
+  const policy = shippedPolicy(true);
+  const { db, deps, aIds, register, t0, root } = setup(ctx, future ? 'upgrade-future' : 'upgrade-moved', policy);
+  const budget = policy.startRate!.groups!.perGroup[GROUP_A] ?? policy.startRate!.groups!.defaultBudget;
+  const addOld = (id: string, time: number) => {
+    const at = new Date(time).toISOString();
+    const runId = launchKeyOf(id, at, 1);
+    claimLaunch(db, { runId, graphId: id, window: at, attempt: 1, launchKey: runId,
+      graphPath: join(root, 'graphs/triggers', `${id}.yaml`), startedAt: at, timeoutSec: policy.defaultSec, inputJson: '{}' });
+    finishLaunch(db, runId, 'done', at);
+  };
+  try {
+    for (const id of aIds.slice(0, budget)) {
+      addOld(id, t0 - 10_000);
+      if (!future) register(id, GROUP_A, GROUP_B, true);
+    }
+    if (future) addOld(aIds[budget]!, t0 + 2 * 24 * 60 * minute);
+    const candidate = aIds[budget + 1]!;
+    const result = await tickTriggers(db, deps, { only: candidate });
+    const starts = listLaunches(db).filter(row => row.graphId === candidate);
+    return { starts: starts.length, events: result.map(e => [e.event, e.detail]) };
+  } finally { db.close(); }
+}
+
 export async function periodic(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+  for (const future of [false, true]) {
+    const observed = await upgradeTick(ctx, future);
+    ctx.recorder.event(future ? 'upgrade.future' : 'upgrade.moved', observed);
+    if (observed.starts !== 0 || !observed.events.some(([event, detail]) => event === 'deferred' && String(detail).includes('group_budget.'))) {
+      return simWorldFailure(JSON.stringify({ future, ...observed }));
+    }
+  }
   const policy = shippedPolicy(true);
   for (const owner of ['GUARDIAN', 'OP']) {
     const { db, deps, aIds, register } = setup(ctx, owner, policy, { owner });

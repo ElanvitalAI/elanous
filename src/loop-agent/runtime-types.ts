@@ -13,6 +13,8 @@ export interface Observation {
   readonly phaseMs?: Readonly<Record<string, number>>;
   /** The observation has budget-deferred work. Its KPI is provisional. */
   readonly partial?: true;
+  /** Questions of the observation that were late, and what was used instead. */
+  readonly late?: readonly string[];
   /** The KPI value now (null = unknown — never read as 0). */
   readonly kpi: number | null;
   /** A measured violation independent of the numeric queue depth. */
@@ -43,7 +45,9 @@ export interface ActionResult {
    *  Registered in kit/incident when the runtime has the `incidents` port; the body's `readback` probe answers it on later ticks. */
   readonly readback?: { readonly action: string; readonly target?: string; readonly ref?: string; readonly deadlineMin?: number; readonly owner?: string; readonly severity?: string };
 }
-export interface BodyCtx { readonly now: Date; readonly card: AgentCard; readonly state: AgentState; readonly recall: Recall | null; readonly level: AgentLevel }
+export interface BodyCtx { readonly now: Date; readonly card: AgentCard; readonly state: AgentState; readonly recall: Recall | null; readonly level: AgentLevel;
+  /** One question of the observation (kit/tick-clock/ask): a late one is answered by its last value and its time. Absent = a body run on its own. */
+  readonly ask?: import('../kit/tick-clock/ask.js').Ask }
 export interface ActionDef {
   readonly describe: string;
   /** Optional policy-backed cooldown for this target; absent uses the card's default. */
@@ -118,6 +122,8 @@ export interface TickReport extends Partial<CardCounts> {
   verbWatch?: { ok: true; met: boolean; outcome: string; runId: string; graphId: string } | { ok: false; error: string };
   readonly phaseMs?: Readonly<Record<string, number>>;
   readonly partial?: true;
+  /** Questions of the observation that were late, and what was used instead. */
+  readonly late?: readonly string[];
   readonly budget?: { readonly phases: Record<string, number>; readonly deferred: readonly string[]; readonly actSteps?: ActSteps };
   readonly id: string; readonly at: string; readonly level: AgentLevel;
   readonly kpi: number | null; readonly kpiOk: boolean | null; readonly kpiLine: string;

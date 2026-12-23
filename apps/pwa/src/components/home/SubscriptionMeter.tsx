@@ -5,11 +5,13 @@
 // nothing reports, the meter says so instead of showing 100%.
 import { useEffect, useState } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
+import { useWords } from '@/lib/screen-words';
 import { DESKTOP_MENU_TREE } from '@/lib/desktop-menu-tree';
 import { STATUS_COLOR, subscriptionRows, type UsageRow } from '@/lib/desktop-home';
 
 export function SubscriptionMeter() {
   const { client } = useDaemon();
+  const t = useWords();
   const [rows, setRows] = useState<{ name: string; percent: number }[] | null>(null);
   useEffect(() => {
     let alive = true;
@@ -21,7 +23,7 @@ export function SubscriptionMeter() {
   if (rows === null) return null;
   return (
     <div data-elanous-subscription-meter className="shrink-0 space-y-1.5 border-t border-border px-3 py-2 text-[11px] text-muted-foreground">
-      {rows.length === 0 ? <p>No subscription usage reported</p> : rows.map((row) => (
+      {rows.length === 0 ? <p>{t('No subscription usage reported')}</p> : rows.map((row) => (
         <div key={row.name} className="flex items-center gap-2">
           <span className="w-20 truncate">{row.name}</span>
           <span className="h-1 flex-1 overflow-hidden rounded bg-muted">

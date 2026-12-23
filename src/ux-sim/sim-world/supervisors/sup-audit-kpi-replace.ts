@@ -9,7 +9,7 @@
 //   S3 a healthy agent stays «정상» in both · lessons no longer lift the score (a 0-lesson healthy agent scores the same as a 5-lesson one).
 //   S4 outcome-kpi-breach-unacted «ledger busy» — the shipped outcome-incident node with a refused raise → node fails AND writes one
 //      raise-failure row ⊕ one direct owner mail (port) · the auditor's facts line counts it (old: the trigger row only).
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentHome, fileAgentMemory } from '../../../loop-agent/memory.js';
 import { appendJournal } from '../../../loop-agent/journal.js';
@@ -45,6 +45,9 @@ function seedStores(stateRoot: string): void {
   post(-20, { from: 'OP', to: 'DSP', body: '공급 병목 — 02:30 기한', kind: 'info' }); // no marker → not a proxy row
   post(-10, { from: 'DSP', to: 'OP', body: 'BRD 대행 요청', kind: 'info' }); // not a proxy sender
   post(-90, { from: 'OP', to: 'BRD', body: 'BRD 트리아지 — 30분 안에 처분 A–F', kind: 'request', intent: 'request', needsAck: true, deadlineAt: at(-60).toISOString() }); // overdue · no reply
+  // the prescription ledger exists and holds nothing open — the auditor MEASURES «소비자 없는 처방 0» instead of reading it as unknown
+  mkdirSync(join(stateRoot, 'coord-homeostasis'), { recursive: true });
+  writeFileSync(join(stateRoot, 'coord-homeostasis', 'prescriptions.jsonl'), '');
   const db = openTriggerRegistry(stateRoot);
   try {
     const fire = db.query('INSERT INTO graph_trigger_fires (graph_id, window, stage, status, attempt, updated_at) VALUES (?, ?, ?, ?, 1, ?)');
@@ -109,8 +112,8 @@ async function sceneBusyButRed(ctx: SimWorldScenarioContext): Promise<SimWorldSc
   };
   ctx.recorder.event('sup-audit-kpi:busy-but-red', obs);
   if (obs.old.brd !== '정상' || obs.old.dsp !== '정상' || obs.old.kpi !== 0) return fail('old-not-blind', obs);
-  if (obs.neu.brd !== '아픔 — KPI 위반 지속 · OP 대행 · 틱 굶음 · 처방 기한 지남') return fail('brd-not-sick', obs);
-  if (obs.neu.dsp !== '아픔 — KPI 위반 지속 · 행동 효과 없음') return fail('dsp-not-sick', obs);
+  if (obs.neu.brd !== '아픔 — KPI 위반 지속 · OP 대행 · 틱 굶음 · 처방 기한 지남 · 미회신') return fail('brd-not-sick', obs);
+  if (obs.neu.dsp !== '아픔 — KPI 위반 지속 · 행동 효과 없음 · OUTCOME-FAIL; OUTCOME-FAIL: Repeated action without effect') return fail('dsp-not-sick', obs);
   if (obs.neu.ok !== '정상' || obs.neu.kpi !== 2) return fail('kpi-not-outcome', obs);
   if (JSON.stringify(obs.neu.cards) !== JSON.stringify(['brd', 'dsp'])) return fail('no-owner-card', obs);
   if (!(obs.scores.newBrd < obs.scores.oldBrd) || obs.scores.okAgent !== obs.scores.okWise) return fail('score-still-activity', obs);

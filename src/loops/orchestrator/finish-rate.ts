@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { EVERY_OPEN_PR } from '../../git-fs/every-open-pr.js';
 import { debug } from '../../debug/log.js';
 import { resolveDevRepoRoot } from '../throughput-controller-live.js';
 import { loadRunLedger, resolveFederatedRunLedgerTargets } from '../../self-implement/run-ledger.js';
@@ -10,7 +11,8 @@ import type { LogTarget } from '../../cli/logs-contract.js';
 const DAY_MS = 24 * 60 * 60 * 1_000;
 /** Host-side records a Pod-dispatched launch leaves when its run starts inside the Pod. */
 const LAUNCH_ONLY_EVENTS = new Set(['launch-quota-policy', 'author-on-pod-receipt']);
-const GH_LIMIT = 1000;
+// GitHub's search answers at most 1000 rows, so a search that reaches it is cut. A plain list has no such end.
+const GH_SEARCH_LIMIT = 1000;
 
 export type FinishMetric = 'launched' | 'landed' | 'landingRate' | 'staleDrafts' | 'conflictRatio' | 'unknownMergeable';
 export type FinishMetrics = {
@@ -127,8 +129,9 @@ function defaultRunGh(args: string[], cwd: string): string {
 }
 
 function readPrs(runGh: (args: string[]) => string, args: string[]): Pr[] {
-  const parsed: unknown = JSON.parse(runGh(['pr', 'list', ...args, '--limit', String(GH_LIMIT)]));
-  if (!Array.isArray(parsed) || parsed.length >= GH_LIMIT || parsed.some(pr => !pr || typeof pr !== 'object'
+  const limit = args.includes('--search') ? GH_SEARCH_LIMIT : EVERY_OPEN_PR;
+  const parsed: unknown = JSON.parse(runGh(['pr', 'list', ...args, '--limit', String(limit)]));
+  if (!Array.isArray(parsed) || parsed.length >= limit || parsed.some(pr => !pr || typeof pr !== 'object'
     || typeof pr.number !== 'number' || typeof pr.headRefName !== 'string')) throw new Error('incomplete or invalid PR observation');
   return parsed as Pr[];
 }

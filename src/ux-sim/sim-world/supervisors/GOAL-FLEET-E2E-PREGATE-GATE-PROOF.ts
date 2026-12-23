@@ -4,7 +4,7 @@ import { runPregateLightJob } from '../../../kit/gate-desk/live.js';
 import { strict as assert } from 'node:assert';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { PATH_REQUIRED_SCENES_POLICY_PATH, runPathRequiredScenesCli } from '../../../../scripts/ratchets/path-required-scenes.js';
+import { parsePathRequiredScenesPolicy, PATH_REQUIRED_SCENES_POLICY_PATH, runPathRequiredScenesCli } from '../../../../scripts/ratchets/path-required-scenes.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -39,10 +39,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(run('unsafe', change).code, 1);
 
     writeFileSync(policy, shipped);
-    mkdirSync(dirname(join(ctx.universeRoot, scene)), { recursive: true });
-    writeFileSync(join(ctx.universeRoot, scene), ''); // Resolver observes file presence only.
-    writeFileSync(join(ctx.universeRoot, repair), '');
-    assert.deepEqual(run('fleet', change), { code: 0, tests: [scene, repair], errors: [] });
+    for (const file of parsePathRequiredScenesPolicy(shipped).rules.flatMap(row => row.scenes)) {
+      mkdirSync(dirname(join(ctx.universeRoot, file)), { recursive: true });
+      writeFileSync(join(ctx.universeRoot, file), ''); // Resolver observes file presence only.
+    }
+    assert.deepEqual(run('fleet', change), { code: 0, tests: ['apps/desktop/scripts/boot-smoke.test.ts', scene, repair], errors: [] });
     assert.deepEqual(run('unrelated', 'docs/guide.md'), { code: 0, tests: [], errors: [] });
     for (const event of ['worker', 'policy', 'unrelated', 'missing', 'delta', 'mixed', 'rename'] as const) {
       ctx.recorder.event(event, checkLightPregate(event));
@@ -83,7 +84,7 @@ test('${name}', () => { require('node:fs').appendFileSync('ran', '${name}\\n'); 
     if (event !== 'missing') put(repair, marker('repair'));
     put('scripts/ci-typecheck-changed.ts', 'export {};\n');
     put('src/self-implement/pwa-import-graph.ts', 'export const reverseImportAffectedRoots = () => ({receiptScope:true, roots:new Set()});\n');
-    put('src/ux-sim/worlds/packs/fleet/example.yaml', '');
+    put('src/ux-sim/worlds/packs/fleet/example.yaml', 'scenarios:\n  - { id: EXAMPLE, module: src/ux-sim/sim-world/fleet/example.ts }\n');
     put('bin/elanous.mjs', `console.log(JSON.stringify({schema:'simkit-receipt@1',verdict:'green',totals:{pass:1,failures:0}}));\n`);
     put(worker, 'export const x = 0;\n');
     git('add', '-A'); git('commit', '-qm', 'base');

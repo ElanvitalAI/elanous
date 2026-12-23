@@ -19,7 +19,13 @@ export interface TailnetPeer { HostName?: string; DNSName?: string; Online?: boo
  *  A provisioning candidate (`<target>-stage-…`) counts only when it is newer than the holder of the name: then it is the node of the
  *  current boot disk. 12-22: `hq-cloud` was held by a node whose disk had been replaced on 12-16, and the disk in the VM was registered
  *  as a candidate. The older candidates have no VM and never come back. */
-export function standbyClaimNames(target: string, peers: TailnetPeer[]): string[] {
+export function standbyClaimNames(target: string, peers: TailnetPeer[]): string[] | null {
+  for (const p of peers) {
+    const dns = typeof p?.DNSName === 'string' ? p.DNSName.split('.')[0] : '';
+    const l = dns || p?.HostName;
+    // An unidentified peer cannot prove the standby name is free.
+    if (typeof l !== 'string' || !l.trim()) return null;
+  }
   const label = (p: TailnetPeer) => ((p.DNSName ?? '').split('.')[0] || (p.HostName ?? '')).toLowerCase();
   const name = target.toLowerCase();
   const born = (p: TailnetPeer | undefined) => Date.parse(p?.Created ?? '') || 0;
@@ -159,9 +165,9 @@ export async function measureLiveness(c: Ctx, observe: () => DoorObservation, ge
       peers = status.status === 0 && s.BackendState === 'Running' && s.Peer && typeof s.Peer === 'object' && !Array.isArray(s.Peer)
         ? Object.values(s.Peer) : null;
     } catch { peers = null; }
-    if (!peers) add('tailnet-name', 'unmeasured', 'tailscale status unreadable');
+    const names = peers && standbyClaimNames(target, peers);
+    if (!names) add('tailnet-name', 'unmeasured', 'tailscale status unreadable');
     else {
-      const names = standbyClaimNames(target, peers);
       add('tailnet-name', names.length <= 1 ? 'ok' : 'broken', names.length <= 1 ? `${target}: ${names[0] ?? 'free'}` : `${target} name contention: ${names.join(', ')} — the booted VM joins under another name: give ${target} to the node of its current boot disk`);
     }
   }

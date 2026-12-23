@@ -1,7 +1,8 @@
 // Observation: skipped host reasons; basis: guardian facts + shared readiness bundles;
-// recovery: refresh the same view on the next captain tick. Never probe a candidate directly.
+// recovery: refresh the same view on the next captain tick. A candidate is probed directly only when an old load would refuse it.
 import { batchRemoteRoom } from '../../worker/fleet-batch-remote.js';
 import type { BatchRemoteDispatch, BatchRemoteRoom, FleetBatchPolicy } from '../../worker/fleet-batch.js';
+import { probeHost } from '../../guardian-agent/hosts.js';
 import { bodyReady, liveBrainEvidence, type BrainEvidence } from '../host-readiness/body-ready.js';
 import { capabilityView } from '../host-readiness/capability.js';
 import { liveReadinessGate } from '../host-readiness/index.js';
@@ -11,6 +12,8 @@ import { isSpotFact } from '../resource-facts/spot-fact.js';
 import type { ResourceFacts } from '../resource-facts/types.js';
 
 export interface CaptainHostFilter { hosts?: readonly string[]; avoid?: readonly string[]; excludeTags?: readonly string[]; minSpotHosts?: number }
+/** A host whose registry row names it for work of hands takes members, also when it runs checks beside them. */
+const HAND = 'role:hand';
 export function filterCaptainRoom(room: BatchRemoteRoom, facts: Pick<ResourceFacts, 'hosts'>, filter: CaptainHostFilter): BatchRemoteRoom {
   const key = (host: string) => host.toLowerCase().split('.')[0];
   const has = (list: readonly string[] | undefined, host: string) => list?.some(h => key(h) === key(host));
@@ -19,7 +22,7 @@ export function filterCaptainRoom(room: BatchRemoteRoom, facts: Pick<ResourceFac
     const fact = facts.hosts.find(f => key(f.host) === key(host));
     const why = has(filter.avoid, host) ? 'excluded by --avoid'
       : filter.hosts && !has(filter.hosts, host) ? 'outside --hosts'
-      : fact?.tags?.some(t => filter.excludeTags?.includes(t)) ? 'reserved for pre-land checks' : null;
+      : !fact?.tags?.includes(HAND) && fact?.tags?.some(t => filter.excludeTags?.includes(t)) ? 'reserved for pre-land checks' : null;
     if (why) skipped.push(`${host}: ${why}`);
     return !why && n > 0;
   });
@@ -60,7 +63,7 @@ export function captainReadyRoom(room: BatchRemoteRoom, facts: Pick<ResourceFact
 export function liveCaptainRoom(local: string, policy: FleetBatchPolicy, filter?: CaptainHostFilter): BatchRemoteRoom {
   const now = new Date();
   const facts = resourceFacts({ fresh: true, now });
-  const room = captainReadyRoom(batchRemoteRoom(local, policy, { facts, now }), facts, 'fleet-goal', liveBrainEvidence(now.getTime()), now.getTime());
+  const room = captainReadyRoom(batchRemoteRoom(local, policy, { facts, now, measure: probeHost }), facts, 'fleet-goal', liveBrainEvidence(now.getTime()), now.getTime());
   return filter ? filterCaptainRoom(room, facts, filter) : room;
 }
 

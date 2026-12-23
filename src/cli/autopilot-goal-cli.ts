@@ -6,10 +6,13 @@ import type { Command } from 'commander';
 import { defaultMsgStorePath, openMsgStore } from '../msg/msg-store.js';
 import { goalSetEnvelope, goalSetterVerdict, type GoalLadder } from '../session-autopilot/crown-goal-apply.js';
 
-import { reviveConductorGoal } from './pr-land-conductor-map.js';
+import { repairConductorGoal, repairConductorGoals, reviveConductorGoal } from './pr-land-conductor-map.js';
+import { randomUUID } from 'node:crypto';
 
 export interface AutopilotGoalCliDeps {
   revive?: (id: string, by: string) => void;
+  repair?: typeof repairConductorGoal;
+  repairMany?: typeof repairConductorGoals;
   msgPath?: () => string;
   /** The seat running the CLI when --from is omitted (default ELANOUS_TRACK). */
   callerSeat?: () => string | null;
@@ -23,6 +26,31 @@ export function registerAutopilotGoalCommands(program: Command, deps: AutopilotG
   const callerSeat = deps.callerSeat ?? (() => process.env.ELANOUS_TRACK?.trim() || null);
   const ladder = deps.ladder ?? (() => (require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js')).loadFederationLadder());
   const autopilot = program.commands.find((c) => c.name() === 'autopilot') ?? program.command('autopilot').description('Session autopilot (seat goal)');
+  const host = autopilot.command('host').description('Control conductor placement on a host');
+  const changeHost = (name: string, opts: { by?: string; until?: string; why?: string }, release: boolean) => {
+    try {
+      const by = opts.by?.trim() || callerSeat()?.trim() || '';
+      if (!by) throw new Error('--by is required when ELANOUS_TRACK is unset');
+      const { effectiveStateRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+      const { assertMsgPostLedgerWriteAllowed } = require('../msg/ledger-write-hq-guard.js') as typeof import('../msg/ledger-write-hq-guard.js');
+      const { liveDeps, changeOperatorHostHold } = require('../kit/fleet-conductor/graph-nodes.js') as typeof import('../kit/fleet-conductor/graph-nodes.js');
+      const stateRoot = effectiveStateRoot();
+      assertMsgPostLedgerWriteAllowed({ ledgerRoot: stateRoot });
+      const d = liveDeps({ input: { vars: { stateRoot } } });
+      changeOperatorHostHold({ ...d, runId: randomUUID() }, name, by, release ? undefined : { until: opts.until ?? '', why: opts.why ?? '' });
+      out.log(release ? `${name}: released by ${by}` : `${name}: held until ${opts.until} by ${by}: ${opts.why}`);
+    } catch (error) {
+      out.error(`autopilot host: ${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = 2;
+    }
+  };
+  host.command('hold <host>').description('Hold new conductor placement until an expiry')
+    .requiredOption('--until <time>', 'expiry as an ISO timestamp').requiredOption('--why <reason>', 'reason for the hold')
+    .option('--by <operator>', 'operator setting the hold (default: ELANOUS_TRACK)')
+    .action((name: string, opts: { by?: string; until?: string; why?: string }) => changeHost(name, opts, false));
+  host.command('release <host>').description('Release an operator conductor placement hold')
+    .option('--by <operator>', 'operator releasing the hold (default: ELANOUS_TRACK)')
+    .action((name: string, opts: { by?: string }) => changeHost(name, opts, true));
   const goal = autopilot.command('goal').description('Seat autopilot goal');
   goal.command('set <goal>').description('Set a seat\'s autopilot goal chip (posts one structured goal mail; the seat\'s TUI applies it)')
     .requiredOption('--seat <seat>', 'seat whose goal is set (e.g. OP)')
@@ -58,6 +86,51 @@ export function registerAutopilotGoalCommands(program: Command, deps: AutopilotG
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         out.error(`autopilot goal revive: ${reason.replace(/\s+/g, ' ')}`);
+        process.exitCode = 2;
+      }
+    });
+  // REPAIR-MANY-ONE-TURN: a list of red PRs in one turn of the conductor ledger (one process, one wait) instead of one `repair` each.
+  goal.command('repair-many').description('Start the repair goals of many red PRs in one turn of the conductor ledger (file lines: <pr> <full head> <why>; 0 = at least one started or in line, 2 = all refused)')
+    .requiredOption('--file <path>', 'one PR per line: number, full 40-character head, why (tab separated)')
+    .option('--by <seat>', 'who asks (default: ELANOUS_TRACK)')
+    .action(async (opts: { file: string; by?: string }) => {
+      try {
+        const by = (opts.by ?? callerSeat() ?? '').trim().toUpperCase();
+        if (!by) throw new Error('--by is required');
+        const { readFileSync } = await import('node:fs');
+        const asks: { pr: number; head: string; why: string; by: string }[] = [], bad: string[] = [];
+        for (const line of readFileSync(opts.file, 'utf8').split('\n')) {
+          if (!line.trim()) continue;
+          const [pr = '', head = '', ...rest] = line.split('\t');
+          if (!/^[1-9]\d*$/u.test(pr.trim()) || !/^[0-9a-f]{40}$/u.test(head.trim())) { bad.push(line.slice(0, 80)); continue; }
+          asks.push({ pr: Number(pr.trim()), head: head.trim(), why: rest.join('\t').trim() || 'red check', by });
+        }
+        for (const b of bad) out.log(`refused: not «<pr> <full head> <why>»: ${b}`);
+        const rs = await (deps.repairMany ?? repairConductorGoals)(asks);
+        rs.forEach((r, i) => out.log(r.outcome === 'refused' ? `#${asks[i]!.pr} refused: ${r.why.replace(/\s+/g, ' ')}` : `#${asks[i]!.pr} ${r.goal} → ${r.outcome}: ${r.why}`));
+        if (!rs.some(r => r.outcome !== 'refused')) process.exitCode = 2;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        out.error(`autopilot goal repair-many: ${reason.replace(/\s+/g, ' ')}`);
+        process.exitCode = 2;
+      }
+    });
+  goal.command('repair <pr>').description('Start the repair goal of a PR again for a head whose check is red (0 = started, 3 = a goal is already in line, 2 = refused)')
+    .requiredOption('--head <sha>', 'the full red head; a PR that moved on is refused')
+    .requiredOption('--why <text>', 'the refusal, used when no receipt here names what fails')
+    .option('--by <seat>', 'who asks (default: ELANOUS_TRACK)')
+    .action(async (pr: string, opts: { head: string; why: string; by?: string }) => {
+      try {
+        if (!/^[1-9]\d*$/u.test(pr) || !/^[0-9a-f]{40}$/u.test(opts.head)) throw new Error('a PR number and a full 40-character head are required');
+        const by = (opts.by ?? callerSeat() ?? '').trim().toUpperCase();
+        if (!by) throw new Error('--by is required');
+        const r = await (deps.repair ?? repairConductorGoal)({ pr: Number(pr), head: opts.head, why: opts.why, by });
+        if (r.outcome === 'refused') throw new Error(r.why);
+        out.log(`${r.goal} → ${r.outcome}: ${r.why}`);
+        if (r.outcome === 'in-line') process.exitCode = 3; // not done: whoever asks looks again when that goal has ended
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        out.error(`autopilot goal repair: ${reason.replace(/\s+/g, ' ')}`);
         process.exitCode = 2;
       }
     });

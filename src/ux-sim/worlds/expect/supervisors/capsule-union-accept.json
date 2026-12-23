@@ -40,6 +40,11 @@
       "expect": "green",
       "greenSince": "2026-12-22",
       "reason": "A union that does not own the landing ends as PASS at its open PR and never starts the train."
+    },
+    "supervisors/UNION-PR-ONLY-LIVE-WIRING": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Live union wiring honors opt-in and ownership before starting the landing train."
     }
   }
 }

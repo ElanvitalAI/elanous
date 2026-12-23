@@ -182,3 +182,23 @@ describe('session: the history comes from the injected dump loader (the `eln loo
     expect(session.key('q')).toBe(true);
   });
 });
+
+test('tick KPI sign uses the target rather than the reported flag', () => {
+  const lastTick = { at: '2026-12-01T08:58:00.000Z', acted: [], refused: [], failed: [], deferred: [], kpiLine: 'lands_per_hour 6 /h (target ≥ 50)', kpiOk: true };
+  expect(historyEntries(dump({ lastTick }), 'DSP', null, UTC).find(e => e.kind === 'tick')?.lines[0]).toBe('12-01 08:58 틱 · 행동 0 · KPI ✕ lands_per_hour 6 /h (target ≥ 50)');
+});
+
+test('tick KPI boundary and unreadable lines never claim success', () => {
+  const base = { at: '2026-12-01T08:58:00.000Z', acted: [], refused: [], failed: [], deferred: [], kpiOk: true };
+  const cases = [
+    ['lands_per_hour 0 /h (target ≥ 50)', '✕'],
+    ['lands_per_hour 50 /h (target ≥ 50)', '✓'],
+    ['queue 0 (target ≤ 0)', '✓'],
+    ['lands_per_hour unknown /h (target ≥ 50)', '?'],
+    ['broken line', '?'],
+  ];
+  for (const [kpiLine, glyph] of cases) {
+    const row = historyEntries(dump({ lastTick: { ...base, kpiLine: kpiLine! } }), 'DSP', null, UTC).find(e => e.kind === 'tick');
+    expect(row?.lines[0]).toContain(`KPI ${glyph} ${kpiLine}`);
+  }
+});

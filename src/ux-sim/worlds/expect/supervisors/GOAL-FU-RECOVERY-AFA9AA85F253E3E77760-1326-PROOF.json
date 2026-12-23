@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-AFA9AA85F253E3E77760-1326-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-AFA9AA85F253E3E77760-1326",
+      "reason": "A terminal failed seat-tab row stays in the census and is not reported as Body hand-tab: failed, so the recovery loop does not reopen."
+    }
+  }
+}

@@ -1,17 +1,23 @@
 // SPOT-GATE-MIRROR-PUSH — role:gate/test readiness requires the gate mirror; hosts without it get no gate/shard work.
 // Drives the REAL gate_mirror probe (kit/host-readiness resource-probes · a real shell ⊕ real git in a sandbox HOME), the REAL
-// admission (readinessBlocks) under the SHIPPED graphs/policies/resource-readiness.yaml, and a real `git push` to the mirror path.
+// admission under the SHIPPED readiness policy, desk dispatch, train shard execution, and a real `git push` to the mirror path.
 // Fakes = the machines (sandbox HOMEs) only. Expected values are literals.
 //   U1  synthetic role:test host, no mirror → probe fails → out of tsc (shard) and pregate/full-gate · push to it = rc 128
 //   E1a empty bare mirror (no refs/heads/main) → still not-ready for those lanes · seeded with main → probe ok → admitted · push rc 0
 //   E1b hand-only host without a mirror → still admitted to hand-placement (outside the gate lanes)
-//   D   dispatch: of the three hosts only the seeded one is a gate/shard candidate → jobs to mirror-less hosts = 0
+//   D   actual desk assignments and shard command targets contain only the seeded host.
 //   M1  mutation: the typecheck kind without gate_mirror → the mirror-less role:test host would be admitted to tsc
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadReadinessContract, parseReadinessContract, readinessContractPath } from '../../../kit/host-readiness/contract.js';
 import { loadReadinessPolicy, readinessBlocks, type ReadinessHostFact, type ReadinessPolicy } from '../../../kit/host-readiness/index.js';
+import { dispatchOnce, fileDeskStore, parseJobKinds, submit } from '../../../kit/gate-desk/index.js';
+import { livePaths, loadLandTrainPolicyFile, runShard } from '../../../land-graph/train/live.js';
+import { parseLandTrainPolicy } from '../../../land-graph/train/plan.js';
+import { gatePlacement } from '../../../kit/gate-desk/placement.js';
+import { healMeasurements } from '../../../kit/host-readiness/capability.js';
+import type { HostFact } from '../../../kit/resource-facts/types.js';
 import { resourceProbes } from '../../../kit/host-readiness/resource-probes.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
@@ -54,7 +60,7 @@ function fact(host: string, mirrorOk: boolean): ReadinessHostFact {
   return { host, readiness: { verdict: 'ready', at: new Date().toISOString(), failed: [], passed: [...BASE_PASSED, ...(mirrorOk ? ['gate_mirror'] : [])] } };
 }
 
-export function gateMirrorScene(root: string) {
+export async function gateMirrorScene(root: string) {
   const policy: ReadinessPolicy = loadReadinessPolicy();
   const contract = loadReadinessContract();
   const text = readFileSync(readinessContractPath(), 'utf8');
@@ -74,8 +80,29 @@ export function gateMirrorScene(root: string) {
   git(empty.m.home, ['push', '-q', empty.m.mirror, 'main:refs/heads/main'], empty.m.repo);
   const seededProbe = probeMirror(empty.m);
   const afterSeed = lanes(fact('sim-empty', seededProbe));
-  const dispatched = Object.fromEntries(GATE_LANES.map(l => [l, hosts.filter(h => readinessBlocks(h.f, l, policy, null, contract) === null).map(h => h.f.host)]));
+  const now = Date.now();
+  const facts = hosts.map(({ f, state }) => ({ ...f, ...(state === 'none' ? { preemptible: true, paid: true, paidApproved: true } : {}), roles: ['gate', 'test'], hq: false,
+    health: 'healthy', priority: 0, ncpu: 32, loadAt: new Date(now).toISOString(), load1: 0, memAvailGb: 256,
+    diskFreeMb: 65536, note: null, source: 'ledger', capability: healMeasurements(f.readiness!, null) })) as HostFact[];
+  const place = gatePlacement(now, { event() {} }, root, { slots: null, facts, evidence: facts });
+  const dispatched = Object.fromEntries(GATE_LANES.map(purpose => [purpose,
+    place({ purpose, kind: purpose, candidates: facts.map(f => ({ host: f.host })) })]));
+  const desk = fileDeskStore(join(root, 'desk'), () => now);
+  const kinds = parseJobKinds(readFileSync('graphs/policies/job-kinds.yaml', 'utf8'));
+  submit(desk, kinds, { kind: 'pregate-light', by: 'sim', params: { pr: '1', head: 'a'.repeat(40) } }, now);
+  const report = dispatchOnce(desk, kinds, { nowMs: now, runnerHost: 'sim-desk', alive: () => true, kill() {},
+    launch: () => 1, registryHosts: () => new Set(facts.map(f => f.host)),
+    room: () => facts.map(f => ({ host: f.host, free: 1 })), place });
+  const shardHosts: string[] = [];
+  const paths = { ...livePaths(), stateRoot: root, ledgerFile: join(root, 'train') };
+  const shard = await runShard(paths, parseLandTrainPolicy(loadLandTrainPolicyFile()), 'tsc',
+    { host: facts[0]!.host, spot: false }, 'head', 'main', [], undefined, undefined,
+    { resources: { facts, ranked: facts.map(f => f.host), slots: null }, execute: async (_cmd, _args, opts) => {
+      shardHosts.push(...(opts.env?.LAND_TSC_HOSTS ?? '').split(' ').filter(Boolean));
+      return { rc: 0, out: '' };
+    } });
   return {
+    deskAssignments: report.launched.map(row => row.host), shardHosts, shardVerdict: shard.verdict,
     hosts: hosts.map(h => ({ state: h.state, probe: h.probe, push: h.push, lanes: h.lanes })),
     seededProbe, afterSeed, dispatched,
     bundleShard: contract.bundles?.get('B-SHARD')?.requires ?? [], bundleGate: contract.bundles?.get('B-PREGATE')?.requires ?? [],
@@ -88,7 +115,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id: 'SPOT-GATE-MIRROR-PUSH',
     title: 'role:gate/test readiness requires the gate mirror; hosts without it get no gate/shard work',
     async run(ctx) {
-      const r = gateMirrorScene(mkdtempSync(join(ctx.universeRoot, 'gate-mirror-')));
+      const r = await gateMirrorScene(mkdtempSync(join(ctx.universeRoot, 'gate-mirror-')));
       ctx.recorder.event('gate.mirror.readiness', r);
       const [none, empty, seeded] = r.hosts;
       const want: [string, boolean][] = [
@@ -103,6 +130,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         [`E1a seeded → every gate lane admitted: ${JSON.stringify(r.afterSeed)}`, GATE_LANES.every(l => r.afterSeed[l] === null)],
         [`seeded host: probe ok · push rc 0 · admitted: ${seeded!.probe} ${seeded!.push}`, seeded!.probe === true && seeded!.push === 0 && GATE_LANES.every(l => seeded!.lanes[l] === null)],
         [`E1b hand-only host without a mirror stays in hand-placement: ${none!.lanes['hand-placement']}`, none!.lanes['hand-placement'] === null],
+        [`D desk assignments only seeded: ${JSON.stringify(r.deskAssignments)}`, JSON.stringify(r.deskAssignments) === '["sim-seeded"]'],
+        [`D shard execution only seeded: ${JSON.stringify(r.shardHosts)} (${r.shardVerdict})`, JSON.stringify(r.shardHosts) === '["sim-seeded"]'],
         [`D gate/shard jobs only to the seeded host: ${JSON.stringify(r.dispatched)}`, GATE_LANES.every(l => JSON.stringify(r.dispatched[l]) === '["sim-seeded"]')],
         [`M1 mutant (no gate_mirror requirement) admits the mirror-less test host to tsc: ${r.mutantTsc}`, r.mutantTsc === null],
       ];

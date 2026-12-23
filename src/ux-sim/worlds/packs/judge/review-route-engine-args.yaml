@@ -1,5 +1,5 @@
 schema: 1
 world: judge
 scenarios:
-  - id: REVIEW-ROUTE-ENGINE-ARGS
+  - id: REVIEW-ROUTE-ENGINE-ARGS-JUDGE
     module: src/ux-sim/sim-world/judge/review-route-engine-args.ts

@@ -27,7 +27,7 @@ export const UNANSWERED_REF = 'cos:unanswered';
 
 export interface PrescriptionMailPolicy {
   readonly requestDuty: { readonly senders: readonly string[]; readonly kinds: readonly string[]; readonly defaultDeadlineMin: number };
-  readonly overdue: { readonly watchSenders: readonly string[]; readonly notify: string; readonly lookbackH: number; readonly rowsPerTickMax: number };
+  readonly overdue: { readonly watchSenders: readonly string[]; readonly notify: string; readonly lookbackH: number; readonly rowsPerTickMax: number; readonly assignFoldWindowMin?: number };
   readonly fanout: { readonly actors: readonly string[]; readonly ownerRef: string; readonly arrow: string; readonly separators: readonly string[]; readonly defaultDeadlineMin: number };
 }
 
@@ -58,7 +58,8 @@ export function parsePrescriptionMailPolicy(doc: unknown): PrescriptionMailPolic
     requestDuty: { senders: strList(rd.senders, 'request_duty.senders').map(up), kinds: strList(rd.kinds, 'request_duty.kinds').map(s => s.trim().toLowerCase()),
       defaultDeadlineMin: posNum(rd, 'default_deadline_min', 'request_duty') },
     overdue: { watchSenders: strList(od.watch_senders, 'overdue.watch_senders').map(up), notify: up(text(od, 'notify', 'overdue')),
-      lookbackH: posNum(od, 'lookback_h', 'overdue'), rowsPerTickMax: posNum(od, 'rows_per_tick_max', 'overdue') },
+      lookbackH: posNum(od, 'lookback_h', 'overdue'), rowsPerTickMax: posNum(od, 'rows_per_tick_max', 'overdue'),
+      ...(od.assign_fold_window_min !== undefined ? { assignFoldWindowMin: posNum(od, 'assign_fold_window_min', 'overdue') } : {}) },
     fanout: { actors: strList(fo.actors, 'fanout.actors').map(up), ownerRef: text(fo, 'owner_ref', 'fanout'), arrow: text(fo, 'arrow', 'fanout'),
       separators: strList(fo.separators, 'fanout.separators'), defaultDeadlineMin: posNum(fo, 'default_deadline_min', 'fanout') },
   };
@@ -115,18 +116,74 @@ export function requestDuty(input: RequestDutyInput, policy: PrescriptionMailPol
 
 // ── ② «미회신» rows (COS tick) ───────────────────────────────────────────────────────────────────────────────────
 
-export interface OverdueAsk { readonly id: number; readonly from: string; readonly to: string; readonly deadlineAt: string; readonly createdAt: string; readonly body: string }
-export interface UnansweredRow { readonly to: string; readonly key: string; readonly refs: string[]; readonly body: string }
+export interface OverdueAsk { readonly id: number; readonly from: string; readonly to: string; readonly deadlineAt: string; readonly createdAt: string; readonly body: string; readonly kind?: string; readonly refs?: readonly string[] }
+export interface UnansweredRow { readonly to: string; readonly key: string; readonly refs: string[]; readonly body: string; readonly ids?: readonly number[]; readonly foldedHands?: readonly string[]; readonly suppressedIds?: readonly number[] }
 
 const flat = (s: string, n: number): string => { const f = s.replace(/\s+/gu, ' ').trim(); return f.length <= n ? f : `${f.slice(0, n - 1)}…`; };
+const isSeatAssignAsk = (a: OverdueAsk): boolean => a.kind === 'assign' || a.body.startsWith('[SEAT-ASSIGN]');
+const cellRefOf = (refs?: readonly string[]): string | undefined => refs?.find(r => r.startsWith('cell:'))?.slice(5);
 
-/** Pure: overdue asks → one «미회신» row each (idempotent key per ask) for `overdue.notify`, capped per tick. */
-export function unansweredRows(asks: readonly OverdueAsk[], policy: PrescriptionMailPolicy, actor: string, now: Date): UnansweredRow[] {
-  return asks.slice(0, policy.overdue.rowsPerTickMax).map(a => {
+/** Pure: overdue asks → one «미회신» row each (idempotent key per ask) for `overdue.notify`, capped per tick.
+ *  SEAT-ASSIGN-ALERTS-TO-ASSIGNER: SEAT-ASSIGN asks route to their real assigner (`a.from`) and fold per assigner ⊕ per (assigner, hand) within `assignFoldWindowMin`. */
+export function unansweredRows(asks: readonly OverdueAsk[], policy: PrescriptionMailPolicy, actor: string, now: Date, handFoldedAt?: ReadonlyMap<string, number>): UnansweredRow[] {
+  const assignAsks = asks.filter(isSeatAssignAsk);
+  const otherAsks = asks.filter(a => !isSeatAssignAsk(a));
+  const out: UnansweredRow[] = [];
+  const foldMin = policy.overdue.assignFoldWindowMin ?? policy.requestDuty.defaultDeadlineMin;
+  const foldMs = foldMin * 60_000;
+  const bucket = Math.floor(now.getTime() / foldMs);
+
+  const byAssigner = new Map<string, OverdueAsk[]>();
+  for (const a of assignAsks) {
+    const assigner = up(a.from);
+    (byAssigner.get(assigner) ?? byAssigner.set(assigner, []).get(assigner)!).push(a);
+  }
+  for (const [assigner, group] of byAssigner) {
+    const active: OverdueAsk[] = [];
+    const suppressedIds: number[] = [];
+    for (const a of group) {
+      const last = handFoldedAt?.get(`${assigner}:${up(a.to)}`);
+      if (last !== undefined && now.getTime() - last < foldMs) suppressedIds.push(a.id);
+      else active.push(a);
+    }
+    if (!active.length) continue;
+    const ids = active.map(a => a.id);
+    const hands = [...new Set(active.map(a => up(a.to)))];
+    const cells = [...new Set(active.map(a => cellRefOf(a.refs)).filter((c): c is string => !!c))];
+    const parts = active.map(a => {
+      const lateMin = Math.max(0, Math.round((now.getTime() - Date.parse(a.deadlineAt)) / 60_000));
+      const cell = cellRefOf(a.refs);
+      return `#${a.id} ${cell ? `${cell}→` : ''}${up(a.to)}(+${lateMin}분)`;
+    });
+    out.push({
+      to: assigner,
+      key: `cos:unanswered:assign:${assigner}:${bucket}:${[...ids].sort((a, b) => a - b).join(',')}`,
+      refs: [UNANSWERED_REF, 'cos:unanswered:assign', ...ids.map(id => `msg:${id}`), ...hands.map(h => `owner:${h}`), ...cells.map(c => `cell:${c}`)],
+      body: `[${up(actor)} · 미회신] 배정 ${active.length}건 미회신(기한 지남) → ${assigner} · ${parts.join(' · ')} · 원문: eln msg list --thread ${active[0]!.id}`,
+      ids: [...ids, ...suppressedIds],
+      foldedHands: hands.map(h => `${assigner}:${h}`),
+    });
+  }
+
+  for (const a of otherAsks) {
     const lateMin = Math.max(0, Math.round((now.getTime() - Date.parse(a.deadlineAt)) / 60_000));
-    return { to: policy.overdue.notify, key: `cos:unanswered:${a.id}`, refs: [UNANSWERED_REF, `msg:${a.id}`, `owner:${up(a.to)}`],
-      body: `[${up(actor)} · 미회신] #${a.id} ${up(a.from)} → ${up(a.to)} · 기한 ${a.deadlineAt.slice(11, 16)}Z 지남(${lateMin}분) · 답 0 · 완료 영수 0 — ${flat(a.body, 160)} · 원문: eln msg list --thread ${a.id}` };
-  });
+    out.push({ to: policy.overdue.notify, key: `cos:unanswered:${a.id}`, refs: [UNANSWERED_REF, `msg:${a.id}`, `owner:${up(a.to)}`], ids: [a.id],
+      body: `[${up(actor)} · 미회신] #${a.id} ${up(a.from)} → ${up(a.to)} · 기한 ${a.deadlineAt.slice(11, 16)}Z 지남(${lateMin}분) · 답 0 · 완료 영수 0 — ${flat(a.body, 160)} · 원문: eln msg list --thread ${a.id}` });
+  }
+  return out.slice(0, policy.overdue.rowsPerTickMax);
+}
+
+/** Pure: ids of SEAT-ASSIGN asks suppressed by an active 30m per-(assigner, hand) fold window. */
+export function suppressedAssignIds(asks: readonly OverdueAsk[], policy: PrescriptionMailPolicy, now: Date, handFoldedAt?: ReadonlyMap<string, number>): number[] {
+  if (!handFoldedAt?.size) return [];
+  const foldMs = (policy.overdue.assignFoldWindowMin ?? policy.requestDuty.defaultDeadlineMin) * 60_000;
+  const out: number[] = [];
+  for (const a of asks) {
+    if (!isSeatAssignAsk(a)) continue;
+    const last = handFoldedAt.get(`${up(a.from)}:${up(a.to)}`);
+    if (last !== undefined && now.getTime() - last < foldMs) out.push(a.id);
+  }
+  return out;
 }
 
 /** The live query: asks from `watch_senders` with a reply duty whose DEADLINE passed inside the lookback (a long deadline is kept
@@ -138,15 +195,16 @@ export function unansweredRows(asks: readonly OverdueAsk[], policy: Prescription
  *  `exclude` = ids already noted (state). Read-only. */
 export function overdueAsks(db: { query(sql: string): { all(...a: unknown[]): unknown[]; get(...a: unknown[]): unknown } }, policy: PrescriptionMailPolicy, now: Date, exclude: ReadonlySet<number> = new Set()): OverdueAsk[] {
   const senders = policy.overdue.watchSenders;
-  if (!senders.length) return [];
-  const rows = db.query(`SELECT m.id AS id, m.sender AS sender, m.recipient AS recipient, m.deadline_at AS deadline_at, m.created_at AS created_at, m.body AS body
-    FROM msg_messages m WHERE m.sender IN (${senders.map(() => '?').join(',')}) AND (m.needs_ack = 1 OR m.kind = 'request' OR m.intent = 'request') AND m.deadline_at IS NOT NULL
+  const senderFilter = senders.length ? `(m.sender IN (${senders.map(() => '?').join(',')}) OR (m.kind = 'assign' AND m.body LIKE '[SEAT-ASSIGN]%'))` : `(m.kind = 'assign' AND m.body LIKE '[SEAT-ASSIGN]%')`;
+  const rows = db.query(`SELECT m.id AS id, m.sender AS sender, m.recipient AS recipient, m.deadline_at AS deadline_at, m.created_at AS created_at, m.body AS body, m.kind AS kind, m.refs_json AS refs_json
+    FROM msg_messages m WHERE ${senderFilter} AND (m.needs_ack = 1 OR m.kind = 'request' OR m.intent = 'request') AND m.deadline_at IS NOT NULL
       AND m.deadline_at < ? AND m.deadline_at >= ? AND m.recipient <> m.sender
       AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.reply_to = m.id AND r.sender = m.recipient
         AND (r.recipient = m.sender OR instr(COALESCE(r.refs_json, ''), '"forwarded-from:' || m.sender || '"') > 0))
     ORDER BY m.id ASC LIMIT ?`)
-    .all(...senders, now.toISOString(), new Date(now.getTime() - policy.overdue.lookbackH * 3_600_000).toISOString(), policy.overdue.rowsPerTickMax + exclude.size) as Array<{ id: number; sender: string; recipient: string; deadline_at: string; created_at: string; body: string }>;
-  return rows.filter(r => !exclude.has(r.id)).map(r => ({ id: r.id, from: r.sender, to: r.recipient, deadlineAt: r.deadline_at, createdAt: r.created_at, body: r.body }));
+    .all(...senders, now.toISOString(), new Date(now.getTime() - policy.overdue.lookbackH * 3_600_000).toISOString(), policy.overdue.rowsPerTickMax + exclude.size) as Array<{ id: number; sender: string; recipient: string; deadline_at: string; created_at: string; body: string; kind: string; refs_json: string | null }>;
+  const parseRefs = (raw: string | null): string[] => { try { const v = JSON.parse(raw ?? '[]'); return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []; } catch { return []; } };
+  return rows.filter(r => !exclude.has(r.id)).map(r => ({ id: r.id, from: r.sender, to: r.recipient, deadlineAt: r.deadline_at, createdAt: r.created_at, body: r.body, kind: r.kind, refs: parseRefs(r.refs_json) }));
 }
 
 // ── ③ fan-out (COS door) ─────────────────────────────────────────────────────────────────────────────────────────

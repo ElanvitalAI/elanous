@@ -18,6 +18,7 @@ import { isToolSearchCall, routeToolSearch, TOOL_SEARCH_NAME } from './tool-sear
 import { HYDRATED_TOOLS_KEY, takeHydratedTools } from './tool-search-spec.js';
 import { splitDeferredToolSpecs } from '../../session-runtime/tier-flip.js';
 import { buildAutonomousToolSpecs } from '../../agent/autonomous-tools.js';
+import { buildContinuationAgentTools } from '../../dispatch/continuation-turn-runner.js';
 import { toolSurface } from '../../boot/daemon-tools/index.js';
 
 
@@ -34,7 +35,8 @@ const SURFACES: { name: string; specs: () => readonly LLMToolSpec[]; source: str
   },
   {
     name: 'telegram/discord agent turn',
-    specs: () => buildAutonomousToolSpecs(),
+    // the real list monad-agent-turn hands the provider: agent tools + autonomous tools (autonomous alone no longer reaches the defer threshold)
+    specs: () => [...buildContinuationAgentTools({ pathPolicy: 'strict' }).specs, ...buildAutonomousToolSpecs()],
     source: 'src/agent/monad-agent-turn.ts',
   },
 ];

@@ -20,9 +20,27 @@ export function proactiveGreenWaits(prs: readonly OpenPrRecord[], cells: readonl
     .map(({ pr, head, at }) => ({ pr, head, since: new Date(at).toISOString(), proactive: true }));
 }
 
+/** REVIEW-LOOP-SEES-EVERY-OPEN-PR (12-23 measured: 412 of 717 open PRs had no review of their head, 326 of them without a GREEN receipt,
+ *  so no list named them; 9 were customer PC repairs). Open heads nobody asked about, `afterMin` after the PR opened: heads never tried
+ *  first, then what a customer installs or opens, then the board's order (roster, then P0 to P2), oldest last of all. At most `max` of them, because each one is measured on every tick. */
+export function openUnreviewedWaits(prs: readonly OpenPrRecord[], cells: readonly PullKey[], policy: PullPolicy,
+  rank: ReadonlyMap<string, number> | undefined, o: { nowMs: number; afterMin: number; max: number; skip: (pr: OpenPrRecord) => boolean; tried: (pr: OpenPrRecord) => boolean; first: (pr: OpenPrRecord) => boolean }): ReviewWait[] {
+  const board = new Map(cells.map(c => [c.id, c]));
+  const compare = (a: PullKey, b: PullKey) => comparePull(a, b, policy, rank);
+  const seen = new Set<number>();
+  return prs.flatMap(pr => {
+    const at = Date.parse(pr.createdAt ?? '');
+    if (pr.state !== 'OPEN' || pr.isDraft !== false || seen.has(pr.number) || !(o.nowMs - at >= o.afterMin * 60_000) || o.skip(pr)) return [];
+    seen.add(pr.number);
+    const key = [...prCellIds(pr)].map(id => board.get(id) ?? { id }).sort(compare)[0] ?? { id: '' };
+    return [{ key, at, tried: o.tried(pr) ? 1 : 0, later: o.first(pr) ? 0 : 1, pr: pr.number, head: pr.headRefOid }];
+  }).sort((a, b) => a.tried - b.tried || a.later - b.later || compare(a.key, b.key) || a.at - b.at || a.pr - b.pr).slice(0, o.max)
+    .map(({ pr, head, at }) => ({ pr, head, since: new Date(at).toISOString(), proactive: true, noReceipt: true }));
+}
+
 /** A PR the land graph holds at `review-required` (security-4 path · no clear review on this head) — or (JUD-KINGDOM-LOOP-TAKEOVER)
  *  a landed head the judge butler asked a security-only judgment for (`scope: security-4` · `cell` = the cell it judges). */
-export interface ReviewWait { readonly proactive?: boolean; readonly pr: number; readonly head: string; readonly since: string; readonly scope?: string; readonly cell?: string; readonly trainRepo?: string; readonly trainAskedAt?: string
+export interface ReviewWait { readonly proactive?: boolean; /** proactive without a GREEN receipt */ readonly noReceipt?: true; readonly pr: number; readonly head: string; readonly since: string; readonly scope?: string; readonly cell?: string; readonly trainRepo?: string; readonly trainAskedAt?: string
   /** REVIEW-LOOP-HOL-ROUND-CAP: a judge-butler request on a landed head (no open PR to rework) · absent = an open PR's wait. */
   readonly postLand?: true }
 
@@ -79,11 +97,12 @@ export function mergeWaits(land: readonly ReviewWait[], judge: readonly ReviewWa
 export function prioritizeWaits(waits: readonly ReviewWait[], priority: {
   p0: ReadonlySet<number> | null;
   trainAsked: ReadonlySet<string>;
+  mustToday?: ReadonlySet<number>;
 }): ReviewWait[] {
-  const rank = (w: ReviewWait) => priority.p0?.has(w.pr) ? 0 : priority.trainAsked.has(`${w.pr}@${w.head}`) ? 1 : 2;
+  const rank = (w: ReviewWait) => priority.p0?.has(w.pr) ? 0 : priority.mustToday?.has(w.pr) ? 1 : priority.trainAsked.has(`${w.pr}@${w.head}`) ? 2 : 3;
   return [...waits].sort((a, b) => {
     const aRank = rank(a);
-    return aRank - rank(b) || (aRank < 2 ? a.since.localeCompare(b.since) : 0);
+    return aRank - rank(b) || (aRank < 3 ? a.since.localeCompare(b.since) : 0);
   });
 }
 

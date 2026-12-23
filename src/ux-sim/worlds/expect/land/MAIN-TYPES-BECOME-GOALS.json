@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/MAIN-TYPES-BECOME-GOALS": {
+      "expect": "green",
+      "greenSince": "MAIN-TYPES-BECOME-GOALS",
+      "reason": "Measured main type errors go straight into prioritised bundles with explicit goalIds, queue when the ledger is held, re-bundle up to 3 times on newer mains, and stay untouched on unmeasured or concurrent rounds."
+    }
+  }
+}

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-GUARDIAN-SPOT-ONBOARD-HONEST-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-GUARDIAN-SPOT-ONBOARD-HONEST-PROOF.ts }

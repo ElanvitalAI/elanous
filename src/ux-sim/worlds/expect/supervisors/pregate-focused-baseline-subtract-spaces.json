@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/PREGATE-FOCUSED-BASELINE-SUBTRACT-SPACES":{"expect":"green","reason":"Only main's failures are subtracted, including in test filenames with spaces. A new failure in the same file stays RED.","greenSince":"2026-12-21"}}}

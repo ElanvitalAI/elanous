@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-MIX-BLOCKED": {
+      "expect": "green",
+      "greenSince": "REVIEW-NO-HARDCODED-REVIEWERS",
+      "reason": "Each reviewer blocked by its own policy-row signal moves its PRs to the unblocked rest, then the fallback, then none."
+    }
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TYPES-SAME-ERROR-OTHER-ORDER": {
+      "expect": "green",
+      "reason": "Main's error with its parts in another order is not new",
+      "greenSince": "2026-12-23 TYPES-SAME-ERROR"
+    },
+    "land/TYPES-SAME-ERROR-MOVED": {
+      "expect": "green",
+      "reason": "Main's error on another line, in another order, is not new",
+      "greenSince": "2026-12-23 TYPES-SAME-ERROR"
+    },
+    "land/TYPES-SAME-ERROR-ONE-MORE": {
+      "expect": "green",
+      "reason": "One more of the same number in the same file is new",
+      "greenSince": "2026-12-23 TYPES-SAME-ERROR"
+    },
+    "land/TYPES-SAME-ERROR-OTHER-NUMBER": {
+      "expect": "green",
+      "reason": "Another number in the same file is new, and main's own one stays old",
+      "greenSince": "2026-12-23 TYPES-SAME-ERROR"
+    },
+    "land/TYPES-SAME-ERROR-OTHER-FILE": {
+      "expect": "green",
+      "reason": "The same sentence in another file is new",
+      "greenSince": "2026-12-23 TYPES-SAME-ERROR"
+    },
+    "land/TYPES-SAME-ERROR-PLAIN-TYPE": {
+      "expect": "green",
+      "reason": "An error that quotes simple types is compared by its whole text",
+      "greenSince": "2026-12-23 TYPES-SAME-ERROR"
+    },
+    "land/TYPES-SAME-ERROR-WHOLE-ORDER": {
+      "expect": "green",
+      "reason": "A type that is not cut short is compared part by part, in any order",
+      "greenSince": "2026-12-23 TYPES-SAME-ERROR"
+    },
+    "land/TYPES-SAME-ERROR-OTHER-PROPERTY": {
+      "expect": "green",
+      "reason": "Another missing property of the same type is new",
+      "greenSince": "2026-12-23 TYPES-SAME-ERROR"
+    },
+    "land/TYPES-SAME-ERROR-OTHER-TYPE": {
+      "expect": "green",
+      "reason": "The same missing property of another whole type is new",
+      "greenSince": "2026-12-23 TYPES-SAME-ERROR"
+    }
+  }
+}

@@ -1,6 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/ATELIER-WIN-LAUNCH-SCHEME": { "expect": "green", "reason": "Both entries register before ready and the studio attaches its session handler after ready.", "greenSince": "2026-12-16" }
-  }
-}

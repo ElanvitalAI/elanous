@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-05FA5AA32A9EB3C0C9E6-9-PROOF": {
+      "expect": "green",
+      "reason": "Split batches and shards stay quiet; opposing votes on the identical batch implicate both cars.",
+      "greenSince": "2026-12-23 FU-RECOVERY-05FA5AA32A9EB3C0C9E6-9"
+    }
+  }
+}

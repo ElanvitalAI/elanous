@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49775-2": {
+      "expect": "green",
+      "reason": "Companion recipe CLI surfaces actionable reopen and re-share guidance when the tab is unshared, stopped, or unshared mid-step.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

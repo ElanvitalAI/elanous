@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-005DEDF5F05FF1AF5AB9": {
+      "expect": "green",
+      "reason": "FU-MAIN-005DEDF5F05FF1AF5AB9: lost capsule routes to RUN-DOCTOR without a RECOVERY cell, and pinned retry preserves files/evidence and harvests the open PR.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

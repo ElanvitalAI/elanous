@@ -167,7 +167,7 @@ test('fleet result is path checked before HQ pushes to its remote and opens the 
     const result = liveShipToHq({ host: job.host, branch, gatewayBatch: job.id, goalId: goal.id,
       title: 'Change', body: 'Sim' }, policy, root, (args, options) => {
       expect(options?.cwd).toBe(root);
-      expect(gitText(origin, ['rev-parse', 'refs/heads/' + branch])).toBe(tip);
+      if (args[1] === 'create') expect(gitText(origin, ['rev-parse', 'refs/heads/' + branch])).toBe(tip);
       calls.push(args);
       return { ok: true, stdout: Buffer.from(args[1] === 'list' ? '[]' : 'https://forge.invalid/pull/42'),
         stderr: Buffer.alloc(0), exitCode: 0, maybeTruncated: false };

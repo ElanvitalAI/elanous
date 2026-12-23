@@ -31,6 +31,8 @@ import { prodInstanceRoot } from '../instance/resolve.js';
 import { createHash } from 'node:crypto';
 import { DEFAULT_CODEX_ACCOUNT, codexStoreKey, isValidAccountName, effectiveCodexHome, type CodexAccountResolution } from './codex-account.js';
 import { importCodexAccountFromHome, resolveCodexAccountForRun } from './codex-account-store.js';
+import { effectiveCodexAccountName } from './codex-account-override.js';
+import { CodexAccountRefusedError } from '../kit/resource-facts/codex-account-refusal.js';
 import { decodeJWTPayload, extractChatGPTClaims } from './jwt.js';
 import { authStorePath, isUnderTestRunner } from './store.js';
 import { codexAccountReadStorePath, codexHomeAccessState, codexOwnerMirrorAuthPath, derivedCodexOwnerStorePath, explicitlySelectedUniverse, shouldPreferHostCodexMirror, shouldUseCodexOwnerMirror, readCodexOwnerAccessMirror } from './codex-owner-mirror.js';
@@ -621,7 +623,14 @@ export async function loadFreshCodexAuthState(
   //   ⛔ 사람이 명시한 계정은 안 넘긴다 · 「모른다」로도 안 넘긴다 — 판정은 순수 함수가 한다.
   // ⛔⭐ 설정을 «여기서 다시 읽지 않는다» — 해석기 안에 한 자리만 둔다(리뷰 must-fix).
   //   호출자마다 읽으면 「설정 읽기는 한 자리」라는 배선을 호출자가 스스로 깬다.
-  return loadFreshCodexAccount(opts, resolveCodexAccountForRun(), new Set());
+  let account: ReturnType<typeof resolveCodexAccountForRun>;
+  try { account = resolveCodexAccountForRun(); } catch (error) {
+    // CODEX-UNNAMED-NEVER-DEFAULT: the named account has no usable login here and default does not stand in for it: no login.
+    const named = effectiveCodexAccountName(process.env);
+    if (error instanceof CodexAccountRefusedError && error.account === 'default' && named && named !== 'default') return null;
+    throw error;
+  }
+  return loadFreshCodexAccount(opts, account, new Set());
 }
 
 /** The HQ-pushed snapshot has a usable token for this very account. */

@@ -14,7 +14,7 @@ export function liveMergePacing(): MergePacing {
   const d = liveGhGovernorDeps();
   if (!d?.policy.landing) throw new Error('landing pacing policy unavailable');
   return { spacingMs: d.policy.landing.spacingSec * 1000, now: d.now,
-    cooldownUntil: () => activeCooldown(d)?.until ?? 0,
+    cooldownUntil: () => activeCooldown(d, 'graphql')?.until ?? 0,
     wait: async (ms, signal) => { await sleep(ms, undefined, { signal }); } };
 }
 

@@ -264,7 +264,7 @@ export function livePoolGatePorts(stateRoot: string, configPath: string): PoolGa
     casSpec: (expected, next, gate, undoGateId) => {
       const { casUserConfigPath } = require('../../user-config/cas.js') as typeof import('../../user-config/cas.js');
       const r = casUserConfigPath({ path: configPath, key: 'harness.podPool', expected, next, gate, undoGateId });
-      if (!r.ok) return { wrote: false, readbackMatch: false, line: r.line };
+      if (!r.wrote) return { wrote: false, readbackMatch: false, line: r.line };
       const after = (readCfg()?.harness as { podPool?: unknown } | undefined)?.podPool;
       return after === next ? { wrote: true, readbackMatch: true, line: r.line } : { wrote: true, readbackMatch: false, line: `read back ${String(after)} after writing ${next}` };
     },

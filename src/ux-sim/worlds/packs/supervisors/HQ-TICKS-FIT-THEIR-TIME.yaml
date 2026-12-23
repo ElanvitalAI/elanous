@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HQ-TICKS-FIT-THEIR-TIME
+    module: src/ux-sim/sim-world/supervisors/HQ-TICKS-FIT-THEIR-TIME.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CLASS-CODE-LOCAL-CLEANUP-REPAIR": {
+      "expect": "green",
+      "greenSince": "CLASS-CODE-LOCAL-CLEANUP",
+      "reason": "Student edits to base_url/env_key/wire_api inside the managed config section survive re-setup and undo, and retrying undo after a config write failure with START removed still cleans config.toml."
+    }
+  }
+}

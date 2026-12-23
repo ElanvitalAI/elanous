@@ -61,6 +61,7 @@ describe('land-graph-world', () => {
     test(`seed ${seed}: every edge case matches · no invariant violation`, async () => {
       const { results, violations } = await runLandWorld(seed);
       expect(violations).toEqual([]);
+      expect(results.filter(r => !r.ok).map(r => r.id)).toEqual([]); // the world's own verdict, read by its other callers
       expect(Object.fromEntries(results.map(r => [r.id, r.actual]))).toEqual(EXPECTED);
     });
   }

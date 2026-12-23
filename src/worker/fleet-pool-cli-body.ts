@@ -9,7 +9,7 @@ import { bodySignedOut, loadBodyFallbackPayers } from '../graph-runner/body-hand
 import { BODY_NAMES, loadBodyLoginPolicy } from '../kit/body-login/index.js';
 import { livePorts, probeOn, probeVerdict } from '../kit/body-login/live.js';
 import { buildSshArgs } from '../kit/host-exec/index.js';
-import { codexAccountRefusal } from '../kit/resource-facts/codex-account-refusal.js';
+import { codexAccountRefusal, codexOwnerOnlyRefusal } from '../kit/resource-facts/codex-account-refusal.js';
 import { redactSecretText } from '../debug/secret-redaction.js';
 import { CODEX_LEASE_REMOTE_DIR } from '../secret/codex-cli-mirror.js';
 import { CliStartError, HETERO_CLIS, type AttemptContext, type BodyFact, type HeteroCli, type PoolEnvelope, type TaskResult } from './fleet-pool.js';
@@ -28,13 +28,13 @@ const envCommand = (unset: readonly string[]): string[] => ['env', ...unset.flat
 /** Which login the codex CLI of a pool host runs on. 12-22: it took the host's own ~/.codex, the account that bills paid credits.
  *  The managed logins HQ allows come first (lowest pace); the host's own one runs only where HQ does not refuse it. */
 export interface CodexPoolLogin { readonly accounts: readonly { readonly account: string; readonly model: string }[]; readonly ownAllowed: boolean }
-export function codexPoolLogin(): CodexPoolLogin {
+export function codexPoolLogin(host: string): CodexPoolLogin {
   const accounts = codexHomeCandidates(liveCodexHomePorts()).filter(c => c.account !== 'default' && codexAccountRefusal(c.account) === null)
     .sort((a, b) => (a.pace ?? Number.MAX_VALUE) - (b.pace ?? Number.MAX_VALUE)).flatMap(({ account }) => {
       // An account no policy gives a model would run on the CLI's own default: it is left out.
       try { const model = codexMissionModel(account); return model ? [{ account, model }] : []; } catch { return []; }
     });
-  return { accounts, ownAllowed: codexAccountRefusal('default') === null };
+  return { accounts, ownAllowed: (codexOwnerOnlyRefusal('default', host) ?? codexAccountRefusal('default')) === null };
 }
 /** Shell run on the host before codex: sets `codex_home` and the model of that account, or stops when no allowed login is there. */
 export function codexLoginShell(login: CodexPoolLogin): string {
@@ -65,7 +65,7 @@ export async function probeCliBodies(host: string, local: boolean): Promise<CliP
     if (cli === 'codex') {
       // Same vendor status command used by tool-install's authenticated preflight.
       const verdict = probeVerdict({ probeOkPattern: '^Logged in using ChatGPT' },
-        await probeOn(policy, host, `${codexLoginShell(codexPoolLogin())}\n${codexCommand(cliEnvironment(cli), ['codex', 'login', 'status'])}`,
+        await probeOn(policy, host, `${codexLoginShell(codexPoolLogin(host))}\n${codexCommand(cliEnvironment(cli), ['codex', 'login', 'status'])}`,
           policy.timeouts.probeSec * 1000));
       return { cli, payer, ...(!verdict.ok ? { reason: 'Codex subscription login could not be verified' } : {}) };
     }
@@ -87,7 +87,7 @@ export function runCliBody(
   const policy = loadBodyLoginPolicy();
   const unset = cliEnvironment(body.cli, body.cli === 'codex' ? [] : policy.bodies[body.cli].envUnset);
   const prompt = env.resume ? `Resume from checkpoint ${env.resume.step} (ref ${env.resume.ref ?? 'none'}).\n\n${env.prompt}` : env.prompt;
-  const login = body.cli === 'codex' ? codexPoolLogin() : null;
+  const login = body.cli === 'codex' ? codexPoolLogin(body.host) : null;
   const command = login ? codexCommand(unset, [bin, ...args, prompt]) : [...envCommand(unset), bin, ...args, prompt].map(quote).join(' ');
   const shell = `export PATH="${policy.remotePath}:$PATH"
 umask 077

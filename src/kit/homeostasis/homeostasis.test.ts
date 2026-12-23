@@ -1,13 +1,13 @@
 // CORE-ELAN-DUTY-SLA-RECOVERY — the pure half of the kit with literal expectations (judge · ladder · fold · lease · playbook parse)
 // and the repo contract: the three adopters parse, their playbooks parse and serve their duty, their recipes are in knowhow.md.
 import { expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { bandHigh, foldPlan, judgeDuty, ladderStep, pickHeal, type LadderState } from './judge.js';
 import { acquireLease, leaseHolder, releaseLease, renewLease } from './lease.js';
 import { loadAgentHomeostasis, parseHomeostasis, parseKitPolicy, readKitPolicyRaw } from './spec.js';
-import { parsePlaybook } from './playbook.js';
+import { parsePlaybook, runPlaybook } from './playbook.js';
 import { gateRow } from './gate.js';
 import { judgePulse, pickProbeHost } from './probe.js';
 import { kitPorts } from './live.js';
@@ -198,6 +198,136 @@ test('confirmed reach cannot clear a hold that changed after the probe', () => {
     const before = readResourceLedger(path);
     expect(p.setHealth(host, 'healthy', 'recovered', observed)).toBe(false);
     expect(readResourceLedger(path)).toEqual(before);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('periodic disk duty releases only its recovered disk or load hold with a ledger receipt', () => {
+  for (const [duty, disk, load, released] of [
+    ['disk-pressure', 70, 2, true], ['disk-pressure', 85, 0.1, false],
+    ['move-heavy-work', 70, 0.3, true], ['move-heavy-work', 70, 0.8, false],
+    ['move-heavy-work', 70, null, false], ['host-facts', 70, 0.1, false],
+  ] as const) {
+    const root = mkdtempSync(join(tmpdir(), 'homeostasis-release-'));
+    try {
+      const p = kitPorts(root); const host = 'test-host'; const note = `homeostasis:${duty} 99% (by GUARDIAN)`;
+      expect(p.setHealth(host, 'unhealthy', note)).toBe(true);
+      const rows: Record<string, unknown>[] = [];
+      const ports = { ...p, hosts: () => [{ host, hq: false, health: 'reserved', note, holdNote: note }], diskPct: () => disk, loadRatio: () => load, row: (row: Record<string, unknown>) => rows.push(row), readState: () => ({ unreachable: {}, excluded: [] }), writeState: () => {} };
+      runPlaybook('graphs/loop-agents/guardian/homeostasis/disk-pressure.yaml', null, ports, { owner: 'guardian', duty: 'disk-pressure', by: 'GUARDIAN', degraded: false, forbidArgv: [] });
+      const worldRows = readResourceLedger(resourceLedgerPath(root));
+      const last = worldRows.filter(r => r.event === 'world-actor').at(-1) as any;
+      expect(last.actor.meta.maintenance === null).toBe(released);
+      expect(rows.some(r => r.kind === 'hold-release' && r.outcome === 'done')).toBe(released);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+test('host.include without a snapshot holdNote cannot clear a hold added after the snapshot', () => {
+  const root = mkdtempSync(join(tmpdir(), 'homeostasis-no-hold-race-'));
+  try {
+    const p = kitPorts(root);
+    const host = 'test-host';
+    const lateHold = 'homeostasis:load 208% (by GUARDIAN)';
+    const rows: Record<string, unknown>[] = [];
+    let state = { unreachable: {}, excluded: [host] };
+    const ports = {
+      ...p,
+      hosts: () => [{ host, hq: false, health: 'healthy', note: '' }],
+      diskPct: () => {
+        p.setHealth(host, 'unhealthy', lateHold);
+        return 70;
+      },
+      loadRatio: () => 0.2,
+      row: (row: Record<string, unknown>) => { rows.push(row); p.row(row); },
+      readState: () => state,
+      writeState: (next: typeof state) => { state = next; },
+    };
+    const res = runPlaybook('graphs/loop-agents/guardian/homeostasis/disk-pressure.yaml', null, ports, { owner: 'guardian', duty: 'disk-pressure', by: 'GUARDIAN', degraded: false, forbidArgv: [] });
+    expect(res.failed.length).toBeGreaterThan(0);
+    expect(state.excluded).toEqual([host]);
+    const worldRows = readResourceLedger(resourceLedgerPath(root));
+    const last = worldRows.filter(r => r.event === 'world-actor').at(-1) as any;
+    expect(last.actor.meta.maintenance?.note).toBe(lateHold);
+
+    // Without a competing hold in the ledger, host.include clears the exclusion.
+    const cleanPorts = {
+      ...p,
+      hosts: () => [{ host, hq: false, health: 'healthy', note: '' }],
+      diskPct: () => 70,
+      loadRatio: () => 0.2,
+      row: (row: Record<string, unknown>) => { rows.push(row); p.row(row); },
+      readState: () => state,
+      writeState: (next: typeof state) => { state = next; },
+    };
+    expect(p.setHealth(host, 'healthy', 'cleared-before-run')).toBe(true);
+    const cleanRes = runPlaybook('graphs/loop-agents/guardian/homeostasis/disk-pressure.yaml', null, cleanPorts, { owner: 'guardian', duty: 'disk-pressure', by: 'GUARDIAN', degraded: false, forbidArgv: [] });
+    expect(cleanRes.failed).toEqual([]);
+    expect(state.excluded).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('periodic load hold release failure propagates to playbook-done and skips duty fact update', () => {
+  const root = mkdtempSync(join(tmpdir(), 'homeostasis-load-fail-'));
+  try {
+    const p = kitPorts(root);
+    const host = 'test-host';
+    const note = 'homeostasis:move-heavy-work 208% (by GUARDIAN)';
+    expect(p.setHealth(host, 'unhealthy', note)).toBe(true);
+    const rows: Record<string, unknown>[] = [];
+    const ports = {
+      ...p,
+      hosts: () => [{ host, hq: false, health: 'reserved', note, holdNote: note }],
+      diskPct: () => 70,
+      loadRatio: () => {
+        // Mutate the hold after hosts() snapshot so setHealth under write lock returns false.
+        p.setHealth(host, 'unhealthy', 'homeostasis:move-heavy-work 250% (by GUARDIAN)');
+        return 0.3;
+      },
+      row: (row: Record<string, unknown>) => { rows.push(row); p.row(row); },
+      readState: () => ({ unreachable: {}, excluded: [host] }),
+      writeState: () => {},
+    };
+    const res = runPlaybook('graphs/loop-agents/guardian/homeostasis/disk-pressure.yaml', null, ports, { owner: 'guardian', duty: 'disk-pressure', by: 'GUARDIAN', degraded: false, forbidArgv: [] });
+    expect(rows.some(r => r.kind === 'hold-release' && r.duty === 'load' && r.outcome === 'fail')).toBe(true);
+    expect(res.failed.length).toBeGreaterThan(0);
+    const doneRow = rows.find(r => r.kind === 'playbook-done') as any;
+    expect(doneRow?.ok).toBe(false);
+    expect(doneRow?.failed?.length).toBeGreaterThan(0);
+    expect(existsSync(join(root, 'homeostasis', 'duty-facts', 'guardian.disk-pressure.GUARDIAN.json'))).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('host-exclude reach hold releases via host-facts probe and records a confirmed world-sweep heartbeat', () => {
+  const root = mkdtempSync(join(tmpdir(), 'homeostasis-host-exclude-'));
+  try {
+    const p = kitPorts(root);
+    const host = 'sim-exclude-host';
+    const note = 'homeostasis:host-exclude ?% (by GUARDIAN)';
+    expect(p.setHealth(host, 'unhealthy', note)).toBe(true);
+    let state = { unreachable: { [host]: 3 }, excluded: [host] };
+    const ports = {
+      ...p,
+      hosts: () => [{ host, hq: false, health: 'reserved', note, holdNote: note }],
+      reachable: () => true,
+      card: () => {},
+      readState: () => state,
+      writeState: (next: typeof state) => { state = next; },
+    };
+    const res = runPlaybook('graphs/loop-agents/guardian/homeostasis/host-facts.yaml', null, ports, { owner: 'guardian', duty: 'host-facts', by: 'GUARDIAN', degraded: false, forbidArgv: [] });
+    expect(res.failed).toEqual([]);
+    expect(state.excluded).toEqual([]);
+    const worldRows = readResourceLedger(resourceLedgerPath(root));
+    const lastActor = worldRows.filter(r => r.event === 'world-actor').at(-1) as { actor: { meta: { health: string; maintenance: unknown } } } | undefined;
+    expect(lastActor?.actor.meta.health).toBe('healthy');
+    expect(lastActor?.actor.meta.maintenance).toBeNull();
+    const sweeps = worldRows.filter(r => r.event === 'world-sweep') as Array<{ beats?: Record<string, string> }>;
+    expect(sweeps.some(s => typeof s.beats?.[`host:${host}`] === 'string')).toBe(true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

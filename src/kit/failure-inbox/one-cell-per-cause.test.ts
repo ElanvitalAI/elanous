@@ -3,7 +3,9 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { failures, instanceRefKind, recordFailure } from './index.js';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { failures, foldSameCause, instanceRefKind, recordFailure } from './index.js';
+import { loadPipelineCheckPolicy } from '../pipeline-check/index.js';
 
 test('three batches losing a capsule are one cause row with count 3 · another line or a host stays apart', () => {
   const root = mkdtempSync(join(tmpdir(), 'one-cell-per-cause-'));
@@ -40,4 +42,43 @@ test('only batch:<id> and worker:<id> fold', () => {
   expect(instanceRefKind('batch:fc-1')).toBe('batch:*');
   expect(instanceRefKind('worker:worker-p1')).toBe('worker:*');
   for (const ref of ['host-a', '#123', 'flow-council', 'batch:', 'cell:X', '']) expect(instanceRefKind(ref)).toBeNull();
+});
+
+test('a second stalled hand-tab is the same cause row, and a split pair folds into the older repair', () => {
+  const root = mkdtempSync(join(tmpdir(), 'one-cell-stalled-hand-'));
+  try {
+    const line = 'Body hand-tab: stalled';
+    const first = recordFailure(line, { kind: 'loop', ref: 'worker:worker-pa', by: 'RUN-DOCTOR' }, root, 1_000);
+    const again = recordFailure(line, { kind: 'loop', ref: 'worker:worker-p742d5823', by: 'RUN-DOCTOR' }, root, 2_000);
+    expect(again).toBe(first);
+    expect(failures(root).find(r => r.id === first)).toMatchObject({ count: 2, line, ref: 'worker:worker-pa' });
+
+    // Rows written before the fold (one cell per worker) still collapse to the older open repair.
+    const older = '22CC323212F810CEADF1-1334';
+    const later = '742D5823A31ACE9C8437-1403';
+    const row = (id: string, ref: string, at: number, goalId: string) =>
+      JSON.stringify({ id, kind: 'loop', ref, by: 'RUN-DOCTOR', line, evidence: ref, count: 1, submitted: at, status: 'routed', goalId });
+    writeFileSync(join(root, 'failure-inbox.jsonl'), [
+      row(older, 'worker:worker-p22cc', 1_000, 'FU-RECOVERY-' + older),
+      row(later, 'worker:worker-p742d5823', 2_000, 'FU-RECOVERY-' + later),
+      '',
+    ].join('\n'));
+    const dir = loadPipelineCheckPolicy().sources.paths.conductor_dir!.replace('{stateRoot}', root);
+    mkdirSync(dir, { recursive: true });
+    const goal = (id: string) => ({
+      id: 'FU-RECOVERY-' + id, version: '0.4.24', kind: 'implement', world: 'ops', priority: 'P0',
+      title: 'RECOVERY loop failure', done: 'repair the stalled hand-tab',
+      route: 'goal', why: 'failure-inbox ' + id, status: 'verified',
+      at: '2026-12-22T01:00:00.000Z', attempts: 0, triedHosts: [],
+    });
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({
+      goals: { ['FU-RECOVERY-' + older]: goal(older), ['FU-RECOVERY-' + later]: goal(later) },
+      batches: {}, pregates: {},
+    }));
+    // 7f8bd68947: foldSameCause returns FoldReport ({ folded, refused, left }) instead of string[].
+    expect(foldSameCause(root, 3_000, 8)).toEqual({ folded: [later], refused: 0, left: 0 });
+    const rows = failures(root);
+    expect(rows.find(r => r.id === older)!.closed).toBeUndefined();
+    expect(rows.find(r => r.id === later)).toMatchObject({ proof: 'merged-into ' + older, closed: 3_000 });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

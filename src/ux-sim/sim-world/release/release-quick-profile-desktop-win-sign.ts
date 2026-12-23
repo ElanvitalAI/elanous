@@ -212,7 +212,7 @@ Succeeded`) };
       await tickRelease(version, executor);
       const failed = loadRun(root, version)!;
       assert.equal(failed.hardStop, null, 'a Windows failure never stops the release');
-      assert.equal(failed.done, true);
+      assert.equal(failed.done, id !== SIGN, 'an invalid success receipt keeps the run open');
       assert.ok(desktopReleaseWarning(failed)?.includes(id));
       const rows = readLedger(root, version).filter(row => row.step === id);
       assert.equal(rows.filter(row => row.kind === 'step-done').length, 0);

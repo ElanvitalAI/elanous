@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { isMainThread, parentPort, workerData, Worker } from 'node:worker_threads';
 import { queryRunningRuns, type QueriedRunningRunsResult } from '../self-implement/running-runs.js';
 import { loadRunLedger, resolveFederatedRunLedgerDirectories, runLedgerDir } from '../self-implement/run-ledger.js';
@@ -9,11 +9,11 @@ import { debug, redactSecretText } from '../debug/log.js';
 import { DecisionLedger, type DecisionEntry } from '../decisions/decision-ledger.js';
 import { listChecklist, type Checklist } from '../release-loop/checklist.js';
 import { boardVersion } from '../release-loop/board-version.js';
-import { effectiveInstanceRoot, releaseLedgerRoot } from '../instance/resolve.js';
+import { effectiveInstanceRoot, prodInstanceRoot, releaseLedgerRoot } from '../instance/resolve.js';
 import { readReleaseRuns, type ReleaseRunView } from '../nexus/api/ops-api.js';
 import { gateShardsPath, readGateShards, summarizeShards } from '../release-loop/gate-shards.js';
 import { getSchedule, listSchedules } from '../release-loop/release-schedule.js';
-import { readLandingFreeze } from '../release-loop/landing-freeze.js';
+import { parseLandingFreeze } from '../release-loop/landing-freeze.js';
 import { readSweepCertificate } from '../../scripts/release-loop/sweep-cert.js';
 import { getElanousConfigDirOverrideSource, setElanousConfigDir, type ConfigDirOverrideSource } from '../elanous-config-dir.js';
 import { seatDay, seatLedgerPath, type SeatEntry } from '../seat-loop/seat-loop.js';
@@ -155,7 +155,9 @@ function runningRunFacts(now: Date, queryRuns: () => QueriedRunningRunsResult = 
   caller: 'context-now',
   noCache: false,
 }, {
-  ledgerDirectories: () => [...new Set([runLedgerDir(), ...resolveFederatedRunLedgerDirectories({ includeTest: false })])],
+  ledgerDirectories: () => resolve(effectiveInstanceRoot()) === resolve(prodInstanceRoot())
+    ? [...new Set([runLedgerDir(), ...resolveFederatedRunLedgerDirectories({ includeTest: false })])]
+    : [runLedgerDir()],
 })): Extract<ContextFact, { kind: 'run' }>[] {
   const observed = queryRuns();
   const unreadable = observed.completeness === 'partial' || observed.pty.unreadable.length || !!observed.phases?.unreadableTargetCount;
@@ -301,7 +303,7 @@ function releaseContextFact(version: string, run: ReleaseRunView | undefined,
     : []);
   let landingFreeze: Extract<ContextFact, { kind: 'release' }>['landingFreeze'];
   try {
-    const freeze = readLandingFreeze(ledgerRoot);
+    const freeze = parseLandingFreeze(ledgerRoot, now);
     landingFreeze = freeze ? { state: 'on', reason: oneLine(freeze.reason) } : { state: 'off' };
   } catch (error) {
     landingFreeze = { state: 'unknown' };

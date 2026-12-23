@@ -6,6 +6,9 @@ response_deadline_minutes: 120
 delivery_lease_minutes: 5
 # Past the response deadline an episode is filed once in the failure inbox (a repair cell), at most this many per hour.
 repairs_per_hour: 2
+# WATCH-DEAD-IS-REPAIRED-NOW: the loops that find and free everybody else's faults. 12-23: the watch failed every window for 24 minutes; its
+# owners had been mailed 33 minutes before and passed it on by mail. For these the repair cell opens with the first notice, beyond the hourly cap.
+repair_at_once: [director-catch-watch, heal-agent, stage-meter]
 responsible: RUN-DOCTOR
 inform: OP
 completion_max_exceptions: 2

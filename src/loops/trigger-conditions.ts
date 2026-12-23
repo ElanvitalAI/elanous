@@ -89,7 +89,7 @@ export type Predicate =
    * verified > maxAgeDays ago (key = the stale set + day) · `lease-due` = a lease to activate or drain · `release-phase` =
    * always met, key = the reservation class (reserved@version | idle) so each phase transition fires once.
    */
-  | { kind: 'res'; check: 'ready-stale' | 'lease-due' | 'release-phase'; root: string; stateRoot: string; /** null = the registry's burst pool, read at each check */ hosts: string[] | null; maxAgeDays: number }
+  | { kind: 'res'; check: 'ready-stale' | 'lease-due' | 'service-due' | 'release-phase'; root: string; stateRoot: string; /** null = the registry's burst pool, read at each check */ hosts: string[] | null; maxAgeDays: number }
   /**
    * Compound-trigger atoms (SCHEDULER-TO-GRAPH-RUNNER · src/loops/trigger-facts.ts). Times are fact expressions
    * («release.cutAt - 2h»), so the key is the RESOLVED instant: one fire per release, never per tick.
@@ -98,7 +98,7 @@ export type Predicate =
   /** A named fact (release.* · res.*) equals a value / is one of a set. Release facts key on the release version. */
   | { kind: 'fact'; fact: string; equals?: Scalar; in?: Scalar[] }
   /** A row in a jsonl event ledger whose fields match, at/after `since` (a time expression). Key = the first such row. */
-  | { kind: 'event'; ledger: string; match: Record<string, Scalar>; since?: string; inputs?: string[] }
+  | { kind: 'event'; ledger: string; match: Record<string, Scalar>; since?: string; inputs?: string[]; namedFirst?: { inputs: string[]; min: number } }
   /** Deadline branch: met once `after` passes; key carries `then` so the graph routes to its timeout path once. */
   | { kind: 'timeout'; after: string; then: string }
   /** A — expected-missing: `source` showed nothing for `withinMin` (only while the guard holds, when given). */
@@ -369,7 +369,7 @@ export function parsePredicate(raw: unknown, at = 'condition'): Predicate {
     case 'pulse-due': return { kind: 'pulse-due', rhythm: str('rhythm') };
     case 'res': {
       const check = str('check');
-      if (!['ready-stale', 'lease-due', 'release-phase'].includes(check)) throw new Error(`${at}.check must be ready-stale|lease-due|release-phase`);
+      if (!['ready-stale', 'lease-due', 'service-due', 'release-phase'].includes(check)) throw new Error(`${at}.check must be ready-stale|lease-due|service-due|release-phase`);
       const hosts = p.hosts === undefined ? null : Array.isArray(p.hosts) && p.hosts.every(h => typeof h === 'string') ? p.hosts as string[]
         : (() => { throw new Error(`${at}.hosts must be a list of hosts`); })();
       return { kind: 'res', check: check as 'ready-stale', root: typeof p.root === 'string' ? p.root : '{seatState}/RES/graph-state',
@@ -392,8 +392,11 @@ export function parsePredicate(raw: unknown, at = 'condition'): Predicate {
       if (p.since !== undefined) parseTimeExpr(str('since'));
       if (p.inputs !== undefined && (!Array.isArray(p.inputs) || !p.inputs.every(k => typeof k === 'string' && /^[a-z][a-z0-9_]*$/u.test(k))))
         throw new Error(`${at}.inputs must be a list of field names`);
+      const named = p.named_first as { inputs?: unknown; min?: unknown } | undefined;
+      if (named !== undefined && (!Array.isArray(named?.inputs) || !named.inputs.length || !named.inputs.every(k => (p.inputs as unknown[] | undefined)?.includes(k)) || typeof named?.min !== 'number' || !(named.min > 0)))
+        throw new Error(`${at}.named_first needs a list of declared inputs and a number of minutes`);
       return { kind: 'event', ledger: str('ledger'), match: p.match as Record<string, Scalar>,
-        ...(p.inputs ? { inputs: p.inputs as string[] } : {}), ...(p.since !== undefined ? { since: p.since as string } : {}) };
+        ...(p.inputs ? { inputs: p.inputs as string[] } : {}), ...(named ? { namedFirst: { inputs: named.inputs as string[], min: named.min as number } } : {}), ...(p.since !== undefined ? { since: p.since as string } : {}) };
     }
     case 'timeout': parseTimeExpr(str('after')); return { kind: 'timeout', after: str('after'), then: str('then') };
     case 'absent':
@@ -815,6 +818,11 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       const seen = new Set<string>();
       let latest: Record<string, unknown> | undefined;
       let latestLine = '';
+      // RAIL-NAMED-REQUEST-FIRST: a request that names its servers and its commit was approved by somebody. 12-23 10:38: an automatic one came 11 s before it
+      // and the build nobody had chosen went out. A request that names nothing waits behind it, for `min` minutes at most.
+      let named: { row: Record<string, unknown>; line: string } | undefined, gaveWay = '';
+      const names = (row: Record<string, unknown>) => !!pred.namedFirst?.inputs.every(k => row[k]);
+      const lastFire = Date.parse(opts.sinceIso);
       for (const line of probes.readLines(ledger)) {
         let row: Record<string, unknown>;
         try { row = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
@@ -825,13 +833,22 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
           if (seen.has(row.dedupeKey)) continue;
           seen.add(row.dedupeKey);
         }
+        if (pred.namedFirst) {
+          if (at <= lastFire) continue; // the last run answered it, or took a later one
+          if (names(row)) {
+            if (now.getTime() - at < pred.namedFirst.min * 60_000) named = { row, line };
+            else gaveWay = ` · the approved request of ${String(row.at)} could not start for ${pred.namedFirst.min} min and gave way`;
+          }
+        }
         latest = row;
         latestLine = line;
       }
+      if (named) { latest = named.row; latestLine = named.line; gaveWay = ''; }
+      else if (latest && names(latest)) gaveWay = ''; // the old one is still the only request: it runs
       if (latest) {
         const evidence = latest.topic === ROOM_MESSAGE_TOPIC
           ? `${ROOM_MESSAGE_TOPIC} ${JSON.stringify({ roomId: latest.roomId, messageId: latest.messageId, agent: latest.mentionedAgent })}`
-          : `event ${JSON.stringify(pred.match)} at ${String(latest.at ?? '?')}`;
+          : `event ${JSON.stringify(pred.match)} at ${String(latest.at ?? '?')}${gaveWay}`;
         const key = `event:${ledger}#${String(latest.id ?? latest.at ?? sha(latestLine))}`;
         const fields = Object.fromEntries((pred.inputs ?? []).map(name => [name, latest[name]]));
         return { met: true, key, evidence, ...(pred.inputs ? { eventInput: { key, fields } } : {}) };
@@ -1251,6 +1268,13 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
         const stale = staleHosts(root, hosts, pred.maxAgeDays, now);
         return { met: stale.length > 0, key: `res-stale:${stale.map(s => s.host).join(',')}@${dayStart(now).toISOString()}`,
           evidence: stale.length ? stale.map(s => `${s.host} ${s.why}`).join(' · ') : `all of ${hosts.join(',') || '(no registry burst host)'} ready ≤ ${pred.maxAgeDays}d (or leased)` };
+      }
+      if (pred.check === 'service-due') {
+        const { dueServices, loadServicePolicy } = await import('../res-graphs/service-host.js');
+        const due = dueServices(root, loadServicePolicy());
+        // Re-arm even when a busy lock or unavailable inbox leaves the row unchanged.
+        return { met: due.length > 0, key: `res-service:${due.map(l => l.id).join(',')}@${now.toISOString()}`,
+          evidence: due.map(l => `${l.id} ${l.state} attempt ${l.attempts}`).join(', ') || 'no service due' };
       }
       if (pred.check === 'lease-due') {
         const due = dueLeases(root, now);

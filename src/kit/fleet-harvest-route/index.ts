@@ -12,7 +12,7 @@
 // 세 얼굴: 관측 = the KPI ledger (kpi.ledger · claim / ready / safety-net rows) ⊕ the claim files / 판단 근거 = the policy ⊕ the envelope ⊕
 //          the lease / 수복과 인계 = an expired lease or a stale mutex is taken over · a fleet miss past the TTL is picked by the shell ·
 //          the retire step is a verdict for the crown, never an automatic switch-off.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, readdirSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, readdirSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
@@ -106,11 +106,16 @@ const readJson = <T>(path: string): T | null => {
   try { return JSON.parse(readFileSync(path, 'utf8')) as T; }
   catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null; throw e; }
 };
-const writeAtomic = (path: string, value: unknown): void => {
+const writeAtomicIfOwned = (path: string, value: unknown, owns: () => boolean): boolean => {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${randomUUID()}.tmp`;
   writeFileSync(tmp, JSON.stringify(value) + '\n');
+  if (!owns()) {
+    rmSync(tmp, { force: true });
+    return false;
+  }
   renameSync(tmp, path);
+  return true;
 };
 
 export interface HarvestPaths { readonly claims: string; readonly ledger: string }
@@ -122,9 +127,54 @@ export function appendHarvestRow(paths: HarvestPaths, row: Record<string, unknow
   appendFileSync(paths.ledger, JSON.stringify(row) + '\n');
 }
 
+const mergeEnvelope = (existing: Envelope | null, env: Envelope): Envelope | null => {
+  if (existing) {
+    if (Date.parse(existing.at) > Date.parse(env.at)) return null;
+    if (existing.head === env.head && existing.readiedAt && !env.readiedAt) return { ...env, readiedAt: existing.readiedAt };
+  }
+  return env;
+};
+
+/** Atomically read, transform, and write `<pr>.envelope.json` under the PR mutex (aborts if ownership is lost). */
+export function updateEnvelope(
+  paths: HarvestPaths,
+  pr: number,
+  now: number,
+  policy: HarvestRoutePolicy,
+  fn: (current: Envelope | null) => Envelope | null,
+): { ok: boolean; busy?: boolean; envelope: Envelope | null } {
+  mkdirSync(paths.claims, { recursive: true });
+  const lk = join(paths.claims, `${pr}.lk`);
+  const m = acquireMutexToken(lk, now, policy);
+  if (!m) return { ok: false, busy: true, envelope: readEnvelope(paths, pr) };
+  try {
+    const file = join(paths.claims, `${pr}.envelope.json`);
+    const current = readEnvelope(paths, pr);
+    const next = fn(current);
+    if (!next || next === current) return { ok: true, envelope: current };
+    if (!writeAtomicIfOwned(file, next, m.owns)) return { ok: false, busy: true, envelope: readEnvelope(paths, pr) };
+    return { ok: true, envelope: next };
+  } finally {
+    m.release();
+  }
+}
+
 /** The fleet writes its envelope when it takes a PR (pass node) — the shell's claim reads it. */
-export function writeEnvelope(paths: HarvestPaths, env: Envelope): void {
-  writeAtomic(join(paths.claims, `${env.pr}.envelope.json`), env);
+export function writeEnvelope(paths: HarvestPaths, env: Envelope, policy?: HarvestRoutePolicy, now?: number): boolean {
+  if (policy) {
+    let wrote = false;
+    const res = updateEnvelope(paths, env.pr, now ?? Date.parse(env.at), policy, (existing) => {
+      const next = mergeEnvelope(existing, env);
+      if (!next) return existing;
+      wrote = true;
+      return next;
+    });
+    return res.ok && wrote;
+  }
+  const existing = readEnvelope(paths, env.pr);
+  const next = mergeEnvelope(existing, env);
+  if (!next) return false;
+  return writeAtomicIfOwned(join(paths.claims, `${env.pr}.envelope.json`), next, () => true);
 }
 export const readEnvelope = (paths: HarvestPaths, pr: number): Envelope | null => readJson<Envelope>(join(paths.claims, `${pr}.envelope.json`));
 
@@ -142,7 +192,9 @@ function retire(lock: string, token: string): void {
   rmdirSync(retired);
 }
 
-export function acquireMutex(lock: string, now: number, policy: HarvestRoutePolicy): (() => void) | null {
+interface MutexToken { readonly owns: () => boolean; readonly release: () => void }
+
+function acquireMutexToken(lock: string, now: number, policy: HarvestRoutePolicy): MutexToken | null {
   try {
     const [owner] = readdirSync(lock);
     if (owner) {
@@ -161,32 +213,51 @@ export function acquireMutex(lock: string, now: number, policy: HarvestRoutePoli
     if (['ENOTEMPTY', 'EEXIST'].includes((e as NodeJS.ErrnoException).code ?? '')) return null;
     throw e;
   }
-  return () => retire(lock, token);
+  return {
+    owns: () => existsSync(join(lock, token)),
+    release: () => retire(lock, token),
+  };
+}
+
+export function acquireMutex(lock: string, now: number, policy: HarvestRoutePolicy): (() => void) | null {
+  return acquireMutexToken(lock, now, policy)?.release ?? null;
 }
 
 /** One mutex'd read-decide-write. Two claimers at once: the mutex lets one through; the other reads its fresh lease. */
-export function claimHarvest(paths: HarvestPaths, req: { pr: number; head: string; by: Harvester }, now: number, p: HarvestRoutePolicy): ClaimResult {
+export function claimHarvest(
+  paths: HarvestPaths,
+  req: { pr: number; head: string; by: Harvester },
+  now: number,
+  p: HarvestRoutePolicy,
+  beforeWrite?: () => void,
+): ClaimResult {
   mkdirSync(paths.claims, { recursive: true });
   const lk = join(paths.claims, `${req.pr}.lk`);
   const refused = (why: string): ClaimResult => {
     appendHarvestRow(paths, { at: new Date(now).toISOString(), event: 'claim', harvester: req.by, pr: req.pr, head: req.head, granted: false, why });
     return { owner: req.by === 'fleet' ? 'shell' : 'fleet', why, safetyNet: false, granted: false, busy: true };
   };
-  const release = acquireMutex(lk, now, p);
-  if (!release) return refused('mutex held by another claimer');
+  const m = acquireMutexToken(lk, now, p);
+  if (!m) return refused('mutex held by another claimer');
   try {
     const file = join(paths.claims, `${req.pr}.json`);
     const route = routeHarvest({ by: req.by, head: req.head, now, envelope: readEnvelope(paths, req.pr), claim: readJson<Claim>(file) }, p);
+    beforeWrite?.();
     const granted = route.owner === req.by;
     if (granted) {
-      writeAtomic(file, { pr: req.pr, head: req.head, by: req.by, at: new Date(now).toISOString(),
-        until: new Date(now + p.leaseMin * MIN).toISOString(), why: route.why, safetyNet: route.safetyNet } satisfies Claim);
+      const claim: Claim = {
+        pr: req.pr, head: req.head, by: req.by, at: new Date(now).toISOString(),
+        until: new Date(now + p.leaseMin * MIN).toISOString(), why: route.why, safetyNet: route.safetyNet,
+      };
+      if (!writeAtomicIfOwned(file, claim, m.owns)) return refused('mutex lost to another claimer');
+    } else if (!m.owns()) {
+      return refused('mutex lost to another claimer');
     }
     appendHarvestRow(paths, { at: new Date(now).toISOString(), event: route.safetyNet && granted ? 'safety-net' : 'claim', harvester: req.by,
       pr: req.pr, head: req.head, granted, owner: route.owner, why: route.why });
     return { ...route, granted };
   } finally {
-    release();
+    m.release();
   }
 }
 

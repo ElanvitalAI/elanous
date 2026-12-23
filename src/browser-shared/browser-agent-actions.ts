@@ -12,6 +12,9 @@ import { CLICK_KIND_EXPRESSION, decideReversibility, type ClickKind } from '../h
 import type { CursorPreview, CursorStatus, CursorTarget } from './browser-agent-cursor.js';
 import { pickDesignLines, type PickSource, type PickStyles } from './browser-element-pick.js';
 
+export { backAction, forwardAction, reloadAction, agentTabs, refuseUnlessAgentTab } from './browser-agent-nav.js';
+export { uploadAction } from './browser-upload.js';
+
 export type Cdp = (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
 export class BrowserActionError extends Error {
@@ -47,6 +50,8 @@ interface TargetActions {
   recordCursor?: (cursor: CursorStatus) => void;
   confirm?: (action: 'click' | 'type', selector: string, target: CursorTarget) => Record<string, unknown>;
   beforeInput?: () => void;
+  /** Recheck external safety state after selector waits and before input dispatch. */
+  beforeDispatch?: () => Promise<void>;
 }
 
 const findTarget = `(selector, doc = document) => {
@@ -188,6 +193,7 @@ export async function clickAction(
   }
   const cursor = await previewTarget(limits, 'click', at, paused);
   if (limits.preview) await assertSameTarget(cdp, selector, at, 'clicking', sleep, now);
+  await limits.beforeDispatch?.();
   limits.beforeInput?.();
   if (paused) return { ...cursor, confirmation: limits.confirm?.('click', selector, at) };
   const base = { x: at.x, y: at.y, button: 'left', clickCount: 1 };
@@ -221,6 +227,7 @@ export async function typeAction(
   }
   const cursor = await previewTarget(limits, 'type', at, paused);
   if (limits.preview) await assertSameTarget(cdp, selector, at, 'typing', sleep, now);
+  await limits.beforeDispatch?.();
   limits.beforeInput?.();
   const clear = args.clear === true;
   const focused = await evaluateValue(cdp, `(() => {
@@ -376,7 +383,7 @@ export async function snapshotAction(
     try {
       match = await cdp('DOM.querySelector', { nodeId: (doc.root as { nodeId: number }).nodeId, selector });
     } catch (error) {
-      if (error instanceof BrowserActionError) throw error;
+      if (error instanceof BrowserActionError || (error instanceof Error && error.name === 'CompanionError' && (error as Error & { code?: string }).code !== 'extension-error')) throw error;
       throw new BrowserActionError('bad-request', 'Cannot resolve snapshot selector. Check the CSS selector and retry.');
     }
     if (!match.nodeId) throw new BrowserActionError('not-found', 'Snapshot region not found. Omit selector to inspect the page.');

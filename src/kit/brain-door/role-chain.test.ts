@@ -17,13 +17,16 @@ test('every alias of the hand tiers names a route · an unknown alias names none
   expect(roleAliasRoutes({ alias: 'no-such', provider: '?', model: '?', pays: 'subscription' })).toBeNull();
 });
 
-test('the shipped implement order: agy hydrogen medium · Claude · GLM · codex without `default` · grok', () => {
+test('the shipped implement order: agy hydrogen medium · Claude · GLM · codex team/third · grok, and the first codex account by relay only once the order names it', () => {
   const root = mkdtempSync(join(tmpdir(), 'role-chain-'));
   try {
     const door = new BrainDoor({ ...liveDoorIo(root), roleSteps: () => [{ id: 'ghost', unresolved: 'no route' }, 'gemini-acp', 'not-a-route'] });
     const chain = door.candidatesFor('implement');
     expect(chain.map(c => c.id)).toEqual(['gemini-acp-medium', 'claude-acp', 'glm', 'terra-team', 'terra-third', 'grok']);
-    expect(chain.every(c => c.billing === 'subscription' && !c.unresolved && !c.accounts.includes('default'))).toBe(true);
+    expect(chain.every(c => c.billing === 'subscription' && !c.unresolved && !c.relayOnly && !c.accounts.includes('default'))).toBe(true);
+    const shipped = door.policy(), p = shipped.policy!;
+    door.policy = () => ({ ...shipped, policy: { ...p, roles: { ...p.roles, implement: { ...p.roles.implement!, order: ['terra-default', 'terra-team'] } } } });
+    expect(door.candidatesFor('implement').map(c => [c.id, c.accounts, c.relayOnly])).toEqual([['terra-default', ['default'], true], ['terra-team', ['team'], undefined]]);
     expect(chain[0]).toMatchObject({ model: 'gemini-4-hydrogen-medium', pool: 'Gemini Models' });
     expect(door.candidatesFor('hand-medium').map(c => c.unresolved ?? c.id)).toEqual(['no route', 'gemini-acp', '«not-a-route» names no route in llm/catalog.yaml']);
   } finally { rmSync(root, { recursive: true, force: true }); }

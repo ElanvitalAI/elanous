@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OPS-M5-UNION-LIVE-RUN-5X2": {
+      "expect": "green",
+      "reason": "Main already enforces M5-UNION-LIVE-RUN-5X2: one completed union run requires 5 distinct members across 2 hosts, 1 PASS receipt, 0 repeated failures, and 0 leases left.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

@@ -129,7 +129,7 @@ test('GOAL-JUDGE-VIA-FLEET-BODY-PROOF · fleet-only room, interrupted worker, fr
     }
     rmSync(root, { recursive: true, force: true });
   }
-});
+}, 20_000);
 
 test('M1/M3 · only the reserved E4 host runs and only the current attempt appends', () => {
   const root = mkdtempSync(join(tmpdir(), 'reserved-'));

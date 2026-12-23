@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cardsRoot } from '../card.js';
+import { agentHome } from '../memory.js';
 import { resolveOrganAlias } from '../organ-id.js';
 import { lintAgentDir, type AgentKpi } from './agent-yaml.js';
 import { valueAt } from './listed.js';
@@ -8,6 +9,8 @@ import { loadLiaisonMap, SITUATION_FILE } from '../../kit/liaison/index.js';
 import { situationDir } from '../../kit/liaison/live.js';
 import { livePipelineBoard } from '../../kit/pipeline/live.js';
 import { organTargetInForce } from '../../kit/op-phase/live.js';
+
+const OWN_KPI_FRESH_MS = 3_600_000; // not-policy: an hour-old file is of an earlier tick
 
 export function tickKpiLine(kpi: AgentKpi, value: number | null): string {
   const goal = kpi.dir === 'at_least' ? '≥' : '≤';
@@ -50,6 +53,11 @@ export function coordinatorKpi(id: string, address: string, stateRoot: string, n
   const kpi: AgentKpi = inForce === null ? yamlKpi : { ...yamlKpi, target: inForce };
   const verdict = (value: number | null) => ({ line: tickKpiLine(kpi, value), target: kpi.target,
     ok: typeof value !== 'number' ? null : kpi.dir === 'at_least' ? value >= kpi.target : value <= kpi.target });
+  if (!measure && yamlKpi.fromFile && yamlKpi.from) {   // the organ measured it itself, in this tick
+    const own = readJson(join(agentHome(stateRoot, id), yamlKpi.fromFile)), v = valueAt(own, yamlKpi.from, yamlKpi.fromWhere);
+    const age = now.getTime() - Date.parse(String((own as { at?: unknown } | null)?.at));
+    return verdict(typeof v === 'number' && age < OWN_KPI_FRESH_MS ? v : null);
+  }
   if (!measure) return verdict(null);
   if (measure === 'pipelineBalanceBreaches') {
     try { return verdict(livePipelineBoard(stateRoot, now.getTime())?.balanceBreaches.length ?? null); }

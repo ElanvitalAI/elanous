@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-BUTLER-SHARD-ELASTIC-THRESHOLD": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Only distinct yellow cells increase demand. Both workers sign the burst and drain to one without repeat writes."
+    }
+  }
+}

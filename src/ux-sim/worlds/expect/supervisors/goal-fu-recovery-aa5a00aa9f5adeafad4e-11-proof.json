@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-AA5A00AA9F5ADEAFAD4E-11-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A recovery capsule with an infrastructure failure is placed again and its simulated open PR is harvested."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COUNCIL-DECIDES-BUT-DOES-NOT-ACT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "With one value off, the three councils meet, write what they would do and change nothing; only a CEO line turns it on."
+    }
+  }
+}

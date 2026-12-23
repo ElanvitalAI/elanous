@@ -1,9 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: GOAL-RTCU-WIN-KOREAN-IME-INPUT-PROOF
-    module: src/ux-sim/sim-world/desktop/win-korean-ime-input.ts
-  - id: RTCU-WIN-IME-ASCII-RESTORE
-    module: src/ux-sim/sim-world/desktop/win-korean-ime-input.ts
-  - id: RTCU-WIN-IME-REJECT-FALLBACK
-    module: src/ux-sim/sim-world/desktop/win-korean-ime-input.ts

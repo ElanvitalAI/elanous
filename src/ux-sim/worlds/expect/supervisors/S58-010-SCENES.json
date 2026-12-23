@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/direction-human-race": {
+      "expect": "green",
+      "greenSince": "2026-12-22 S58-010",
+      "reason": "The review finding is exercised through its real entry point."
+    },
+    "supervisors/canonical-review-corrupt": {
+      "expect": "green",
+      "greenSince": "2026-12-22 S58-010",
+      "reason": "The review finding is exercised through its real entry point."
+    },
+    "supervisors/desk-dispatch-repair": {
+      "expect": "green",
+      "greenSince": "2026-12-22 S58-010",
+      "reason": "The review finding is exercised through its real entry point."
+    },
+    "supervisors/S58-010-SCENES": {
+      "expect": "green",
+      "greenSince": "2026-12-22 S58-010",
+      "reason": "The review finding is exercised through its real entry point."
+    }
+  }
+}

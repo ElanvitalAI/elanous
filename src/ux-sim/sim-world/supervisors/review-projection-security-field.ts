@@ -130,9 +130,9 @@ export async function runReviewProjectionParity(
         o?.onResolved?.('sim-provider', simModel);
         if (llmMode === 'err') throw new Error('synthetic backend timeout');
         if (llmMode === 'zero') {
-          return 'VERDICT: PASS\nMUST-FIX:\n- (없음)\nSHOULD-FIX:\n- (없음)\n';
+          return 'VERDICT: PASS\nREQUIREMENT-CHECK:\n- goal: ledger and file carry the same securityFindings\n- split: one projection field\n- universe: isolated review\n- coreEdge: zero and one finding\nMUST-FIX:\n- (없음)\nSHOULD-FIX:\n- (없음)\n';
         }
-        return `VERDICT: FAIL\nMUST-FIX:\n- ${secText}\nSECURITY-FINDINGS:\n- ${secText} | secret-leak\nSHOULD-FIX:\n- (없음)\n`;
+        return `VERDICT: FAIL\nREQUIREMENT-CHECK:\n- goal: ledger and file carry the same securityFindings\n- split: one projection field\n- universe: isolated review\n- coreEdge: zero and one finding\nMUST-FIX:\n- ${secText}\nSECURITY-FINDINGS:\n- ${secText} | secret-leak\nSHOULD-FIX:\n- (없음)\n`;
       };
     },
     makeAcpLlm() {
@@ -232,7 +232,11 @@ export async function runReviewProjectionParity(
     const rowOne = resultRows.find((r) => (r.meta as { pr?: number }).pr === prOne);
     const rowErr = resultRows.find((r) => (r.meta as { pr?: number }).pr === prErr);
 
-    if (!entryZero || !entryOne || !rowZero || !rowOne || rowErr !== undefined) {
+    // A failed review leaves a `lost` result row in the ledger (failed, never reviewed, no findings) — but no result file.
+    const errMeta = rowErr?.meta as { failed?: unknown; reviewed?: unknown; securityFindings?: unknown } | undefined;
+    const errIsLostRow = rowErr?.outcome === 'lost' && errMeta?.failed === true && errMeta.reviewed === false
+      && Array.isArray(errMeta.securityFindings) && errMeta.securityFindings.length === 0;
+    if (!entryZero || !entryOne || !rowZero || !rowOne || !errIsLostRow) {
       return {
         ok: false,
         reason: 'ledger-entries-mismatch',

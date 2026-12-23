@@ -2,6 +2,9 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { createFakeFetchDevice, withFakeFetchDevice, withRealProviderFakeFetchDevice } from './fake-fetch.js';
 import { loadMockScenarioCatalog } from './mock-scenario-catalog.js';
 
+/** Bun 1.4 adds a charset to the type of a text Blob, 1.5 keeps the type as given. */
+const plainType = <T extends string | null | undefined>(v: T) => v?.replace(';charset=utf-8', '') ?? null;
+
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 
@@ -186,9 +189,9 @@ test('fake-fetch preserves content-type-free Request bytes and text Blob callbac
     expect(device.calls()[1]?.body).toBe('plain blob');
     expect(device.calls()[2]?.body).toBe('\uFEFFA');
     expect(device.calls()[3]?.body).toBe('blob:application/octet-stream:base64:/wA=');
-    expect(device.calls()[4]?.body).toBe('blob:text/plain;charset=utf-8:base64:/wA=');
+    expect(plainType(device.calls()[4]?.body)).toBe('blob:text/plain:base64:/wA=');
     expect(device.calls()[5]?.body).toBe('{"x":"\u007f"}');
-    expect(device.calls()[6]?.body).toBe('blob:application/json;charset=utf-8:base64:/w==');
+    expect(plainType(device.calls()[6]?.body)).toBe('blob:application/json:base64:/w==');
     expect(device.calls()[7]?.body).toBe('script\u007f');
     expect(device.calls()[8]?.body).toBe('untyped\u007f');
   });
@@ -244,12 +247,12 @@ test('fake-fetch Blob recording matches native Request content type and bytes ac
     for (const item of cases) {
       const blob = new Blob([new Uint8Array(item.bytes)], { type: item.type });
       const nativeRequest = new Request('http://daemon/blob-compat', { method: 'POST', body: blob });
-      expect(nativeRequest.headers.get('content-type'), item.name).toBe(item.contentType);
+      expect(plainType(nativeRequest.headers.get('content-type')), item.name).toBe(plainType(item.contentType));
       expect([...new Uint8Array(await nativeRequest.clone().arrayBuffer())], item.name).toEqual([...item.bytes]);
 
       await fetch('http://daemon/blob-compat', { method: 'POST', body: blob });
-      expect(device.calls().at(-1)?.headers['content-type'] ?? null, item.name).toBe(item.contentType);
-      expect(device.calls().at(-1)?.body, item.name).toBe(item.recordedBody);
+      expect(device.calls().at(-1)?.headers['content-type'] ?? null, item.name).toBe(nativeRequest.headers.get('content-type'));
+      expect(plainType(device.calls().at(-1)?.body), item.name).toBe(plainType(item.recordedBody));
     }
   });
 });

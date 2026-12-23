@@ -297,8 +297,6 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
   const conflictKey = (red: { head: string; dir: string; mtimeMs?: number }) =>
     JSON.stringify([red.head, red.dir, red.mtimeMs]);
   const reviewFailLogged = new Map<number, string>();
-  /** pr → the review FAIL read under the queue lock this sweep (the skip row names it) */
-  const lateReviewFail = new Map<number, string>();
   const state = (pr: number) => {
     if (!history.has(pr)) history.set(pr, {});
     return history.get(pr)!;
@@ -387,7 +385,7 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
     /** TRAIN-HONOR-LAND-HOLD (#46526 r1): a receipt skipped as «held» is never marked seen — an out-of-window one too — so the first
      *  sweep after the unhold reads it again */
     const heldReceipts = new Set<string>();
-    const lateCaps = new Map<number, string | undefined>();
+    const lateReviews = new Map<number, Pick<GreenPr, 'reviewFail' | 'opCoreRefused'>>();
     try {
     const carry = carryMemo(d.carries);
 
@@ -530,11 +528,11 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
           catch (e) { late = { reviewFail: `review gate unreadable (${String(e).slice(0, 100)}) — fail closed` }; }
           if (late.reviewFail) {
             why = 'review-fail';
-            lateReviewFail.set(r.pr, late.reviewFail);
+            lateReviews.set(r.pr, late);
             heldReceipts.add(r.receipt);
           } else if (late.roundCap) {
             why = 'round-cap';
-            lateCaps.set(r.pr, late.opCoreRefused);
+            lateReviews.set(r.pr, late);
             heldReceipts.add(r.receipt);
           }
         }
@@ -585,6 +583,7 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
       if (why === 'admit' || why === 'repeat-cap') handled.add(r.pr);
       if (why === 'admit') {
         heldLogged.delete(r.pr);
+        reviewFailLogged.delete(r.pr);
         // Phase 2 (after the rename): commit.
         h.admitted = r.at;
         h.repeats = repeats;
@@ -606,21 +605,25 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
         heldLogged.set(r.pr, prHead);
         d.ledger({ event: 'train.green-intake-skip', pr: r.pr, why, head: prHead, receipt: r.receipt, hold: facts.get(r.pr)?.held ?? null });
       } else if (why === 'review-fail') {
-        // one row per PR@head (read again every sweep: a skip, not a verdict) · the row names the open must and its review
+        // Repeated sweeps stay quiet until the head or waiver diagnosis changes.
         const prHead = (facts.get(r.pr)?.head ?? r.head).slice(0, 12);
-        if (reviewFailLogged.get(r.pr) === prHead) continue;
-        reviewFailLogged.set(r.pr, prHead);
-        const review = lateReviewFail.get(r.pr) ?? facts.get(r.pr)?.reviewFail ?? '';
+        const decision = lateReviews.get(r.pr) ?? facts.get(r.pr);
+        const opCoreRefused = decision?.opCoreRefused;
+        const key = `${prHead}:${opCoreRefused ?? ''}`;
+        if (reviewFailLogged.get(r.pr) === key) continue;
+        reviewFailLogged.set(r.pr, key);
+        const review = decision?.reviewFail ?? '';
         const refusal = review.indexOf('op core waiver refused:');
         d.ledger({ event: 'train.green-intake-skip', pr: r.pr, why, head: prHead, receipt: r.receipt,
+          ...(opCoreRefused ? { opCoreRefused } : {}),
           review: refusal < 0 ? review.slice(0, 300) : review.slice(0, refusal + 300) });
       } else if (why) {
-        const refused = why === 'round-cap' && (lateCaps.get(r.pr) ?? facts.get(r.pr)?.opCoreRefused);
+        const refused = why === 'round-cap' && (lateReviews.get(r.pr) ?? facts.get(r.pr))?.opCoreRefused;
         const drop = why === 'dropped' ? droppedBook.get(r.pr) : undefined;
         // one «dropped» row per PR@receipt head (the receipt is read again every sweep: a skip, not a verdict)
         if (drop) { if (droppedLogged.get(r.pr) === r.head.slice(0, 12)) continue; droppedLogged.set(r.pr, r.head.slice(0, 12)); }
         d.ledger({ event: 'train.green-intake-skip', pr: r.pr, why,
-          ...(refused ? { review: `op core waiver refused: ${refused}`.slice(0, 300) } : {}),
+          ...(refused ? { head: (facts.get(r.pr)?.head ?? r.head).slice(0, 12), opCoreRefused: refused, review: `op core waiver refused: ${refused}`.slice(0, 300) } : {}),
           identity: identity.same ? 'same' : identity.unmeasured ? 'unmeasured' : 'changed',
           identityReason: identity.same ? identity.via : identity.reason,
           ...(drop ? { head: drop.head.slice(0, 12), drop: { by: drop.by, why: drop.why.slice(0, 160), at: drop.at } } : {}) });

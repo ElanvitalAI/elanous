@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SCENE-AUTHOR-2F2F5013F82BC72E217986B2": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Proves WIN-DOCTOR-NO-WINGET-FALLBACK with synthetic events at the real doctor-cli entry point."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CAPSULE-ISOLATION-LADDER-V2
+    module: src/ux-sim/sim-world/ops/capsule-isolation-ladder-v2.ts

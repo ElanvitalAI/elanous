@@ -1177,7 +1177,7 @@ describe('self-update — injected commands only', () => {
     try {
       f.deps.run = (cmd, args, cwd, options) => {
         if (args[0] === 'install') return { status: 0, stderr: '' };
-        expect([cmd, args, cwd, options]).toEqual(['bun', ['bin/elanous.mjs', 'nexus', 'build'], checkout, { timeout: 900_000 }]);
+        expect([cmd, args, cwd, options]).toEqual(['bun', ['bin/elanous.mjs', 'nexus', 'build'], checkout, { timeout: 900_000, env: { ELANOUS_PWA_INSTALL_BUILD: '1' } }]);
         f.calls.push('bun build failed');
         return { status: 1, stdout: 'stdout ignored\n', stderr: output };
       };
@@ -1243,7 +1243,7 @@ describe('self-update — injected commands only', () => {
     f.deps.run = (cmd, args, cwd, options) => {
       f.calls.push(`${cmd} ${args.join(' ')}`);
       if (cmd === 'bun' && args[0] !== 'install') {
-        expect([args, cwd, options]).toEqual([['bin/elanous.mjs', 'nexus', 'build'], checkout, { timeout: 900_000 }]);
+        expect([args, cwd, options]).toEqual([['bin/elanous.mjs', 'nexus', 'build'], checkout, { timeout: 900_000, env: { ELANOUS_PWA_INSTALL_BUILD: '1' } }]);
       }
       return { status: 0, stderr: '' };
     };
@@ -1891,6 +1891,8 @@ describe('self-update — relay (T5 · 2026-09-24)', () => {
   });
 });
 
+import { readRailRows, projectRail } from '../kit/stage-ledger/rail.js';
+import { runUpdateThroughRailLedger } from './self-update.js';
 import { debug } from '../debug/log.js';
 import { formatUpdateNotice, proveDevOverRelease, DEV_OVER_RELEASE_ENV } from './self-update.js';
 describe('self-update --dev and --rollback (temp install root only)', () => {
@@ -1948,6 +1950,67 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
     },
   });
 
+  test('rail restarts the installed Telegram runner after a successful dev install', async () => {
+    const root = devRoot();
+    const calls: string[][] = [];
+    let now = 0;
+    try {
+      const result = await runSelfUpdate({ dev: true, restart: true, from: checkout, skipPwaBuild: true }, {
+        ...devDeps(root, { calls }), os: 'linux', telegramRunnerInstalled: () => true,
+        suppressTriggerRegistration: true, kickDocsIndex() {}, notice() {}, restartEdgeRail: async () => true,
+        railProbe: { now: () => now, sleep: async ms => { now += ms; }, endpoint: () => 'http://host-a/v1/health',
+          request: async () => Response.json({ ok: true, daemonSha: 'ABCDEF123', nexusVersion: '0.2.16-dev.0' }) },
+        railSeams: { stateRoot: root, host: 'host-a', incident: () => {} },
+      });
+      expect(result.exitCode).toBe(0);
+      expect(calls.filter(c => c.join(' ') === 'systemctl --user restart elanous-telegram.service')).toHaveLength(1);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('rail rejects a stale or unreadable Nexus version after restart', async () => {
+    for (const nexusVersion of ['0.2.15', '', 'unknown', undefined]) {
+      const root = devRoot();
+      const incidents: string[] = [];
+      let now = 0;
+      try {
+        const result = await runSelfUpdate({ dev: true, restart: true, from: checkout, skipPwaBuild: true }, {
+          ...devDeps(root), suppressTriggerRegistration: true, kickDocsIndex() {}, notice() {},
+          restartEdgeRail: async () => true,
+          railProbe: { now: () => now, sleep: async ms => { now += ms; }, endpoint: () => 'http://host-a/v1/health',
+            request: async () => Response.json({ ok: true, daemonSha: 'abcdef123', nexusVersion }) },
+          railSeams: { stateRoot: root, host: 'host-a', incident: row => incidents.push(row.key) },
+        });
+        expect(result.exitCode).toBe(1);
+        expect(result.installedProductVersion).toBe('0.2.16-dev.0');
+        expect(result.nexusStatusVersion).toBe(nexusVersion === '0.2.15' ? '0.2.15' : null);
+        expect(incidents).toEqual(['rail-service-stale:host-a:abcdef123456abcdef123456abcdef123456abcd']);
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    }
+  });
+
+  test('rail result row records installed and Nexus versions on match and mismatch', async () => {
+    for (const nexusVersion of ['0.2.16-dev.0', '0.2.15']) {
+      const root = devRoot();
+      const incidents: string[] = [];
+      let now = 0;
+      try {
+        const ledger = { stateRoot: root, host: 'host-a', env: { ELANOUS_ACTOR: 'OP' }, terminal: { tty: false, user: null },
+          incident: (row: { key: string }) => { incidents.push(row.key); } };
+        const result = await runUpdateThroughRailLedger({ dev: true, restart: true, from: checkout, skipPwaBuild: true }, {
+          cliRoot: checkout, ledger, checkout: { ...devDeps(root), suppressTriggerRegistration: true, kickDocsIndex() {}, notice() {},
+            restartEdgeRail: async () => true,
+            railProbe: { now: () => now, sleep: async ms => { now += ms; }, endpoint: () => 'http://host-a/v1/health',
+              request: async () => Response.json({ ok: true, daemonSha: 'abcdef123', nexusVersion }) } },
+        });
+        const row = projectRail(readRailRows(root)).last;
+        expect(result.exitCode).toBe(nexusVersion === '0.2.15' ? 1 : 0);
+        expect(row?.rc).toBe(nexusVersion === '0.2.15' ? 1 : 0);
+        expect(row?.detail).toContain(`installed=0.2.16-dev.0 nexus=${nexusVersion}`);
+        expect(incidents.length).toBe(nexusVersion === '0.2.15' ? 1 : 0);
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    }
+  });
+
   test('rail accepts the boot SHA after a transient failure and keeps the new install', async () => {
     const root = devRoot();
     const owners: string[] = [];
@@ -1960,7 +2023,7 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
         railProbe: { now: () => now, sleep: async ms => { now += ms; }, endpoint: () => 'http://host-a/v1/health',
           request: async url => {
             urls.push(url);
-            return now ? Response.json({ ok: true, daemonSha: 'ABCDEF123' }) : Response.json({ ok: true, daemonSha: 'abcdef1234' });
+            return now ? Response.json({ ok: true, daemonSha: 'ABCDEF123', nexusVersion: '0.2.16-dev.0' }) : Response.json({ ok: true, daemonSha: 'abcdef1234' });
           } },
         railSeams: { stateRoot: root, host: 'host-a', incident: row => owners.push(row.owner) },
       });
@@ -1980,13 +2043,15 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
     try {
       const result = await runSelfUpdate({ dev: true, restart: true, from: checkout, skipPwaBuild: true }, {
         ...devDeps(root), alert: text => cards.push(text),
+        // SERVER-BUN-PIN: the pinned Bun is in place before the first start, and the old one is back before the old build starts.
+        serverBun: () => { boots.push('bun moved'); return { outcome: 'moved', said: 'server bun: 1 → 2', undo: () => { boots.push('bun back'); return true; } }; },
         restartEdgeRail: async () => { boots.push(readLinkTarget(join(root, 'current'))); return true; },
         railProbe: { now: () => now, sleep: async ms => { now += ms; }, endpoint: () => undefined,
           request: async () => { throw new Error('silent'); } },
         railSeams: { stateRoot: root, host: 'host-a', incident: row => owners.push(row.owner) },
       });
       expect(readLinkTarget(join(root, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
-      expect(boots).toEqual([`versions/0.2.16-dev.0-${sha12}`, 'versions/0.2.15-aaaaaaaaaaaa']);
+      expect(boots).toEqual(['bun moved', `versions/0.2.16-dev.0-${sha12}`, 'bun back', 'versions/0.2.15-aaaaaaaaaaaa']);
       expect(owners).toEqual(['GUARDIAN']);
       expect(result.exitCode).toBe(1);
       expect(result.health).toBe('rollback-failed');
@@ -2574,6 +2639,69 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
       debug.log = original;
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test('rail carries the installed PWA and restarts both services after checkout build failure', async () => {
+    const root = devRoot();
+    const scratch = mkdtempSync(join(tmpdir(), 'elanous-rail-build-failure-'));
+    mkdirSync(join(scratch, 'scripts'), { recursive: true });
+    copyFileSync(join(checkout, 'scripts/install.sh'), join(scratch, 'scripts/install.sh'));
+    const previousOut = join(root, 'versions/0.2.15-aaaaaaaaaaaa/node_modules/elanous/apps/pwa/out');
+    mkdirSync(previousOut, { recursive: true });
+    writeFileSync(join(previousOut, 'index.html'), '<html>previous</html>');
+    const calls: string[][] = [];
+    let now = 0, restarts = 0;
+    try {
+      const result = await runUpdateThroughRailLedger({ dev: true, restart: true, from: scratch }, {
+        cliRoot: scratch,
+        ledger: { stateRoot: root, host: 'host-a', env: { ELANOUS_ACTOR: 'OP' }, terminal: { tty: false, user: null }, incident: () => {} },
+        checkout: {
+          ...devDeps(root, { buildFails: true, packagePwa: 'none', calls }),
+          cliRoot: scratch, os: 'linux', telegramRunnerInstalled: () => true,
+          git: (_cwd, args) => ({ status: 0, stdout: args.includes('--show-toplevel') ? `${scratch}\n` : args.includes('--verify') ? `${sha}\n` : '', stderr: '' }),
+          suppressTriggerRegistration: true, kickDocsIndex() {}, notice() {},
+          restartEdgeRail: async () => { restarts++; return true; },
+          railProbe: { now: () => now, sleep: async ms => { now += ms; }, endpoint: () => 'http://host-a/v1/health',
+            request: async () => Response.json({ ok: true, daemonSha: 'abcdef123', nexusVersion: '0.2.16-dev.0' }) },
+        },
+      });
+      const row = projectRail(readRailRows(root)).last;
+      expect(calls.filter(c => c.join(' ') === 'bun bin/elanous.mjs nexus build')).toHaveLength(1);
+      const buildIndex = calls.findIndex(c => c.join(' ') === 'bun bin/elanous.mjs nexus build');
+      const installIndex = calls.findIndex(c => c[0] === 'bash' && c[1] === join(scratch, 'scripts/install.sh'));
+      expect(installIndex).toBeGreaterThan(buildIndex);
+      expect(result.exitCode).toBe(0);
+      expect(row?.rc).toBe(0);
+      expect(row?.detail).toContain('installed=0.2.16-dev.0 nexus=0.2.16-dev.0');
+      expect(restarts).toBe(1);
+      expect(calls.filter(c => c.join(' ') === 'systemctl --user restart elanous-telegram.service')).toHaveLength(1);
+      expect(readFileSync(join(root, 'current/node_modules/elanous/apps/pwa/out/index.html'), 'utf8')).toBe('<html>previous</html>');
+    } finally { rmSync(root, { recursive: true, force: true }); rmSync(scratch, { recursive: true, force: true }); }
+  });
+
+  test('rail still restarts Telegram when Nexus restart fails', async () => {
+    const root = devRoot();
+    const scratch = mkdtempSync(join(tmpdir(), 'elanous-rail-nexus-failure-'));
+    mkdirSync(join(scratch, 'scripts'), { recursive: true });
+    copyFileSync(join(checkout, 'scripts/install.sh'), join(scratch, 'scripts/install.sh'));
+    const previousOut = join(root, 'versions/0.2.15-aaaaaaaaaaaa/node_modules/elanous/apps/pwa/out');
+    mkdirSync(previousOut, { recursive: true });
+    writeFileSync(join(previousOut, 'index.html'), '<html>previous</html>');
+    const calls: string[][] = [];
+    let restarts = 0;
+    try {
+      const result = await runSelfUpdate({ dev: true, restart: true, from: scratch }, {
+        ...devDeps(root, { buildFails: true, packagePwa: 'none', calls }),
+        cliRoot: scratch, os: 'linux', telegramRunnerInstalled: () => true,
+        git: (_cwd, args) => ({ status: 0, stdout: args.includes('--show-toplevel') ? `${scratch}\n` : args.includes('--verify') ? `${sha}\n` : '', stderr: '' }),
+        suppressTriggerRegistration: true, kickDocsIndex() {}, notice() {},
+        restartEdgeRail: async () => { restarts++; return false; },
+        railSeams: { stateRoot: root, host: 'host-a', incident: () => {} },
+      });
+      expect(result.exitCode).toBe(1);
+      expect(restarts).toBeGreaterThan(0);
+      expect(calls.filter(c => c.join(' ') === 'systemctl --user restart elanous-telegram.service')).toHaveLength(1);
+    } finally { rmSync(root, { recursive: true, force: true }); rmSync(scratch, { recursive: true, force: true }); }
   });
 
   test('dev install builds a missing PWA before switching and refuses the switch when that build fails', async () => {

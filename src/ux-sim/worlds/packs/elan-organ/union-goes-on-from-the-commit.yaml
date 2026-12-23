@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: UNION-GOES-ON-FROM-THE-COMMIT
+    module: src/ux-sim/sim-world/elan-organ/union-goes-on-from-the-commit.ts

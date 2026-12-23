@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-FINDING-PROOF-LINK": {
+      "expect": "green",
+      "greenSince": "2026-12-23 JUDGE-FINDING-PROOF-LINK",
+      "reason": "A fixed core finding counts as proven only when a scene of the cell passes on main and turns red after that finding's fix lines alone are undone. Whole-change undo, invented lines, security findings and crashes prove nothing."
+    }
+  }
+}

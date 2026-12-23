@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-FAIL-STRUCT-DAF93C46E88D026D40FA-173-PROOF":{"expect":"green","greenSince":"2026-12-23","reason":"Worker auth recovery must not create a native Codex login."}}}

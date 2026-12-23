@@ -10,7 +10,7 @@
  * instead of a hard-coded wall clock. The live rail probe persists the start of an outage; a missing source = the fact is undefined (never guessed).
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { inspectLanding, landingFacts, mainHead, type Landing } from './rail-landing.js';
+import { askedCommit, inspectLanding, landingFacts, mainHead, type Landing } from './rail-landing.js';
 import { landingPolicy } from './rail-landing-policy.js';
 import { withFileLockSync } from '../storage/file-lock.js';
 import { currentInstallInfo } from '../version/install-info.js';
@@ -127,12 +127,12 @@ export function railFacts(i: RailFactInputs, now = new Date(), root?: string): F
 }
 
 /** Live rail inputs: installed commit + time from the current install, main from the canonical bare repo next to seat-state. Unreadable → unknown side. */
-export function liveRailInputs(seatState: string, info = currentInstallInfo()): RailFactInputs {
+export function liveRailInputs(seatState: string, info = currentInstallInfo(), stateRoot?: string, now?: Date): RailFactInputs {
   const out: RailFactInputs = { installedSha: info.commit, lastRailAt: info.installedAt };
   try {
     const repo = join(dirname(seatState), 'repo.git');
     out.mainSha = mainHead(repo);
-    if (info.commit && out.mainSha && !out.mainSha.startsWith(info.commit)) out.landing = inspectLanding(repo, info.commit, out.mainSha);
+    if (info.commit && out.mainSha && !out.mainSha.startsWith(info.commit)) out.landing = inspectLanding(repo, info.commit, (stateRoot && askedCommit(stateRoot, repo, info.commit, out.mainSha, now)) || out.mainSha);
   } catch { /* unknown */ }
   return out;
 }
@@ -154,7 +154,7 @@ export function railUnknownDueAt(root: string, unknown: boolean, now: Date): str
   });
 }
 
-export function liveFacts(stateRoot: string, seatState: string, now: Date, rail: RailFactInputs = liveRailInputs(seatState), absorbHost: () => string | null = registryAbsorbHost): Facts {
+export function liveFacts(stateRoot: string, seatState: string, now: Date, rail: RailFactInputs = liveRailInputs(seatState, undefined, stateRoot, now), absorbHost: () => string | null = registryAbsorbHost): Facts {
   const res = resFacts(join(seatState, 'RES', 'graph-state'), now);
   let measured: Facts;
   try { measured = railFacts(rail, now, stateRoot); }

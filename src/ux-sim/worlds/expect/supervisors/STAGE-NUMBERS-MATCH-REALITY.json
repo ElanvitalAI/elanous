@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/STAGE-NUMBERS-MATCH-REALITY": {
+      "expect": "green",
+      "greenSince": "STAGE-NUMBERS-MATCH-REALITY",
+      "reason": "Every queue is the whole count, and what was read in part, late or not at all is not measured."
+    },
+    "supervisors/STAGE-NUMBERS-MATCH-REALITY-SHARE": {
+      "expect": "green",
+      "greenSince": "STAGE-NUMBERS-MATCH-REALITY",
+      "reason": "A share is taken back when a queue it weighed can no longer be read."
+    }
+  }
+}

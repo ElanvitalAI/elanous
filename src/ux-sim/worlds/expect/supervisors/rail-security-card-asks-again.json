@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-SECURITY-CARD-ASKS-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Security install questions remain unanswered after two deadlines."
+    }
+  }
+}

@@ -1,0 +1,33 @@
+graph_id: fleet-spot-move
+version: 1
+# SPOT-RECLAIM-SIGNAL-MOVES-WORK-NOW: the work of a server that a cloud takes back is running elsewhere within two minutes of the notice.
+# KPI-OWNERS: FLEET-LEAD — `spot-move` events carry the seconds. Numbers: graphs/policies/fleet-conductor.yaml move.
+# Node kinds: code (agent · cmd) = move. Code: src/kit/fleet-conductor/spot-move.ts. Sim: fleet/SPOT-RECLAIM-SIGNAL-MOVES-WORK-NOW.
+supervisors:
+  - { ref: 'loop:fleet-lead@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Fleet spot move — the work of a leaving server goes on elsewhere
+  root: 조율자
+  managed_by: trigger-registry
+  description: >-
+    Waits on one open connection per running spot for the notice its own watch wrote, also between two windows. Its checks go back in line. Then its bodies stop and save, and HQ starts their goals on
+    other servers from that copy. Copies the work each minute for a server that goes without a notice. Live, no shadow mode.
+  owner: FLEET-LEAD
+  scope: hq
+  trigger:
+    cron: '* * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loop-agents/fleet-conductor/spot-move.json'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 1
+    backoff_sec: [30]
+entry_node: move
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: move, kind: agent, recipe: 'cmd:fleet-conductor-move', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: move, on: outcome, map: { ok: done, error: failed } }

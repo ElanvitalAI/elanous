@@ -2,41 +2,97 @@
 # Floor plus one slot per waiting think loop, limited by the idle fraction of the expansion range.
 max_children: 6
 max_children_ceiling: 24
+# SHORT-RUNS-OWN-LANE: from 06:20 to 15:20 on 12-23, 60 of 108 loops ran fewer than half their windows, all of them in the one ordinary queue.
+# 40 of the 60 end within 1.5 min and need about 4 slots together, but they stood behind runs of up to an hour. A loop is short when the
+# median of its last runs is, so nobody lists names; one with no run yet starts here, and a run that goes over the limit counts as long from
+# then on. Loops with a slot of their own stay there. All ordinary runs, short and long, stay within max_children_ceiling.
+short_runs: { max_children: 4, limit_min: 1.5, last_runs: 5, busy_load1: 80, busy_max_children: 2 }   # busy = HQ's 1-min load is over busy_load1 or unread
+# TRIGGER-SLOT-REFILL: on 12-23 (00:51–02:45 KST) 2.5 of 4 ordinary slots were in use while 71–92 loops waited: a slot that emptied stayed
+# empty until the next pass (every 2 min). After its pass the tick looks every refill_poll_sec whether a slot is free for a waiting loop
+# and starts it, until refill_until_sec after the pass began. It must end before the next pass (120 s). 0 = no refill.
+refill_until_sec: 100
+refill_poll_sec: 5
 # Independent stage owners keep think timeouts and downstream gates.
 saturation_window_min: 15
 saturation_card_to: GUARDIAN
 stage_shares:
   # Dedicated runners. Neither a long lease nor emergency work can occupy the facts runner.
   survival: { graphs: [guardian-vm-lease, guardian-survival], max_children: 2, dedicated: true }
-  facts: { graphs: [guardian], max_children: 1, dedicated: true }
+  # FACTS-OWN-CPU-SHARE: own_cpu_group as for `urgent` below. The guardian writes the load and disk of every host once a round, and a round took
+  # 8.5 to 10 min all afternoon of 12-23: in its first 5 min 40 s one got 35 s of CPU. Values 11 min old refused work on idle hosts.
+  facts: { graphs: [guardian], max_children: 1, dedicated: true, own_cpu_group: true }
   registry: { graphs: [host-registry-reconcile], max_children: 1, dedicated: true }
   readiness: { graphs: [host-readiness], max_children: 1, dedicated: true }
   # 12-21 12:1x KST: the desk's scale tick (LLM 0 · ~3 s) ran once per 10–20 min — its 2-min windows «cap-deferred» behind
   # run_concurrency.tick_spawn 12/12 — so its cap-bound demand row aged out of the test-stage signal window and pregate sat at room 0.
-  desk: { graphs: [gate-desk-agent], max_children: 1, dedicated: true }
+  # DESK-OWN-CPU-SHARE: own_cpu_group as for `urgent` below. 12-23 18:01 with HQ load 55 and a third of its CPU idle, a desk pass computed for
+  # 33 s and got 5.5 s of CPU, as one of some hundred children of the scheduler's job. Outside it the same work took 5.5 s. Both triggers of
+  # the desk start passes, about half each; the desk's own lock keeps one pass at a time.
+  desk: { graphs: [gate-desk-agent, gate-desk], max_children: 2, dedicated: true, own_cpu_group: true }
   # RAIL-START-OWN-SLOT: on 12-22 the rail waited from 13:30 KST behind «tick_spawn 9/9» and the load brake (load1 57 on 18 cores). An install
   # carries the repairs that lower that load, so it has its own slot and no load brake. Its lock and cooldown still keep one at a time.
+  # Release-night deadlines must not queue behind ordinary work or the 624-second release agent.
+  release_alarm: { graphs: [outcome-cut-run-absent], max_children: 1, dedicated: true }
+  release_traffic: { graphs: [release-traffic], max_children: 1, dedicated: true }
+  release_agent: { graphs: [release-rocket-agent], max_children: 1, dedicated: true }
   rail: { graphs: [rail], max_children: 1, dedicated: true }
-  # The check after an install shares it: behind «tick_spawn 6/6» it started every 40 to 70 minutes instead of every 10 (12-22).
-  rail_decision: { graphs: [rail-on-condition, rail-watch], max_children: 1, dedicated: true }
+  rail_decision: { graphs: [rail-on-condition], max_children: 1, dedicated: true }
+  # The check after an install: behind «tick_spawn 6/6» it started every 40 to 70 minutes instead of every 10 (12-22).
+  # INSTALL-VOTE-WAITS-FOR-RAIL-WATCH: not in rail_decision. It takes 5–6 min of every 10 at HQ load 80, and on 12-23 the card of an urgent
+  # install waited behind it from 07:21 to 07:28 and the vote on that card from 07:33 to 07:38. A decision takes about 15 s.
+  rail_check: { graphs: [rail-watch], max_children: 1, dedicated: true }
   # CEO-TICK-OWN-SLOT: on 12-22 only 6 of 21 CEO windows (09–14 KST) started; the rest were folded behind «tick_spawn 6/6». from_ordinary
   # takes the slot out of max_children, whatever its value is, so HQ never runs more ticks at once than before.
-  op: { graphs: [op-ceo-tick], max_children: 1, dedicated: true, from_ordinary: true }
+  # COS-KEEPS-ITS-ROUND: on 12-23 the chief of staff, who reads the mail for the CEO's own seat, asked every 3 min and ran 7 times in 9 hours; all
+  # other windows were folded behind «tick_spawn 4/4». This slot stood empty 12 of every 15 min. A CEO tick (about 3 min) still goes first.
+  op: { graphs: [op-ceo-tick, steward-mail], first: op-ceo-tick, max_children: 1, dedicated: true, from_ordinary: true }
+  # CHAIR-OWN-SLOT: from 21:00 on 12-22 to 04:30 the chair of the pipeline (TC) missed 22 windows and the doctor of stopped runs 125, all behind
+  # «tick_spawn 4/4». One slot out of max_children serves both: a run is 276 s and 176 s at the median, and each wakes about every 10 min.
+  # When both wait, the chair goes first: a long doctor run delays it once, never twice.
+  # FLEET-OWN-CPU-SHARE: own_cpu_group as for `urgent` below, here and for the rounds of the fleet. On 12-24 the doctor's pass over the failure inbox
+  # got 2.5 s of CPU in its 30 s and was ended before its first row, every round from 00:03 on: 1,878 failures waited, a broken main among them.
+  # In a job of its own the same pass took 6.5 s for 20 rows at the same HQ load (64).
+  chair: { graphs: [tc-super-agent, run-doctor-agent], first: tc-super-agent, max_children: 1, dedicated: true, from_ordinary: true, own_cpu_group: true }
   # SCHEDULE-SLOT-STARVATION: on 12-22 all 112 ordinary ticks shared one queue, so a 1-minute spot check came round as rarely as an hourly
   # report (55 min). These seven take 27–48 s each and an accident follows when they are late; one slot out of max_children serves them all
   # in about five minutes. A long tick (release-rocket-agent up to 624 s · hq-survival-backup-t1 up to 1111 s) must not join: it would hold them.
-  urgent: { graphs: [spot-checkpoint, guardian-spot-watch, res-burst-lease, guardian-vm-autoscale, hq-standby, cron-hq-survival-backup-ready-b71b, pregate-receipt-collect], max_children: 1, dedicated: true, from_ordinary: true }
+  # The watch for reclaimed spots goes first: on 12-23 it came 27 min late and three dead spots stood as ready.
+  # own_cpu_group: each run is a launchd job of its own on a Mac, because macOS shares the CPU between jobs before processes. As one of some
+  # hundred children of the scheduler the watch got 4 s of CPU in 45 s and asked none of 26 machines (12-23, HQ load 78 to 95).
+  urgent: { graphs: [spot-checkpoint, guardian-spot-watch, res-burst-lease, guardian-vm-autoscale, hq-standby, cron-hq-survival-backup-ready-b71b, pregate-receipt-collect], first: guardian-spot-watch, max_children: 1, dedicated: true, from_ordinary: true, own_cpu_group: true }
   # MIRROR-COPY-OWN-SLOT: the copy a standby HQ starts from did not start for an hour on 12-22 behind «tick_spawn 5/5» (mirror 44 min old,
   # target 30). A run is 2–10 min of copying, no thinking, so it has a slot of its own: one at a time, ended by its own timeout_sec (1200).
   # Not from_ordinary: it would take a third ordinary slot on the cut-and-publish night, for work that ran among the ordinary ticks before.
   mirror: { graphs: [cron-hq-survival-backup-t1-d017], max_children: 1, dedicated: true }
+  # BACKUP-CHAIN-OWN-SLOT: the 4-hour link of the offsite backup due at 06:20 KST on 12-23 started at 08:34 behind «tick_spawn 4/4», and its
+  # retry waited again; the newest whole copy was 5.8 hours old (limit 5). It copies files for about 11 min every 4 hours and thinks nothing.
+  backup: { graphs: [hq-backup-chain-incr, hq-backup-chain-full], max_children: 1, dedicated: true }
   # Keep the council measurement running when ordinary HQ launch slots are full.
-  # CLEAR-SWEEP-PIECES-STARVED: the slot was in use about 40 s of every 5 min. Three more short ticks that waited an hour behind
+  # CLEAR-SWEEP-PIECES-STARVED: the slot was in use about 40 s of every 5 min. Two more short ticks that waited an hour behind
   # «tick_spawn 4/4» on 12-22 fill it to about half: the whole check of main, which hands out its 47 pieces only when its tick runs (4–54 s per
-  # 5 min) · the healing organ (about 80 s per 5 min, real gap 55 min) · the numbers every organ judges by (28–82 s per 30 min, 54 min old).
-  meter: { graphs: [stage-meter, four-hour-clear-sweep, heal-agent, fed-observe], max_children: 1, dedicated: true }
+  # 5 min) · the numbers every organ judges by (28–82 s per 30 min, 54 min old).
+  # LANDING-AUDIT-KEEPS-ITS-HOUR (its own slot below): the hourly audit of refused landings (2 min a run then) waited 1 to 61 min for an ordinary slot on 12-22, and
+  # 3 of 14 windows were folded away. An hour of refusals nobody read is an hour of landings held for a cause that repeats.
+  # FLOW-COUNCIL-KEEPS-ITS-HALF-HOUR: this council reads after 20 minutes whether a value it moved helped, and sets it back when it did not.
+  # From 02:10 to 07:56 on 12-23 it finished no run: all its windows were folded behind «tick_spawn 4/4», and a value that made the check
+  # line worse at 07:05 stayed until its lease ended.
+  meter: { graphs: [stage-meter, four-hour-clear-sweep, fed-observe, flow-council], max_children: 1, dedicated: true }
+  # AUDIT-OWN-SLOT: the audit's 2 min became 10 to 13 (some 20 acts, one command each). On 12-23 it held the meter slot from 14:28 on, and the
+  # stage table, the federation snapshot and the flow council waited behind it: everyone chose the next step from numbers a quarter of an hour old.
+  landing_audit: { graphs: [op-landing-auditor], max_children: 1, dedicated: true }
+  # LONG-TICKS-APART: 151 loops without a slot of their own share the ordinary queue. From 20:25 to 23:25 on 12-23 these five (9 to 56 min a run)
+  # held 1.4 of its 4 long slots, 46 loops missed windows, and the review-waiver tick did not start for 80 min. They mostly wait on servers and
+  # on a model, so two of them at a time run beside the queue. The triage of open PRs goes before the housekeeping.
+  long: { graphs: [pr-triage, els-update-all, memory-steward-agent, elan-sim-fed-sweep, cron-wt-hygiene-run-26f5], first: pr-triage, max_children: 2, dedicated: true }
+  # HEAL-OWN-SLOT: the healing organ did not start from 11:13 to 11:29 on 12-23 behind «meter_share 1/1»: a long measurement kept the repair waiting.
+  heal: { graphs: [heal-agent], max_children: 1, dedicated: true }
   # Capacity-critical ticks share reserved spawn capacity, independent of ordinary thinking ticks.
   capacity_critical: { graphs: [guardian-spot-workers], max_children: 1 }
+  # SPOT-LAUNCH-APART: preparing new spots mostly waits on the spots themselves. In a slot of its own it never keeps the next launch round waiting.
+  spot_prepare: { graphs: [guardian-spot-prepare], max_children: 1, dedicated: true }
+  # WARM-POOL-OWN-SLOT: this one makes a lent spot clean and lendable again. From 13:54 to 15:14 on 12-23 all its windows were folded behind
+  # «tick_spawn 4/4», so a spot would stay billed and never be lent twice. It mostly waits on the spots.
+  spot_pool: { graphs: [warm-pool-keeper], max_children: 1, dedicated: true }
   council: { graphs: [capacity-council, pipeline-council], max_children: 1, missed_windows: 2, card_to: OP }
   judge: { graphs: [judge-butler], max_children: 1 }
   review: { graphs: [review-loop-agent], max_children: 1 }
@@ -44,7 +100,13 @@ stage_shares:
   lead: { graphs: [train-manager-agent], max_children: 1 }
   land: { graphs: [land-graph], max_children: 1 }
   dsp: { graphs: [dsp-agent], max_children: 1 }
-  fleet: { graphs: [fleet-conductor], max_children: 1 }   # 12-21 함대 지휘자가 retry-wait 로 굶음(트리거 82 대기) — 함대 웨이브 생명선
+  fleet: { graphs: [fleet-conductor], max_children: 1, own_cpu_group: true }   # 12-21 함대 지휘자가 retry-wait 로 굶음(트리거 82 대기) — 함대 웨이브 생명선
+  # FLEET-PLACE-IN-TWO-MINUTES: one long, mostly idle look at the hosts. Behind the ordinary queue a freed seat would wait for a slot first.
+  refill: { graphs: [fleet-refill], max_children: 1, dedicated: true, own_cpu_group: true }
+  # ONE-FLEET-SPLIT-SHIP: finished work ships on its own round, without waiting behind ordinary ticks.
+  ship: { graphs: [fleet-ship], max_children: 1, dedicated: true, own_cpu_group: true }
+  # SPOT-RECLAIM-SIGNAL-MOVES-WORK-NOW: a server that is taken back leaves 30 s to 2 min; the loop that hears of it waits in no line.
+  move: { graphs: [fleet-spot-move], max_children: 1, dedicated: true }
 idle_cpu_percent: 15
 idle_window_sec: 300
 sample_sec: 30

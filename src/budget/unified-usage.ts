@@ -22,7 +22,7 @@ import {
 } from '../grok/usage.js';
 import { resolveGrokCredential } from '../grok/credential.js';
 import { getOpenRouterApiKey } from '../config.js';
-import { listCodexAccountsInStore } from '../oauth/codex-account-store.js';
+import { codexAccountLoginFile, listCodexAccountsInStore } from '../oauth/codex-account-store.js';
 import { authStorePath, defaultCodexHome, inspectCodexHomePath, loadTokens } from '../oauth/store.js';
 import { codexAccountReadStorePath } from '../oauth/codex-owner-mirror.js';
 import { envLiteral } from '../platform/env-literal.js';
@@ -68,7 +68,7 @@ export interface UnifiedUsageDeps {
   readonly readCodexAuth?: (home: string) => string;
   readonly fetchCodex?: (opts: CodexFetcherOpts) => Promise<UsageSnapshot>;
   /** Reads a Codex account's reset credits without consuming them. */
-  readonly listCodexResetCredits?: (opts: { env?: NodeJS.ProcessEnv }) => Promise<CodexResetCreditsResult>;
+  readonly listCodexResetCredits?: (opts: { env?: NodeJS.ProcessEnv; authFilePath?: string }) => Promise<CodexResetCreditsResult>;
   /** Configuration-owned warning horizon; undefined deliberately remains observable as unavailable. */
   readonly resetCreditExpiryWarningMs?: number;
   readonly now?: () => number;
@@ -505,8 +505,10 @@ async function collectCodexRows(deps: UnifiedUsageDeps): Promise<AccountUsageRow
     }
     const home = staleHome ? undefined : storedHome;
     // the default account's home is ~/.codex (or CODEX_HOME) on a live read only — an injected fetcher (tests) never reads the host's
-    const token = codexTokenAxis(home ?? (account.name === 'default' && !deps.fetchCodex ? (process.env.CODEX_HOME?.trim() || join(homedir(), '.codex')) : undefined), deps.readCodexAuth);
-    const resetCreditsPromise = collectResetCreditExpiry(listResetCredits, home, warningWindowMs, nowMs)
+    const readHome = home ?? (account.name === 'default' && !deps.fetchCodex ? (process.env.CODEX_HOME?.trim() || join(homedir(), '.codex')) : undefined);
+    const token = codexTokenAxis(readHome, deps.readCodexAuth);
+    const loginFile = readHome === undefined ? undefined : codexAccountLoginFile(account.name, readHome);
+    const resetCreditsPromise = collectResetCreditExpiry(listResetCredits, readHome, loginFile, warningWindowMs, nowMs)
       .catch((error): ResetCreditExpiryAxis => ({
         status: 'unavailable',
         detail: error instanceof Error ? error.message : String(error),
@@ -658,12 +660,15 @@ function configuredResetCreditExpiryWarningMs(): number | undefined {
 }
 
 async function collectResetCreditExpiry(
-  listResetCredits: (opts: { env?: NodeJS.ProcessEnv }) => Promise<CodexResetCreditsResult>,
+  listResetCredits: (opts: { env?: NodeJS.ProcessEnv; authFilePath?: string }) => Promise<CodexResetCreditsResult>,
   home: string | undefined,
+  /** This account's own login file · null = the file there holds another account's login (its tickets are not this account's). */
+  loginFile: string | null | undefined,
   warningWindowMs: number | undefined,
   nowMs: number,
 ): Promise<ResetCreditExpiryAxis> {
-  const listed = await listResetCredits(home ? { env: envLiteral({ CODEX_HOME: home }) } : {});
+  if (loginFile === null) return { status: 'unavailable', detail: 'another account is logged in there' };
+  const listed = await listResetCredits(home ? { env: envLiteral({ CODEX_HOME: home }), ...(loginFile ? { authFilePath: loginFile } : {}) } : {});
   if (!listed.ok) return { status: 'unavailable', detail: listed.kind };
   return describeResetCreditExpiry(listed.value.credits, warningWindowMs, nowMs);
 }
@@ -738,7 +743,35 @@ async function collectOpenRouterRows(deps: UnifiedUsageDeps): Promise<AccountUsa
       headers: { authorization: `Bearer ${key}` },
       signal: AbortSignal.timeout(10_000),
     });
-    if (res.status === 401 || res.status === 403) return [{ ...base, credits: { status: 'unauthorized' } }];
+    if (res.status === 401) return [{ ...base, credits: { status: 'unauthorized' } }];
+    if (res.status === 403) {
+      const keyRes = await (deps.fetchOpenRouterImpl ?? fetch)(OPENROUTER_KEY_ENDPOINT, {
+        headers: { authorization: `Bearer ${key}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (keyRes.status === 401 || keyRes.status === 403) return [{ ...base, credits: { status: 'unauthorized' } }];
+      if (!keyRes.ok) return [{ ...base, credits: { status: 'error', detail: `http-${keyRes.status}` } }];
+      const body = (await keyRes.json()) as { data?: { usage?: unknown; usage_daily?: unknown; limit?: unknown; limit_remaining?: unknown } } | null;
+      const number = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value * 1000) / 1000 : null;
+      const used = number(body?.data?.usage);
+      const daily = number(body?.data?.usage_daily);
+      const limit = number(body?.data?.limit);
+      const remaining = number(body?.data?.limit_remaining);
+      if (used === null && daily === null && limit === null && remaining === null) {
+        return [{ ...base, credits: { status: 'error', detail: 'upstream-shape' } }];
+      }
+      const note = [
+        daily !== null ? `이 키 오늘 사용 $${daily}` : '이 키 오늘 사용 모름',
+        used !== null ? `이 키 총 사용 $${used}` : '이 키 총 사용 모름',
+        ...(limit !== null ? [`키 한도 $${limit}${remaining !== null ? ` · 키 한도 남은 금액 $${remaining}` : ''}`] : []),
+        '계정 잔액은 이 키로 조회 불가',
+      ].join(' · ');
+      return [{ ...base, note, credits: {
+        status: 'ok', usedPercent: null, periodType: 'prepaid-usd', periodStart: null, periodEnd: null,
+        monthlyLimit: null, used: null, ...(daily !== null ? { spentTodayUsd: daily } : {}),
+        onDemandCap: null, onDemandUsed: null, prepaidBalance: null, balance: null, hasCredits: null, unlimited: null,
+      } }];
+    }
     if (!res.ok) return [{ ...base, credits: { status: 'error', detail: `http-${res.status}` } }];
     const body = (await res.json()) as { data?: { total_credits?: unknown; total_usage?: unknown } };
     const total = typeof body.data?.total_credits === 'number' ? body.data.total_credits : null;
@@ -928,10 +961,10 @@ function formatResetCreditExpiryCell(expiry: ResetCreditExpiryAxis): string {
     case 'not-applicable': return 'not-applicable';
     case 'unavailable': return `unavailable (${expiry.detail})`;
     case 'none': return 'none';
-    case 'unknown-expiry': return 'available expiry=unknown';
+    case 'unknown-expiry': return `available${expiry.tickets ? ` x${expiry.tickets}` : ''} expiry=unknown`;
     // KEYS-PROACTIVE-REFRESH: «reset-credit» in the cell — 11-28 the bare «expires=» was read as the login token's expiry.
-    case 'available': return `available reset-credit expires=${expiry.expiresAt}${expiry.hasUnknownExpiry ? ' +unknown' : ''}`;
-    case 'expiring-soon': return `EXPIRING-SOON reset-credit expires=${expiry.expiresAt}${expiry.hasUnknownExpiry ? ' +unknown' : ''}`;
+    case 'available': return `available reset-credit${expiry.tickets ? ` x${expiry.tickets}` : ''} expires=${expiry.expiresAt}${expiry.hasUnknownExpiry ? ' +unknown' : ''}`;
+    case 'expiring-soon': return `EXPIRING-SOON reset-credit${expiry.tickets ? ` x${expiry.tickets}` : ''} expires=${expiry.expiresAt}${expiry.hasUnknownExpiry ? ' +unknown' : ''}`;
     case 'expired': return `EXPIRED reset-credit expires=${expiry.expiresAt}${expiry.hasUnknownExpiry ? ' +unknown' : ''}`;
   }
 }

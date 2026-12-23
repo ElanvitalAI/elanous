@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { capsulePushSetup } from '../../../worker/capsule-pre-push.js';
 import { loadRemoteUniversePolicy } from '../../../worker/remote-universe.js';
+import { runSimWorldPackInProcess } from '../kernel.js';
+import { layoutProof } from './GOAL-PRE-PUSH-HOOK-MAIN-REF-PROOF.js';
 
 test('capsule worktree resolves main by URL, fetches missing main and distinguishes unavailable history from TS errors', () => {
   const root = mkdtempSync(join(tmpdir(), 'capsule-main-'));
@@ -28,7 +30,11 @@ test('capsule worktree resolves main by URL, fetches missing main and distinguis
     git('init', '-q', '--bare', destination);
     mkdirSync(join(cwd, 'src'));
     writeFileSync(join(cwd, '.gitignore'), 'node_modules\nscripts\n');
-    for (const dir of ['scripts', 'node_modules']) symlinkSync(resolve(import.meta.dir, '../../../..', dir), join(cwd, dir));
+    // This miniature repository owns only the changed-TS checker. Linking all scripts
+    // also advertises harvest gates whose policies and repository tree it doesn't have.
+    mkdirSync(join(cwd, 'scripts'));
+    for (const path of ['scripts/ci-typecheck-changed.ts', 'node_modules'])
+      symlinkSync(resolve(import.meta.dir, '../../../..', path), join(cwd, path));
     for (const name of ['tsconfig', 'tsconfig.gate', 'tsconfig.pwa-env']) {
       writeFileSync(join(cwd, name + '.json'), JSON.stringify({ compilerOptions: { types: [], skipLibCheck: true }, include: ['src/**/*.ts'] }));
     }
@@ -125,3 +131,29 @@ fi
     expect(git('for-each-ref', 'refs/capsule-hook')).toBe('');
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 120_000);
+
+test('scene GOAL-PRE-PUSH-HOOK-MAIN-REF-PROOF passes on both engines', async () => {
+  const only = 'GOAL-PRE-PUSH-HOOK-MAIN-REF-PROOF';
+  const packRoot = resolve(import.meta.dir, '../../worlds');
+  const runDir = mkdtempSync(join(tmpdir(), 'main-ref-pack-'));
+  try {
+    const result = await runSimWorldPackInProcess({
+      world: 'supervisors', packRoot, only, seed: 1, engine: 'both', runDir,
+      expectFile: join(packRoot, 'expect', 'supervisors', only + '.json'), expectBaseFile: null,
+    });
+    expect(result.rows.map(row => [row.engine, row.actual, row.verdict])).toEqual([['legacy', 'pass', 'pass'], ['graph', 'pass', 'pass']]);
+  } finally { rmSync(runDir, { recursive: true, force: true }); }
+}, 300_000);
+
+test('E1: the installed hook reverted to origin/main refuses the same valid repairs', async () => {
+  for (const layout of ['no-origin-main', 'non-origin-remote'] as const) {
+    const root = mkdtempSync(join(tmpdir(), 'main-ref-off-'));
+    try {
+      const seen = await layoutProof(root, layout, true);
+      expect([seen.hooked, seen.mutated, seen.noOriginMain, seen.state, seen.delivered, seen.reported])
+        .toEqual([true, true, true, 'blocked', false, false]);
+      expect(seen.reason).toContain('git merge-base');
+      expect(seen.reason).toContain('origin/main');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+}, 300_000);

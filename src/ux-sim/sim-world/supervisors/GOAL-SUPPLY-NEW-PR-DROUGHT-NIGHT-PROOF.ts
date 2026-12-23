@@ -1,5 +1,5 @@
 import { councilMinutes, tableLine } from '../../../kit/stage-capacity/index.js';
-import { loadStageCapacity, stageCapacityTick, stageFlowRead } from '../../../kit/stage-capacity/live.js';
+import { loadStageCapacity, readLatestTable, stageCapacityTick, stageFlowRead } from '../../../kit/stage-capacity/live.js';
 import { liveThroughputTargets } from '../../../kit/stage-slots/live.js';
 import { seedNightSupply } from '../ops/supply-new-pr-drought-night.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
@@ -9,7 +9,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'DSP sees overnight PR drought despite claims and train retries, then verifies refill',
   async run(ctx) {
     const root = ctx.universeRoot;
-    const { now, facts, writeFacts, refill } = seedNightSupply(root);
+    const { now, work, facts, writeFacts, refill } = seedNightSupply(root);
     const policy = loadStageCapacity(undefined, undefined, root);
     const target = liveThroughputTargets().landsPerHour;
     const kpi = 'hand_prs_per_hour';
@@ -40,6 +40,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     writeFacts(...facts, ...additions);
     const met = observe('replenished');
     if (met.breach || met.flow?.value !== target) return simWorldFailure(met.line, 'Refill did not clear DSP breach');
+
+    // The tail covers the six-hour window, but not the original handoffs.
+    // Thirty old PRs re-handed by another hand must not prove recovery.
+    const originals = Array.from({ length: target }, (_, i) => work(500, i, 300 + i));
+    const padding = { ...work(400, 999), padding: 'x'.repeat(policy.sources.factsTailBytes) };
+    const boundary = work(350, 999);
+    const repeats = Array.from({ length: target }, (_, i) => work(2, i + 1, 300 + i));
+    writeFacts(...originals, padding, boundary, work(50, 1), work(40, 2), work(30, 1), work(-1, 3), ...repeats);
+    const truncated = observe('truncated-originals');
+    const readings = readLatestTable(root, now, policy.council.tableMaxAgeMin)?.readings;
+    if (truncated.flow?.value !== null || truncated.table.aux.hand_prs_window !== null ||
+        truncated.table.aux.hand_claims_per_hour !== 2 || readings?.handOutput?.prsPerHour !== null ||
+        readings?.flow?.hands?.throughput !== 2) {
+      return simWorldFailure(truncated.line, 'Truncated handoffs must be unmeasured while covered claims remain measured');
+    }
+    // A truncated tail that does not cover one hour cannot measure claims either.
+    writeFacts(padding, work(30, 1), work(10, 2));
+    const shortTail = observe('truncated-hour');
+    if (shortTail.table.aux.hand_claims_per_hour !== null || shortTail.flow?.value !== null) {
+      return simWorldFailure(shortTail.line, 'An uncovered claim window must remain unmeasured');
+    }
     return { ok: true };
   },
 }];

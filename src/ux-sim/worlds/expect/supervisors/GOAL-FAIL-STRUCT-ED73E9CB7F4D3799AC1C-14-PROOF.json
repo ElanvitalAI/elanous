@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-ED73E9CB7F4D3799AC1C-14-PROOF": {
+      "expect": "green",
+      "greenSince": "FAIL-STRUCT-ED73E9CB7F4D3799AC1C-14",
+      "reason": "The OP tick is listed under the coordinator root; its invalid old root is rejected."
+    }
+  }
+}

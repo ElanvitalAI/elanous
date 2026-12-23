@@ -2,9 +2,9 @@
 // C1 the roster ledger keeps one row per version (writing 0.4.11 leaves 0.4.10) · C2/U1 a synthetic publish-complete at the
 // release graph's real `publish` node → the board-flip step activates the next board's pre-written rank → work next follows
 // it · E1 no pre-written rank = priority order, no error · E2 a rank id off the next board is reported, the rest applies.
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadPullPolicy, readRoster, rosterRank, writeRoster } from '../../../kit/work-pull/index.js';
+import { loadPullPolicy, parsePullPolicy, pullPolicyPath, readRoster, rosterRank, writeRoster } from '../../../kit/work-pull/index.js';
 import { createRun, loadRun, markDone, readLedger, tickRelease, type ExecDeps } from '../../../release-loop/release-graph-exec.js';
 import { workNext, type BoardCell } from '../../../steward/space/work-next.js';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
@@ -69,6 +69,28 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (JSON.stringify(order) !== JSON.stringify(['NEXT-B', 'NEXT-A'])) return fail('C2: work next does not follow the next rank', order);
     if (rosterRank(readRoster(a), CURRENT)?.get('CURRENT') !== 0) return fail('C1: the published board rank row was lost', readRoster(a));
     if (JSON.stringify(pub.activation?.missing) !== '["GONE"]' || !(pub.flip.warnings ?? []).some((w) => w.includes('GONE'))) return fail('E2: off-board id not reported', pub);
+
+    // C3 — no rank for NEXT, but its cells came over from CURRENT at the cut: OP's order for CURRENT still holds, before BRD's list.
+    const c = join(universeRoot, 'carried');
+    mkdirSync(c, { recursive: true });
+    const realNow = Date.now(), day = 86_400_000;
+    writeRoster(c, { version: CURRENT, cells: ['CURRENT', 'NEXT-B', 'NEXT-A'], by: 'OP', nowMs: realNow - day });
+    const carried = pullOrder(c);
+    writeRoster(c, { version: NEXT, cells: ['NEXT-A', 'BRD-ONLY'], by: 'BRD', nowMs: realNow });
+    const overBrd = [...rosterRank(readRoster(c), NEXT)?.keys() ?? []];
+    writeRoster(c, { version: CURRENT, cells: ['NEXT-B'], by: 'OP', nowMs: realNow - 4 * day });
+    const expired = [...rosterRank(readRoster(c), NEXT)?.keys() ?? []];
+    writeRoster(c, { version: NEXT, cells: ['NEXT-A'], by: 'OP', nowMs: realNow });
+    writeRoster(c, { version: CURRENT, cells: ['NEXT-B'], by: 'OP', nowMs: realNow });
+    const own = [...rosterRank(readRoster(c), NEXT)?.keys() ?? []];
+    // a row dated ahead of the clock does not carry, and a policy file written before carry_days keeps every other rule and never carries
+    const early = [...rosterRank({ version: CURRENT, cells: ['NEXT-B'], by: 'OP', at: new Date(realNow + day).toISOString() }, NEXT, realNow)?.keys() ?? []];
+    const text = readFileSync(pullPolicyPath(), 'utf8'), shipped = parsePullPolicy(text), old = parsePullPolicy(text.replace(/, carry_days: \d+/, ''));
+    const oldFile = { carryDays: old.roster?.carryDays, same: JSON.stringify({ ...old, roster: { ...old.roster, carryDays: 0 } }) === JSON.stringify({ ...shipped, roster: { ...shipped.roster, carryDays: 0 } }) };
+    recorder.event('roster.carried', { carried, overBrd, expired, own, early, oldFile });
+    if (early.length || oldFile.carryDays !== 0 || !oldFile.same) return fail('C3: a row dated ahead carried over, or an old policy file changed the rules', { early, oldFile });
+    if (JSON.stringify([carried, overBrd, expired, own]) !== JSON.stringify([['NEXT-B', 'NEXT-A'], ['CURRENT', 'NEXT-B', 'NEXT-A', 'BRD-ONLY'], ['NEXT-A', 'BRD-ONLY'], ['NEXT-A']]))
+      return fail('C3: the order of the board before did not carry over', { carried, overBrd, expired, own });
 
     // E1 — no pre-written rank for NEXT: publish completes, work next falls back to priority.
     const b = join(universeRoot, 'unprepared');

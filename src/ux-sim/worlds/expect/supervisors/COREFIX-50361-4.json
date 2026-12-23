@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50361-4": {
+      "expect": "green",
+      "reason": "Cross-process lock around max_scenes check and scene creation prevents exceeding max_scenes under concurrent writers.",
+      "greenSince": "2026-12-23 COREFIX-50361"
+    }
+  }
+}

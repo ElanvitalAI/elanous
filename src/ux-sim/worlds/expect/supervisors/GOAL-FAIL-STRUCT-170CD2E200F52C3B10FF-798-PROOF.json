@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-170CD2E200F52C3B10FF-798-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FAIL-STRUCT-170CD2E200F52C3B10FF-798",
+      "reason": "The injected B-REVIEW informational canary preserves capacity, does not inflate or promote, and real repeated failures still promote."
+    }
+  }
+}

@@ -31,7 +31,8 @@ const ms = (v: unknown): number => (typeof v === 'string' ? Date.parse(v) : NaN)
 const up = (s: string): string => s.trim().toUpperCase();
 
 export interface HandSwitchSources {
-  readonly receipts: () => readonly { pr: number; head12: string; status: string; atMs: number }[];
+  /** `prs` = the PRs asked about; a source may leave out the others */
+  readonly receipts: (prs: { has(pr: number): boolean }) => readonly { pr: number; head12: string; status: string; atMs: number }[];
   readonly openPrs: () => readonly { number: number; branch: string; title: string; draft: boolean; head?: string | null }[];
   readonly autoParks: () => readonly Record<string, unknown>[];
   readonly blocks: () => readonly Record<string, unknown>[];
@@ -68,7 +69,7 @@ export function handSwitchFrom(src: HandSwitchSources, nowMs: number, slowMin: n
   const prs = new Map(safe('openPrs', src.openPrs, []).filter((p) => !p.draft).map((p) => [p.number, p]));
   const firstGreen = new Map<number, number>();
   // Only receipts of the PR's CURRENT head (snapshot head · unknown head = none) — an old head's green is no hand-off of the new one.
-  for (const r of safe('receipts', src.receipts, [])) {
+  for (const r of safe('receipts', () => src.receipts(prs), [])) {
     const head = prs.get(r.pr)?.head;
     if (!/PASS/.test(r.status) || !(r.atMs > 0) || !head || head.slice(0, 12) !== r.head12) continue;
     firstGreen.set(r.pr, Math.min(firstGreen.get(r.pr) ?? Infinity, r.atMs));
@@ -97,7 +98,7 @@ export function handSwitchFrom(src: HandSwitchSources, nowMs: number, slowMin: n
 /** The live sources under `stateRoot` (fed snapshot dir for the raised hands · receipts dir from sources.ts). */
 export function liveHandSwitchSources(stateRoot: string, opts: { receiptsDir?: string; snapshotDir?: string; ghTarget?: () => { cwd?: string; args: readonly string[] } } = {}): HandSwitchSources {
   return {
-    receipts: () => readReceipts(opts.receiptsDir ?? DEFAULT_RECEIPTS_DIR, Date.now()),
+    receipts: prs => readReceipts(opts.receiptsDir ?? DEFAULT_RECEIPTS_DIR, Date.now(), prs),
     openPrs: () => {
       const target = opts.ghTarget?.() ?? (() => {
         const s = require('../../steward/space/sources.js') as typeof import('../../steward/space/sources.js');

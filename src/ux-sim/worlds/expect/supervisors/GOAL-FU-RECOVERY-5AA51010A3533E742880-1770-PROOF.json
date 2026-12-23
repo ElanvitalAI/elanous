@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-5AA51010A3533E742880-1770-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-5AA51010A3533E742880-1770",
+      "reason": "Migrated image-bake cron is HQ-scoped so non-HQ hosts fence it instead of failing every run with command exited with code 2."
+    }
+  }
+}

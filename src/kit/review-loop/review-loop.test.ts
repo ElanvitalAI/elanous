@@ -1,5 +1,6 @@
 // kit/review-loop — literal expectations (OPS-RULES 11 · independent of the product's own constants).
 import { describe, expect, test } from 'bun:test';
+import { ranOutOfTime } from '../review-mix/index.js';
 import { chargeSameHeadRun, countsSameHeadRun, rekeyStaleWaits, failureReasonFromLog, lastReviewPlacementFromLog, refusalFromLog, refusalWantsFull, overloadedNow, pickReviewer, planReviewTick, reviewWaitsFromLedger, runState, triageReview, emptyReviewLoopState, type ReviewLoopPolicy, type RunRow } from './index.js';
 import type { ReviewDecision } from '../review-mix/index.js';
 
@@ -22,6 +23,13 @@ describe('review-loop kit', () => {
       { at: '2027-01-01T00:04:00Z', pr: 9, head: H, event: 'card', cls: 'review-required' },
     ];
     expect(reviewWaitsFromLedger(rows)).toEqual([{ pr: 7, head: H, since: '2027-01-01T00:00:00Z' }]);
+  });
+
+  test('a time limit is told from an unreachable host, also next to one', () => {
+    expect(ranOutOfTime('time limit 386s')).toBe(true);
+    expect(ranOutOfTime('time limit 386s · ssh 255')).toBe(true);
+    expect(ranOutOfTime('ssh unavailable')).toBe(false);
+    expect(ranOutOfTime(null)).toBe(false);
   });
 
   test('pick: sticky primary · overloaded → other half · both out → grok · grok out → none · never GLM', () => {

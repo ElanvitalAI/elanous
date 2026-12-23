@@ -25,3 +25,9 @@
 - 종류: rule
 - 검증: 2026-12-02 참 (sim SUP-REVIEW-ADOPT-STALE)
 - 출처: REVIEW-LOOP-CLEAR-STALE · 상태: active
+
+## K-REVIEW-LOOP-004 Security review waits (2026-12-23)
+- Situation: A security-4 review wait before landing contradicts the post-landing directive; path contact alone is not a review requirement.
+- Action: Read `review-triage/status.json` `pre_land_security_waits` and `pre_land_security_wait_rows`; investigate each policy key. A null key means attribution is unmeasured, not that no policy was responsible. Preserve real core defects.
+- Measure: `eln sim run supervisors/SECURITY-POST-LAND-METRIC-ALIGN --cell SECURITY-POST-LAND-METRIC-ALIGN`.
+- Status: active; broader hold and park attribution remains unfinished.

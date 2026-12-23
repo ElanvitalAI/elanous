@@ -29,7 +29,7 @@ import { debug } from '../debug/log.js';
 /** 추가 묶음 — 코딩 기본에서 빠지고 «고르면 더해지는» 도구들. 접두 ⊕ 정확한 이름. */
 export const TOOL_EXTRA_GROUPS = {
   finance: { prefixes: ['finance_', 'conatus_'], names: [] as string[] },
-  ops: { prefixes: [] as string[], names: ['schedule_manage', 'propose_schedule', 'author_weave', 'session_manage', 'autopilot_missions', 'ops_status', 'se_build', 'mission_decide', 'app_deploy'] },
+  ops: { prefixes: [] as string[], names: ['schedule_manage', 'propose_schedule', 'watch_promise', 'author_weave', 'session_manage', 'autopilot_missions', 'ops_status', 'se_build', 'mission_decide', 'app_deploy'] },
   /** 판·자리·결정 운영 — 코딩 일에는 안 쓴다. */
   admin: { prefixes: ['release_'], names: ['coo_admin', 'ops_seats', 'decisions_pending', 'proact_meter'] },
   /** 기억 저장(#36659)·회수·관측 — 저장은 공통 턴 몫이지 코딩 자식 몫이 아니다. */

@@ -26,7 +26,7 @@ test(simWorldScenarios[0]!.title, async () => {
     const events: unknown[] = [];
     const ctx = { universeRoot, seed: 1, recorder: { event: (_k: string, d: unknown) => events.push(d) } } as unknown as SimWorldScenarioContext;
     expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
-    expect(events).toHaveLength(4);
+    expect(events).toHaveLength(5);
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });
   }

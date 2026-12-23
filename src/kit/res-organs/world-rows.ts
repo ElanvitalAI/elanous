@@ -278,7 +278,9 @@ export function worldRows(input: WorldInput, p: WorldRowsPolicy): WorldRowsResul
       let status = 'ok';
       if (h.spot && p.brokenHealth.includes(h.liveHealth ?? h.health)) {
         status = 'broken-spot'; broken++;
-        add({ action: 'spot-retire', target: h.host, why: `스팟 ${h.host} ${h.liveHealth ?? h.health} 인데 원장 active — 후보에서 내린다` });
+        // Its health already keeps new work away. Retiring takes its tags and lanes, so it waits for a real absence: on 12-23 five spots that had
+        // answered 1 to 10 minutes before were retired, four of them by one break in HQ's own link, and people put them back by hand.
+        if (leaseDown || seen === null || seen > p.hostSeenStaleMin) add({ action: 'spot-retire', target: h.host, why: `스팟 ${h.host} ${h.liveHealth ?? h.health} 인데 원장 active — 후보에서 내린다` });
       } else if (inLane && (leaseDown || unseen) && !h.hq) {
         status = 'dead-in-lane'; dead++;
         add({ action: 'host-quarantine', target: h.host, why: `${h.host} ${h.health} 인데 ${leaseDown ? `임대 ${h.leaseState}` : seen === null ? '탐침이 한 번도 못 닿음' : `${r1(seen!)}분 못 닿음`} — 모든 레인에서 뺀다` });

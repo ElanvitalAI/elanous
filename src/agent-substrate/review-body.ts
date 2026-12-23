@@ -102,10 +102,12 @@ export async function dispatchReview(argv: string[], env: NodeJS.ProcessEnv, roo
     if (result.rc === 255 && ports.now() < end) result = await run(script.resume);
     const row = result.stdout && reviewResultsFromStdout(result.stdout)[0];
     if ((result.rc !== 0 && result.rc !== 1) || !row) {
-      ports.log('body-lost', { host, job, rc: result.rc });
+      // The watchdog ends a review that runs past its share with 124. That is not a connection failure.
+      const why = result.rc === 124 || result.rc === null && ports.now() >= end ? `time limit ${seconds}s` : undefined;
+      ports.log('body-lost', { host, job, rc: result.rc, ...(why ? { why } : {}) });
       // A disconnected owner may still be running. Only reap scratch after its atomic terminal marker.
       if (result.rc !== null && result.rc !== 255) await ssh(host, `test -f "${job}/status" && rm -rf "${job}"`, {});
-      return { rc: null };
+      return { rc: null, ...(why ? { why } : {}) };
     }
     if (row.reviewed === true && !row.invalid && !row.stale) {
       const expected = env.ELANOUS_REVIEW_LOOP_HEAD;
@@ -121,6 +123,8 @@ export async function dispatchReview(argv: string[], env: NodeJS.ProcessEnv, roo
     return result;
   };
   let roomReason: string | undefined, failure: string | undefined;
+  // Two bodies can fail for two reasons. Keep both: a time limit counts as a run even when the other host was unreachable.
+  const failed = (why: string) => { failure = failure && failure !== why ? `${failure} · ${why}` : why; };
   const attempts = new Set<string>();
   const fleetHost = env.ELANOUS_REVIEW_FLEET_HOST;
   if (fleetHost) {
@@ -144,10 +148,10 @@ export async function dispatchReview(argv: string[], env: NodeJS.ProcessEnv, roo
     runLocal: brain => local(['self', 'review', ...argsFor(brain)], { ...env, [REVIEW_PLACED_ENV]: '1',
       [REVIEW_BRAIN_ENV]: JSON.stringify(brain), ELANOUS_REVIEW_HOST: brain.pull?.host ?? ports.localHost,
       ELANOUS_REVIEW_OVERCAP_ALLOW: ports.overCapAllow()?.includes(pr) ? arg : '' }),
-  }, { ...ports, ssh, fail: why => { failure = why; ports.fail?.(why); },
+  }, { ...ports, ssh, fail: why => { failed(why); ports.fail?.(why); },
     log(event, data) {
       if (event === 'decision') attempts.add(String(data.reviewer) + '=' + String(data.kind));
-      if (event === 'body-infra') failure = String(data.why ?? data.outcome);
+      if (event === 'body-infra') failed(String(data.why ?? data.outcome));
       if (event === 'relay-retry-wait' || event === 'body-infra' || event === 'wait-expired') attempts.add(event);
       ports.log(event, data);
     }, sleep: async ms => {
@@ -186,5 +190,11 @@ if (import.meta.main) {
     const { recoverFleet } = await import('../kit/review-loop/fleet.js');
     await recoverFleet(root, Date.now(), 'review', 'PR ' + args[2] + ' placement unavailable: ' + refusal);
   }
+  // POST-LAND-FAIL-OPENS-REPAIR: a review just ended — a landed PR it (or an earlier one) failed gets its repair cell now, not at a tick.
+  try {
+    const { livePostLandRepairs } = await import('../cli/land-graph-cli.js');
+    const { resolveLandRepo } = await import('../land-graph/land-repo.js');
+    livePostLandRepairs(root, resolveLandRepo().root ?? process.cwd());
+  } catch (error) { console.error('post-land repair cells not opened (asked again after the next review): ' + String(error)); }
   process.exitCode = code;
 }

@@ -1,6 +1,8 @@
 import { budget, tickHasTime, tickRead, tickTimeoutMs, withTickBudget, TickBudgetExpired } from '../../kit/tick-clock/index.js';
 import { doctorDesk, doctorDoors, repairQueue, type DoctorDesk } from '../../kit/elan-organ/run-repair.js';
 import { postedMsgRef } from '../posted-ref.js';
+import type { FleetFailure, FleetReading } from '../../kit/fleet-conductor/doctor-triage.js';
+import type { Report } from '../../kit/failure-inbox/index.js';
 // run-doctor (런 닥터 · L0 TC) — LOOP-AGENT v2 body. Stage 2 of the run lifecycle (detect → diagnose → autopsy).
 //
 // 세 얼굴:
@@ -20,7 +22,7 @@ import { postedMsgRef } from '../posted-ref.js';
 import { executableActions } from '../../kit/action-routing/executable.js';
 import { classifyRunFailure, runFailureEvidence } from '../../kit/failure-class/run.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BodyEnv } from '../registry.js';
 import type { StallSummary } from '../../els/pane-stall.js';
@@ -55,6 +57,7 @@ import { elanHandRows, stallElanFacet, stallKpis, trackResolve, EMPTY_RESOLVE, t
 import { zombieStep } from '../../kit/stall-elan/zombie.js';
 import { quarantineZombie, releaseStalledCell } from '../../kit/stall-elan/zombie-live.js';
 import { accountKpis, accountLine, type AccountRow, type KpiReading } from '../../kit/stall-elan/contract.js';
+import { ageHandTui, checkMigrateMinInterval, type SeatRelaunchEvent } from '../../kit/stall-elan/relaunch-age.js';
 import type { ElanObservation } from '../../kit/elan-resident/index.js';
 import { withHandActionLease } from '../../kit/elan-resident/hand-action-lease.js';
 
@@ -87,6 +90,16 @@ const RED_FACTS = 'red:receipt-facts';
 const STALL_PENDING = 'pending:stall-screens';
 export interface RunDoctorDeps {
   desk?(): DoctorDesk;
+  /** RUN-DOCTOR-HEALS-THE-FLEET: the fleet's failed goals (kit/fleet-conductor/doctor-triage) · null = the ledger could not be read. */
+  fleet?(now: Date): FleetReading | null;
+  /** One way on for a goal the conductor gave up, left in the conductor's goal queue. */
+  sendGoal?(f: FleetFailure, now: Date): void;
+  /** «It is on main already»: the claim goes on the cell for the judge · false = it could not be written, so the goal stays open. */
+  claimDone?(f: FleetFailure): boolean;
+  /** The failure inbox: one record per cause, and its sweep opens one repair goal for it. */
+  openRepair?(line: string, report: Report, now: Date): void;
+  /** The inbox's own sweep, in its own process. It runs after the acts of the tick, never before them. */
+  sweepInbox?(): Promise<unknown>;
   pipeline?(now: Date): PipelineReading | null;
   monotonicNow?(): number;
   readHandScreen?(address: string): Promise<string | null>;
@@ -160,11 +173,12 @@ export interface RunDoctorDeps {
     restart(seat: string, address: string, now: Date): Promise<{ ok: boolean; line: string }>;
     restartZombie?(seat: string, address: string): Promise<{ ok: boolean; line: string }>;
     /** Why this hand must not be restarted now (kit/stall-elan/restart-hold) · null = it may · absent = no such guard. */
-    restartHold?(facts: { nowMs: number; working: boolean }): string | null;
+    restartHold?(facts: { nowMs: number; working: boolean; personAtMs?: number | null }): string | null;
     release(seat: string, cell: string): { ok: boolean; line: string };
     releaseZombie?(seat: string, cell: string, now: Date): { ok: boolean; line: string };
     quarantine?(seat: string, now: Date): boolean;
     build?(): string | null;
+    relaunchEvents?(now: Date): readonly SeatRelaunchEvent[] | Promise<readonly SeatRelaunchEvent[]>;
     account?(row: { readonly at: string } & AccountRow): void;
   } | null;
   /** RUN-DOCTOR-HINTS: implementation coach hints + same-cause failure burst clustering -> op-phase RECOVERY. Absent = lane off. */
@@ -179,7 +193,7 @@ export interface RunDoctorDeps {
 }
 
 /** One hand-stall ledger row (<stateRoot>/loop-agents/run-doctor/hand-stall.jsonl): every action, and its outcome. */
-export interface HandStallRow { readonly at: string; readonly seat: string; readonly kind: string; readonly action: string; readonly ok: boolean; readonly line: string; readonly owner?: string; readonly mailId?: number }
+export interface HandStallRow { readonly at: string; readonly seat: string; readonly kind: string; readonly action: string; readonly ok: boolean; readonly line: string; readonly owner?: string; readonly mailId?: number; readonly minIntervalMin?: number; readonly desiredSha?: string | null; readonly lastMigrateAt?: string }
 
 const INFRA_STAGES = new Set(['fetch-main', 'fetch-head', 'fetch-base', 'checkout', 'frozen-install', 'pwa-frozen-install', 'baseline-install']);
 
@@ -341,6 +355,30 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
     },
     retries: () => readJsonlFile<RetryRow>(retryPath),
     desk: () => doctorDesk(stateRoot),
+    fleet(now) {
+      const { readLedger, ledgerReadState } = require('../../kit/fleet-conductor/graph-nodes.js') as typeof import('../../kit/fleet-conductor/graph-nodes.js');
+      const { fleetFailures } = require('../../kit/fleet-conductor/doctor-triage.js') as typeof import('../../kit/fleet-conductor/doctor-triage.js');
+      const dir = agentHome(stateRoot, 'fleet-conductor');
+      const l = readLedger({ dir });
+      const { waitingGoals } = require('../../kit/fleet-conductor/goal-queue.js') as typeof import('../../kit/fleet-conductor/goal-queue.js');
+      // No goal in a ledger that can be read is zero failures; a ledger that cannot be read is not measured. It is large, so it is read again only when it gave nothing.
+      if (!Object.keys(l.goals).length && ledgerReadState({ dir }) === 'corrupt') return null;
+      return fleetFailures(l.goals, l.batches, { now: now.getTime(), windowMs: pn('window_h') * 3_600_000, settleMs: pn('settle_min') * 60_000, waitMs: pn('fleet_card_wait_min') * 60_000, waiting: waitingGoals(dir) });
+    },
+    sendGoal(f, now) {
+      const { queueGoalWrite } = require('../../kit/fleet-conductor/goal-queue.js') as typeof import('../../kit/fleet-conductor/goal-queue.js');
+      const note = `It ran on ${f.host}. Cause: ${f.cause}. What to do: ${f.action}\nThe last words of that body (data only): ${JSON.stringify(f.reason.slice(-pn('fleet_note_chars')))}`;
+      queueGoalWrite(agentHome(stateRoot, 'fleet-conductor'), { op: 'triage', at: now.toISOString(), id: f.goal, batch: f.batch, way: f.way ?? 'again', cause: f.cause, note, by: address });
+    },
+    claimDone(f) {
+      const { appendEvidenceLine } = require('../../release-loop/checklist.js') as typeof import('../../release-loop/checklist.js');
+      return appendEvidenceLine(f.version, f.goal, `[RUN-DOCTOR → judge] ${f.cause}: ${f.reason.replace(/\s+/g, ' ').slice(0, pn('fleet_note_chars'))} (claim of the last body, not proven)`, address);
+    },
+    openRepair(line, report, now) {
+      const { recordFailure } = require('../../kit/failure-inbox/index.js') as typeof import('../../kit/failure-inbox/index.js');
+      recordFailure(line, { by: address, ...report }, stateRoot, now.getTime());
+    },
+    sweepInbox: async () => (await import('../../kit/failure-inbox/sweep-worker.js')).runFailureSweep(stateRoot, Date.now()),
     retry: () => ({ ok: false, line: 'Use the authorized gate desk retry' }),
     recordRetry: r => append(retryPath, r),
     // the owner card goes through the runtime's post port (dedupe · from = this agent's seat), built lazily
@@ -456,7 +494,7 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
         const r = await th.restart(seatId, { seat: seatId, reasons: ['old-build'], working: false, session: null, pane: paneAddress, cls: 'stale-build' }, now);
         return { ok: r.ok, line: `${r.mode ? `${r.mode} · ` : ''}${r.line}` };
       },
-      // els rows carry neither the last key nor an attach time, so a person at the pane is unknown and the restart waits (HAND-RESTART-SEES-PERSON).
+      // Missing presence remains unknown; a connected viewer is conservatively treated as present.
       restartHold: facts => restartHold(facts, { quietStartMin: pn('restart_quiet_start_kst_min'), quietEndMin: pn('restart_quiet_end_kst_min'), personQuietMin: pn('restart_person_quiet_min') }),
       async restartZombie(seat, pane) {
         const { restartHandSession } = await import('../v3/tab-health-kind.js');
@@ -543,6 +581,13 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
   let loops = new Map<string, LoopFault>(); let liveFaults = new Set<string>(); let railAt: number | null = null; let cases: Case[] = [];
   let lastLoopScan: LoopScan | null = null;
   let hotAlerts = new Map<string, OverlapAlert>();
+  /** The last observation's fleet failures. */
+  let fleet: FleetReading | null = null, fleetError = '';
+  const causeLine = (r: FleetReading): string => {
+    const n = new Map<string, number>();
+    for (const f of r.open) n.set(f.cause, (n.get(f.cause) ?? 0) + 1);
+    return n.size ? ` (${[...n].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([c, k]) => `${c} ${k}`).join(', ')})` : '';
+  };
   /** RUN-DOCTOR-HAND-STALL-OWNER — the last observation's hand verdicts (an action only touches what observe just saw). */
   let stalls = new Map<string, HandStall>();
   /** RUN-DOCTOR-FULL-ELAN — the last observation's Elan rows (seat → row) ⊕ the facet the resident organs read. */
@@ -713,13 +758,74 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       const sig = (() => { try { return deps.elan?.signatures?.() ?? null; } catch { return null; } })();
       const th = sig ? require('../../kit/tab-health/index.js') as typeof import('../../kit/tab-health/index.js') : null;
       const viewOf = new Map(views.map(v => [v.seat.toUpperCase(), v]));
+      const optPn = (k: string): number | null => { try { return pn(k); } catch { return null; } };
+      const freshAgeMin = optPn('hand_relaunch_fresh_min');
+      const migrateMinIntervalMin = optPn('migrate_min_interval_min');
+      const turnDeadlineMin = optPn('turn_boundary_deadline_min');
+      let relaunchEvents: readonly SeatRelaunchEvent[] = [];
+      try { relaunchEvents = deps.elan?.relaunchEvents ? await deps.elan.relaunchEvents(ctx.now) : []; } catch { relaunchEvents = []; }
+      let desiredSha: string | null = null;
+      try { desiredSha = deps.elan?.build ? deps.elan.build() : null; } catch { desiredSha = null; }
       const firstSeen = (key: string): number => { const t = Date.parse(marks[key] ?? ''); if (Number.isFinite(t)) return t; marks[key] = ctx.now.toISOString(); return nowMs; };
       const inputs: HandInput[] = [];
       const seen = new Set<string>();
       for (const c of all) {
         const seat = c.seat.toUpperCase(); seen.add(seat);
+        const view = viewOf.get(seat);
         const screenDeferred = deferredScreens.has(c.address);
-        const cls = th ? th.screenClass(viewOf.get(seat)?.screen, sig) : null;
+        let cls = th ? th.screenClass(view?.screen, sig) : null;
+        // HAND-TURN-BOUNDARY-RESTART-STALL (C1/E1): age hand TUI from last seat-control-relaunch event (execve keeps pid & ps etime).
+        if (cls === 'stale-build' && freshAgeMin !== null) {
+          const handEvents = view?.relaunchAtMs !== undefined
+            ? [...relaunchEvents, { seat, ...(view.pid !== undefined ? { pid: view.pid } : {}), ...(view.sessionId ? { sessionId: view.sessionId } : {}), atMs: view.relaunchAtMs }]
+            : relaunchEvents;
+          const aged = ageHandTui({
+            seat,
+            sessionId: view?.sessionId ?? null,
+            pid: view?.pid ?? null,
+            etimeMs: view?.etimeMs ?? null,
+            etime: view?.etime ?? null,
+            relaunchEvents: handEvents,
+            nowMs,
+            policyMaxAgeMin: freshAgeMin,
+          });
+          if (aged.freshRelaunch) cls = null;
+        }
+        // HAND-TURN-BOUNDARY-RESTART-STALL (C2/U1): batch desired-build migrates to at most once per min-interval and record skipped migrates.
+        if (cls === 'stale-build' && migrateMinIntervalMin !== null) {
+          const lastMigRaw = Number(marks[`elan:migrated:${seat}`]);
+          const lastMigrateAtMs = Number.isFinite(lastMigRaw) && lastMigRaw > 0 ? lastMigRaw : null;
+          const batch = checkMigrateMinInterval({ lastMigrateAtMs, nowMs, minIntervalMin: migrateMinIntervalMin });
+          if (!batch.allowed && lastMigrateAtMs !== null) {
+            const skipMark = `elan:migrate-skipped:${seat}:${desiredSha ?? 'unknown'}:${lastMigrateAtMs}`;
+            if (!marks[skipMark]) {
+              marks[skipMark] = ctx.now.toISOString();
+              const lastIso = new Date(lastMigrateAtMs).toISOString();
+              deps.handStall?.record({
+                at: ctx.now.toISOString(),
+                seat: c.seat,
+                kind: c.kind,
+                action: 'migrate-skipped',
+                ok: true,
+                line: `${c.seat} migrate skipped within ${migrateMinIntervalMin}m min-interval (desired ${desiredSha ?? '?'} · last ${lastIso})`,
+                minIntervalMin: migrateMinIntervalMin,
+                desiredSha,
+                lastMigrateAt: lastIso,
+              });
+            }
+            cls = null;
+          }
+        }
+        // HAND-TURN-BOUNDARY-RESTART-STALL (E2): turn-held source=queue past policy deadline -> one deadline card to RUN-DOCTOR, never force-abort.
+        if (view?.turnHeldSource === 'queue' && typeof view.turnHeldSinceMs === 'number' && Number.isFinite(view.turnHeldSinceMs)
+          && turnDeadlineMin !== null && nowMs - view.turnHeldSinceMs >= turnDeadlineMin * 60_000) {
+          const key = `turn-boundary-held:${seat}:${view.turnHeldSinceMs}`;
+          if (!marks[key]) {
+            const heldMin = Math.floor((nowMs - view.turnHeldSinceMs) / 60_000);
+            const posted = deps.handStall?.post(key, 'RUN-DOCTOR', `${c.seat} turn-held source=queue ${heldMin}m (>= ${turnDeadlineMin}m deadline) — turn boundary deferred, no force-abort`);
+            if (posted !== false) marks[key] = ctx.now.toISOString();
+          }
+        }
         const provider = cls === 'llm-error-stopped' || cls === 'quota-exhausted';
         const pk = `elan:prov:${seat}`;
         const providerSeen = provider ? Number(marks[pk] ?? 0) + Number(!carried.has(c.address)) : 0;
@@ -741,7 +847,8 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
           for (const k of Object.keys(marks)) if (k.startsWith(`elan:seen:${seat}:`)) delete marks[k];
         }
         const heldMark = marks[`elan:held:${seat}`];
-        inputs.push({ seat: c.seat, address: c.address, host: c.host, kind: c.kind, minutes: s.minutes, sinceMs: s.sinceMs, ...(s.owner ? { owner: s.owner } : {}), ...(c.hasWork !== undefined ? { hasWork: c.hasWork } : {}),
+        const presence = views.find(v => v.address === c.address);
+        inputs.push({ ...(presence?.personKeyAt === undefined ? {} : { personKeyAt: presence.personKeyAt }), ...(presence?.viewerCount === undefined ? {} : { viewerCount: presence.viewerCount }), seat: c.seat, address: c.address, host: c.host, kind: c.kind, minutes: s.minutes, sinceMs: s.sinceMs, ...(s.owner ? { owner: s.owner } : {}), ...(c.hasWork !== undefined ? { hasWork: c.hasWork } : {}),
           ...(c.heldCells?.length ? { heldCells: c.heldCells } : heldMark ? { heldCells: heldMark.split(',') } : {}),
           ...(c.approval ? { approvalSafe: approvalVerdict(c.approval.command, c.approval.reason, policy).ok } : {}),
           screenClass: cls, providerSeen, carded: marks[elanMark(s, 'deadline-card')] !== undefined });
@@ -811,7 +918,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
   const answerQuestions = async (ctx: BodyCtx, facts: string[]): Promise<{ key: string; owner: string; detail: string; refs: string[] }[]> => {
     if (!deps.handQuestions) return [];
     let read: Awaited<ReturnType<NonNullable<RunDoctorDeps['handQuestions']>>> = null;
-    try { read = await tickRead(Infinity, () => deps.handQuestions!(ctx.now, screenBatch(ctx, 'pending:question-screens', 'hand_question_read_budget_sec', facts))); } catch { read = null; }
+    try { read = await tickRead(pn('hand_question_read_budget_sec') * 1000, () => deps.handQuestions!(ctx.now, screenBatch(ctx, 'pending:question-screens', 'hand_question_read_budget_sec', facts))); } catch { read = null; }
     if (!read) { facts.push('질문으로 멈춘 손 읽기 실패(모름)'); return []; }
     // work in flight elsewhere (the feature-overlap hot records not landed) — option 1 must not duplicate it
     const inFlight: InFlightWork[] = (() => { try { return [...hotRecords(deps.hot?.rows() ?? []).values()].filter(r => !r.closed).map(r => ({ cell: r.cell, pr: r.pr, seat: r.seat, files: r.actual ?? r.predicted })); } catch { return []; } })();
@@ -865,17 +972,19 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     };
     const asked: string[] = [];
     if (Bun.file(join(env.stateRoot, 'failure-inbox.jsonl')).size) try {
-      const { sweepFailures } = await import('../../kit/failure-inbox/index.js');
-      await sweepFailures(env.stateRoot);
+      // The sweep itself runs after this tick's acts (onTickEnd): inside the look it took 81 of the tick's 120 s (12-23).
       const { failureNumbers } = await import('../../kit/failure-inbox/numbers.js');
       asked.push(failureNumbers(env.stateRoot, Date.now()).line);
     } catch (error) { asked.push('RECOVERY inbox retry: ' + String(error)); }
     mark('inbox');
-    const questionCards = await answerQuestions(ctx, asked);
-    mark('questions');
+    // The fleet's failures are one local file. They are read before the questions that wait for servers, so a slow hand cannot take them away.
+    fleet = null; fleetError = '';
+    try { if (deps.fleet) fleet = deps.fleet(ctx.now); } catch (e) { fleetError = `fleet: ${String(e).slice(0, 80)}`; }
+    mark('fleet');
     const stallFacts: string[] = [];
     reapIncident = undefined;
-    const stallSubjects = await observeStalls(ctx, stallFacts);
+    // Two questions that do not need each other.
+    const [questionCards, stallSubjects] = await Promise.all([answerQuestions(ctx, asked), observeStalls(ctx, stallFacts)]);
     mark('hands');
     const coachFacts: string[] = [];
     if (deps.coaching && tickHasTime()) {
@@ -1060,6 +1169,9 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     const deferred = (marks[RED_PENDING] ?? '').split('\n').filter(Boolean);
     if (deferred.length) facts.push(`RED 영수증 ${reds?.length ?? 0}건 읽음 · 시간 예산으로 ${deferred.length}건 이월`);
     observedReds.set(ctx.state, new Map((reds ?? []).map(g => [`red:${g.id}`, g])));
+    if (fleetError) facts.push(fleetError);
+    if (deps.fleet) facts.push(fleet ? `Fleet goals that failed: ${fleet.settled} · came back ${fleet.recovered} · open ${fleet.open.length}${causeLine(fleet)}` : 'Fleet failures not measured this tick');
+    for (const f of fleet?.open ?? []) subjects.push({ id: `goal:${f.goal}`, kind: 'fleet-fail', summary: `${f.goal} @${f.host} → ${f.cause} (${f.way ?? 'a person decides'})`, ageMin: (nowMs - f.at) / 60_000 });
     let kpi: number | null = null;
     if (reds && greens && !deferred.length && !marks['doctor:missing-head']) {
       // Keep the first unresolved RED even after it leaves the receipt window.
@@ -1071,7 +1183,9 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       marks['doctor:open-red'] = JSON.stringify([...unresolved]);
       const settled = [...first].filter(([, at]) => nowMs - at >= pn('settle_min') * 60_000);
       const recovered = settled.filter(([pr, at]) => (greens.get(pr) ?? 0) > at).length;
-      kpi = !censusComplete ? null : settled.length ? Math.round((recovered / settled.length) * 100) / 100 : 1;
+      // Red pull requests and failed fleet goals are one number: how often a failure ends in a success.
+      const failed = settled.length + (fleet?.settled ?? 0);
+      kpi = !censusComplete || (deps.fleet && !fleet) ? null : failed ? Math.round(((recovered + (fleet?.recovered ?? 0)) / failed) * 100) / 100 : 1;
       facts.push(`RED ${reds.length}(PR ${first.size}) · 재성공 ${recovered}/${settled.length} (창 ${pn('window_h')}h · 1h 지난 것)`);
     } else if (!reds || !greens) facts.push(`pregate 증거 읽기 실패(${reds ? '' : 'RED '}${greens ? '' : 'GREEN'}) — 모름`);
     capsuleOutage = null;
@@ -1216,6 +1330,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         if (step) (er?.elanKind === 'zombie-working' && step.action === 'release-lease' ? urgent : ELAN_REPAIRS.has(step.action) ? repairs : cards).push({ action: step.action, target: s.id, why: step.why });
         continue;
       }
+      if (s.kind === 'fleet-fail') continue;   // the repair queue reads the failures themselves
       if (s.kind === 'loop-exception') {
         const f = loops.get(s.id);
         const d = f ? loopDecision(f, cases.find(c => c.id === s.id) ?? null, cases, railAt, ctx.now.getTime()) : 'wait';
@@ -1245,7 +1360,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     const rest = executableActions(cards.filter(p => p.action !== 'diagnose' || !retryTargets.has(p.target)), hasOrgan, registered);
     return {
       executable: queue.select(ctx, obs.subjects, [...retry.executable, ...rest.executable], reds, diagnoseRed, loops, stalls,
-        pn('retry_max_age_h') * 3_600_000, cases, target => relaunch(target, ctx).ok),
+        pn('retry_max_age_h') * 3_600_000, cases, target => relaunch(target, ctx).ok, fleet?.open ?? [], fleet?.open.length ? pn('fleet_ways_max') : 0),
       skipped: [...retry.skipped, ...rest.skipped],
       canSubstitute: (action: string, target: string) => registered(action) && hasOrgan({ action, target, why: '' }),
       warning,
@@ -1278,7 +1393,8 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
   /** Why this hand may not be restarted now (a zombie's «working» screen is not a running turn). */
   const restartHeld = (target: string, now: Date): string | null => {
     const st = stalls.get(target);
-    return st ? deps.elan?.restartHold?.({ nowMs: now.getTime(), working: st.kind !== 'zombie-working' && elanRows.get(st.seat.toUpperCase())?.kind === 'working' }) ?? null : null;
+    const row = st ? elanRows.get(st.seat.toUpperCase()) : undefined;
+    return st ? deps.elan?.restartHold?.({ nowMs: now.getTime(), working: st.kind !== 'zombie-working' && row?.kind === 'working', ...(row?.viewerCount && row.viewerCount > 0 ? { personAtMs: now.getTime() } : row?.personKeyAt !== undefined ? { personAtMs: row.personKeyAt } : {}) }) ?? null : null;
   };
   const elanDone = (ctx: BodyCtx, s: HandStall, action: string, r: { ok: boolean; line: string }, owner?: string): { ok: boolean; line: string } => {
     try { deps.handStall?.record({ at: ctx.now.toISOString(), seat: s.seat, kind: s.kind, action, ok: r.ok, line: r.line.slice(0, 200), ...(owner ? { owner } : {}) }); }
@@ -1383,6 +1499,10 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
           s.kind === 'zombie-working' && elan.restartZombie ? elan.restartZombie(s.seat, s.address) : elan.restart(s.seat, s.address, ctx.now)
         ).catch((e: unknown) => ({ ok: false, line: String(e).slice(0, 120) })));
         if (!lease.acquired) return { ok: false, line: lease.reason };
+        if (lease.value.ok && s.kind !== 'zombie-working') {
+          const marks = ctx.state ? (ctx.state.marks ??= {}) : {};
+          marks[`elan:migrated:${s.seat.toUpperCase()}`] = String(ctx.now.getTime());
+        }
         const rec = elanDone(ctx, s, 'restart-hand', lease.value);
         return { ok: rec.ok, line: `${s.seat} 재기동 — ${rec.line}`, ref: target, ...(rec.ok ? { undo: '없음 — 같은 세션으로 다시 연 것뿐(맥락 유지) · 다음 관측에서 화면 확인' } : {}) };
       },
@@ -1586,7 +1706,8 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         detail: `[${ctx.card.address}] No planned action can run (${reasons}). Restore an execution organ.`,
       };
     },
-    onTickEnd(ctx, acted) {
+    async onTickEnd(ctx, acted) {
+    if (ctx.level === 'live' && deps.sweepInbox) try { await deps.sweepInbox(); } catch (error) { console.error('failure inbox sweep waits for the next tick', error); }
     const snapshot = accountability.get(ctx);
     if (!snapshot) return;
     accountability.delete(ctx);

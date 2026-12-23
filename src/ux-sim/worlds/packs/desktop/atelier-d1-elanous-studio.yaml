@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: ATELIER-D1-ELANOUS-STUDIO
-    module: src/ux-sim/sim-world/desktop/atelier-d1-elanous-studio.ts

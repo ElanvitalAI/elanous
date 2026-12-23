@@ -55,6 +55,29 @@ describe('TRAIN-TSC-ONE-HEAVY-SLOT', () => {
     expect((await run(h, w)).detail).toContain('pre-tsc@msb1');
   });
 
+  test('cars that wait look at an occupied host once per poll together, and go in when it ends', async () => {
+    let looks = 0, busy = true;
+    const h = new PretscHosts(async () => { looks++; await Bun.sleep(1); return busy; }), w = world(), poll = 0.1, polls = 5, oncePerPoll = polls + 1;
+    const cars = Promise.all(Array.from({ length: 6 }, () => h.run(['minim5'], { ...fit, waitPollSec: poll }, { deadlineMs: Date.now() + 10_000 }, w.check, () => {})));
+    await Bun.sleep(poll * 1000 * polls);
+    const before = looks; busy = false;
+    expect(before).toBeGreaterThan(1);
+    expect(before).toBeLessThanOrEqual(oncePerPoll); // it was one look per millisecond
+    expect((await cars).map(r => r.verdict)).toEqual(Array(6).fill('green'));
+    expect(w.peak()).toBe(1);
+  });
+
+  test('a car that comes just before the shared answer ends sees the freed host within that poll', async () => {
+    let busy = true; const poll = 0.4, pollMs = poll * 1000;
+    const h = new PretscHosts(async () => busy), w = world(), slow = { ...fit, waitPollSec: poll };
+    const first = new AbortController();
+    const gone = h.run(['minim5'], slow, { deadlineMs: Date.now() + 10_000, signal: first.signal }, w.check, () => {});
+    await Bun.sleep(pollMs * 0.6); first.abort(); await gone; // it found the host occupied and left: nobody else is waiting
+    busy = false; const from = Date.now();
+    expect((await h.run(['minim5'], slow, { deadlineMs: Date.now() + 10_000 }, w.check, () => {})).verdict).toBe('green');
+    expect(Date.now() - from).toBeLessThan(pollMs);
+  });
+
   test('the wait is inside the wall: nothing free until the wall means «not measured», never a red and never a longer wall', async () => {
     const w = world(), h = new PretscHosts(async () => true), from = Date.now();
     const r = await run(h, w, HOSTS, 120);

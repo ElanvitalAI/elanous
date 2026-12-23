@@ -16,7 +16,7 @@ reservations:
     expires_at: null
 
 availability:
-  facts_max_age_min: 15
+  facts_max_age_min: 20
   facts_stale_share: 0.7
   facts_no_write_min: 3
   facts_probe_timeout_s: 10

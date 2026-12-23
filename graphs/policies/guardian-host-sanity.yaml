@@ -2,6 +2,8 @@ interval_min: 5
 disk_passes: 3
 pane_timeout_ms: 15000
 max_age_min: 90
+# HEAL-SANITY-BOUNDED: the run writes its report by then, with what did not answer named «over budget». Below the node's 420 s limit.
+budget_ms: 360000
 pinned_hours: 2
 pinned_cpu: 90
 idle_min: 15

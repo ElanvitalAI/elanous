@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-SCENARIO-AUTHOR-FROM-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "One completed dry-run authors one replayable scenario consumed by Play; live, failed, and rejected runs author none; gateway credentials are excluded."
+    }
+  }
+}

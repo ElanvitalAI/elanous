@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-RED-PR-FACTS-ENVELOPE": {
+      "expect": "green",
+      "reason": "PR facts envelope verification, main-independent job key dedupe, and stale local-read fallback match the landed #46090 contract.",
+      "greenSince": "MAIN-RED-PR-FACTS-ENVELOPE"
+    }
+  }
+}

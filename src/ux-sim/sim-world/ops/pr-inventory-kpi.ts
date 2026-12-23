@@ -15,8 +15,10 @@ import { LIAISON_MAP_PATH, parseLiaisonMap, type Situation } from '../../../kit/
 import { whyAddressee } from '../../../kit/kpi-drop/why.js';
 import { loadElanLedgerPolicy, unmeasuredRx } from '../../../kit/elan-ledger/index.js';
 import type { PrInfo, Receipt } from '../../../land-graph/land-graph.js';
+import { organId } from '../../../loop-agent/organ-id.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
+const PR_LEAD = organId('PR-LEAD'); // PR-LEAD is an alias; the kpi tree and Rx carry the canonical owner (LEAD-CONSOLIDATE-9)
 const NOW = Date.parse('2026-12-19T06:00:00Z');
 const H = 3_600_000; // not-policy: unit conversion
 const ago = (h: number): number => NOW - h * H;
@@ -44,7 +46,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'PR inventory stage — open PRs, age p90, stale drafts and RED/FAIL left untouched are measured for RUN-DOCTOR, null when unmeasured',
     async run(ctx) {
       const pol = parsePrInventoryPolicy(readFileSync(prAgingPolicyPath(), 'utf8'));
-      if (JSON.stringify(pol) !== JSON.stringify({ draftStaleHours: 24, untouchedAfterFailHours: 4, agePercentile: 90, maxAgeMin: 180 })) return simWorldFailure(`pr-aging.yaml inventory ${JSON.stringify(pol)}`);
+      if (JSON.stringify(pol) !== JSON.stringify({ draftStaleHours: 24, untouchedAfterFailHours: 4, agePercentile: 90, maxAgeMin: 180, passedWaitingHours: 1 })) return simWorldFailure(`pr-aging.yaml inventory ${JSON.stringify(pol)}`);
       const triagePol = livePrTriagePolicy();
       if (!triagePol) return simWorldFailure('pr-aging.yaml triage unreadable');
 
@@ -69,9 +71,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       // U2 — the file the count wrote → situation measures and the `eln fed kpi` line · stale / future / absent file → null each
       const file = join(stateRoot, 'land-graph', 'pr-triage.json');
       const m = readInventoryMeasures(file, NOW, pol);
-      if (JSON.stringify(m) !== JSON.stringify({ openPrInventory: 200, prAgeP90H: 180, draftStale24h: 3, redFailUntouched4h: 2 })) return simWorldFailure(`measures ${JSON.stringify(m)}`);
+      if (JSON.stringify(m) !== JSON.stringify({ openPrInventory: 200, prAgeP90H: 180, draftStale24h: 3, redFailUntouched4h: 2, passedWaiting1h: 0 })) return simWorldFailure(`measures ${JSON.stringify(m)}`);
       const line = prInventoryLine(m, { openPrInventory: '≤150', prAgeP90H: '≤24', draftStale24h: '≤0', redFailUntouched4h: '≤0' });
-      if (line !== 'PR 재고 (PR-LEAD): 열린 200/≤150 · 나이 p90 180h/≤24 · 24h 묵은 draft 3/≤0 · RED/FAIL 4h 방치 2/≤0') return simWorldFailure(`fed kpi line ${line}`);
+      if (line !== 'PR 재고 (PR-LEAD): 열린 200/≤150 · 나이 p90 180h/≤24 · 24h 묵은 draft 3/≤0 · RED/FAIL 4h 방치 2/≤0 · 통과 뒤 1h 대기 0') return simWorldFailure(`fed kpi line ${line}`);
       const skew = (pol.maxAgeMin + 1) * 60_000; // not-policy: unit conversion
       if (JSON.stringify(readInventoryMeasures(file, NOW + skew, pol)) !== JSON.stringify(NO_INVENTORY)) return simWorldFailure('a stale triage file still measured');
       if (JSON.stringify(readInventoryMeasures(file, NOW - skew, pol)) !== JSON.stringify(NO_INVENTORY)) return simWorldFailure('a future-dated triage file still measured');
@@ -123,6 +125,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         ['PR 재고-나이', 'RUN-DOCTOR', 'pr_age_p90_h', 'prAgeP90H', { at_most: 24 }],
         ['PR 재고-묵은 draft', 'RUN-DOCTOR', 'draft_stale_24h', 'draftStale24h', { at_most: 0 }],
         ['PR 재고-RED 방치', 'RUN-DOCTOR', 'red_fail_untouched_4h', 'redFailUntouched4h', { at_most: 0 }],
+        ['PR 재고-통과 대기', 'RUN-DOCTOR', 'passed_waiting_1h', 'passedWaiting1h', { at_most: 0 }],
       ];
       if (JSON.stringify(rows) !== JSON.stringify(wantRows)) return simWorldFailure(`kpi tree stages ${JSON.stringify(rows)}`);
       for (const s of stages) {
@@ -138,7 +141,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       // repair off (the triage stops writing the inventory) → every PR 재고 stage reads unmeasured → one Rx each to RUN-DOCTOR
       const nodes = stages.map((s) => ({ stage: s.stage, owner: s.owner, kpi: s.kpi, measure: s.measure }));
       const off = unmeasuredRx(nodes, (k) => (NO_INVENTORY as unknown as Record<string, unknown>)[k], new Date(NOW), loadElanLedgerPolicy());
-      if (off.length !== 4 || off.some((r) => r.actor !== 'RUN-DOCTOR' || !r.symptom.startsWith('unmeasured: PR 재고'))) return simWorldFailure(`unmeasured Rx ${JSON.stringify(off.map((r) => [r.actor, r.kpi]))}`);
+      if (off.length !== 5 || off.some((r) => r.actor !== 'RUN-DOCTOR' || !r.symptom.startsWith('unmeasured: PR 재고'))) return simWorldFailure(`unmeasured Rx ${JSON.stringify(off.map((r) => [r.actor, r.kpi]))}`);
       const on = unmeasuredRx(nodes, (k) => (m as unknown as Record<string, unknown>)[k], new Date(NOW), loadElanLedgerPolicy());
       if (on.length !== 0) return simWorldFailure(`measured stages still opened ${on.length} unmeasured Rx`);
       return { ok: true };

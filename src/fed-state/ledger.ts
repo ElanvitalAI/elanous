@@ -20,6 +20,9 @@ export const FACT_TYPES = ['land', 'green', 'cell', 'hand', 'judge', 'slot', 'ma
 export type FactType = typeof FACT_TYPES[number];
 
 export interface Fact {
+  officeJob?: import('./office-kpi.js').OfficeJobReceipt;
+  /** Optional terminal capsule evidence port; producer integration remains with capsule harvest. */
+  capsule?: import('./capsule-kpi.js').CapsuleKpiEvidence;
   ts: string;            // ISO
   type: FactType;
   seat?: string;

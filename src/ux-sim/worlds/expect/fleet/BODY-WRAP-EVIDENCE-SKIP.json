@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BODY-WRAP-EVIDENCE-SKIP": {
+      "expect": "green",
+      "greenSince": "BODY-WRAP-EVIDENCE",
+      "reason": "A work item that already has evidence skips the evidence node and goes straight to placement."
+    }
+  }
+}

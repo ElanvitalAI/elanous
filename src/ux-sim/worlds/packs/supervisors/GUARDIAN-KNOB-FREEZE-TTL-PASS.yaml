@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GUARDIAN-KNOB-FREEZE-TTL-PASS, module: src/ux-sim/sim-world/supervisors/GUARDIAN-KNOB-FREEZE-TTL-PASS.ts }

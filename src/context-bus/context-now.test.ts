@@ -639,3 +639,35 @@ test('authenticated HTTP and chat runtime return the same JSON from isolated rel
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('isolated ELANOUS_STATE_DIR and config override do not scan prod federated run-ledger', () => {
+  const fakeHome = mkdtempSync(join(tmpdir(), 'context-now-home-'));
+  const isolatedRoot = mkdtempSync(join(tmpdir(), 'context-now-isolated-'));
+  try {
+    const prodLedger = join(fakeHome, '.elanous', 'run-ledger');
+    mkdirSync(prodLedger, { recursive: true });
+    const runId = 'run-22222222-2222-4222-8222-222222222222';
+    writeFileSync(join(prodLedger, `${runId}.jsonl`), JSON.stringify({
+      runId, event: 'start', timestamp: new Date().toISOString(), data: { feature: 'PROD LEAK RUN' },
+    }) + '\n');
+    const script = [
+      "import { contextNow } from './src/context-bus/context-now.js';",
+      "import { setElanousConfigDir } from './src/elanous-config-dir.js';",
+      'setElanousConfigDir(process.env.ELANOUS_CONFIG_DIR!);',
+      "const ans = contextNow({ audience: 'operator' });",
+      "console.log(JSON.stringify(ans.facts.filter(f => f.kind === 'run')));",
+    ].join('\n');
+    const proc = Bun.spawnSync(['bun', '-e', script], {
+      cwd: process.cwd(),
+      env: { ...process.env, HOME: fakeHome, ELANOUS_STATE_DIR: isolatedRoot, ELANOUS_CONFIG_DIR: isolatedRoot },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    expect(proc.exitCode).toBe(0);
+    const runs = JSON.parse(new TextDecoder().decode(proc.stdout).trim()) as Array<{ goal?: string }>;
+    expect(runs).toEqual([]);
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+    rmSync(isolatedRoot, { recursive: true, force: true });
+  }
+});

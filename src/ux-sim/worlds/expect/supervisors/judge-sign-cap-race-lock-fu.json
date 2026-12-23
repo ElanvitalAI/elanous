@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUPERVISORS-JUDGE-SIGN-CAP-RACE-LOCK-FU": {
+      "expect": "green",
+      "greenSince": "2026-12-21 JUDGE-SIGN-CAP-RACE-LOCK-FU",
+      "reason": "Overlapping real judge ticks share the last hourly sign slot and a later tick cannot exceed the cap."
+    }
+  }
+}

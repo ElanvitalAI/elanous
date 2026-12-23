@@ -225,7 +225,7 @@ test('an off actor revived during retirement keeps its original owner and the ap
   const report = compactResourceLedger(path, { ...policy, minBytes: 0 }, now, {
     beforeLock: () => recordWorldEvents([resume], path),
   });
-  expect(report.outcome).toBe('error');
+  expect(report).toMatchObject({ outcome: 'nothing', retireDeferred: 1 });
   expect(readResourceLedger(path)).toEqual([paused, resume]);
   expect(foldWorld(readResourceLedger(path), now).actors[0]).toMatchObject({ owner: 'OP', state: 'live' });
 });

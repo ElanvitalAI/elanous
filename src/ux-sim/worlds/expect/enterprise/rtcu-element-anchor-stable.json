@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/RTCU-ELEMENT-ANCHOR-STABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-ELEMENT-ANCHOR-STABLE",
+      "reason": "Three UI layout variations replay with zero model calls at the intended anchored target; missing, duplicate, covered, and renamed targets stop before input."
+    }
+  }
+}

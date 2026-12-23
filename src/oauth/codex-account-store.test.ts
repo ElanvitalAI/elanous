@@ -24,6 +24,8 @@ import {
   _setCreditSpendAlertLockWaitMsForTesting,
   _setRotationConfigReaderForTesting,
   autoConsumeCodexResetCredit,
+  checkCodexResetTickets,
+  codexAccountLoginFile,
   inspectCodexRotation,
   notifyCodexResetCreditConsumed,
   resolveCodexAccountForRun,
@@ -423,6 +425,7 @@ describe('CODEX-ORDER ② — 리셋권 자동 소비(주입 가짜만 · 실물
   type Credit = { id: string; status: string; granted_at: string | null; expires_at: string | null; redeem_started_at: string | null; redeemed_at: string | null; title: string | null; description: string | null };
   const credit = (id: string, expires: string): Credit => ({ id, status: 'available', granted_at: null, expires_at: expires, redeem_started_at: null, redeemed_at: null, title: null, description: null });
 
+  const RULE = { useAtPercent: 90, useBeforeExpiryHours: 6, checkEveryMin: 60 };
   function setup() {
     const root = isolatedRoot('codex-reset-auto-');
     const homes = { default: join(root, 'default-home'), team: join(root, 'team-home') };
@@ -457,7 +460,7 @@ describe('CODEX-ORDER ② — 리셋권 자동 소비(주입 가짜만 · 실물
     const t = setup();
     try {
       expect(inspectCodexRotation(process.env, { storePath: t.store }).reason).toBe('reset-credit-available');
-      const out = await autoConsumeCodexResetCredit({ storePath: t.store, consume: t.consume, list: t.list, counterPath: t.counterPath });
+      const out = await autoConsumeCodexResetCredit({ storePath: t.store, consume: t.consume, list: t.list, counterPath: t.counterPath, rule: RULE });
       expect(out).toMatchObject({ consumed: true, account: 'team', todayCount: 1 });
       expect(t.consumed).toHaveLength(1);
       expect(t.consumed[0]!.authFilePath).toBe(join(t.homes.team, 'auth.json'));
@@ -471,7 +474,7 @@ describe('CODEX-ORDER ② — 리셋권 자동 소비(주입 가짜만 · 실물
     try {
       mkdirSync(join(t.root, 'budget'), { recursive: true });
       writeFileSync(t.counterPath, JSON.stringify({ day: new Date().toISOString().slice(0, 10), count: 1 }));
-      const out = await autoConsumeCodexResetCredit({ storePath: t.store, consume: t.consume, list: t.list, counterPath: t.counterPath });
+      const out = await autoConsumeCodexResetCredit({ storePath: t.store, consume: t.consume, list: t.list, counterPath: t.counterPath, rule: RULE });
       expect(out).toMatchObject({ consumed: false, reason: 'daily-cap-reached' });
       expect(t.consumed).toHaveLength(0);
       expect(t.events.find((e) => e.event === 'reset-consume-skipped')?.data).toMatchObject({ reason: 'daily-cap-reached' });
@@ -484,16 +487,73 @@ describe('CODEX-ORDER ② — 리셋권 자동 소비(주입 가짜만 · 실물
     const t = setup();
     try {
       _setRotationConfigReaderForTesting(() => ({ llm: { codexResetAutoConsumePerDay: 0 } }));
-      const out = await autoConsumeCodexResetCredit({ storePath: t.store, consume: t.consume, list: t.list, counterPath: t.counterPath });
+      const out = await autoConsumeCodexResetCredit({ storePath: t.store, consume: t.consume, list: t.list, counterPath: t.counterPath, rule: RULE });
       expect(out).toMatchObject({ consumed: false, reason: 'disabled' });
       expect(t.consumed).toHaveLength(0);
+    } finally { t.restore(); }
+  });
+
+  test('reset_ticket: a week under the line and a far expiry use nothing · the last hours before expiry do, whatever the week says', async () => {
+    const t = setup();
+    try {
+      const day = Date.parse('2026-10-08T00:00:00Z');
+      const low = { storePath: t.store, consume: t.consume, list: t.list, counterPath: t.counterPath, rule: RULE, used: async () => 40 };
+      expect(await autoConsumeCodexResetCredit({ ...low, now: day })).toMatchObject({ consumed: false, reason: 'not-due' });
+      expect(t.consumed).toHaveLength(0);
+      expect(await autoConsumeCodexResetCredit({ ...low, now: Date.parse('2026-10-12T00:00:00Z') - 5 * 3_600_000 })).toMatchObject({ consumed: true, account: 'team', why: 'expires-soon' });
+    } finally { t.restore(); }
+  });
+
+  test('a home that holds another account\'s login never lists nor spends that account\'s ticket', async () => {
+    const t = setup();
+    try {
+      const jwt = (id: string) => `h.${Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: id } })).toString('base64url')}.s`;
+      const login = (home: string, id: string) => writeFileSync(join(home, 'auth.json'), JSON.stringify({ tokens: { access_token: jwt(id), account_id: id } }));
+      saveTokens('openai-codex', { ...tokens(), accessToken: jwt('acct-first') }, { mirrorCodex: false, codexHome: t.homes.default }, t.store);
+      saveTokens('openai-codex:team', { ...tokens(), accessToken: jwt('acct-team') }, { mirrorCodex: false, codexHome: t.homes.team }, t.store);
+      login(t.homes.default, 'acct-first'); login(t.homes.team, 'acct-first');
+      expect(codexAccountLoginFile('team', t.homes.team, t.store)).toBeNull();
+      const listed: string[] = [];
+      const list = (async (o: { authFilePath: string }) => { listed.push(o.authFilePath); return (t.list as unknown as (x: unknown) => unknown)(o); }) as never;
+      await autoConsumeCodexResetCredit({ storePath: t.store, consume: t.consume, list, counterPath: t.counterPath, rule: RULE, used: async () => 100 });
+      expect([...listed, ...t.consumed.map(c => c.authFilePath)].filter(f => f?.startsWith(t.homes.team))).toEqual([]);
+      login(t.homes.team, 'acct-team');
+      expect(codexAccountLoginFile('team', t.homes.team, t.store)).toBe(join(t.homes.team, 'auth.json'));
+    } finally { t.restore(); }
+  });
+
+  test('the owner host looks once an hour: each due account uses one ticket, the answer is read again and filed · no other host looks', async () => {
+    const t = setup();
+    try {
+      const now = Date.parse('2026-10-08T00:00:00Z');
+      const left: Record<string, number> = { team: 1, default: 1 }; const week: Record<string, number> = { team: 91, default: 93 };
+      const who = (s: string) => (s.startsWith(t.homes.team) ? 'team' : 'default');
+      const list = (async (o: { authFilePath: string }) => ({ ok: true, value: { credits: left[who(o.authFilePath)] ? [credit(who(o.authFilePath), '2026-10-20T00:00:00Z')] : [], availableCount: 9, totalEarnedCount: 9 } })) as never;
+      const consume = (async (o: { authFilePath: string }) => { const a = who(o.authFilePath); left[a]!--; week[a] = 0; return { ok: true, value: { code: 'reset', credit: credit('x', null as never) }, redeemRequestId: 'r' }; }) as never;
+      const deps = { storePath: t.store, list, consume, counterPath: t.counterPath, rule: RULE, used: async (h: string) => week[who(h)], now };
+      expect(await checkCodexResetTickets({ ...deps, owner: false })).toBeNull();
+      const out = await checkCodexResetTickets({ ...deps, owner: true });
+      expect(out!.filter(r => r.consumed).map(r => (r.consumed ? [r.account, r.why, r.usedAfter, r.ticketsLeft] : []))
+        .sort()).toEqual([['default', 'week-full', 0, 0], ['team', 'week-full', 0, 0]]);
+      const filed = readFileSync(join(t.root, 'budget', 'codex-reset-tickets.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+      expect(filed.map(r => [r.account, r.usedBefore, r.usedAfter, r.ticketsBefore, r.ticketsAfter]).sort()).toEqual([['default', 93, 0, 1, 0], ['team', 91, 0, 1, 0]]);
+      expect(await checkCodexResetTickets({ ...deps, owner: true, now: now + 59 * 60_000 })).toBeNull();
+      expect(await checkCodexResetTickets({ ...deps, owner: true, now: now + 60 * 60_000 })).toMatchObject([{ consumed: false }]);
+      // the same day, full again with tickets left: the look an hour later does not wipe today's count, so no second one goes
+      left.team = 2; week.team = 95;
+      expect(await checkCodexResetTickets({ ...deps, owner: true, now: now + 121 * 60_000 })).toMatchObject([{ consumed: false, reason: 'daily-cap-reached' }]);
+      expect(left.team).toBe(2);
+      // a simulated universe looks at nothing and writes nothing
+      rmSync(join(t.root, 'budget', 'codex-reset-checked.json'));
+      expect(await checkCodexResetTickets({ storePath: t.store, counterPath: t.counterPath, rule: RULE, owner: true })).toBeNull();
+      expect(existsSync(join(t.root, 'budget', 'codex-reset-checked.json'))).toBe(false);
     } finally { t.restore(); }
   });
 
   test('⛔ 가짜를 안 주면 테스트 러너 안에서는 실물 소비에 닿지 않는다(resolve 경로 포함)', async () => {
     const t = setup();
     try {
-      const out = await autoConsumeCodexResetCredit({ storePath: t.store, counterPath: t.counterPath });
+      const out = await autoConsumeCodexResetCredit({ storePath: t.store, counterPath: t.counterPath, rule: RULE });
       expect(out).toMatchObject({ consumed: false, reason: 'test-runtime-guard' });
       resolveCodexAccountForRun(process.env, { storePath: t.store });
       await new Promise((r) => setTimeout(r, 10));

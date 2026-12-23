@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SOLAR-ONBOARDING-OPENROUTER": {
+      "expect": "green",
+      "reason": "One hidden key selects Solar Pro. A regular non-Solar pick preserves an explicit implementation role.",
+      "greenSince": "SOLAR-ONBOARDING-OPENROUTER"
+    }
+  }
+}

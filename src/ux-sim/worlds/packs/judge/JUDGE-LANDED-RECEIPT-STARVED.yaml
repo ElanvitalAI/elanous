@@ -1,0 +1,7 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-LANDED-RECEIPT-STARVED
+    module: src/ux-sim/sim-world/judge/JUDGE-LANDED-RECEIPT-STARVED.ts
+  - id: JUDGE-CARRIED-RECEIPT-AFTER-SIGN
+    module: src/ux-sim/sim-world/judge/JUDGE-LANDED-RECEIPT-STARVED.ts

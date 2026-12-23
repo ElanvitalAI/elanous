@@ -22,7 +22,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       'zsh-repair': 'ok',
       'bash-symlink': 'ok',
       'bash-pty': 'ok',
-      'bash-freeze': 'place/claim-freeze',
       'bash-unknown': 'place/brain-unresolved',
       'bash-shell': 'host/shell-env-missing',
       'bash-repo': 'host/workrepo-missing',

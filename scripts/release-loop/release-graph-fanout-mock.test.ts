@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runGraph } from '../../src/graph-runner/runner.js';
+import { decideGraphApproval, runGraph } from '../../src/graph-runner/runner.js';
 
 type Branch = { id: string; outcome: 'done' | 'failed'; artifact: string };
 type BranchState = Branch & { runs: number };
@@ -177,7 +177,12 @@ test('RELEASE-GRAPH-FANOUT event injection: release YAML joins docs-land and ver
     failDocsLand = false;
     const cutTip = 'a'.repeat(40);
     const sourceGit = (args: string[]) => args[0] === 'rev-parse' ? cutTip : '';
-    const resumed = await runGraph(graph, { resumeRunId: first.runId, fromNodeId: 'traffic-npm-published', deps: { root, runBash },
+    const afterRetry = await runGraph(graph, { resumeRunId: first.runId, fromNodeId: 'traffic-npm-published', deps: { root, runBash },
+      releaseCommandSource: { root: join(import.meta.dir, '../..'), cutTip, git: sourceGit } });
+    // WIN-AUTO-UPDATE-CHAIN-1218 (#46899): the release graph ends with an owner approval for the signed Windows upload.
+    expect(afterRetry.pending?.nodeId).toBe('approve-win-signed-upload');
+    decideGraphApproval(afterRetry.graphId, afterRetry.runId, 'approved', 'OP', root);
+    const resumed = await runGraph(graph, { resumeRunId: first.runId, deps: { root, runBash },
       releaseCommandSource: { root: join(import.meta.dir, '../..'), cutTip, git: sourceGit } });
     expect(resumed.status).toBe('done');
     expect(calls.get('docs-land')).toBe(2);

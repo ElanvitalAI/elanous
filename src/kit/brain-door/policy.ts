@@ -18,6 +18,8 @@ export interface RoleRule { readonly use: string | null; readonly grade: string 
   /** a payer burning faster than its window goes after the others */ readonly overPaceLast?: boolean;
   /** rank the brains that remain by fit (policy `fit`) instead of the listed order alone */ readonly fit?: boolean;
   /** a brain whose sign-in was never measured on the host is not offered */ readonly signinRequired?: boolean;
+  /** a job that may run for a long time: a nearly full account takes it last */ readonly long?: boolean;
+  /** routes of `order` whose account thinks only as a session HQ holds (its login never leaves HQ) */ readonly relayOnly?: readonly string[];
   /** codex `model_reasoning_effort` for the work of this role (absent = the CLI's own) */ readonly codexEffort?: string }
 export interface BrainDoorPolicy {
   readonly owner: string;
@@ -42,8 +44,10 @@ export interface BrainDoorPolicy {
   /** one alarm per account that answers at 100 % · absent = no alarm */
   readonly paidSuspectCardKey?: string;
   /** what each brain family can and must not do, and how the rest are ranked (absent = listed order) */
-  readonly fit?: { readonly families: Readonly<Record<string, { readonly has: readonly string[]; readonly never: readonly string[] }>>; readonly nearResetHours: number;
-    readonly success: { readonly windowDays: number; readonly minRuns: number; readonly gapPct: number } };
+  readonly fit?: { readonly families: Readonly<Record<string, { readonly has: readonly string[]; readonly never: readonly string[] }>>; readonly nearResetHours: number; /** % of a subscription window one run uses, until the next snapshot shows it */ readonly runPct: number;
+    readonly success: { readonly windowDays: number; readonly minRuns: number; readonly gapPct: number; /** runs in a row without a result, after which a brain gets one new goal at a time (0 = never) */ readonly oneAtATimeAfter: number } };
+  /** used percent from which an account takes new long work only when no other subscription can */
+  readonly nearFullPercent?: number;
   readonly paidOnlyWhenSubscriptionsOut: boolean;
   readonly failoverMaxPerRun: number;
   readonly allOut: { readonly cardKey: string; readonly cardOwner: string };
@@ -99,7 +103,9 @@ export function parseBrainDoorPolicy(text: string, file = 'brain-door.yaml'): { 
     if ([use, grade, order?.length].filter(Boolean).length !== 1) { errors.push(`${file}: roles.${r}: exactly one of use | grade | order`); continue; }
     const effort = x.codex_effort;
     if (effort !== undefined && !CODEX_EFFORTS.includes(effort as string)) { errors.push(`${file}: roles.${r}.codex_effort: one of ${CODEX_EFFORTS.join(' | ')}`); continue; }
-    roles[r] = { use, grade, order, overPaceLast: x.over_pace_last === true, signinRequired: x.signin_required === true, fit: x.rank === 'fit', ...(effort ? { codexEffort: effort as string } : {}) };
+    const relayOnly = strs(x.relay_only);
+    if (x.relay_only !== undefined && !relayOnly.length) { errors.push(`${file}: roles.${r}.relay_only: a list of route ids`); continue; }
+    roles[r] = { use, grade, order, relayOnly, overPaceLast: x.over_pace_last === true, signinRequired: x.signin_required === true, fit: x.rank === 'fit', long: x.long === true, ...(effort ? { codexEffort: effort as string } : {}) };
   }
   const ft = obj(doc.fit), sc = obj(ft.success);
   const families = Object.fromEntries(Object.entries(obj(ft.families)).map(([k, v]) => [k, { has: strs(obj(v).has), never: strs(obj(v).never) }]));
@@ -118,8 +124,9 @@ export function parseBrainDoorPolicy(text: string, file = 'brain-door.yaml'): { 
     billingOrder, paceOrder,
     loginUsageMin: num(facts.login_usage_min, 'facts.login_usage_min'),
     paidSuspectCardKey: String(obj(doc.paid).suspect_card_key ?? ''),
-    ...(doc.fit ? { fit: { families, nearResetHours: num(ft.near_reset_hours, 'fit.near_reset_hours'), success: { windowDays: num(sc.window_days, 'fit.success.window_days'),
-      minRuns: num(sc.min_runs, 'fit.success.min_runs', 1), gapPct: num(sc.gap_pct, 'fit.success.gap_pct') } } } : {}),
+    ...(doc.fit ? { fit: { families, nearResetHours: num(ft.near_reset_hours, 'fit.near_reset_hours'), runPct: num(ft.run_pct, 'fit.run_pct'), success: { windowDays: num(sc.window_days, 'fit.success.window_days'),
+      minRuns: num(sc.min_runs, 'fit.success.min_runs', 1), gapPct: num(sc.gap_pct, 'fit.success.gap_pct'), oneAtATimeAfter: num(sc.one_at_a_time_after ?? 0, 'fit.success.one_at_a_time_after') } } } : {}),
+    nearFullPercent: num(obj(doc.near_full).percent, 'near_full.percent', 1),
     paidOnlyWhenSubscriptionsOut: obj(doc.paid).only_when_subscriptions_out !== false,
     failoverMaxPerRun: num(obj(doc.failover).max_per_run, 'failover.max_per_run', 1),
     allOut: { cardKey: String(ao.card_key ?? ''), cardOwner: String(ao.card_owner ?? '') },

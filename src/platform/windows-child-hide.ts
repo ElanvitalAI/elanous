@@ -12,7 +12,7 @@ export function withWindowsHide<T extends Options>(options: T, env: Env = proces
   if (childEnv[ELANOUS_CHILD_VISIBLE] === '1') {
     const copy = { ...childEnv };
     delete copy[ELANOUS_CHILD_VISIBLE];
-    return { ...options, env: copy };
+    return { ...options, windowsHide: false, env: copy };
   }
   return { ...options, windowsHide: force || options.windowsHide === undefined ? true : options.windowsHide };
 }

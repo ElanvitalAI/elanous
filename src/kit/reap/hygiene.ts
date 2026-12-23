@@ -977,7 +977,7 @@ function sourceOpenHeads(repo: string, timeoutMs: number): ReadonlySet<string> {
 
 /** The detached guardian host pass. Unknown HQ identity or per-repo protection keeps checkouts untouched. */
 export function runSourceWorktreePass(i: {
-  home: string; stateRoot: string; host: string; hqHost: string | null; apply: boolean; nowMs: number; policy: SourceWorktreePolicy;
+  home: string; stateRoot: string; host: string; hqHost: string | null; apply: boolean; nowMs: number; policy: SourceWorktreePolicy; list?: import('./listed-first.js').DeletionList;
 }, deps: {
   openHeads?: typeof sourceOpenHeads;
   cwds?: () => readonly string[] | null;
@@ -990,7 +990,7 @@ export function runSourceWorktreePass(i: {
     try { openHeads = (deps.openHeads ?? sourceOpenHeads)(repoGit, i.policy.openPrTimeoutMs); } catch { /* fail closed */ }
     try {
       return [reclaimWorktrees({
-        repoGit, stateRoot: i.stateRoot, nowMs: i.nowMs, apply: i.apply,
+        repoGit, stateRoot: i.stateRoot, nowMs: i.nowMs, apply: i.apply, ...(i.list ? { list: i.list } : {}),
         originMain: '', // Source checkouts are recoverable independently of a local main ref.
         policy: { minAgeH: i.policy.minAgeHours, maxPerRun: i.policy.maxRemovePerRepo, keepPrefixes: [], countMax: i.policy.maxRemovePerRepo },
         source: {

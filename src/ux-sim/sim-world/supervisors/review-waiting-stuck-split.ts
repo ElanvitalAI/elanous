@@ -47,7 +47,7 @@ async function runStuckSplitTick(stateRoot: string, mode: StuckSplitMode, seed =
   const judge: ReviewWait[] = mode === 'stuck' || mode === 'stuck-dead' ? [{ pr, head, since: '2026-12-16T05:02:34.670Z', scope: 'security-4', postLand: true }] : [];
   const live = liveReviewLoopDeps({ stateRoot, card });
   const body = createReviewLoopBody({ stateRoot, card }, {
-    ...live, hostRoom: () => null, currentHeads: () => null, freeSlots: () => 0, result: () => null, authorFamilies: () => [],
+    ...live, hostRoom: () => null, currentHeads: () => null, production: () => ({ review_results_per_hour: 1, pregate_greens_per_hour: 1, review_production_zero: 0 }), freeSlots: () => 0, result: () => null, authorFamilies: () => [],
     decide: p => ({ pr: p, primary: 'terra', reviewer: 'terra', order: ['terra'], fallback: [], blocked: {}, claudeAccount: null, env: {}, slot: 0, total: 1, fingerprint: '', line: 'fixture reviewer available' }),
     judgeRequests: () => judge, trainRequests: () => [], p0GreenWaits: () => [], landQueueP0: () => new Set(),
     identityKey: () => null, sameIdentity: (_p, a, b) => a === b,

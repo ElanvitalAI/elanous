@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/STAGE-LAND-READS-REAL-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Stage land reads real main commits via fedGitDir/mainCommits and reports unmeasured (null) when the repo cannot be read."
+    }
+  }
+}

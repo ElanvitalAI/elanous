@@ -8,7 +8,7 @@ import { runSimWorlds } from '../ux-sim/sim-world/kernel.js';
 import { withFakeBins } from '../ux-sim/fake-bin.js';
 import { debug } from '../debug/log.js';
 import {
-  annotateJsonStdout, decideGateDispatch, dispatchHeavyCheck, extractGateRemoteFlags, GATE_REMOTE_DEFAULTS, relativizeArgs,
+  annotateJsonStdout, decideGateDispatch, decodeRemoteRun, dispatchHeavyCheck, extractGateRemoteFlags, GATE_REMOTE_DEFAULTS, relativizeArgs,
   gateRemoteHostCap, gateReservationAlternateHosts, hostSlotScript, isValidGateHost, looksLikeHost, outsideRepoArgs, unreproducibleArgs, realGateRemoteRunner, remoteScript, remoteSelfGateArgv, remoteSupervisorScript, resolveGateRemoteSettings, resolveGatePrBase, runOnRemote, type DispatchOptions, type GateRemoteRunner, type SshResult,
 } from './gate-remote.js';
 import { parseGateRemoteConfig } from '../user-config.js';
@@ -195,15 +195,17 @@ describe('dispatch decision', () => {
     expect(parseGateRemoteConfig({ hostCap: 0 })).toBeUndefined();
     expect(parseGateRemoteConfig({ hostCap: 1.5 })).toBeUndefined();
     expect(parseGateRemoteConfig({ hostCap: 3, hostCaps: { 'msb1': 4, 'minih': 1, 'bad host': 5, wsl: 9, zero: 0 } }))
-      .toEqual({ hostCaps: { 'msb1': 4, 'minih': 1 } });
+      .toEqual({ hostCap: 3, hostCaps: { 'msb1': 4, 'minih': 1 } });
     expect(parseGateRemoteConfig({ hostCaps: { 'msb1': 8 } })).toEqual({ hostCaps: { 'msb1': 8 } });
     expect(parseGateRemoteConfig({ hostCaps: { 'msb1': 1.5 } })).toBeUndefined();
-    expect(resolveGateRemoteSettings({ hostCap: 9 }, {}).hostCap).toBe(2);
+    expect(resolveGateRemoteSettings({ hostCap: 9 }, {}).hostCap).toBe(8);
     const perHost = resolveGateRemoteSettings({ hostCaps: { 'msb1': 6, 'minih': 3, bad: 9 } }, {});
     expect(gateRemoteHostCap(perHost, 'msb1')).toBe(6);
     expect(gateRemoteHostCap(perHost, 'ubuntu@msb1')).toBe(6);
     expect(gateRemoteHostCap(perHost, 'minih')).toBe(3);
-    expect(gateRemoteHostCap(perHost, 'other')).toBe(2);
+    expect(gateRemoteHostCap(perHost, 'other', () => undefined)).toBe(2);
+    expect(gateRemoteHostCap(perHost, 'spot-a', () => ({ guardian: { capacity: { slots: 3 } } }))).toBe(3);
+    expect(gateRemoteHostCap(perHost, 'msb1', () => ({ guardian: { capacity: { slots: 3 } } }))).toBe(6);
     expect(hostSlotScript(9).join('\n')).toContain('while [ $n -le 8 ]');
   });
   test('flag extraction leaves the tool arguments alone', () => {
@@ -1168,7 +1170,7 @@ describe('remote run and fallback', () => {
     expect(script).toContain('ELANOUS_STATE_DIR="$W/state"');
     expect(script).toContain('ELANOUS_GATE_REMOTE_CHILD=1');
     expect(script).toContain('target=$(cd -P -- "$W" 2>/dev/null && pwd -P)');
-    expect(script).toContain('find -P "$target" -type d -exec chmod u+rwx {} \\;');
+    expect(script).toContain('discard "$target"; [ ! -e "$target" ] || log_cleanup_failure');
     expect(script).toContain('ELANOUS_MODULE_ROOT=$(dirname "$(readlink -f "$(command -v eln)")")/../current/node_modules/elanous');
     expect(script).toContain('dependency-scratch.cleanup-failed');
     expect(script).not.toContain('$W/t/src/git-fs/worktree.ts');
@@ -1650,3 +1652,10 @@ test('bounded gate-host supervisor scene is green for policy seeds', async () =>
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 60000);
+
+test('decodeRemoteRun treats killed exit 137 and 143 as infra instead of ran', () => {
+  for (const rc of [137, 143]) {
+    const out = decodeRemoteRun({ rc: 0, stdout: '', stderr: `\n__GATE_REMOTE_RC=${rc}\n` }, 'a'.repeat(40), 'msb1', 123);
+    expect(out).toMatchObject({ kind: 'infra', stage: 'killed', rc });
+  }
+});

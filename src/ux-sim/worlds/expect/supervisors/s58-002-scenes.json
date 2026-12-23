@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/member-session-swap": {
+      "expect": "green",
+      "greenSince": "2026-12-23 S58-002",
+      "reason": "readTuiMemberSession and inspectTuiMemberSessionFile verify opened FD identity and bounded read, rejecting a file swapped after lstatSync"
+    },
+    "supervisors/credential-grow-during-read": {
+      "expect": "green",
+      "greenSince": "2026-12-23 S58-002",
+      "reason": "readRelayMemberKeyFile and loadAppBuildRunAuthorityKey use readBoundedFd to reject files that grow past 4 KiB or 16 KiB after fstatSync"
+    },
+    "supervisors/posix-raw-root-symlink": {
+      "expect": "green",
+      "greenSince": "2026-12-23 S58-002",
+      "reason": "writeSourceFileRaw allows a POSIX symlinked raw root while rejecting a win32 symlinked raw root"
+    },
+    "supervisors/mac-ax-unknown-first-enable": {
+      "expect": "green",
+      "greenSince": "2026-12-23 S58-002",
+      "reason": "observePermissions preserves accessibility=unknown on first enable when AX trust is false and no prior grant or prompt evidence exists"
+    },
+    "supervisors/gcp-keyless-stop-guard-wired-or-removed": {
+      "expect": "green",
+      "greenSince": "2026-12-23 S58-002",
+      "reason": "spot-actuator.sh terminate invokes gcp-keyless-env.ts --stop-guard -> gcpStopGuard in production and refuses keep-on VMs"
+    },
+    "supervisors/S58-002-SCENES": {
+      "expect": "green",
+      "greenSince": "2026-12-23 S58-002",
+      "reason": "Runs all five S58-002 scenes for repaired review findings"
+    }
+  }
+}

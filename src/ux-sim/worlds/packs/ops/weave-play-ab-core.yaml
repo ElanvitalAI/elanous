@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: WEAVE-PLAY-AB-CORE
+    module: src/ux-sim/sim-world/ops/weave-play-ab-core.ts

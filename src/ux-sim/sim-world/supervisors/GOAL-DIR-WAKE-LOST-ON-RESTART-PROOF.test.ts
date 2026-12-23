@@ -1,6 +1,9 @@
 // DIR-WAKE-LOST-ON-RESTART · synthetic clock, ledger and key loop at the production TUI boundaries.
+// The scene passes on both engines; the pinned mutation (seat file off, session binder back, mail wake off) is RED.
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
+import type { SimWorldEngine, SimWorldScenarioContext } from '../types.js';
+import { prove, simWorldScenarios } from './GOAL-DIR-WAKE-LOST-ON-RESTART-PROOF.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PluginContext } from '../../../plugins/core/types.js';
@@ -103,3 +106,27 @@ test('idle coordinator mail starts a turn before any debounce, digest or pulse t
   expect(rows).toEqual(['turn-life:coordinator-mail-wake']);
   watcher.stop();
 });
+
+for (const engine of ['legacy', 'graph'] as const satisfies readonly SimWorldEngine[]) {
+  test(`GOAL-DIR-WAKE-LOST-ON-RESTART-PROOF is green on ${engine} and the disabling mutation is RED`, async () => {
+    const universeRoot = mkdtempSync(join(tmpdir(), 'dir-wake-scene-'));
+    const events: { kind: string; data: unknown }[] = [];
+    try {
+      const ctx = {
+        world: 'supervisors', scenarioId: simWorldScenarios[0]!.id, seed: 1, engine, universeRoot,
+        recorder: { event: (kind: string, data: unknown) => { events.push({ kind, data }); } },
+        random: () => 0.5, device: () => { throw new Error('no device'); },
+      } as unknown as SimWorldScenarioContext;
+      expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
+      expect(events.map(e => e.kind)).toEqual(['dir-wake-lost-on-restart']);
+      const disabled = await prove(true);
+      expect(disabled.ok).toBe(false);
+      expect(disabled.reason).toBe('fix-disabled');
+      const lost = disabled.evidence as { onTime: { restored: number; fired: string | null }; mail: { state: string; started: number[] } };
+      expect(lost.onTime.restored).toBe(0);
+      expect(lost.onTime.fired).toBeNull();
+      expect(lost.mail.state).not.toBe('running');
+      expect(lost.mail.started).toEqual([]);
+    } finally { rmSync(universeRoot, { recursive: true, force: true }); }
+  });
+}

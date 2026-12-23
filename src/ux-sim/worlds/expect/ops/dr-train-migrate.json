@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DR-TRAIN-MIGRATE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Partial DR evidence: a queued timed hold remains parked until its recorded expiry across a serve restart. This does not prove cloud migration or zero re-landings."
+    }
+  }
+}

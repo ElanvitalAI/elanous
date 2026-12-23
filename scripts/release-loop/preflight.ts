@@ -257,7 +257,9 @@ export async function scanOriginMainExport(): Promise<{ mainSha: string; files: 
     mkdirSync(join(snapshot, 'release'), { recursive: true });
     writeFileSync(manifestPath, manifest.stdout ?? '');
     const config = loadExportConfig(snapshot);
-    const selected = selectExportFiles(tracked, config);
+    // Dependency selection reads checking files from the pinned tree.
+    runGit(snapshot, ['checkout-index', '--all', '--force']);
+    const selected = selectExportFiles(tracked, config, snapshot);
     for (const file of selected) needed.add(file);
     for (const source of Object.values(config.replace)) needed.add(source);
     if (config.skills) {
@@ -326,7 +328,7 @@ export async function scanGitIgnoredExportAtCommit(commit: string): Promise<numb
     runGit(snapshot, ['checkout-index', '--all', '--force']);
     const tracked = runGit(snapshot, ['ls-files', '-z']).split('\0').filter(Boolean);
     const config = loadExportConfig(snapshot);
-    return gitIgnoredExportFiles(snapshot, selectExportFiles(tracked, config)).length;
+    return gitIgnoredExportFiles(snapshot, selectExportFiles(tracked, config, snapshot)).length;
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

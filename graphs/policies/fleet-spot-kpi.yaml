@@ -6,3 +6,7 @@ tail_bytes: 8388608
 backlog_n: 5
 ready_m: 1
 idle_pct: 50
+advised_idle_n: 3   # more spots than this idle after the cloud's advice = an alarm with the number
+idle_over_min: 30
+idle_over_limit_max: 0
+unjustified_ondemand_hours_max: 0

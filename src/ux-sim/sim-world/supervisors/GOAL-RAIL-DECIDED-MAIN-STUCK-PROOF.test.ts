@@ -1,4 +1,5 @@
 import { closeRatchetIncident } from '../../../land-graph/train/main-red-state.js';
+import { checkMainWebBuild } from '../../../land-graph/train/main-web-build.js';
 import { expect, spyOn, test } from 'bun:test';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -44,8 +45,9 @@ for (const choice of ['approve', 'timeout']) test('C1 risky install after counci
   expect(card).toBeDefined();
   if (choice === 'approve') s.ledger.decide(card!.id, 'a', { kind: 'auto', agent: p.owner, delegation: 'simulation' }, 'read src/auth/access.ts');
   await s.tick(p.spacing_min + p.council.deadline_min);
-  expect(s.decisions()).toEqual([choice === 'approve' ? 'council-approve' : 'council-timeout-default']);
-  expect(s.calls.map(c => c.sha)).toEqual([s.main()]);
+  // A security file never installs on silence (RAIL-SECURITY-CARD-ASKS-AGAIN).
+  expect(s.decisions()).toEqual(choice === 'approve' ? ['council-approve'] : []);
+  expect(s.calls.map(c => c.sha)).toEqual(choice === 'approve' ? [s.main()] : []);
 }, 60000);
 
 // 12-20 15:22Z ~ 12-22: every install started a new base, so no decision ever matched it and 45 rail runs refused.
@@ -98,11 +100,49 @@ test('RAIL-RECORDED-NEEDS-GREEN · a decided commit older than the check is inst
   const s = scene(0, false);
   s.land(0);
   const decided = s.main();
+  mainCheck(s.dir, 'green', decided);
   recorded(s, decided, 'auto');
   s.land(1, 'src/auth/access.ts');
   mainCheck(s.dir, 'green', s.main());
   await s.tick(119, { regular: true });
   expect(s.calls.map(c => c.sha)).toEqual([decided]);
+}, 60000);
+
+// 12-24 a6d7b81075d5: approved 21 s after it landed, never measured, installed 15 minutes later because a newer commit was GREEN by then.
+for (const part of ['a measured part', 'nothing measured']) test('RAIL-APPROVAL-IS-NOT-A-CHECK · a6d7b81075d5 · ' + part + ': the approved commit itself is not installed', async () => {
+  const s = scene(0, false);
+  s.land(0);
+  const good = s.main();
+  if (part === 'a measured part') mainCheck(s.dir, 'green', good);
+  s.land(1);
+  recorded(s, s.main(), 'auto');
+  s.land(2, 'src/auth/access.ts');
+  mainCheck(s.dir, 'green', s.main());
+  await s.tick(119, { regular: true });
+  expect(s.calls.map(c => c.sha)).toEqual(part === 'a measured part' ? [good] : []);
+}, 60000);
+
+// 12-23 51d47879: approved, measured RED, repaired by the next commit. The repaired GREEN commit goes, not the approved one.
+test('RAIL-APPROVAL-IS-NOT-A-CHECK · 51d47879: an approved commit that was RED gives way to the repaired one', async () => {
+  const s = scene(0, false);
+  s.land(0);
+  recorded(s, s.main(), 'auto');
+  mainCheck(s.dir, 'red', s.main());
+  s.land(1);
+  mainCheck(s.dir, 'green', s.main());
+  await s.tick(119, { regular: true });
+  expect(s.calls.map(c => c.sha)).toEqual([s.main()]);
+}, 60000);
+
+test('RAIL-APPROVAL-IS-NOT-A-CHECK · an unmeasured tip gets no approval; its check brings one', async () => {
+  const s = scene(0, false);
+  s.land(0);
+  await s.tick(landingPolicy().spacing_min + 1);
+  expect(s.decisions()).toEqual([]);
+  mainCheck(s.dir, 'green', s.main());
+  await s.tick(landingPolicy().spacing_min + 3);
+  expect(s.decisions()).toEqual(['auto']);
+  expect(s.calls.map(c => c.sha)).toEqual([s.main()]);
 }, 60000);
 
 for (const decision of ['auto', 'council-approve']) test('RAIL-RECORDED-NEEDS-GREEN · ' + decision + ': the checked part is installed only with the risks that were decided', async () => {
@@ -119,7 +159,7 @@ for (const decision of ['auto', 'council-approve']) test('RAIL-RECORDED-NEEDS-GR
 }, 60000);
 
 for (const decision of ['auto', 'council-approve']) test('RAIL-RECORDED-NEEDS-GREEN · ' + decision + ': a checked part whose risk was undone later is not installed', async () => {
-  const s = scene(0, false), access = 'src/auth/access.ts';
+  const s = scene(0, false), access = 'src/store/migrations/0001.sql'; // a security file stays a question even when undone
   s.land(0, access);
   s.info.commit = s.main();
   s.land(1, access);
@@ -178,4 +218,24 @@ for (const fault of ['unreadable', 'malformed', 'landing policy', 'security poli
     expect(cards[0]!.kind).toBe('request');
     expect(cards[0]!.body).toContain(s.info.commit + '..' + s.main());
   } finally { store.close(); }
+}, 60000);
+
+// RAIL-SKIPS-BROKEN-SCREEN: 12-24 main was GREEN from 23:52 on while its web screen did not build, and the rail could have installed it.
+for (const state of ['broken', 'repaired', 'repaired later than the GREEN one']) test('RAIL-SKIPS-BROKEN-SCREEN · ' + state + ': the newest GREEN commit whose screen builds is installed', async () => {
+  const s = scene(0, false);
+  const screen = (rc: number) => checkMainWebBuild(s.dir, s.main(), { clock: () => new Date(), changed: () => ['apps/pwa/a.tsx'], build: async () => ({ rc, out: 'WEB_BUILD rc=' + rc }) });
+  s.land(0);
+  const good = s.main();
+  mainCheck(s.dir, 'green', good);
+  s.land(1); // its screen builds, but main was not measured here: never installed
+  expect(await screen(0)).toBe('green');
+  s.land(2); // broke the screen; GREEN, because no landing check builds it
+  mainCheck(s.dir, 'green', s.main());
+  s.land(3);
+  expect(await screen(1)).toBe('red');
+  if (state !== 'broken') { s.land(4); expect(await screen(0)).toBe('green'); }
+  if (state === 'repaired') mainCheck(s.dir, 'green', s.main());
+  const wanted = state === 'repaired' ? s.main() : good;
+  await s.tick(119, { regular: true });
+  expect(s.calls.map(c => c.sha)).toEqual([wanted]);
 }, 60000);

@@ -163,6 +163,8 @@ stages:
   # ledger (src/agent-substrate/review-runner-guard.ts) — it reads this cap when the snapshot is fresh, else bounded start below.
   review:
     wired: true
+    # DIRECTOR 2026-12-24: hold the last judged cap through missed guardian runs for at most 60 minutes.
+    stale_hold_max_min: 60
     # R1 bodies per review window. At the wait target a partial batch also gets a body.
     # 30 waiting / 6 bodies in the M4 scene. Lease expiry follows review signal freshness.
     fleet: { job_kind: review-r1, reviews_per_body: 5, k_max: 8 }
@@ -303,10 +305,14 @@ kpi_window_min: 60
 # The signal ledger keeps at most this many rows (oldest dropped on append).
 signals_keep_rows: 2000
 
-# Pipeline reporting names.
+# Pipeline reporting names and M4 completion baseline.
 table:
   window_days: 7
   names: { author: authoring }
+  m4_baseline:
+    release: "0.4.23"
+    label: "M4 completion baseline"
+    stages: [land, test, impl, review, release, author, gate, rail]
 
 # Evidence body allocation is shared by the desk and the stage table. Signing remains fenced.
 # One body per four fresh cells; at the wait target, one per cell, bounded by measured room.

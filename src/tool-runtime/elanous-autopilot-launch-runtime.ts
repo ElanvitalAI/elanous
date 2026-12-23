@@ -101,7 +101,7 @@ export function buildElanousAutopilotLaunchTool(): LLMToolSpec {
         },
         backend: {
           type: 'string',
-          description: "Backend id (default: DEFAULT_REVIEW_BACKEND = codex · JDG-S9). Valid: elanous-builtin, codex-app-server, claude, gemini, grok.",
+          description: "Backend id (default: claude). Valid: elanous-builtin, codex-app-server, claude, gemini, grok.",
         },
         maxIterations: {
           type: 'integer',

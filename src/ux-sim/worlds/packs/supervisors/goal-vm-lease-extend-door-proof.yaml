@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-VM-LEASE-EXTEND-DOOR-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-vm-lease-extend-door-proof.ts

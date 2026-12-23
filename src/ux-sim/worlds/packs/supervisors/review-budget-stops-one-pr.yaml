@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REVIEW-BUDGET-STOPS-ONE-PR
+    module: src/ux-sim/sim-world/supervisors/review-budget-stops-one-pr.ts
+  - id: REVIEW-BUDGET-PROTECTED-WAITS
+    module: src/ux-sim/sim-world/supervisors/review-budget-stops-one-pr.ts
+  - id: REVIEW-BUDGET-LIST-OR-WAIT
+    module: src/ux-sim/sim-world/supervisors/review-budget-stops-one-pr.ts
+  - id: REVIEW-LANDED-HEAD-ONCE-MORE
+    module: src/ux-sim/sim-world/supervisors/review-budget-stops-one-pr.ts

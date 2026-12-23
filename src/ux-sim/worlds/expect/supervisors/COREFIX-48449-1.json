@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48449-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-48449",
+      "reason": "openNow checks the prior Rx status and review verification rather than front red equality: unmeasured or priority-shifted meetings still report prior: open <rxId>, and verified meetings report prior: closed <rxId>."
+    }
+  }
+}

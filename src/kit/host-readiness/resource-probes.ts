@@ -24,17 +24,21 @@ export const missionLaunchProbe = `(
 )`;
 
 // One SSH transport. Only measurements and status bits leave the worker.
+const WORK_ROOT = '"$HOME/fleet-work"'; // the work root the disk probes measure
 export const resourceProbes = [
   // Before the slot probe below, whose attempt moves a dead lock aside.
   `L="$HOME/.cache/elanous-tsc-slots/ledger.lock"; if [ -e "$L" ]; then echo "tsc_lock=$(( $(date +%s) - $(stat -c %Y "$L" 2>/dev/null || stat -f %m "$L" 2>/dev/null || date +%s) )) $(head -c 80 "$L" 2>/dev/null)"; else echo tsc_lock=none; fi`,
   'unshare -rn true >/dev/null 2>&1 && echo userns=ok || echo userns=failed',
+  // The box the shell of a subagent runs in (shell-primitive/sandbox.ts). sandboxInstall below mends a server without it.
+  `if [ "$(uname -s)" = Darwin ]; then sandbox-exec -p '(version 1)(allow default)' /usr/bin/true; else bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all true; fi >/dev/null 2>&1 && echo bwrap=ok || echo bwrap=failed`,
   `if [ -n "$M" ]; then
   (cd "$M" && bun -e 'const r=await Bun.build({entrypoints:["./src/kit/tsc-radius/live.ts"],target:"bun"}); if(!r.success) process.exit(1)' >/dev/null 2>&1) && echo build_smoke=ok
   (cd "$M" && ELANOUS_TSC_SLOTS=1 bun -e 'import {withTscSlot} from "./src/kit/tsc-radius/live.ts"; if(withTscSlot("affected","HEAL",()=>true,undefined,"tsc",0)!==true) process.exit(1)' >/dev/null 2>&1) && echo tsc_slot=ok
 fi`,
-  `echo "root_free_kb=$(df -Pk / | awk 'NR==2 {print $4}')"`,
+  // COREFIX-50689: the tightest of the volumes work is written to, not `/` alone: a full separate work or temp volume is no room.
+  `echo "root_free_kb=$(for v in / "$HOME" ${WORK_ROOT} "\${TMPDIR:-/tmp}"; do df -Pk "$v" 2>/dev/null | awk 'NR==2 {print $4}'; done | sort -n | head -1)"`,
   `dev() { df -Pk "$1" 2>/dev/null | awk 'NR==2 {print $1}'; }
-D=$(dev "$HOME/fleet-work")
+D=$(dev ${WORK_ROOT})
 [ -n "$D" ] && [ "$D" = "$(dev /)" ] && [ "$D" = "$(dev "\${TMPDIR:-/tmp}")" ] && echo root_scratch=ok
 # TMPDIR unset in the probe shell = the job launcher decides it (12-21 aws5: fleet-work on /data, probe shell TMPDIR unset → false fail)
 [ -n "$D" ] && [ "$D" != "$(dev /)" ] && { [ -z "\${TMPDIR:-}" ] || [ "$D" = "$(dev "$TMPDIR")" ]; } && echo data_disk=ok`,
@@ -47,14 +51,18 @@ if [ -n "$R" ] && [ -w "$B/objects" ] && [ -w "$B/refs" ] && [ "$(git -C "$B" re
    git -C "$R" push --no-verify "$B" "$oid:$ref" &&
    git -C "$B" update-ref -d "$ref" "$oid") >/dev/null 2>&1 && echo gate_mirror=ok
 fi`,
-  `if [ -n "$M" ]; then
+  // SPOT-READY-REQUIRES-DEPS-INSTALLED: no checkout node_modules (bun install never ran) is a failed probe,
+  // not a silent skip — a gate lane that requires pty_spawn must not admit the host as ready.
+  `if [ -z "$M" ]; then echo pty_spawn=missing:node_modules
+  elif ! (cd "$M" && node -e "require('node-pty')" >/dev/null 2>&1); then echo pty_spawn=missing:node-pty
+  else
   (W=$(mktemp -d) || exit 1
    git -C "$M" worktree add -q --detach --no-checkout "$W" HEAD || { rmdir "$W"; exit 1; }
    trap 'git -C "$M" worktree remove --force "$W"' EXIT
    ln -s "$M/node_modules" "$W/node_modules" && cd "$W" &&
    node -e 'require("node-pty").spawn("/bin/sh",["-c","exit 0"]).onExit(e=>process.exit(e.signal ? 1 : e.exitCode))'
-  ) >/dev/null 2>&1 && echo pty_spawn=ok
-fi`,
+  ) >/dev/null 2>&1 && echo pty_spawn=ok || echo pty_spawn=failed
+  fi`,
   'gh auth status >/dev/null 2>&1 && echo gh_auth=ok',
   // READY-GH-OR-HARVEST: HQ publishes for a host without a GitHub login by `git fetch <host>:<checkout>`. That needs the pack server on
   // the non-interactive PATH (this shell) and a checkout it can read.
@@ -74,5 +82,16 @@ const label=x=>String(x.DNSName||"").split(".")[0].toLowerCase();
 const name=label(s), peers=Object.values(p||{}).map(label), base=name.replace(/-[0-9]+$/,"");
 // The OS hostname may differ from the tailnet name (12-21 minih = MacMini-Home). A collision is a -N suffix beside its base name, or a peer with the same name.
 if(name && !peers.includes(name) && !(base!==name && peers.includes(base))) console.log("tailnet_name=ok");
+// The HQ compares these with the address in the rental record (server-address.ts).
+if(s?.TailscaleIPs?.length) console.log("tailnet_addrs="+s.TailscaleIPs.join(","));
 ' 2>/dev/null`,
 ];
+
+/** SERVER-HAS-THE-SANDBOX (12-23: no server had bubblewrap, and every command of every subagent ended with 127). The sweep starts this after
+ *  its last measurement and does not wait for it; the next sweep sees the result. The download has a limit. The install has none, because
+ *  a half-done install would break the package tool. A server that cannot install it is asked again at every sweep. */
+export const sandboxInstall = `if [ "$(uname -s)" = Linux ] && ! command -v bwrap >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+  nohup sh -c 'set -- -y --no-install-recommends --no-upgrade -o DPkg::Lock::Timeout=60 -o Acquire::Retries=1 bubblewrap
+    timeout 120 sudo -n apt-get install --download-only "$@" && sudo -n apt-get install --no-download "$@"' </dev/null >/dev/null 2>&1 &
+fi
+`;

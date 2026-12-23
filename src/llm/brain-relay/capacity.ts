@@ -22,6 +22,17 @@ function readMinutes(root: string): Minute[] {
   }
 }
 
+/** RELAY-FULL-BY-THE-RELAY: backends that turned work away in both of the last two minute samples. Bodies started by hand hold seats too, and
+ *  no ledger but the relay's own sees them. Old samples, too few, or a file nobody can read say nothing: placement goes on as before. */
+export function relayTurnsAway(root: string, at: number): Set<string> {
+  let rows: Minute[];
+  try { rows = readMinutes(root).slice(-2); } catch (e) { console.warn('Relay samples unreadable, seats counted from the ledger only', e); return new Set(); }
+  try {
+    if (rows.length < 2 || !rows.every(r => r.at <= at && at - r.at <= 4 * MINUTE_MS)) return new Set();
+    return new Set(rows[0]!.backends.map(b => b.backend).filter(id => rows.every(r => (r.backends.find(b => b.backend === id)?.refusedSaturated ?? 0) > 0)));
+  } catch { return new Set(); }   // a row of another shape is no answer either
+}
+
 export function recordRelayMinute(admission: RelayAdmission, policy: RelayPolicy, root = elanousStateRoot(), at = Date.now()) {
   const row = { at, backends: admission.capacitySample() };
   admission.resetSample();

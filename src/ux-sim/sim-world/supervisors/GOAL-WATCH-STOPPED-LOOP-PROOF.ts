@@ -41,7 +41,8 @@ export function redOf(scene: Scene): string | null {
       live: r.outcome === 'ok' && !said && fires === 1,
       'already-asked': r.outcome === 'ok' && !said && fires === 1,
       'unknown-loop': r.outcome === 'fail' && r.result.pending === 1 && !said,
-      'mail-door-down': r.outcome === 'fail' && /not delivered|pending/u.test(r.reason ?? ''),
+      // the letter stays in the outbox and is counted; the watch itself did its work
+      'mail-door-down': r.outcome === 'ok' && r.result.numbers.undelivered === 1 && r.result.pending === 1 && /not delivered|pending/u.test(r.reason ?? ''),
     };
     return ok[scene] ? null : JSON.stringify({ outcome: r.outcome, reason: r.reason, missing: r.result.missing, active: r.result.active, pending: r.result.pending, fires, stage });
   } finally { rmSync(root, { recursive: true, force: true }); }

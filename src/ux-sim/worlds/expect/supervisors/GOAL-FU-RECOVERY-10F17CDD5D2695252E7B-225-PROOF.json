@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-10F17CDD5D2695252E7B-225-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-10F17CDD5D2695252E7B-225",
+      "reason": "A shard attempt that names no main is not a vote, so a host split between a green and a red attempt of different code no longer reopens as Host environment suspected."
+    }
+  }
+}

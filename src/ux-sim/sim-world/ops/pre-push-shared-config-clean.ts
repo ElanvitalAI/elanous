@@ -78,6 +78,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     git(root, 'clone', '-q', cwd, plain);
     git(root, 'clone', '-q', '--bare', cwd, hub);
     git(root, 'clone', '-q', '--separate-git-dir', apartGit, cwd, apart);
+    // A clone does not copy the name, and the host may have none of its own.
+    for (const tree of [plain, hub, apart]) { git(tree, 'config', 'user.name', 'Worker'); git(tree, 'config', 'user.email', 'worker@example.com'); }
     git(hub, 'worktree', 'add', '-q', '--detach', hubTree);
     const stray = {
       both: polluted(config, cwd, worktree, bare), worktreeOnly: polluted(config, cwd, worktree), bareOnly: polluted(config, cwd, bare),

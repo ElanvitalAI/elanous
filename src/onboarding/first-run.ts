@@ -364,6 +364,11 @@ export async function runFirstRun(deps: FirstRunDeps = {}): Promise<{
     try {
       const results = await collectServiceKeys({
         config: cfg,
+        env: deps.env,
+        chooseOpenRouterProbeModel: async () => {
+          await selectModel();
+          return selectedModel ?? (cfg.llm.provider === 'openrouter' ? cfg.llm.model : undefined);
+        },
         promptSecret: deps.promptSecret ?? createSecretPrompt(),
         print,
         getSecret: deps.getSecretAsync,

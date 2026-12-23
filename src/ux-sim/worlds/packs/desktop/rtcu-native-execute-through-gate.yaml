@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: RTCU-NATIVE-EXECUTE-THROUGH-GATE
-    module: src/ux-sim/sim-world/desktop/rtcu-native-execute-through-gate.ts

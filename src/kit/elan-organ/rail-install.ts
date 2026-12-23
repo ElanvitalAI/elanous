@@ -44,7 +44,8 @@ export function checkRailInstall(obs: CoordinatorObservation, stateRoot: string,
       const door = loadActDoors(obs.organ).find(d => d.id === 'rail-now');
       if (!door) throw new Error('Missing rail-now authority');
       const act = runActDoor({ stateRoot, organ: obs.organ, now, door, port,
-        items: [{ id: stage.kpi, version: 'rail.now', why: detail }] });
+        // No minutes here: the same request must read the same, or every new one starts the retries from one again.
+        items: [{ id: stage.kpi, version: 'rail.now', why: `${stage.kpi} over ${limit}` }] });
       railRequested = act.acted[0]?.ok === true;
       why += railRequested ? ' · Requested rail.now' : ' · ' + (act.acted[0]?.why ?? 'Rail request capped or busy');
     } catch (e) { why += ' · Rail repair failed: ' + String(e); }

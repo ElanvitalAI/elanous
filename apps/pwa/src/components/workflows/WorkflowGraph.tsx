@@ -1,3 +1,4 @@
+/// <reference path="../../css.d.ts" />
 // Archon-port T2B (2026-05-08) — DAG visual view + Phase 2 edit mode.
 //
 // Phase 1 (#1965): read-only graph render with custom variant cards.

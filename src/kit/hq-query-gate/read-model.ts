@@ -6,7 +6,7 @@
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { WorkNextContext } from '../work-pull/board-walk-live.js';
-import type { BoardWorkNextResult, WorkNextBoards } from '../work-pull/board-walk.js';
+import { lookOnlyDeps, type BoardWorkNextResult, type WorkNextBoards } from '../work-pull/board-walk.js';
 import type { WorkNextDeps } from '../../steward/space/work-next.js';
 import type { HqAnswer, HqGatePolicy, HqQuery, MsgListQuery, WorkNextQuery } from './index.js';
 
@@ -42,20 +42,18 @@ export function formatWorkNextAnswer(result: BoardWorkNextResult, json: boolean,
   return `${lines.join('\n')}\n`;
 }
 
-/** Hold every write of a walk: swaps and writer sets succeed on paper, rows wait in `held` (flushed only for a non-claim). */
-export function heldBoards(boards: WorkNextBoards, held: Array<() => void>): WorkNextBoards {
+/** Hold every write of a walk: a look (no write, no network read) whose rows wait in `held` (flushed only for an answer the gate
+ *  gives itself). `needsPull` hears what only the hand's own pull can do: close an obsolete repair cell, ask GitHub about a PR. */
+export function heldBoards(boards: WorkNextBoards, held: Array<() => void>, needsPull: (why: string) => void = () => {}): WorkNextBoards {
   return {
     versions: boards.versions,
     depsFor: (v) => {
       const real = boards.depsFor(v);
-      const { record: _r, lend: _l, resume: _s, ...rest } = real;
-      const deps: WorkNextDeps = {
-        ...rest,
-        swap: () => ({ outcome: 'swapped' as const }),
-        ...(real.setWriter ? { setWriter: () => ({ outcome: 'swapped' as const }) } : {}),
-        record: (row) => { held.push(() => real.record?.(row)); },
-      };
-      return deps;
+      const look = lookOnlyDeps(real, {
+        obsolete: (cell) => needsPull(`obsolete ${cell.id} waits to be closed`),
+        unknown: (pr) => needsPull(`the state of PR #${pr} is not known here`),
+      });
+      return { ...look, record: (row) => { held.push(() => real.record?.(row)); } };
     },
   };
 }
@@ -74,7 +72,7 @@ export function createReadModel(deps: ReadModelDeps): { run(q: HqQuery): HqAnswe
     if (!ledger || ledger.stamp !== stamp || ledger.slowAt !== slow.at || now - ledger.at >= policy.ledgerMaxAgeMs) {
       const fresh = deps.makeCtx(now);
       const s = slow.ctx;
-      ledger = { at: now, stamp, slowAt: slow.at, ctx: { ...fresh, active: s.active, openPrs: s.openPrs, waitFacts: s.waitFacts, parkFacts: s.parkFacts, lanes: s.lanes } };
+      ledger = { at: now, stamp, slowAt: slow.at, ctx: { ...fresh, active: s.active, openPrs: s.openPrs, waitFacts: s.waitFacts, parkFacts: s.parkFacts, lanes: s.lanes, ...(s.prFacts ? { prFacts: s.prFacts } : {}), ...(s.prFactsError ? { prFactsError: s.prFactsError } : {}), ...(s.mergedPrs ? { mergedPrs: s.mergedPrs } : {}) } };
       stats.ledgerBuilds++;
     }
     return { ctx: ledger.ctx, ageMs: now - slow.at, source };
@@ -84,8 +82,11 @@ export function createReadModel(deps: ReadModelDeps): { run(q: HqQuery): HqAnswe
     stats.workNext++;
     const { ctx, ageMs, source } = ctxNow();
     const held: Array<() => void> = [];
-    const result = deps.walk(q.seat, heldBoards(deps.boards(q, ctx), held), { ...(q.scope ? { scope: q.scope } : {}) });
+    let pullOnly: string | undefined;
+    const result = deps.walk(q.seat, heldBoards(deps.boards(q, ctx), held, (why) => { pullOnly ??= why; }), { ...(q.scope ? { scope: q.scope } : {}) });
     if (result.code === 0) { stats.needsCli++; return { kind: 'needs-cli', why: `work next: claimable ${result.cell.id} — the claim runs in the CLI`, ageMs }; }
+    if (ctx.prFactsError?.()) pullOnly ??= 'the open PRs are not known here';
+    if (pullOnly) { stats.needsCli++; return { kind: 'needs-cli', why: `work next: ${pullOnly} — the pull runs in the CLI`, ageMs }; }
     for (const write of held) { try { write(); } catch { /* a ledger row never blocks the answer (the CLI's rule) */ } }
     try { deps.fact(q.seat, result); } catch { /* fail-soft as in the CLI */ }
     let recipe = '';
@@ -155,7 +156,7 @@ export function liveReadModel(policy: () => HqGatePolicy): ReturnType<typeof cre
   return createReadModel({
     now: () => Date.now(),
     policy,
-    makeCtx: (now) => bw.liveWorkNextContext(now),
+    makeCtx: (now) => bw.liveWorkNextContext(now, { localPrsOnly: true }),
     stamp: liveLedgerStamp,
     boards: (q, ctx) => bw.liveWorkNextBoards(q.seat, { ctx, ...(q.version ? { version: q.version } : {}) }),
     walk: (seat, boards, opts) => walkMod.workNextAcrossBoards(seat, boards, opts),

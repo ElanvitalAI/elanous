@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-COS-INTAKE-LAND-INCIDENTS-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-RED-WAVE-530",
+      "reason": "Landing OP-owned incidents write COS intake rows with incident_key, ORG-SENSOR is registered, and landing-audit reads steward-mail tick time."
+    }
+  }
+}

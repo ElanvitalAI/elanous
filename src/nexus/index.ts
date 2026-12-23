@@ -30,6 +30,7 @@ import {
   type NexusRuntimeMeta,
 } from './runtime.js';
 import { nexusLockPath, nexusRuntimePath, nexusRootDir } from './paths.js';
+import { startNexusMemoryPublisher } from './memory-fact.js';
 import { createJsonlMemberEventStore, createNexusCapabilityRegistry } from './api/member-event-store.js';
 import { createPwaRegistration, type PwaRegistrationDeps } from './pwa-registration.js';
 import { resolveCurrentInstance } from '../instance/current.js';
@@ -121,6 +122,8 @@ import {
 import { discoverWorkflows as discoverWorkflowsForDaemon } from '../workflow-runtime/discovery.js';
 import { buildDefaultWorkflowDeps as buildWorkflowDaemonDeps } from './api/workflows.js';
 import { startNexusHttpServer, type NexusHttpServer, type NexusWsBridgeInit } from './api/http-server.js';
+import { createOutputCardActionDeps } from './api/output-card-handler.js';
+import { liveActiveProjectFolder } from './api/design-check.js';
 import { WorkerRegistryStore } from './worker-registry/store.js';
 import { readSubagentUxFromStore } from './worker-registry/subagent-ux.js';
 import { createNexusScrapsRouteOptions } from './api/scraps-web-digest.js';
@@ -655,6 +658,8 @@ export interface RunNexusOptions {
   mcpEnabled?: boolean;
   /** Test seams for observing the MCP reload callback through the real NEXUS server wiring. */
   startNexusHttpServerFn?: typeof startNexusHttpServer;
+  /** Replace the shell environment capture spawn in isolated boot tests. */
+  warmCapturedEnvForTesting?: () => void;
   /** DOCTOR-CONTRACT-CLI-TRIGGER (T2) test seam — the daemon-start kick's spawn boundary. Absent (production) = live config dir ·
    *  `spawnElanous` detached · 5 s after boot. Present = the same kick, reached in a test boot too, starting through this boundary. */
   doctorContractKick?: Pick<import('../cli/doctor-contract-kick.js').DoctorKickDeps, 'configDir' | 'spawnDetached' | 'platform' | 'contract'> & { delayMs?: number };
@@ -1048,6 +1053,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
   };
   writeNexusRuntime(runtime);
   opts.onRuntimeSidecarWrite?.(runtime);
+  const stopMemoryPublisher = startNexusMemoryPublisher(nexusRootDir(), startedAt);
   const pwaRegistration = createPwaRegistration(opts.pwaRegistrationDeps);
 
   // Apply user-config debug level + file flag in nexus mode. Mirror of
@@ -1090,6 +1096,8 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       level: startLevel, source: resolvedLevel.source,
       gateOpen: scopedMod.hotPathGateOpen(startLevel), surface: 'nexus',
     });
+    // NEXUS-STALL-NAMES-ITS-JOB — one line when this process's event loop stands still for more than a second.
+    (await import('./loop-stall.js')).startLoopStallReporter();
     dbgMod.debug.setFileEnabled(dbgCfg.file);
     // OH9 — 렌더 무음 시드(레벨 직교). 데몬은 기본 비억제 — level.json.render 명시 또는
     // config.debug.renderLogs 만 억제/override 를 결정한다.
@@ -1114,7 +1122,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       const off = storeMod.registerLogStoreSink(
         (s) => dbgMod.debug.registerSink(s),
         'nexus',
-        logsCfg.retention,
+        storeMod.LOG_RETENTION_DEFAULTS,
       );
       if (off) console.log(`logs: store ${storeMod.logsDbPath()} (surface=nexus · instance=${storeMod.resolveLogInstanceName()})`);
       const federationOff = (await import('../mss/logging/log-federation.js')).registerLogFederationWorker();
@@ -3516,7 +3524,8 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     // daemon frozen) and the terminal module import (~0.9 s). Warm both off the event loop shortly after boot.
     if (!opts.startNexusHttpServerFn) {
       const warm = setTimeout(() => {
-        void import('../shell-env-bootstrap.js').then(({ warmCapturedEnv }) => warmCapturedEnv()).catch(() => undefined);
+        if (opts.warmCapturedEnvForTesting) opts.warmCapturedEnvForTesting();
+        else void import('../shell-env-bootstrap.js').then(({ warmCapturedEnv }) => warmCapturedEnv()).catch(() => undefined);
         void import('../web-terminal/preview-tap-registry.js').then(() => import('../preview/terminal.js')).catch(() => undefined);
       }, 1_500);
       (warm as { unref?: () => void }).unref?.();
@@ -3554,10 +3563,16 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     // Nexus alone owns this WAL store. A failed open leaves the authenticated projection at 503;
     // the TUI cannot silently replace the ledger with hosts.json in worker_hosts mode.
     if (!opts.startNexusHttpServerFn) {
-      try { workerRegistryStore = new WorkerRegistryStore(joinPath(nexusRootDir(), 'worker-registry.sqlite')); }
-      catch { workerRegistryStore = undefined; }
+      try {
+        workerRegistryStore = new WorkerRegistryStore(joinPath(nexusRootDir(), 'worker-registry.sqlite'));
+        try { workerRegistryStore.pruneWatch(); }
+        catch (error) { debug.log('nexus.worker-registry', 'watch-prune-failed', { error: String(error) }); }
+      } catch { workerRegistryStore = undefined; }
     }
+    const outputCardRoot = joinPath(effectiveInstanceRoot(), 'rtcu');
     httpServer = startHttpServer({
+      outputCardRoot,
+      outputCardActionDeps: createOutputCardActionDeps(outputCardRoot, liveActiveProjectFolder),
       workerRegistrySnapshot: () => {
         if (!workerRegistryStore) throw new Error('worker registry unavailable');
         return workerRegistryStore.snapshot();
@@ -4159,6 +4174,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       close('storage', () => appStorageService?.close());
       appStorageService = undefined;
     }
+    stopMemoryPublisher();
     try { deleteNexusRuntime(); } catch { /* best-effort */ }
     release();
     if (drained && failures.length) throw new Error('close failed: ' + failures.join(','));

@@ -21,7 +21,7 @@ import { DEFAULT_CODEX_ACCOUNT, isValidAccountName } from '../../oauth/codex-acc
 
 const REPO = resolve(import.meta.dir, '../../..');
 export const DEFAULT_PLAYBOOK = 'graphs/policies/homeostasis-default-playbook.yaml';
-export const OPS = ['recipe.load', 'disk.measure', 'doors.run', 'disk.after', 'host.exclude', 'host.include', 'hosts.reach', 'creds.scan', 'creds.renew', 'agent.retick', 'agent.deputy', 'agent.restart', 'card', 'prescriptions.consume', 'rx.door', 'proc.reap', 'load.measure'] as const;
+export const OPS = ['recipe.load', 'disk.measure', 'doors.run', 'disk.after', 'host.exclude', 'host.include', 'hosts.reach', 'creds.scan', 'creds.renew', 'agent.retick', 'agent.deputy', 'agent.restart', 'card', 'prescriptions.consume', 'rx.door', 'proc.reap', 'load.measure', 'hold.review'] as const;
 export type Op = typeof OPS[number];
 
 export interface PbNode { readonly id: string; readonly op: Op | 'gate'; readonly doors: readonly (readonly string[])[]; readonly text: string;
@@ -69,14 +69,18 @@ export function parsePlaybook(text: string): { pb: Playbook | null; errors: stri
 }
 
 export interface HostView { readonly host: string; readonly hq: boolean; readonly health: string; readonly note: string | null; readonly holdNote?: string }
-export interface KitState { readonly unreachable: Readonly<Record<string, number>>; readonly excluded: readonly string[] }
+export interface KitState { readonly unreachable: Readonly<Record<string, number>>; readonly excluded: readonly string[];
+  /** When this kit closed each host it still holds. */
+  readonly heldSince?: Readonly<Record<string, string>>;
+  /** Hosts whose long hold a person was already told about. One message for each hold. */
+  readonly heldTold?: readonly string[] }
 export interface KitPorts {
   now(): Date;
   hosts(): HostView[];
   reachable(host: string): boolean;
   diskPct(host: string): number | null;
   runDoor(host: string, argv: readonly string[]): { ok: boolean; line: string };
-  setHealth(host: string, health: 'unhealthy' | 'healthy', note: string, confirmedReachHold?: string): boolean;
+  setHealth(host: string, health: 'unhealthy' | 'healthy', note: string, confirmedReachHold?: string | null): boolean;
   creds(): Array<{ id: string; expiresAtMs: number | null }>;
   /** Queue the existing renewal graph; the live caller drains it before exiting. */
   renewCredentials?(warnHours: number): void;
@@ -88,6 +92,8 @@ export interface KitPorts {
   /** A receipt of the agent's duty state right now (`late:a,b · unmeasured:c · ok:n`) — null = not an agent with a contract. */
   measure(agent: string): string | null;
   card(key: string, line: string): void;
+  /** One line for the coordinator's ledger. It never reaches a person. */
+  note?(line: string): void;
   row(r: Record<string, unknown>): void;
   readState(): KitState; writeState(s: KitState): void;
   readText(repoRel: string): string | null;
@@ -154,6 +160,17 @@ export function recipeBlock(knowhow: string | null, recipe: string | null): stri
   return lines.slice(i, end < 0 ? undefined : end).join('\n').trim();
 }
 
+/** GUARDIAN-HOMEOSTASIS-RELEASE: the hold class a homeostasis hold note names (`homeostasis:<duty> …`) — load (maintenance window
+ *  of move-heavy-work) · disk · reach. Each class has exactly one release owner: load/disk → the consume-prescriptions sweep (and
+ *  the disk-pressure duty for disk) · reach → host-facts/host-hold. null = a hold no release duty owns. */
+export function holdClass(note: string | undefined): 'load' | 'disk' | 'reach' | null {
+  const duty = /^homeostasis:([a-z-]+)[ :]?/u.exec(note ?? '')?.[1] ?? '';
+  if (duty === 'load' || duty === 'move-heavy-work') return 'load';
+  if (duty === 'disk' || duty === 'disk-pressure' || duty === 'disk-pressure-gc') return 'disk';
+  if (duty === 'host-facts' || duty === 'host-unreachable' || duty === 'hold-out-of-placement' || duty === 'host-exclude') return 'reach';
+  return null;
+}
+
 /** Load a playbook (path from the duty) — E8: missing/malformed → the kit default ⊕ the reason. */
 export function loadPlaybook(path: string | null, read: (p: string) => string | null): { pb: Playbook; usedDefault: boolean; problem: string | null } {
   const tryOne = (p: string): { pb: Playbook | null; why: string | null } => {
@@ -178,6 +195,10 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
   const state = p.readState();
   const unreachable: Record<string, number> = { ...state.unreachable };
   const excluded = new Set(state.excluded);
+  const heldSince: Record<string, string> = { ...state.heldSince };
+  const heldTold = new Set(state.heldTold);
+  const save = () => p.writeState({ unreachable, excluded: [...excluded].sort(), heldSince: Object.fromEntries(Object.entries(heldSince).filter(([h]) => excluded.has(h))),
+    heldTold: [...heldTold].filter(h => excluded.has(h)).sort() });
   const trail: string[] = []; const failed: string[] = [];
   const retired = pb.forEach === 'placement-hosts' ? p.retiredHosts?.(now) : undefined;
   const fleet = pb.forEach ? p.hosts().filter(host => !retired?.has(host.host)) : [];
@@ -192,9 +213,23 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
   }
   const inp = (k: string, d: number) => pb.inputs[k] ?? d;
   for (const host of targets) {
-    const holdNote = fleet.find(h => h.host === host)?.holdNote;
-    const reachHold = /^homeostasis:(?:host-facts|host-unreachable|hold-out-of-placement) /u.test(holdNote ?? '') ? holdNote : undefined;
-    let cur = pb.entry; let steps = 0; let used: number | null = null;
+    const view = fleet.find(h => h.host === host);
+    const holdNote = view?.holdNote;
+    const heldForLoad = /^homeostasis:(?:load|move-heavy-work) /u.test(holdNote ?? '');
+    const reachHold = holdClass(holdNote) === 'reach' ? holdNote : undefined;
+    const diskHold = holdClass(holdNote) === 'disk' ? holdNote : undefined;
+    const loadHold = heldForLoad ? holdNote : undefined;
+    // The periodic disk duty also checks load holds: prescription-driven load playbooks may never run again.
+    if (o.owner === 'guardian' && o.duty === 'disk-pressure' && loadHold) {
+      const ratio = p.loadRatio(host);
+      if (ratio !== null && Number.isFinite(ratio) && ratio < 0.8) {
+        const ok = p.setHealth(host, 'healthy', `homeostasis:load recovered ${ratio.toFixed(2)} (by ${o.by})`, loadHold);
+        if (ok) excluded.delete(host);
+        else failed.push(`${host}:load-hold-release`);
+        p.row({ at, kind: 'hold-release', duty: 'load', host, by: o.by, outcome: ok ? 'done' : 'fail', observed: ratio, hold: loadHold });
+      }
+    }
+    let cur = pb.entry; let steps = 0; let used: number | null = null; let measuredLoad = false; let full = false;
     let credentialCardDetail = '';
     while (steps++ < pb.maxSteps) {
       const node = pb.nodes.find(n => n.id === cur);
@@ -230,21 +265,39 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
           detail = lines.join(' | '); break;
         }
         case 'host.exclude': {
+          full = !measuredLoad && !reach.size;
           if (excluded.has(host)) { outcome = 'done'; detail = 'already excluded'; break; }
           const ok = p.setHealth(host, 'unhealthy', `homeostasis:${o.duty} ${used ?? '?'}% (by ${o.by})`);
-          if (ok) excluded.add(host);
+          if (ok) { excluded.add(host); heldSince[host] = at; heldTold.delete(host); }
           outcome = ok ? 'done' : 'fail'; detail = ok ? 'excluded' : 'world write failed';
           if (reach.size) {
             if (ok) card(`host-excluded:${host}`, `[homeostasis] ${host} held out of placement after failed reachability. A successful reach probe will restore placement.`);
             break;
           }
-          card(`host-excluded:${host}`, `[homeostasis] ${host} 제외 — ${o.duty} ${used ?? '?'}% · 복귀는 ${inp('include_below_pct', 85)}% 아래에서 자동 (by ${o.by})`);
+          // Closing a busy or full host is ordinary upkeep: one ledger line. `hold.review` tells a person when it does not come back.
+          p.note?.(`[homeostasis] ${host} 제외 — ${o.duty} ${used ?? '?'}% · 까닭이 풀리면 자동 복귀 (by ${o.by})`);
           break;
         }
         case 'host.include': {
-          if (!reach.size && !excluded.has(host)) { outcome = 'skip'; detail = 'not excluded by the kit'; break; }
-          const ok = p.setHealth(host, 'healthy', `homeostasis:${o.duty} recovered ${used ?? '?'}% (by ${o.by})`, reach.get(host) ? reachHold : undefined);
-          if (ok) excluded.delete(host);
+          // Only the check that closed a host opens it (12-23: the disk check opened hosts that were closed for load).
+          if (heldForLoad && !measuredLoad) { outcome = 'skip'; detail = 'held for load'; break; }
+          if (measuredLoad && holdNote && !heldForLoad) { outcome = 'skip'; detail = 'not held for load'; break; }
+          // a recovered reading of one class never lifts another class's hold (disk recovered ≠ load recovered)
+          if (!reach.size && holdNote && holdClass(holdNote) !== holdClass(`homeostasis:${o.duty} `)) { outcome = 'skip'; detail = `held by ${holdClass(holdNote) ?? 'unowned'}`; break; }
+          const observedHold = reach.size ? (reach.get(host) ? reachHold : undefined)
+            : o.duty === 'disk-pressure' ? diskHold : o.duty === 'load' || o.duty === 'move-heavy-work' ? loadHold : undefined;
+          if (!observedHold && (holdNote || reach.size || !excluded.has(host))) { outcome = 'skip'; detail = 'no matching hold'; break; }
+          const ok = p.setHealth(host, 'healthy', `homeostasis:${o.duty} recovered ${used ?? '?'}% (by ${o.by})`, observedHold ?? null);
+          if (ok) {
+            excluded.delete(host);
+            const cls = holdClass(holdNote) ?? holdClass(`homeostasis:${o.duty} `);
+            if (!reach.size && (cls === 'load' || cls === 'disk')) {
+              const measured = cls === 'load' ? (used !== null ? `load/cores ${(used / 100).toFixed(2)}` : '?') : `${used ?? '?'}%`;
+              const below = cls === 'load' ? inp('include_below_ratio', 1) : inp('include_below_pct', 85);
+              p.row({ at, kind: 'hold-release', host, class: cls, measured, below, hold: observedHold ?? holdNote ?? `homeostasis:${o.duty}`, ok, by: o.by, duty: o.duty, outcome: 'done', observed: used });
+            }
+            if (!reach.size) p.note?.(`[homeostasis] ${host} 복귀 — ${o.duty} ${used ?? '?'}% (by ${o.by})`);
+          }
           outcome = ok ? 'done' : 'fail'; detail = ok ? 're-admitted' : 'world write failed'; break;
         }
         case 'hosts.reach': {
@@ -309,7 +362,10 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
           // row each · the outcome is NOT graded here (the auditor's next cycle verifies)
           // row shape = kit/coord-homeostasis Prescription (finding · host · sign · action) — the action verb picks the playbook,
           // then the sign (hygiene class) · host «-»/absent = this host
-          const open = p.prescriptions(); const done: string[] = []; let anyFailed = false;
+          // GUARDIAN-HOMEOSTASIS-RELEASE: the release duty of every load/disk hold homeostasis placed — re-measure each held host and
+          // lift the hold once the reading is back under the class's own re-admit line (no relief door runs) · one hold-release row
+          const released = releaseRecoveredHolds(p, node.map, read, o, at, excluded);
+          const open = p.prescriptions(); const done: string[] = [...released]; let anyFailed = false;
           let retiredHosts: ReadonlySet<string> | undefined;
           let unsupportedRoutes: Obj | undefined;
           for (const rx of open) {
@@ -354,13 +410,13 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
                 card(`rx-readback:${ownerSeat}:${fid}`, `[homeostasis] 처방 소비 영수 → ${ownerSeat} (${agent} 루프) — 시도: ${cls} · 결과: not executed (unsupported) · 회신 창: 이 카드를 ${ownerSeat} 자리에서 읽어 다음 사이클 검증과 대조`);
               done.push(`${fid}:unsupported`); continue;
             }
-            p.writeState({ unreachable, excluded: [...excluded].sort() });
+            save();
             // 대표 11:41 alert → 인지 → 조치: a prescription about an agent carries a before/after receipt of that agent's duties (the
             // auditor still verifies on its next cycle — this is the consumer's own re-measure, not a verdict)
             const before = agent ? p.measure(agent) : null;
             const r = runPlaybook(pbPath, null, p, { ...o, duty: cls, onlyHost: target, rx, leaseGen: undefined, dispatching: { owner: o.owner, duty: o.duty } });
             const after = agent ? p.measure(agent) : null;
-            const st = p.readState(); Object.assign(unreachable, st.unreachable); excluded.clear(); for (const h of st.excluded) excluded.add(h);
+            const st = p.readState(); Object.assign(unreachable, st.unreachable); excluded.clear(); for (const h of st.excluded) excluded.add(h); Object.assign(heldSince, st.heldSince); heldTold.clear(); for (const h of st.heldTold ?? []) heldTold.add(h);
             // a sub-run with a failed node is NOT an executed prescription — consumed as executed:false with its trail (the auditor
             // sees it and re-routes) · the parent node reports `failed`
             const executed = r.failed.length === 0; if (!executed) anyFailed = true;
@@ -368,7 +424,7 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
             // LOOP-ADDRESS-ROUTING: an executed (or failed) sub-run leaves the row + trail for the auditor — never a readback
             // card (RX3's invariant: the system acted). A readback exists only for an unsupported prescription (below).
           }
-          outcome = !open.length ? 'empty' : anyFailed ? 'failed' : 'consumed'; detail = done.join(',') || 'no open prescription'; break;
+          outcome = !open.length ? (released.length ? 'released' : 'empty') : anyFailed ? 'failed' : 'consumed'; detail = done.join(',') || 'no open prescription'; break;
         }
         case 'rx.door': {
           // a prescription's own product door (argv after `eln`) — only when it starts with one of this node's allowed prefixes
@@ -385,10 +441,24 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
           const r = p.reap(host, pid, match); outcome = r.ok ? 'done' : 'fail'; detail = `${host} pid ${pid} — ${r.line}`; break;
         }
         case 'load.measure': {
+          measuredLoad = true;
           const r = p.loadRatio(host);
           if (r === null) { outcome = 'unreachable'; detail = 'no reading'; break; }
           used = Math.round(r * 100); detail = `load/cores ${r.toFixed(2)}`;
-          outcome = r >= inp('shed_ratio', 1.5) ? 'pressure' : r < inp('include_below_ratio', 0.8) ? 'recovered' : 'ok'; break;
+          outcome = r >= inp('shed_ratio', 1.5) ? 'pressure' : r < inp('include_below_ratio', 1) ? 'recovered' : 'ok'; break;
+        }
+        case 'hold.review': {
+          // Runs for every host each pass. Load is a reason for less new work, never for a closed host, so a host still held for load returns now.
+          if (!excluded.has(host)) { outcome = 'skip'; detail = 'not held'; break; }
+          if (heldForLoad && !full && p.setHealth(host, 'healthy', `homeostasis:${o.duty} recovered: load does not close a host (by ${o.by})`)) { // a full disk keeps it closed
+            excluded.delete(host); outcome = 'returned'; detail = 'was held for load';
+            p.row({ at, kind: 'hold-release', host, class: 'load', hold: holdNote ?? `homeostasis:${o.duty}`, measured: 'load-unheld', below: inp('include_below_ratio', 1), ok: true, by: o.by, duty: o.duty });
+            p.note?.(`[homeostasis] ${host} 복귀 — 부하는 서버를 닫는 까닭이 아님 (by ${o.by})`); break;
+          }
+          const since = heldSince[host] ??= at, min = Math.floor((now.getTime() - Date.parse(since)) / 60_000);
+          outcome = 'held'; detail = used === null ? 'not measured' : `disk ${used}%`;
+          if (min >= inp('hold_alarm_min', 30) && !heldTold.has(host)) { heldTold.add(host); card(`host-held:${host}`, `[사고] ${host} 서버가 ${min}분째 일을 받지 못하고 있습니다. 까닭: ${(holdNote ?? view?.note ?? '').replace(/^homeostasis:/u, '').slice(0, 60)} · 지금: ${detail}`); }
+          detail += ` · ${min} min`; break;
         }
         case 'card': {
           card(`playbook-card:${o.owner}:${o.duty}:${host}`,
@@ -406,13 +476,46 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
       cur = next;
     }
   }
-  p.writeState({ unreachable, excluded: [...excluded].sort() });
+  save();
   // `ok` = no node ended fail/error — the duty observer takes only an ok completion as the duty's fact (a failed run is not «done»)
   // a per-host playbook that found no host to act on (fleet view empty · host lookup failed · onlyHost not in the fleet) did not do
   // its duty — never an ok completion that would refresh the duty fact
   if (pb.forEach && targets.length === 0) failed.push(`no-target:${o.onlyHost ?? 'fleet'}`);
   p.row({ at, kind: 'playbook-done', playbook: pb.id, duty: o.duty, owner: o.owner, by: o.by, degraded: o.degraded, usedDefault, hosts: targets.length, ok: failed.length === 0, failed: failed.slice(0, 20), leaseGen: o.leaseGen });
   return { playbook: pb.id, usedDefault, hosts: targets, trail, cards, done: true, failed };
+}
+
+/** Release every homeostasis load/disk hold whose host measures recovered (thresholds = the class playbook's own include line).
+ *  Writes one `hold-release` row per lifted hold and a card for a hold no release duty owns. Returns `<host>:released(<class>)`. */
+function releaseRecoveredHolds(p: KitPorts, map: Readonly<Record<string, string>>, read: (rel: string) => string | null, o: RunOpts, at: string, excluded: Set<string>): string[] {
+  const out: string[] = [];
+  let hosts: HostView[] = [];
+  try { hosts = p.hosts(); } catch { return out; }
+  const inputsOf = (cls: string): Readonly<Record<string, number>> => {
+    const path = map[cls]; const pb = path ? parsePlaybook(read(path) ?? '').pb : null;
+    return pb?.inputs ?? {};
+  };
+  for (const h of hosts) {
+    if (!h.holdNote || !/^homeostasis:/u.test(h.holdNote)) continue;
+    const cls = holdClass(h.holdNote);
+    if (cls === 'reach') continue; // host-facts / host-hold own the reach hold (confirmed probe)
+    if (cls === null) {
+      p.row({ at, kind: 'hold-unowned', host: h.host, hold: h.holdNote, by: o.by });
+      p.card(`hold-unowned:${h.host}`, `[homeostasis] ${h.host} hold has no release duty: ${h.holdNote}`);
+      continue;
+    }
+    const inp = inputsOf(cls);
+    const reading = cls === 'load' ? p.loadRatio(h.host) : p.diskPct(h.host);
+    const line = cls === 'load' ? (inp.include_below_ratio ?? 0.8) : (inp.include_below_pct ?? 85);
+    if (reading === null || reading >= line) continue;
+    const measured = cls === 'load' ? `load/cores ${reading.toFixed(2)}` : `${reading}%`;
+    const ok = p.setHealth(h.host, 'healthy', `homeostasis:${cls} released ${measured} (by ${o.by})`, h.holdNote);
+    p.row({ at, kind: 'hold-release', host: h.host, class: cls, hold: h.holdNote, measured, below: line, ok, by: o.by, duty: o.duty });
+    if (!ok) continue;
+    excluded.delete(h.host);
+    out.push(`${h.host}:released(${cls})`);
+  }
+  return out;
 }
 
 /** Repo-relative text reader (the live port). */

@@ -317,10 +317,34 @@ export async function answerOwnInbox(d: OwnInboxDeps): Promise<OwnInboxReport> {
   } catch { return out; }
   if (mails.length > policy.pendingFetchMax) { mails.pop(); out.deferred = true; }
   const cap = Math.max(1, d.max ?? policy.maxBundledRepliesPerTick);
+  // Recover before routing: a lone outstanding pointer would otherwise take the single-mail voice path.
+  const retries = new Map<number, { id: number; recipient: string; body: string; folded: boolean }>();
+  if (mails.length) {
+    try {
+      const rows = d.store.db.query(`SELECT id, recipient, body, json_extract(refs_json, '$[1]') AS marker
+        FROM msg_messages WHERE recipient IN (SELECT value FROM json_each(?)) AND sender = ? AND id > ?
+          AND kind = 'reply' AND reply_to IS NOT NULL AND json_valid(refs_json)
+          AND refs_json LIKE '%"own-inbox-bundle:%'`).all(JSON.stringify([...new Set(mails.map(m => m.from))]),
+          d.address, Math.min(...mails.map(m => m.id))) as { id: number; recipient: string; body: string; marker: string }[];
+      for (const row of rows) {
+        const match = /^own-inbox-bundle:(folded|voiced):([0-9,]+)$/.exec(row.marker);
+        if (!match) continue;
+        const bundle = { ...row, folded: match[1] === 'folded' };
+        for (const id of match[2]!.split(',')) retries.set(Number(id), bundle);
+      }
+    } catch { out.failed.push(...mails.map(m => m.id)); return out; }
+  }
   // Keep each bundle on one route so its alias note applies to every message.
   const bySender = new Map<string, Message[]>();
   const prescription = readPrescriptionMailPolicy();
   for (const m of mails) {
+    const bundle = retries.get(m.id);
+    if (bundle && bundle.recipient === m.from) {
+      if (!tickHasTime()) { out.deferred = true; break; }
+      out.read++;
+      finishBundleMail(d, m, bundle.id, { reply: bundle.body, folded: bundle.folded, refs: [] }, out, true);
+      continue;
+    }
     // DSP-INBOX-DEAD-SINCE-1213 r1: a reply-duty sender's request is answered on its own (reply_to each) — with or without a deadline
     const separate = requestDoor(m) || isElanTalk(m) || prescription?.requestDuty.senders.includes(m.from.trim().toUpperCase()) && (m.intent === 'request' || m.kind === 'request');
     const route = viaAlias(d.address, m, d.aliases);
@@ -383,14 +407,15 @@ async function answerOne(d: OwnInboxDeps, m: Message, out: OwnInboxReport): Prom
       return result.reply;
     }
     const posted = d.store.post(reply, { dedupe: false });
-    if (receipt(d.store, m.id, m.to, 'seen')) out.seen += 1;
+    if (postedReplyId(posted) !== null && receipt(d.store, m.id, m.to, 'seen')) out.seen += 1;
     return posted;
   };
   if (dr) {
     receipt(d.store, m.id, m.to, 'delivered');
     try {
       const text = doorText(dr, m.id);
-      postReply({ from: d.address, to: m.from, body: viaAlias(d.address, m, d.aliases) + text, kind: 'reply', replyTo: m.id, refs: [...new Set([`msg:${m.id}`, ...dr.refs])].slice(0, 12) });
+      const posted = postReply({ from: d.address, to: m.from, body: viaAlias(d.address, m, d.aliases) + text, kind: 'reply', replyTo: m.id, refs: [...new Set([`msg:${m.id}`, ...dr.refs])].slice(0, 12) });
+      if (postedReplyId(posted) === null) { out.failed.push(m.id); return; }
     } catch { out.failed.push(m.id); return; }
     out.answered += 1;
     return;
@@ -426,6 +451,7 @@ async function answerOne(d: OwnInboxDeps, m: Message, out: OwnInboxReport): Prom
     replyId = postedReplyId(postReply({ from: d.address, to: m.from, body: viaAlias(d.address, m, d.aliases) + oneLineReply(v.reply, m.id), kind: 'reply', replyTo: m.id,
       refs: [`msg:${m.id}`, ...v.refs.filter(r => r !== `mail:${m.id}`)].slice(0, 12) }));
   } catch { out.failed.push(m.id); return; }
+  if (replyId === null) { out.failed.push(m.id); return; }
   out.answered += 1;
   busPost(d, m, replyId, v, out);
 }
@@ -446,7 +472,8 @@ async function answerBundled(d: OwnInboxDeps, g: readonly Message[], out: OwnInb
     receipt(d.store, m.id, m.to, 'delivered');
     try {
       const text = doorText(dr, m.id);
-      d.store.post({ from: d.address, to: m.from, body: viaAlias(d.address, m, d.aliases) + text, kind: 'reply', replyTo: m.id, refs: [...new Set([`msg:${m.id}`, ...dr.refs])].slice(0, 12) }, { dedupe: false });
+      const posted = d.store.post({ from: d.address, to: m.from, body: viaAlias(d.address, m, d.aliases) + text, kind: 'reply', replyTo: m.id, refs: [...new Set([`msg:${m.id}`, ...dr.refs])].slice(0, 12) }, { dedupe: false });
+      if (postedReplyId(posted) === null) { out.failed.push(m.id); continue; }
     } catch { out.failed.push(m.id); continue; }
     out.answered += 1;
     if (receipt(d.store, m.id, m.to, 'seen')) out.seen += 1;
@@ -469,8 +496,8 @@ async function answerBundled(d: OwnInboxDeps, g: readonly Message[], out: OwnInb
   }
   if (context && voiceThought(v)) out.contextRode = (out.contextRode ?? 0) + 1;
   if (!tickHasTime()) { out.deferred = true; return; }
-  for (const m of voiceMails) receipt(d.store, m.id, m.to, 'delivered');
   if (v.withheld) {
+    for (const m of voiceMails) receipt(d.store, m.id, m.to, 'delivered');
     // one refusal covers the sender's bundle — each mail is acked, none is mailed
     for (const m of voiceMails) {
       try { d.store.ackMessage(m.to, m.id); } catch { /* the incident still carries it */ }
@@ -478,15 +505,31 @@ async function answerBundled(d: OwnInboxDeps, g: readonly Message[], out: OwnInb
     }
     return;
   }
-  const itemRefs = [...new Set([`msg:${oldest.id}`, ...voiceMails.map(m => `msg:${m.id}`), ...v.refs.filter(r => r !== `mail:${oldest.id}`)])];
+  // Persist exact membership with the answer, including ids beyond the 12 displayed refs.
+  const marker = `own-inbox-bundle:${v.folded ? 'folded' : 'voiced'}:${voiceMails.filter(m => m.id !== oldest.id).map(m => m.id).join(',')}`;
+  const itemRefs = [...new Set([`msg:${oldest.id}`, marker, ...voiceMails.map(m => `msg:${m.id}`), ...v.refs.filter(r => r !== `mail:${oldest.id}`)])];
   let replyId: number | null;
   try {
     replyId = postedReplyId(d.store.post({ from: d.address, to: oldest.from, body: viaAlias(d.address, oldest, d.aliases) + oneLineReply(v.reply, oldest.id), kind: 'reply', replyTo: oldest.id,
       refs: itemRefs.slice(0, 12) }, { dedupe: false }));
   } catch { out.failed.push(...voiceMails.map(m => m.id)); return; }
-  out.answered += voiceMails.length;
-  for (const m of voiceMails) if (receipt(d.store, m.id, m.to, 'seen')) out.seen += 1;
-  for (const m of voiceMails) busPost(d, m, replyId, v, out);
+  if (replyId === null) { out.failed.push(...voiceMails.map(m => m.id)); return; }
+  for (const m of voiceMails) finishBundleMail(d, m, replyId, v, out, m.id !== oldest.id);
+}
+
+function finishBundleMail(d: OwnInboxDeps, m: Message, replyId: number, v: OwnInboxVoice, out: OwnInboxReport, pointer: boolean): void {
+  if (pointer) {
+    try {
+      const posted = d.store.post({ from: d.address, to: m.from, kind: 'reply', intent: 'info', needsAck: false, replyTo: m.id,
+        body: `${viaAlias(d.address, m, d.aliases)}msg:${m.id} → Answered in bundled reply #${replyId}`, refs: [`msg:${m.id}`, `msg:${replyId}`] }, { dedupe: false });
+      if (postedReplyId(posted) === null) { out.failed.push(m.id); return; }
+    } catch { out.failed.push(m.id); return; }
+  }
+  // Even delivered can consume informational mail. Wait for the thread row before either receipt.
+  receipt(d.store, m.id, m.to, 'delivered');
+  if (receipt(d.store, m.id, m.to, 'seen')) out.seen += 1;
+  out.answered++;
+  busPost(d, m, replyId, v, out);
 }
 
 /** The answered mail's bus item (idempotent by key) — fail-soft: the reply is the fact, the bus item is context. */

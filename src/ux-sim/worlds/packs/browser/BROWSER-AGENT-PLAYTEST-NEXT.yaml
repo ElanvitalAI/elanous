@@ -1,0 +1,8 @@
+schema: 1
+world: browser
+scenarios:
+  - { id: BROWSER-AGENT-PLAYTEST-NEXT, module: src/ux-sim/sim-world/browser/BROWSER-AGENT-PLAYTEST-NEXT.ts }
+fixtures:
+  title: Adding one item adds two
+  expected: 'Cart: 1'
+  actual: 'Cart: 2'

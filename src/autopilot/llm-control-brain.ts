@@ -47,6 +47,8 @@ export interface LlmControlBrainOpts {
   readonly historyLimit?: number;
   /** 결정 관측 훅(전사·디버그). */
   readonly onDecision?: (decision: ControlDecision, raw: string) => void;
+  /** Called when the LLM call itself failed. Return = wait as before · throw = the caller ends its loop with that error. */
+  readonly onCallError?: (error: unknown) => void;
   /** 도메인별 프롬프트가 기본 제어 프롬프트를 대체할 때 사용한다. */
   readonly messageBuilder?: (obs: ControlObservation, history: readonly string[]) => LLMMessage[];
   /** 도메인별 원문→결정 어댑터. 비동기 부작용(search context 기록 등)도 허용한다. */
@@ -185,6 +187,7 @@ export function createLlmControlBrain(opts: LlmControlBrainOpts): RunSupervisor 
         // Provider failures remain fail-soft; malformed/unknown actions are reported separately below.
         debug.log('autopilot.control', 'brain-error', { step: obs.step, error: e instanceof Error ? e.message : String(e) });
         record(`${obs.step}:error`);
+        if (!externalSignal?.aborted) opts.onCallError?.(e);
         return { action: 'wait' };
       } finally {
         if (timer) clearTimeout(timer); // 정상 호출마다 타이머 잔존 방지(review·누수)

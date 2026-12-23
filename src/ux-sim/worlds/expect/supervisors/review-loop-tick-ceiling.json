@@ -15,6 +15,11 @@
       "expect": "green",
       "greenSince": "2026-12-14 REVIEW-LOOP-TICK-CEILING",
       "reason": "The live land-ledger reader feeds ten review-required events into the supervisor entry and starts eight reviews."
+    },
+    "supervisors/REVIEW-LOOP-TICK-CEILING-PHASE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 REVIEW-TICK-USES-ITS-ROOM",
+      "reason": "The phase ledger row reaches the supervisor tick: ACCEL starts twelve reviews and MAINT four."
     }
   }
 }

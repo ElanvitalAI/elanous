@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-SPOT-CATCHUP-FROM-BUNDLE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-SPOT-CATCHUP-FROM-BUNDLE-PROOF.ts, tools: [zstd, git, python3, jq] }

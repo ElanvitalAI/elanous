@@ -9,7 +9,8 @@ for_each: hosts
 inputs:
   pressure_pct: 92       # at/above → relief doors
   exclude_pct: 97        # still at/above after relief → exclude the host from placement
-  include_below_pct: 85  # a host this kit excluded comes back only below this (hysteresis)
+  include_below_pct: 85  # a host this kit excluded for its disk comes back only below this (hysteresis)
+  hold_alarm_min: 30     # held longer than this: one incident message. A shorter hold stays in the COS ledger.
 entry_node: recipe
 nodes:
   - { node_id: recipe, op: recipe.load }
@@ -25,11 +26,13 @@ nodes:
   - { node_id: after, op: disk.after }
   - { node_id: exclude, op: host.exclude }
   - { node_id: include, op: host.include }
+  - { node_id: review, op: hold.review }
   - { node_id: done, kind: gate }
 edges:
   - { from: recipe, on: outcome, map: { '*': measure } }
-  - { from: measure, on: outcome, map: { pressure: relieve, recovered: include, ok: done, unreachable: done } }
+  - { from: measure, on: outcome, map: { pressure: relieve, recovered: include, ok: review, unreachable: review } }
   - { from: relieve, on: outcome, map: { '*': after } }
-  - { from: after, on: outcome, map: { low: exclude, ok: done, unreachable: done } }
-  - { from: exclude, on: outcome, map: { '*': done } }
-  - { from: include, on: outcome, map: { '*': done } }
+  - { from: after, on: outcome, map: { low: exclude, ok: review, unreachable: review } }
+  - { from: exclude, on: outcome, map: { '*': review } }
+  - { from: include, on: outcome, map: { '*': review } }
+  - { from: review, on: outcome, map: { '*': done } }

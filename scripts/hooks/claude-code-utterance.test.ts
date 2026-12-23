@@ -198,7 +198,7 @@ test('UserPromptSubmit reaches the human Claude Code utterance query', async () 
   const temp = mkdtempSync(join(tmpdir(), 'claude-utterance-hook-'));
   const prompt = `hook-human-${crypto.randomUUID()}`;
   const from = new Date(Date.now() - 60_000).toISOString();
-  const env = { ...process.env, ELANOUS_BIN: join(root, 'bin/elanous.mjs'), ELANOUS_STATE_DIR: temp };
+  const env = { ...process.env, ELANOUS_BIN: join(root, 'bin/elanous.mjs'), ELANOUS_STATE_DIR: temp, ELANOUS_CONFIG_DIR: temp };
   try {
     const hook = Bun.spawnSync(['bash', join(import.meta.dir, 'claude-code-utterance.sh')], {
       cwd: root, env, stdin: new TextEncoder().encode(JSON.stringify({ prompt, session_id: 'hook-test', cwd: root })),
@@ -212,7 +212,7 @@ test('UserPromptSubmit reaches the human Claude Code utterance query', async () 
       if (existsSync(dbPath)) {
         try {
           const db = new Database(dbPath, { readonly: true });
-          try { recorded = Boolean(db.query('SELECT id FROM events WHERE text = ?').get(prompt)); }
+          try { recorded = Boolean(db.query('SELECT id FROM signals WHERE text = ?').get(prompt)); }
           finally { db.close(); }
         } catch (error) {
           if ((error as { code?: string }).code !== 'SQLITE_BUSY') throw error;
@@ -222,7 +222,7 @@ test('UserPromptSubmit reaches the human Claude Code utterance query', async () 
     }
     expect(recorded).toBe(true);
     const to = new Date(Date.now() + 60_000).toISOString();
-    const read = Bun.spawnSync(['bun', 'bin/elanous.mjs', '--test', 'self', 'utterances', '--from', from, '--to', to, '--origin', 'human',
+    const read = Bun.spawnSync(['bun', 'bin/elanous.mjs', `--test=${temp}`, 'self', 'utterances', '--from', from, '--to', to, '--origin', 'human',
       '--surface', 'ext:claude-code', '--json'], { cwd: root, env, stdout: 'pipe', stderr: 'pipe' });
     expect(read.exitCode, new TextDecoder().decode(read.stdout) + new TextDecoder().decode(read.stderr)).toBe(0);
     const utterances = JSON.parse(new TextDecoder().decode(read.stdout)).utterances as Array<{ text: string; origin: string }>;

@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { gitAt } from '../../../git-fs/smart-run.js';
 import { loadReceiptIdentityPolicy, ownIdentity } from '../../../kit/receipt-identity/index.js';
 import { appendLedger, type PrInfo } from '../../../land-graph/land-graph.js';
@@ -14,6 +15,7 @@ export { isMainArchive };
 
 export async function exerciseRunner(root: string, junitCount?: (script: string, file: string) => number): Promise<{ cleanups: number; transfers: number; locked: boolean }> {
   const { repo, file, extra, head, mainSha } = seedRunnerRepo(root);
+  assert.equal(readFileSync(join(repo, file), 'utf8'), 'dirty');
   const patch = (h: string) => {
     const id = ownIdentity(gitAt(repo), h, loadReceiptIdentityPolicy());
     return id.ok ? id.patchId : null;

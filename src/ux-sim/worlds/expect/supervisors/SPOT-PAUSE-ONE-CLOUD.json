@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-PAUSE-ONE-CLOUD": {
+      "expect": "green",
+      "greenSince": "SPOT-PAUSE-ONE-CLOUD",
+      "reason": "One ops value lists paused providers with an expiry, rankOffers skips them with that reason, and the scene reads the real policy."
+    }
+  }
+}

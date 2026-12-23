@@ -3,8 +3,8 @@
 // Doors (the ones that already exist — nothing new is spawned beside them):
 //   main-thread   = seatAssign(POOL) (src/seat/seat-assign.ts · the same door as `eln seat assign POOL <cell>`) — a tab's main thread
 //                   is one per tab: the assign door refuses a busy hand (wip-1) · stop = unassign the cell back to the board
-//   harness-child = local fleet batch · subagent = native remote mission placed by the conductor.
-//   Pre-upgrade conductor and local mission handles remain observable until their leases end.
+//   harness-child = local fleet batch · subagent = exactly one body for one lease: a PR-branch worktree XOR a CLI child
+//   (M5-SUBAGENT-BODY-DOOR). A pre-upgrade handle that names both is a CLI child; its worktree is not a second body.
 // Ledger: <stateRoot>/elan/implement/<actor>/ledger.jsonl (one row per action · the harvest row = pr · head · commits · body) ⊕ state.json.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
@@ -17,12 +17,62 @@ import type { InProcessHandler } from '../../graph-runner/in-process-registry.js
 import {
   adoptableTasks, applyActions, elanImplementTick, formatAction, implementBrief, loadElanImplementPolicy, openPrForCell, repairBrief, rxTasks,
   type BodyObservation, type BodyRecord, type CellView, type DoorStart, type ElanImplementAction, type ElanImplementPolicy,
-  type ElanImplementState, type Lease, type PrescriptionKind, type PrView, type RxTaskInput,
+  type ElanImplementState, type PendingRxOutcome, type Lease, type PrescriptionKind, type PrView, type RxTaskInput,
 } from './index.js';
 
 export const ELAN_IMPLEMENT_GRAPH = join(import.meta.dir, '../../../graphs/elans/elan-implement.yaml');
 /** The proof a capsule body's goal contract names (this kit's scene test). */
 export const ELAN_IMPLEMENT_PROOF = 'src/ux-sim/sim-world/supervisors/GOAL-ELAN-IMPLEMENTS-VIA-BODY-PROOF.sim.test.ts';
+
+/** One subagent lease uses exactly one body. `pr-worktree` checks out the PR branch and does not start a CLI child.
+ *  `cli-child` starts one CLI child and does not check out a worktree. A handle cannot name both. */
+export type SubagentBody = 'pr-worktree' | 'cli-child';
+
+export function subagentBodyFor(input: { pr: number | null; brain?: string | null }): SubagentBody {
+  return input.pr !== null && !input.brain ? 'pr-worktree' : 'cli-child';
+}
+
+export interface SubagentDoorPorts {
+  readonly runs: string;
+  readonly allowedBrains: readonly string[];
+  readonly exists: (path: string) => boolean;
+  readonly mkdir: (path: string) => void;
+  /** PR-branch worktree only. A CLI child never calls this. */
+  readonly git: (args: readonly string[]) => { status: number; stderr: string };
+  /** CLI child only. A PR-branch worktree never calls this. */
+  readonly cli: (t: { cell: string; brief: string; brain: string }) => Promise<DoorStart>;
+}
+
+/** Start one subagent lease on exactly one body. The other body's port is not called. */
+export async function startSubagentBody(t: { cell: string; pr: number | null; brief: string; brain?: string; branch: string; head: string },
+  ports: SubagentDoorPorts): Promise<DoorStart> {
+  if (subagentBodyFor(t) === 'pr-worktree') {
+    if (!t.branch || !/^[0-9a-f]{7,64}$/i.test(t.head)) return { refused: 'PR branch worktree needs a branch and a commit' };
+    const dir = join(ports.runs, `pr-${t.pr}`);
+    if (ports.exists(dir)) return { refused: 'this lease already has a PR branch worktree' };
+    ports.mkdir(ports.runs);
+    const fetched = ports.git(['fetch', '--quiet', 'origin', `+refs/heads/${t.branch}:refs/elan-implement/${t.pr}`]);
+    if (fetched.status !== 0) return { refused: `fetch ${t.branch}: ${fetched.stderr.trim().slice(0, 160)}` };
+    const added = ports.git(['worktree', 'add', '--detach', dir, `refs/elan-implement/${t.pr}`]);
+    if (added.status !== 0) {
+      ports.git(['worktree', 'remove', '--force', dir]);
+      return { refused: `worktree: ${added.stderr.trim().slice(0, 160)}` };
+    }
+    return { run: `worktree:${dir}` };
+  }
+  if (!t.brain || !ports.allowedBrains.includes(t.brain)) return { refused: 'no eligible mission brain' };
+  return ports.cli({ cell: t.cell, brief: t.brief, brain: t.brain });
+}
+
+/** A stored run handle → its one body. A pre-upgrade `mission:<id>:<worktree>` names the CLI child only. */
+export function subagentRunBody(run: string): { body: SubagentBody; id: string; dir: string | null } {
+  if (run.startsWith('worktree:')) return { body: 'pr-worktree', id: '', dir: run.slice('worktree:'.length) || null };
+  if (run.startsWith('mission:')) {
+    const [, id] = run.split(':');
+    return { body: 'cli-child', id: id ?? '', dir: null };
+  }
+  return { body: 'cli-child', id: run, dir: null };
+}
 
 /** A body door: start one run for a task · observe it · stop it. */
 export interface BodyDoorPort {
@@ -46,7 +96,14 @@ export interface ElanImplementWorld {
 }
 
 export const implementHome = (stateRoot: string, actor: string): string => join(stateRoot, 'elan', 'implement', actor.toLowerCase());
+/** The implement ledger append edge (scenes inject write failures here). */
+export const implementFilePort = { appendLedger: (path: string, text: string): void => { appendFileSync(path, text); } };
 const readJson = <T>(p: string, fb: T): T => { try { return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as T : fb; } catch { return fb; } };
+const writeState = (statePath: string, state: ElanImplementState): void => {
+  const tmp = `${statePath}.tmp`;
+  writeFileSync(tmp, JSON.stringify(state, null, 1));
+  renameSync(tmp, statePath);
+};
 const EMPTY: ElanImplementState = { leases: [], closed: [] };
 
 /** Recent outcomes per body from the ledger (harvest ÷ ended inside the window). */
@@ -96,15 +153,60 @@ async function lockedTick(stateRoot: string, actor: string, w: ElanImplementWorl
   let unmeasured = '';
   const rows: Record<string, unknown>[] = [];
   const row = (r: Record<string, unknown>) => rows.push({ at: now.toISOString(), elan: actor, ...r });
-  const closePrescribed = async (rx: { readonly id: string; readonly organ: string } | undefined, outcome: 'done' | 'no-effect', why: string): Promise<void> => {
-    if (!rx) return;
+  let rxWriteFailed = false;
+  let ledgerWriteFailed = false;
+  const flushPendingLedger = (items: readonly Record<string, unknown>[]): boolean => {
+    if (!items.length) return true;
+    try {
+      implementFilePort.appendLedger(join(home, 'ledger.jsonl'), items.map(r => JSON.stringify(r)).join('\n') + '\n');
+      return true;
+    } catch (e) {
+      ledgerWriteFailed = true;
+      lines.push(`ledger.jsonl write failed: ${String(e).slice(0, 200)}`);
+      return false;
+    }
+  };
+  if (state.pendingLedger?.length && flushPendingLedger(state.pendingLedger)) {
+    const recoveredCount = state.pendingLedger.length;
+    const { pendingLedger: _flushed, ...clean } = state;
+    state = clean;
+    writeState(statePath, state);
+    lines.push(`ledger.jsonl write recovered (${recoveredCount} row(s))`);
+  }
+  // Observation: failed writes name the Rx in both tick output and ledger. Recovery: durable queue, retried before adoption.
+  const closePrescribed = async (item: PendingRxOutcome): Promise<void> => {
+    const { rx, outcome, why, successionOnFailure } = item;
+    const retrying = (state.pendingRx ?? []).some(r => r.rx.id === rx.id);
+    state = { ...state, pendingRx: (state.pendingRx ?? []).filter(r => r.rx.id !== rx.id) };
+    const seen: { readonly actor: string; readonly step?: number; readonly startedAt?: string } = { actor: rx.actor ?? actor, ...(rx.step !== undefined ? { step: rx.step } : item.startedAt ? { startedAt: item.startedAt } : {}) };
     try {
       const { closeRx } = await import('../elan-ledger/index.js');
-      closeRx(stateRoot, 'organ', { organ: rx.organ }, { rx: rx.id, by: actor, outcome, why }, now);
-    } catch { /* synthetic or already-closed prescription */ }
+      const { resolveOrganAlias } = await import('../../loop-agent/organ-id.js');
+      const res = closeRx(stateRoot, 'organ', { organ: rx.organ }, { rx: rx.id, by: actor, outcome, why, seen,
+        ...(successionOnFailure ? { successionOnFailure: true as const } : {}) }, now);
+      const targetStatus = outcome === 'done' ? 'done' : 'failed';
+      const conflicted = resolveOrganAlias(res.actor).toUpperCase() !== resolveOrganAlias(seen.actor).toUpperCase()
+        || (seen.step !== undefined
+          ? res.step !== seen.step
+          : res.status !== targetStatus || (seen.startedAt !== undefined && res.at !== now.toISOString() && Date.parse(res.at) > Date.parse(seen.startedAt)));
+      if (conflicted) {
+        row({ do: 'rx-close-conflict', cell: item.cell, rx: rx.id, outcome, seenActor: seen.actor, seenStep: seen.step ?? null, actualActor: res.actor, actualStep: res.step, actualStatus: res.status });
+        lines.push(`Rx ${rx.id} ${outcome} skipped (conflict: seen ${seen.actor}@${seen.step ?? '?'}, now ${res.actor}@${res.step} ${res.status})`);
+      } else if (retrying) {
+        row({ do: 'rx-close-recovered', cell: item.cell, rx: rx.id, outcome });
+        lines.push(`Rx ${rx.id} ${outcome} write recovered`);
+      }
+    } catch (e) {
+      rxWriteFailed = true;
+      state = { ...state, pendingRx: [...(state.pendingRx ?? []), item] };
+      const error = String(e).slice(0, 200);
+      row({ do: 'rx-close-failed', cell: item.cell, rx: rx.id, outcome, error });
+      lines.push(`Rx ${rx.id} ${outcome} write failed; retry next tick: ${error}`);
+    }
   };
   const handlers: Record<string, InProcessHandler> = {
     'elan-implement-observe': async () => {
+      for (const item of state.pendingRx ?? []) await closePrescribed(item);
       const b = w.board(); const p = w.openPrs();
       if (!b || !p) { unmeasured = !b ? 'board unreadable' : 'open-PR snapshot unreadable'; return { ok: true, outcome: 'fail' }; }
       version = b.version; cells = new Map(b.cells.map(c => [c.id, c] as const)); prs = p;
@@ -116,7 +218,7 @@ async function lockedTick(stateRoot: string, actor: string, w: ElanImplementWorl
         let o: Pick<BodyObservation, 'state' | 'note'>;
         if (l.pending) { observed.set(l.run, { state: 'gone', commits: 0, head: pr?.head ?? null }); continue; }
         try { o = await w.doors[l.door].observe(l); } catch (e) { o = { state: 'working', note: `observe failed: ${String(e).slice(0, 120)}` }; }
-        const commits = l.pr !== null
+        const commits = l.pr !== null && (l.kind !== 'implement' || l.startHead !== '')
           ? (pr ? (pr.head === l.startHead ? 0 : w.commitsSince(l.pr, l.startHead, pr.head)) : null)
           : (pr ? 1 : 0);
         observed.set(l.run, { ...o, commits, head: pr?.head ?? null });
@@ -143,10 +245,17 @@ async function lockedTick(stateRoot: string, actor: string, w: ElanImplementWorl
           if (from && !from.pending && a.do !== 'harvest') { try { await w.doors[from.door].stop(from, `${a.do}: ${'why' in a ? a.why : ''}`); } catch { /* the stop is best effort — the ledger row names the run */ } }
           if (from && a.do === 'harvest' && from.door !== 'main-thread') { try { await w.doors[from.door].stop(from, 'harvested'); } catch { /* cleanup only */ } }
           if (a.do === 'relet' && !a.from.pending) row({ do: 'relet-from', cell: a.cell, pr: a.pr, kind: a.from.kind, ...(a.from.rx ? { rx: a.from.rx.id } : {}), body: a.from.body, brain: a.from.brain ?? null, run: a.from.run, why: a.why });
-          if (a.do === 'harvest') { const from = a.from; row({ do: 'harvest', cell: a.cell, pr: a.pr, kind: from.kind, ...(from.rx ? { rx: from.rx.id } : {}), body: from.body, brain: from.brain ?? null, run: from.run, head: a.head, commits: a.commits, leases: from.n }); }
+          if (a.do === 'harvest') {
+            const from = a.from;
+            row({ do: 'harvest', cell: a.cell, pr: a.pr, kind: from.kind, ...(from.rx ? { rx: from.rx.id } : {}), body: from.body, brain: from.brain ?? null, run: from.run, head: a.head, commits: a.commits, leases: from.n });
+            if (from.rx) await closePrescribed({ cell: a.cell, rx: from.rx, outcome: 'done', why: `harvested PR #${a.pr}`, startedAt: from.startedAt });
+          }
           if (a.do === 'giveup' || a.do === 'yield') {
-            row({ do: a.do, cell: a.cell, pr: a.pr, ...(from?.rx ? { rx: from.rx.id } : {}), body: from && !from.pending ? from.body : null, run: from?.run ?? null, why: a.why });
-            if (a.do === 'giveup') await closePrescribed(from?.rx, 'no-effect', a.why);
+            row({ do: a.do, cell: a.cell, pr: a.pr, kind: from?.kind ?? null, ...(from?.rx ? { rx: from.rx.id } : {}), body: from && !from.pending ? from.body : null, run: from?.run ?? null, why: a.why });
+            if (a.do === 'giveup' && from?.rx) {
+              const exhausted = a.cause === 'exhausted' || (!a.cause && a.why !== 'PR closed or merged' && a.why !== 'cell gone or done');
+              await closePrescribed({ cell: a.cell, rx: from.rx, outcome: exhausted ? 'no-effect' : 'done', why: a.why, startedAt: from.startedAt, ...(exhausted ? { successionOnFailure: true } : {}) });
+            }
           }
           if (a.do !== 'relet') continue;
         }
@@ -166,7 +275,6 @@ async function lockedTick(stateRoot: string, actor: string, w: ElanImplementWorl
         started.set(a.cell, r);
         row({ do: a.do === 'lease' ? 'lease' : 'relet', cell: a.cell, pr: a.pr, kind: a.kind, ...(a.rx ? { rx: a.rx.id } : {}), body: a.pick.body, lineage: policy.bodies.find(b => b.id === a.pick.body)?.lineage ?? null, brain: a.pick.brain ?? null, n: a.n,
           ...('run' in r ? { run: r.run, holder: r.holder ?? null } : { refused: r.refused }) });
-        if ('run' in r && a.do === 'lease') await closePrescribed(a.rx, 'done', `leased ${a.pick.body} (${r.run})`);
         if ('refused' in r) lines.push(`  ${a.pick.key} refused: ${r.refused}`);
       }
       state = applyActions(state, actions, started, observed, prs, now);
@@ -186,11 +294,21 @@ async function lockedTick(stateRoot: string, actor: string, w: ElanImplementWorl
     runId, input: { vars: { actor } }, quiet: true,
     deps: { root: home, inProcessHandlers: handlers },
   });
-  if (rows.length) appendFileSync(join(home, 'ledger.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
-  const tmp = `${statePath}.tmp`;
-  writeFileSync(tmp, JSON.stringify(state, null, 1)); renameSync(tmp, statePath);
+  const pendingLedger = [...(state.pendingLedger ?? []), ...rows];
+  if (pendingLedger.length) {
+    state = { ...state, pendingLedger };
+    writeState(statePath, state);
+    if (!ledgerWriteFailed && flushPendingLedger(pendingLedger)) {
+      const { pendingLedger: _flushed, ...clean } = state;
+      state = clean;
+      writeState(statePath, state);
+    }
+  } else {
+    writeState(statePath, state);
+  }
   const last = run.path.at(-1);
-  if (unmeasured) return { runId, status: 'unmeasured', lines: [unmeasured], state };
+  if (unmeasured) return { runId, status: rxWriteFailed || ledgerWriteFailed ? 'failed' : 'unmeasured', lines: [...lines, unmeasured], state };
+  if (rxWriteFailed || ledgerWriteFailed) return { runId, status: 'failed', lines, state };
   if (last !== 'done') return { runId, status: 'failed', lines: [...lines, `graph ${run.status} at ${last ?? '?'}`], state };
   return { runId, status: lines.length ? 'ok' : 'idle', lines, state };
 }
@@ -241,28 +359,41 @@ export async function liveElanImplementWorld(stateRoot: string, actor: string): 
     'harness-child': localHarnessDoor(repo, runs, actor, overflow),
     subagent: {
       async start(t) {
-        if (!t.brain || !loadElanImplementPolicy().brainDoors.includes(t.brain)) return { refused: 'no eligible mission brain' };
-        if (!overflow) return { refused: 'fleet conductor repair door unavailable' };
-        const r = await overflow.spawn({ goal: t.brief, owner: actor, cellId: t.cell, target: 'conductor', params: { elan: actor.toLowerCase(), missionAgent: t.brain } });
-        return r.ok ? { run: r.workerId } : { refused: r.refused };
+        return startSubagentBody(t, {
+          runs, allowedBrains: loadElanImplementPolicy().brainDoors, exists: existsSync, mkdir: path => mkdirSync(path, { recursive: true }),
+          git: args => { const r = git(args); return { status: r.status ?? 1, stderr: r.stderr || '' }; },
+          cli: async task => {
+            if (!overflow) return { refused: 'fleet conductor repair door unavailable' };
+            const r = await overflow.spawn({ goal: task.brief, owner: actor, cellId: task.cell, target: 'conductor', params: { elan: actor.toLowerCase(), missionAgent: task.brain } });
+            return r.ok ? { run: r.workerId } : { refused: r.refused };
+          },
+        });
       },
       async observe(l) {
+        const held = subagentRunBody(l.run);
+        if (held.body === 'pr-worktree') {
+          return held.dir && existsSync(held.dir) ? { state: 'working', note: 'PR branch worktree' } : { state: 'gone', note: 'PR branch worktree missing' };
+        }
         if (l.run.startsWith('mission:')) {
-          const s = missionState(l.run.split(':')[1]!);
+          const s = missionState(held.id);
           return { state: !s || s.status === 'running' ? 'working' : 'ended' };
         }
         if (!overflow) return { state: 'working', note: 'conductor unreadable' };
-        const c = await overflow.collect(l.run);
+        const c = await overflow.collect(held.id);
         if ('refused' in c) return { state: 'gone', note: c.refused };
         return c.final ? { state: 'ended', note: c.result?.summary?.slice(0, 160) ?? c.state } : { state: 'working', note: c.tail ?? undefined };
       },
       async stop(l, why) {
+        const held = subagentRunBody(l.run);
+        if (held.body === 'pr-worktree') {
+          if (held.dir && existsSync(held.dir)) git(['worktree', 'remove', '--force', held.dir]);
+          return;
+        }
         if (l.run.startsWith('mission:')) {
-          const [, id, ...parts] = l.run.split(':');
-          if (missionState(id!)?.status === 'running') eln(['mission', 'cancel', id!]);
-          const dir = parts.join(':');
-          if (dir && existsSync(dir)) git(['worktree', 'remove', '--force', dir]);
-        } else if (overflow) await overflow.stop(l.run, why);
+          if (held.id && missionState(held.id)?.status === 'running') eln(['mission', 'cancel', held.id]);
+          return;
+        }
+        if (overflow) await overflow.stop(held.id, why);
       },
     },
   };

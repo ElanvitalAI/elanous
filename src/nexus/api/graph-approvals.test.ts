@@ -7,6 +7,9 @@ import { TabRegistry } from '../state/tab-registry.js';
 import { NexusEventBus } from './event-bus.js';
 import { routeRequest } from './http-server.js';
 import { createDevProxyRuntimeRef } from './admin-dev-proxy.js';
+import type { DecisionEntry } from '../../decisions/decision-ledger.js';
+import { decideGraphApproval, runGraph } from '../../graph-runner/runner.js';
+import { recipesFor } from '../../graph-runner/runner/handler-call.js';
 import { createGraphDecisionRing, handleGraphApprovals } from './graph-approvals.js';
 
 test('approval implementation types remain private to the handler module', () => {
@@ -25,7 +28,7 @@ function fixture() {
   const dir = join(root, 'graph-runs', 'release-loop');
   mkdirSync(dir, { recursive: true });
   const pending = {
-    graphId: 'release-loop', runId: 'waiting', status: 'awaiting-approval', path: ['prepare', 'approve-publish'],
+    graphId: 'release-loop', runId: 'waiting', status: 'awaiting-approval', path: ['prepare', 'approve-publish'], executed: 1,
     nodes: [{ nodeId: 'prepare', ok: true, output: 'raw secret stdout\n{"outcome":"ready","summary":"Ready"}' }],
     // #36491: a card binds the input it showed; a fresh runner pending always carries this pin.
     // Literal = sha256 of the bytes {"version":"0.3.30"} (computed outside the product).
@@ -64,7 +67,7 @@ test('pending runs only; structured recent values without stdout; newest first',
   expect(items.map((item) => item.runId)).toEqual(['waiting', 'older', 'many']);
   expect(items[2]!.recent).toEqual(Array.from({ length: 5 }, (_, index) => ({ nodeId: `step-${index + 1}`, ok: index !== 4 })));
   expect(items[0]).toEqual({ graphId: 'release-loop', runId: 'waiting', nodeId: 'approve-publish', message: 'Publish?', since: pending.pending.since,
-    path: pending.path, recent: [{ nodeId: 'prepare', ok: true, outcome: 'ready', summary: 'Ready' }] });
+    path: pending.path, irreversible: true, recent: [{ nodeId: 'prepare', ok: true, outcome: 'ready', summary: 'Ready' }] });
   expect(JSON.stringify(items)).not.toContain('raw secret stdout');
 });
 
@@ -101,6 +104,44 @@ test('POST decides with runner claim, hides the run on next GET; 404/409/400 and
   expect((await call(url, 'POST', { decision: 'rejected' })).status).toBe(409);
   // A refused (409) decision is not recorded.
   expect(((await (await call('http://localhost/v1/graph-approvals')).json()) as { decided: unknown[] }).decided).toHaveLength(1);
+});
+
+test('an answer that names another approval step is refused and decides nothing; the shown step is accepted', async () => {
+  const { root, dir } = fixture();
+  const file = join(dir, 'waiting.json.2.decision.json');
+  rmSync(file);
+  const post = (body: unknown) => handleGraphApprovals(new Request('http://localhost/v1/graph-approvals/release-loop/waiting',
+    { method: 'POST', body: JSON.stringify(body) }), { root, authorize: () => true, authReason: () => 'bearer-match', decisions: createGraphDecisionRing() });
+  const shown = { nodeId: 'approve-publish', since: '2026-09-29T00:00:00Z' };
+  for (const other of [{ ...shown, nodeId: 'prepare' }, { ...shown, since: '2026-09-28T00:00:00Z' }, { ...shown, since: null }]) {
+    const refused = await post({ decision: 'approved', ...other });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ error: 'changed' });
+    expect(existsSync(file)).toBe(false);
+  }
+  expect((await post({ decision: 'approved', ...shown })).status).toBe(200);
+  expect(existsSync(file)).toBe(true);
+});
+
+test('a run that moves to its next approval after the comparison refuses the old card: no decision file for either step', async () => {
+  const shown = { nodeId: 'approve-publish', since: '2026-09-29T00:00:00Z' };
+  // The next approval is another step, or the same step visited again.
+  for (const nextStep of ['approve-announce', 'approve-publish']) {
+    const { root, dir, pending } = fixture();
+    rmSync(join(dir, 'waiting.json.2.decision.json'));
+    const moveOn: typeof decideGraphApproval = (...args) => {
+      writeFileSync(join(dir, 'waiting.json'), JSON.stringify({ ...pending, path: [...pending.path, nextStep],
+        pending: { ...pending.pending, nodeId: nextStep, since: '2026-09-29T00:01:00Z' } }));
+      return decideGraphApproval(...args);
+    };
+    const post = (body: unknown, decide = moveOn) => handleGraphApprovals(new Request('http://localhost/v1/graph-approvals/release-loop/waiting',
+      { method: 'POST', body: JSON.stringify(body) }), { root, authorize: () => true, authReason: () => 'bearer-match', decisions: createGraphDecisionRing(), decide });
+    expect((await post({ decision: 'approved', ...shown })).status).toBe(409);
+    expect([2, 3].map(n => existsSync(join(dir, `waiting.json.${n}.decision.json`)))).toEqual([false, false]);
+    // The new step is still answerable by its own card.
+    expect((await post({ decision: 'approved', nodeId: nextStep, since: '2026-09-29T00:01:00Z' }, decideGraphApproval)).status).toBe(200);
+    expect(existsSync(join(dir, 'waiting.json.3.decision.json'))).toBe(true);
+  }
 });
 
 test('HTTP dispatcher uses owner checkAuth for both routes', async () => {
@@ -193,4 +234,145 @@ test('default ring caps at 100 and keeps 30 minutes', () => {
   expect(ring.list()[0]!.runId).toBe('r119');
   now = 30 * 60 * 1000 + 1;
   expect(ring.list()).toEqual([]);
+});
+
+// WATCH-APPROVAL-TIERS — a wrist may approve only what the graph itself declares reversible.
+test.each([
+  ['irreversible: false', false],
+  ['irreversible: true', true],
+  ['', true],
+] as const)('a paused graph approval whose recipe says «%s» is listed with irreversible=%p', async (line, expected) => {
+  const root = mkdtempSync(join(tmpdir(), 'graph-approvals-grade-'));
+  roots.push(root);
+  writeFileSync(join(root, 'recipes.yaml'), `ask:\n  approval: Continue?\n${line ? `  ${line}\n` : ''}`);
+  const path = join(root, 'graded.yaml');
+  writeFileSync(path, `graph_id: graded
+version: 1
+entry_node: ask
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: ask, kind: hitl, recipe: 'approval:ask', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: ask, on: outcome, map: { ok: done, fail: failed, error: failed } }
+`);
+  expect((await runGraph(path, { quiet: true, deps: { root } })).status).toBe('awaiting-approval');
+  const response = await handleGraphApprovals(new Request('http://localhost/v1/graph-approvals'), { root, authorize: () => true });
+  const { items } = await response.json() as { items: Array<{ graphId: string; irreversible: unknown }> };
+  expect(items.map((item) => [item.graphId, item.irreversible])).toEqual([['graded', expected]]);
+});
+
+test('a grade that is not exactly false is refused at load or read as irreversible', async () => {
+  const { root, dir, pending } = fixture();
+  rmSync(join(dir, 'waiting.json.2.decision.json'));
+  writeFileSync(join(dir, 'waiting.json'), JSON.stringify({ ...pending, pending: { ...pending.pending, irreversible: 'false' } }));
+  const response = await handleGraphApprovals(new Request('http://localhost/v1/graph-approvals'), { root, authorize: () => true });
+  expect((await response.json() as { items: Array<{ irreversible: unknown }> }).items[0]!.irreversible).toBe(true);
+  expect(() => recipesFor(join(root, 'graph.yaml'), 'ask:\n  approval: Continue?\n  irreversible: "false"\n')).toThrow('invalid recipe: ask');
+});
+
+async function listedGrades(root: string): Promise<unknown[][]> {
+  const response = await handleGraphApprovals(new Request('http://localhost/v1/graph-approvals'), { root, authorize: () => true });
+  const { items } = await response.json() as { items: Array<{ nodeId: string; irreversible: unknown }> };
+  return items.map((item) => [item.nodeId, item.irreversible]);
+}
+
+test('an approval node the graph grew while running is irreversible even when it borrows a reversible recipe', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'graph-approvals-grown-'));
+  roots.push(root);
+  writeFileSync(join(root, 'recipes.yaml'), 'first:\n  command: "exit 0"\nask:\n  approval: Continue?\n  irreversible: false\n');
+  const path = join(root, 'grown.yaml');
+  writeFileSync(path, `grow: on
+graph_id: grown
+version: 1
+entry_node: first
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: first, kind: agent, recipe: 'cmd:first', max_visits: 2 }
+  - { node_id: ask, kind: hitl, recipe: 'approval:ask', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: first, on: outcome, map: { ok: ask, fail: failed, error: failed } }
+  - { from: ask, on: outcome, map: { ok: done, fail: failed, error: failed } }
+`);
+  const entries: DecisionEntry[] = [];
+  const deps = { root, growthScope: 'task-agent' as const, runBash: async () => ({ stdout: '{"outcome":"new"}\n', stderr: '', exitCode: 0 }),
+    growthDecision: { list: () => entries, ledger: { raiseOnce: (value: Record<string, unknown>) => {
+      const entry = { ...value, id: 'D-grown', status: 'open' } as DecisionEntry; entries.push(entry); return entry; } } },
+    // 출처: #51398 — the grown node asks once; one visit is all this scene needs
+    growthProposer: () => ({ node: { nodeId: 'grown-ask', kind: 'agent' as const, recipe: 'approval:ask', maxVisits: 1,
+      contract: { inputs: [], tools: 'read-only' as const, outputs: [] } }, returnTo: 'ask', reason: 'ask again' }) };
+  const parked = await runGraph(path, { quiet: true, deps });
+  expect(parked.growthPark?.approval).toBe('Continue?');
+  entries[0] = { ...entries[0]!, status: 'decided', choice: 'a', decidedBy: { kind: 'human' } } as DecisionEntry;
+  const waiting = await runGraph(path, { quiet: true, resumeRunId: parked.runId, deps });
+  expect([waiting.status, waiting.pending?.nodeId]).toEqual(['awaiting-approval', 'grown-ask']);
+  expect(await listedGrades(root)).toEqual([['grown-ask', true]]);
+});
+
+test('a choice among three exits is irreversible even with a reversible recipe', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'graph-approvals-choice-'));
+  roots.push(root);
+  writeFileSync(join(root, 'recipes.yaml'), 'ask:\n  approval: Which?\n  irreversible: false\n');
+  const path = join(root, 'choice.yaml');
+  writeFileSync(path, `graph_id: choice
+version: 1
+entry_node: ask
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: ask, kind: hitl, recipe: 'approval:ask', max_visits: 1, hitl: { options: [{ key: a, exit: a }, { key: b, exit: b }, { key: c, exit: c }] } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: ask, on: outcome, map: { a: done, b: done, c: failed, fail: failed, error: failed } }
+`);
+  expect((await runGraph(path, { quiet: true, deps: { root } })).pending?.choices).toHaveLength(3);
+  expect(await listedGrades(root)).toEqual([['ask', true]]);
+});
+
+test('the shipped lecture note graph waits at its outline with a reversible approval', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'graph-approvals-lecture-'));
+  roots.push(root);
+  const run = await runGraph(join(import.meta.dir, '../../../graphs/lecture/lecture-note.yaml'), { quiet: true, input: { folder: root },
+    deps: { root, runBash: async () => ({ stdout: '{"outcome":"ok"}\n', stderr: '', exitCode: 0 }) } });
+  expect(run.status).toBe('awaiting-approval');
+  expect(await listedGrades(root)).toEqual([['confirm', false]]);
+});
+
+test.each(['node run.ts', 'pay invoice', 'delete record', 'send mail', 'approve expense', 'change permission'])(
+  'runner pins danger in the next node: %s', async (command) => {
+    const root = mkdtempSync(join(tmpdir(), 'grade-next-')); roots.push(root);
+    writeFileSync(join(root, 'recipes.yaml'), `ask:\n  approval: Continue?\n  irreversible: false\nstep:\n  command: '${command}'\n`);
+    const path = join(root, 'graph.yaml');
+    writeFileSync(path, `graph_id: graded
+version: 1
+entry_node: ask
+terminal_nodes: [done]
+nodes:
+  - { node_id: ask, kind: hitl, recipe: 'approval:ask', max_visits: 1 }
+  - { node_id: step, kind: agent, recipe: 'cmd:step', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: ask, to: step }
+  - { from: step, to: done }
+`);
+    const state = await runGraph(path, { quiet: true, deps: { root } });
+    expect(state.pending?.irreversible).not.toBe(false);
+    const response = await handleGraphApprovals(new Request('http://localhost/v1/graph-approvals'), { root, authorize: () => true });
+    expect((await response.json() as { items: Array<{ irreversible: boolean }> }).items[0]!.irreversible).toBe(true);
+  },
+);
+
+test.each([['송금 요청', true], ['delete record', true], ['노트를 확인해 주세요', false]] as const)('a message waiting from before, «%s», is listed with irreversible=%p', async (message, expected) => {
+  const { root, dir, pending } = fixture();
+  rmSync(join(dir, 'waiting.json.2.decision.json'));
+  const neutral = join(dir, '../neutral');
+  mkdirSync(neutral);
+  rmSync(join(dir, 'waiting.json'));
+  writeFileSync(join(neutral, 'waiting.json'), JSON.stringify({ ...pending, graphId: 'neutral',
+    pending: { ...pending.pending, nodeId: 'confirm', message, irreversible: false } }));
+  const response = await handleGraphApprovals(new Request('http://localhost/v1/graph-approvals'), { root, authorize: () => true });
+  expect((await response.json() as { items: Array<{ irreversible: boolean }> }).items[0]!.irreversible).toBe(expected);
 });

@@ -12,7 +12,7 @@ export interface PlacementVersion { sha: string; root: string; home: string }
 export interface InstalledVersions { good: PlacementVersion | null; current: PlacementVersion | null; other: PlacementVersion | null; /** the pointer names this blocked version */ stopped?: string }
 export interface VersionWork { version?: { sha: string }; versionTrial?: true; versionWorked?: true; /** why a trial that finished nothing counts against the version · null = not the version's fault */ versionFault?: string | null; state: string;
   /** who paid for the trial's brain */ brain?: { payer: string }; outcomes?: readonly { class: string; reason: string; failureClass?: string }[] }
-export interface VersionState { good: string[]; blocked: string[]; why: Record<string, string> }
+export interface VersionState { good: string[]; blocked: string[]; why: Record<string, string>; /** the last one HQ installed, unless it is blocked */ newest?: string; /** all that HQ installed, last first */ installs?: string[] }
 /** A new version that has not finished work yet: when it began to wait, and whether its owners were told. */
 export type VersionWatch = Record<string, { since: string; told?: string }>;
 export const TRIAL = 'fleet-trial';
@@ -40,7 +40,8 @@ export function versionState(root: string, batches: readonly VersionWork[] = [])
     // the same result blocks. Where no other brain can be had, twice as many failures decide.
     const payers = (sha: string) => new Set(batches.filter(b => b.version?.sha === sha && b.versionTrial && b.versionFault && b.brain).map(b => b.brain!.payer));
     for (const [sha, faults] of failed) if (faults.length >= p.trial.failMax && (payers(sha).size !== 1 || faults.length >= 2 * p.trial.failMax) && !good.has(sha)) { blocked.add(sha); why[sha] = `first batches finished nothing: ${faults.join(' | ')}`; }
-    return { why, blocked: [...blocked], good: [...good].filter(([sha]) => !blocked.has(sha)).sort((a, b) => b[1].localeCompare(a[1])).map(([sha]) => sha) };
+    const installs = (db.query('SELECT installSha FROM installs ORDER BY at DESC').values() as [string][]).map(([sha]) => sha), last = installs[0];
+    return { why, installs, ...(last && !blocked.has(last) ? { newest: last } : {}), blocked: [...blocked], good: [...good].filter(([sha]) => !blocked.has(sha)).sort((a, b) => b[1].localeCompare(a[1])).map(([sha]) => sha) };
   } finally { db.close(); }
 }
 
@@ -52,6 +53,15 @@ export function chooseVersion(host: InstalledVersions, state: VersionState, batc
   if (!version) return null;
   const waiting = batches.some(b => b.versionTrial && b.state === 'placed' && b.version?.sha === current?.sha);
   return { version, trial: current && current.sha !== version.sha && !waiting ? current : null };
+}
+
+/** Pure: may a goal that needs `floor` run on `sha`? HQ's own installs say which came first. Without a floor, or with one HQ never installed,
+ *  only the last install will do; so will none that HQ does not know. */
+export function fromVersion(state: VersionState, sha: string, floor: string | undefined): boolean {
+  const all = state.installs ?? [];
+  if (!all.length || sha === state.newest || (!floor && !state.newest)) return true;
+  const from = floor ? all.findIndex(s => s.startsWith(floor)) : -1, at = all.indexOf(sha);
+  return at >= 0 && at <= from;
 }
 
 /** A finished trial that delivered nothing: the cause that counts against the version, or null when every goal ended for a reason that is

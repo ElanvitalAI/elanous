@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RUN-DOCTOR-HEALS-THE-FLEET": {
+      "expect": "green",
+      "reason": "Failed fleet goals are RUN-DOCTOR subjects: cause, way on, second try, one repair per repeated cause.",
+      "greenSince": "2026-12-23 RUN-DOCTOR-HEALS-THE-FLEET"
+    },
+    "supervisors/RUN-DOCTOR-ACTS-BEFORE-IT-SWEEPS": {
+      "expect": "green",
+      "reason": "The failure inbox sweep runs after the acts of the tick.",
+      "greenSince": "2026-12-23 RUN-DOCTOR-HEALS-THE-FLEET"
+    },
+    "supervisors/OBSERVE-LATE-ANSWER-STILL-ACTS": {
+      "expect": "green",
+      "reason": "A late question uses its last value with its time, or says it was not measured.",
+      "greenSince": "2026-12-23 RUN-DOCTOR-HEALS-THE-FLEET"
+    },
+    "supervisors/RUN-DOCTOR-NO-THIRD-SAME-TRY": {
+      "expect": "green",
+      "reason": "A goal that failed twice for one cause goes to the repair of that cause.",
+      "greenSince": "2026-12-23 RUN-DOCTOR-NO-THIRD-SAME-TRY"
+    },
+    "supervisors/RUN-DOCTOR-SLOW-HANDS-DO-NOT-HIDE-THE-FLEET": {
+      "expect": "green",
+      "reason": "Slow questions do not take the fleet out of the tick.",
+      "greenSince": "2026-12-23 RUN-DOCTOR-NO-THIRD-SAME-TRY"
+    }
+  }
+}

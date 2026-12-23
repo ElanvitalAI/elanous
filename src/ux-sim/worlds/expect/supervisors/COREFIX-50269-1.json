@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50269-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-50269",
+      "reason": "fleet-cli passes launchGoals.length > 1 to liveSubagentCapsuleFleetDriver after goal decomposition."
+    }
+  }
+}

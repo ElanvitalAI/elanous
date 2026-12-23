@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WORK-NEXT-PEEK-WRITES": {
+      "expect": "green",
+      "greenSince": "2026-12-23 WORK-NEXT-PEEK-WRITES",
+      "reason": "work next peek follows normal traversal without modifying the ledger (including federation KPI/DSP gate), peekDeps exposes no ledger-writing operations, and a real pull closes each eligible landed-PR repair cell exactly once"
+    }
+  }
+}

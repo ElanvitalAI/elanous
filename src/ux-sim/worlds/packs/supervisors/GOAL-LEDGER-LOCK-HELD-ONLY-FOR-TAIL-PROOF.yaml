@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-LEDGER-LOCK-HELD-ONLY-FOR-TAIL-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-LEDGER-LOCK-HELD-ONLY-FOR-TAIL-PROOF.ts }

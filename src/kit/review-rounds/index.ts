@@ -34,13 +34,17 @@ export interface ReviewRoundsPolicy {
   readonly greenStatuses: readonly string[];
   readonly conflictMergeable: readonly string[];
   readonly behindMergeStates: readonly string[];
+  /** Heads whose merge fact the direction tick may read again in one run. */
+  readonly mergeReadsPerTick: number;
+  /** Repairs one direction tick may request. */
+  readonly repairsPerTick: number;
   readonly closedStates: readonly string[];
   readonly envMarkers: readonly RegExp[];
   readonly mostlyClosed: number;
   readonly stallAfter: number;
   readonly directionBy: number;
   readonly directionChoices: readonly string[];
-  readonly notify: { readonly directionTo: string; readonly stalledTo: string; readonly candidateTo: string; readonly fallbackTo: string; readonly from: string };
+  readonly notify: { readonly directionTo: string; readonly stalledTo: string; readonly candidateTo: string; readonly fallbackTo: string; readonly repairTo?: string; readonly from: string };
   readonly prerequisite: { readonly holdLabel: string; readonly proposalActor: string };
   readonly prescriptions: Readonly<Record<Course, Prescription>>;
   readonly ledger: string;
@@ -87,12 +91,15 @@ export function parseReviewRoundsPolicy(text: string): ReviewRoundsPolicy {
     greenStatuses: strList(facts.green_statuses, 'facts.green_statuses'),
     conflictMergeable: strList(facts.conflict_mergeable, 'facts.conflict_mergeable'),
     behindMergeStates: strList(facts.behind_merge_states, 'facts.behind_merge_states'),
+    mergeReadsPerTick: Number.isSafeInteger(facts.merge_reads_per_tick) ? Math.min(50, Math.max(1, Number(facts.merge_reads_per_tick))) : fail('facts.merge_reads_per_tick must be an integer'),
     closedStates: strList(facts.closed_states, 'facts.closed_states'),
     envMarkers, directionBy, directionChoices,
     mostlyClosed: typeof rounds.mostly_closed === 'number' ? Math.min(1, Math.max(0, rounds.mostly_closed)) : fail('mostly_closed'),
+    repairsPerTick: Number.isSafeInteger(rounds.repairs_per_tick) ? Math.max(1, Number(rounds.repairs_per_tick)) : fail('rounds.repairs_per_tick must be an integer'),
     stallAfter: Number.isSafeInteger(rounds.stall_after) ? Math.max(1, Number(rounds.stall_after)) : fail('stall_after'),
     notify: { directionTo: str(notify, 'direction_to', 'notify.'), stalledTo: str(notify, 'stalled_to', 'notify.'),
-      candidateTo: str(notify, 'candidate_to', 'notify.'), fallbackTo: str(notify, 'fallback_to', 'notify.'), from: str(notify, 'from', 'notify.') },
+      candidateTo: str(notify, 'candidate_to', 'notify.'), fallbackTo: str(notify, 'fallback_to', 'notify.'), from: str(notify, 'from', 'notify.'),
+      ...(notify.repair_to ? { repairTo: str(notify, 'repair_to', 'notify.') } : {}) },
     prerequisite: { holdLabel: str(pre, 'hold_label', 'prerequisite.'), proposalActor: str(pre, 'proposal_actor', 'prerequisite.') },
     prescriptions, ledger: str(p, 'ledger', ''),
   };

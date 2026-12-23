@@ -1,0 +1,6 @@
+# The ops command runs the M5 union verification proof through this shard name; elan-organ owns the bare M5-UNION-LIVE-RUN-5X2 id.
+schema: 1
+world: ops
+scenarios:
+  - id: OPS-M5-UNION-LIVE-RUN-5X2
+    module: src/ux-sim/sim-world/ops/m5-union-live-run-5x2.ts

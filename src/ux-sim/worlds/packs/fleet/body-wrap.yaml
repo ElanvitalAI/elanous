@@ -11,7 +11,13 @@ scenarios:
     module: src/ux-sim/sim-world/fleet/body-wrap.ts
   - id: BODY-WRAP-ONE-GOAL
     module: src/ux-sim/sim-world/fleet/body-wrap.ts
+  - id: BODY-WRAP-NAMED-NO-MISSION
+    module: src/ux-sim/sim-world/fleet/body-wrap.ts
   - id: BODY-WRAP-TWO-STOPS
     module: src/ux-sim/sim-world/fleet/body-wrap.ts
   - id: BODY-WRAP-FOLDER-BACK
+    module: src/ux-sim/sim-world/fleet/body-wrap.ts
+  - id: BODY-WRAP-NAMES-THE-BODY
+    module: src/ux-sim/sim-world/fleet/body-wrap.ts
+  - id: GRAPH-CANARY-GOES-ON
     module: src/ux-sim/sim-world/fleet/body-wrap.ts

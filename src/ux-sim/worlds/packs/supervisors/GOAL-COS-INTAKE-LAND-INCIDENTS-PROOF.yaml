@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-COS-INTAKE-LAND-INCIDENTS-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-COS-INTAKE-LAND-INCIDENTS-PROOF.ts

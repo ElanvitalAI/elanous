@@ -8,6 +8,8 @@ import { tickHasTime as hasTickTime } from '../../kit/tick-clock/index.js';
 //   failed tick beats with err (watchers-check · the registry's goal deadline → exception card to the trigger owner).
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { debug } from '../../debug/log.js';
+import { spawnElanous } from '../../instance/spawn-elanous.js';
 import { readLoopThreads, type ThreadStat } from '../../kit/loop-threads/index.js';
 import { cardsDir } from '../../judge-butler/cards.js';
 import type { AgentKpi, AgentNode } from './agent-yaml.js';
@@ -127,7 +129,9 @@ const withRefusalCarry = (line: string | undefined, stats: RefusalCacheStats | u
 
 export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
   return async ({ stateRoot, picks: walkPicks }) => {
-  const processStartMs = io.processStartMs();
+  // JUDGE-TICK-NO-IDLE-GAP: a wake that waited for the lock starts its wall when it got it.
+  const { tickWaitEndedMs } = await import('../../kit/tick-lock/locked-tick.js');
+  const processStartMs = tickWaitEndedMs() ?? io.processStartMs();
   const { wakeButler, voiceOnce } = await import('../../judge-butler/agent.js');
   const { butlerHome, fileMemory, BUTLER_SEAT } = await import('../../judge-butler/memory.js');
   const { HOUR_MS } = await import('../../kit/kpi/index.js');
@@ -481,9 +485,8 @@ const landGraphTick: KindRunner = async ({ stateRoot }) => {
   return { summary: r, text };
 };
 
-/** Evaluate the declared scale target against the last queue snapshot, while allowing in-flight leases to be recovered. */
-const scaleOutReady: KindRunner = async ({ stateRoot, agentId, nowMs = Date.now() }) => {
-  if (!agentId) throw new Error('loop-scale-out.ready needs the agent id');
+/** The declared scale target against the last queue snapshot, while in-flight leases stay recoverable · work = a dispatch has something to do. */
+async function scaleNeed(stateRoot: string, agentId: string, nowMs: number): Promise<{ oldestMs: number; recovery: boolean; work: boolean }> {
   const { cardsRoot } = await import('../card.js');
   const { lintAgentDir } = await import('./agent-yaml.js');
   const { judgeQueueItems } = await import('./scale-dispatch.js');
@@ -496,18 +499,46 @@ const scaleOutReady: KindRunner = async ({ stateRoot, agentId, nowMs = Date.now(
   const recovery = existsSync(join(home, 'scale-dispatch-pending')) || (typeof status?.capsules === 'number' && status.capsules > 0) || (typeof status?.queued === 'number' && status.queued > 0);
   const items = judgeQueueItems(read('last-tick.json'), nowMs, agent.scale.leaseTtlMin * 60_000);
   const oldestMs = items.reduce((age, item) => Math.max(age, nowMs - item.enqueuedAtMs), 0);
-  const ready = recovery || oldestMs > agent.scale.queueAgeTargetMin * 60_000;
+  return { oldestMs, recovery, work: recovery || oldestMs > agent.scale.queueAgeTargetMin * 60_000 };
+}
+
+const scaleOutReady: KindRunner = async ({ stateRoot, agentId, nowMs = Date.now() }) => {
+  if (!agentId) throw new Error('loop-scale-out.ready needs the agent id');
+  const { oldestMs, recovery, work } = await scaleNeed(stateRoot, agentId, nowMs);
+  const { untoldScalePass } = await import('./scale-outside.js');
+  const ready = work || untoldScalePass(join(stateRoot, 'loop-agents', agentId)) !== null;
   return { summary: { oldestMs, recovery }, text: ready ? 'scale ready' : 'scale waiting', outcome: ready ? 'ok' : 'wait' };
 };
 
+/** agent.yaml policy `scale_outside_tick: 1` → how long a started pass may take to come up (its lease TTL) · null = the runs stay in the tick. */
+async function scaleOutsideTick(agentId: string): Promise<number | null> {
+  const { cardsRoot } = await import('../card.js');
+  const { lintAgentDir } = await import('./agent-yaml.js');
+  const root = cardsRoot();
+  const agent = lintAgentDir(join(root, agentId), { triggersDir: join(root, '..', 'triggers') }).compiled;
+  return agent?.policies.scale_outside_tick === 1 && agent.scale ? agent.scale.leaseTtlMin * 60_000 : null;
+}
+
 /** loop-scale-out.dispatch — JUDGE-SCALE-OUT-WIRE: the agent's scale-out dispatch (src/loop-agent/v3/scale-dispatch.ts). */
-const scaleOutDispatch: KindRunner = async ({ stateRoot, agentId }) => {
+export const scaleOutDispatchWith = (start: (agentId: string, stateRoot: string) => void): KindRunner => async ({ stateRoot, agentId, nowMs = Date.now() }) => {
   if (!agentId) throw new Error('loop-scale-out.dispatch needs the agent id (run it through runAgentBody)');
+  const startWaitMs = await scaleOutsideTick(agentId);
+  if (startWaitMs !== null) {
+    // JUDGE-SCALE-OUTSIDE-TICK: the leased runs take minutes, so they go on in a process of their own
+    const { handOffScale, scaleHandOffResult } = await import('./scale-outside.js');
+    // Without work the node only tells what the finished pass did: a pass started for that would be the next one's news, without end.
+    const { work } = await scaleNeed(stateRoot, agentId, nowMs);
+    return scaleHandOffResult(agentId, handOffScale(join(stateRoot, 'loop-agents', agentId), work ? () => start(agentId, stateRoot) : null, startWaitMs));
+  }
   const { liveScaleDispatch, scaleLine } = await import('./scale-dispatch.js');
   const r = await liveScaleDispatch(agentId, stateRoot);
   // ELAN-BRAIN-RESULT-WIRING r1 m2: the act = capsules actually leased this run (a pass with nothing leased is no act)
   return { summary: r, acted: r.leased > 0, text: `${agentId} ${scaleLine(r.status)} · leased ${r.leased}${r.hostsRegistered.length ? ` · hosts registered ${r.hostsRegistered.join(',')}` : ''}${r.cards ? ` · L0 cards ${r.cards}` : ''}` };
 };
+const scaleOutDispatch: KindRunner = scaleOutDispatchWith((agentId, stateRoot) => {
+  spawnElanous(['loop', 'scale-pass', agentId], { stateDir: stateRoot, detached: true, stdio: 'ignore' })
+    .on('error', e => debug.log('loop-agent', 'scale-pass-start-failed', { agentId, error: String(e) })).unref();
+});
 
 /** gate-desk.scale — GATE-DESK 2b (LOOP-AGENT-V4-FANOUT · 내부 문서 `GATE-INTAKE` §6): the desk agent's main tick reads its inbox, then turns demand into
  *  scale-up / scale-down request rows only (kit/gate-desk capacity.ts planScale · numbers = job-kinds.yaml capacity:). The guardian
@@ -515,8 +546,9 @@ const scaleOutDispatch: KindRunner = async ({ stateRoot, agentId }) => {
 export interface GateDeskScaleIo {
   readonly cardsDir?: string;
   readonly mailbox?: (stateRoot: string, address: string, nowMs: number) => unknown;
-  readonly boundary?: { launch(job: import('../../kit/gate-desk/index.js').Job): number | null; room(lane: string): readonly import('../../kit/gate-desk/index.js').RoomHost[]; laneCap(lane: string): number | null };
+  readonly boundary?: { launch(job: import('../../kit/gate-desk/index.js').Job): number | null; room(lane: string): readonly import('../../kit/gate-desk/index.js').RoomHost[]; laneCap(lane: string): number | null; sameHead?: typeof import('../../kit/gate-desk/live.js').liveSameHeadGreen };
   readonly pregateKpi?: (nowMs: number, kinds: import('../../kit/gate-desk/index.js').JobKinds) => import('../../kit/gate-desk/index.js').PregateKpiRow;
+  readonly verdictStep?: (step: import('../../kit/flow-step/index.js').FlowStep, now: Date) => { ok: boolean; why: string };
 }
 
 export function gateDeskScaleWith(io: GateDeskScaleIo = {}): KindRunner {
@@ -536,17 +568,60 @@ export function gateDeskScaleWith(io: GateDeskScaleIo = {}): KindRunner {
     try {
       const inbox = io.mailbox ? io.mailbox(stateRoot, address, nowMs) : readDeskMailbox(stateRoot, address, nowMs);
       const r = liveScaleTick(stateRoot, { nowMs, tickBudgetSec: budget, scaleSlotsMax: phase.policies.scale_slots_max }, io.boundary);
-      // The reflex trigger can lag this snapshot. Recheck live eligibility even at zero room to explain holds.
-      const dispatch = r.lanes.some(l => l.lane === 'pregate' && l.queued > 0)
-        ? liveDispatch(stateRoot, nowMs, io.boundary) : undefined;
       // PREGATE-DESK-KPI-CORE-PROOF: the pregate KPI row (per window · null = not measured) + its first window flat for the KPI tree
       const { pregateKpiPrimary } = await import('../../kit/gate-desk/index.js');
       const pregateKpi = io.pregateKpi ? io.pregateKpi(nowMs, loadJobKinds()) : livePregateKpiRow(nowMs);
-      const kpi = { lanesOverTarget: r.lanes.filter(l => l.over).length, pendingRequests: r.pending, tickUsedSec: r.budget.usedSec, ...pregateKpiPrimary(pregateKpi) };
-      const summary = { ...r, dispatch, inbox, kpi, pregateKpi, level: 'live' };
       const home = agentHome(stateRoot, id);
+      let previous: import('../../kit/flow-step/index.js').FlowRow | null = null;
+      try { previous = (JSON.parse(readFileSync(join(home, 'last-tick.json'), 'utf8')) as { verdict?: { row?: import('../../kit/flow-step/index.js').FlowRow } }).verdict?.row ?? null; } catch { /* no previous observation */ }
+      const kpi: Record<string, number | null> = { lanesOverTarget: r.lanes.filter(l => l.over).length, pendingRequests: r.pending, tickUsedSec: r.budget.usedSec, ...pregateKpiPrimary(pregateKpi) };
       mkdirSync(home, { recursive: true });
-      const tmp = join(home, `last-tick.json.${process.pid}.tmp`); writeFileSync(tmp, JSON.stringify(summary)); renameSync(tmp, join(home, 'last-tick.json'));
+      const report = <T extends object>(row: T): T => { const tmp = join(home, `last-tick.json.${process.pid}.tmp`); writeFileSync(tmp, JSON.stringify(row)); renameSync(tmp, join(home, 'last-tick.json')); return row; };
+      // Written before the dispatch too: a dispatch that outlives the tick's time limit must not take the measurement with it.
+      report({ ...r, inbox, kpi, pregateKpi, verdict: previous ? { row: previous } : null, level: 'live' });
+      // The reflex trigger can lag this snapshot. Recheck live eligibility even at zero room to explain holds.
+      const dispatch = r.lanes.some(l => l.lane === 'pregate' && l.queued > 0)
+        ? liveDispatch(stateRoot, nowMs, io.boundary) : undefined;
+      const { readVerdictJobs } = await import('../../kit/gate-desk/verdict-live.js');
+      const { lookAtVerdicts } = await import('../../kit/gate-desk/verdict-wait.js');
+      const { withAct, DOCTOR } = await import('../../kit/flow-step/index.js');
+      const kinds = loadJobKinds();
+      const all = readVerdictJobs(stateRoot);
+      const jobs = all?.filter(j => kinds.kinds.get(j.kind)?.lane === 'pregate') ?? null;
+      const min = (key: string) => Number(base[key]) * 60_000;
+      const policy = { lateMs: min('verdict_late_min'), settleMs: min('verdict_settle_min'), restMs: min('verdict_rest_min'), windowMs: min('verdict_window_min'), idsMax: Number(base.verdict_ids_max), repairsMax: Number(base.verdict_repairs_max) };
+      const now = new Date(nowMs);
+      let verdict = lookAtVerdicts(jobs, dispatch ?? (jobs?.some(j => j.status === 'queued') ? null : { waiting: [] }), r.lanes, previous, policy, now);
+      // These levers have no reversible local mutation. After recording the failed look, the next way can be asked in this tick.
+      if (verdict.undo.length) verdict = lookAtVerdicts(jobs, dispatch ?? null, r.lanes, verdict.row, policy, now);
+      // A step only submits a capacity request, queues a trigger, or opens a repair; never wait for its execution or outcome.
+      // The next tick observes whether the held count changed. An accepted request is not a successful outcome.
+      const results: Array<{ way: string; code: string; ok: boolean; why: string }> = [];
+      let row = verdict.row;
+      for (const step of verdict.steps) {
+        try {
+          let result: { ok: boolean; why: string };
+          if (io.verdictStep) result = io.verdictStep(step, now);
+          else if (step.way === 'gate-room-request') {
+            const b = await import('../../kit/elan-organ/rx-levers-bodies.js');
+            // The scale pass above has already taken this step; do not block the tick on a second pass.
+            const lever = b.gateRoomRequestLever({ scaleTick: () => r });
+            result = lever({ id: `verdict:${step.code}` } as Parameters<typeof lever>[0], now);
+          } else if (step.way === 'closed-hosts-recheck') {
+            const b = await import('../../kit/elan-organ/rx-levers-bodies.js');
+            const lever = b.hostsRecheckLever(b.liveRelaunchPorts(stateRoot));
+            result = lever({ id: `verdict:${step.code}` } as Parameters<typeof lever>[0], now);
+          } else {
+            const { recordFailure } = await import('../../kit/failure-inbox/index.js');
+            recordFailure(`Gate verdicts held: ${step.code}`, { kind: 'loop', by: step.way === DOCTOR ? 'RUN-DOCTOR' : address, ref: `gate-verdict:${step.code}${step.way === DOCTOR ? ':after-two-repairs' : ''}`, signature: step.code, evidence: `${step.count} checks held for up to ${step.oldestMin} minutes: ${step.why}` }, stateRoot, nowMs);
+            result = { ok: true, why: 'failure inbox recorded' };
+          }
+          results.push({ way: step.way, code: step.code, ...result });
+          row = withAct(row, step); // the attempt was made; a refused lever is not reported as success
+        } catch (e) { results.push({ way: step.way, code: step.code, ok: false, why: String(e) }); }
+      }
+      kpi.body_end_to_verdict_min = row.value;
+      const summary = report({ ...r, dispatch, inbox, kpi, pregateKpi, verdict: { ...verdict, row, results }, level: 'live' });
       return { summary, text: `${id} · ${r.lanes.map(l => `${l.lane} 줄 ${l.queued} · room ${l.room} · 실행 ${l.running} · 임대 ${l.held} · need ${l.needSlots} → ${l.action}`).join(' | ') || '줄 없음'} · 요청 ${r.requested.map(q => `${q.kind} ${q.lane} ${q.slots}`).join(',') || '0'} · 대기 응답 ${r.pending} · 틱 ${r.budget.usedSec}s/${budget}s` };
     } finally {
       phase.finish();
@@ -647,11 +722,6 @@ export const KIND_RUNNERS: Readonly<Record<string, KindRunner>> = {
   'gate-desk.scale': gateDeskScale,
   'risk-report.respond': riskReportRespond,
   'board.read': boardRead,
-  'bottleneck-doctor.diagnose': async ({ stateRoot }) => {
-    const { runDoctorGraph } = await import('../../kit/bottleneck-doctor/node.js');
-    const summary = await runDoctorGraph(stateRoot);
-    return { summary, text: `Bottleneck Doctor: ${summary.outcome}` };
-  },
   'yellow-hold.observe': async ({ stateRoot, agentId, nowMs = Date.now() }) => {
     if (!agentId) throw new Error('yellow-hold.observe needs the agent id');
     const { cardsRoot } = await import('../card.js');

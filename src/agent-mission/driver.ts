@@ -168,6 +168,8 @@ import { resolveMissionCommand, type MissionCommandDeps, codexBackend, claudeBac
 
 /** Test seams for the mission boundary; production defaults remain the registry and worktree implementations. */
 export interface AgentMissionDeps extends MissionCommandDeps {
+  /** Account policy and login facts for an isolated mission test or a simulated Codex PTY; live missions use the policy service. */
+  codexHomePorts?: import('./codex-cli-home.js').LiveCodexHomePorts;
   observeBodyCost?: (pid: number | undefined) => void;
   /** Host filesystem root for a foreign PTY workdir in a simulated universe. */
   filesystemRoot?: (workdir: string) => string;
@@ -1336,7 +1338,7 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
     }
   }
   const ownFolder = spec.workdir ? undefined : wt.path;            // a named workdir is the caller's folder
-  const spawnParams = { ...resolveBackendSpawn(backend, process.env, wt.path), cmd: command };
+  const spawnParams = { ...resolveBackendSpawn(backend, process.env, wt.path, deps.codexHomePorts), cmd: command };
   const env = spawnParams.env;
   const baselineTsc = spec.evidence.kind === 'tsc' ? (deps.initialTsc ?? collectTscDiagnostics(wt.path)) : null;
   const evidenceCheck: typeof checkEvidence = (worktree, evidence) => evidence.kind === 'tsc' && baselineTsc
@@ -1374,7 +1376,7 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
     type SessionRunResult = {
       ok: boolean; reason: string; exitCode: number | null; sessionId: string | null; numTurns: number | null;
       toolEvents?: number; malformedLines?: number; durationMs?: number | null; subtype?: string | null; answeredModel?: string;
-      heldMs?: number; endReason?: string;
+      heldMs?: number; endReason?: string; atLine?: { why: string; next: string | null; nextWhy: string };
     };
     // CAPSULE-RUN-TO-COMPLETION (대표 12-03 22:5x) — the claude CLI's own turn cap is the policy's headless_max_turns, not the
     // controller's round count (16 cut a ~40-tool-call cell). A run that still ends on the cap (subtype error_max_turns)
@@ -1441,7 +1443,11 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
     if (!result.ok) return {
       ok: false, worktree: wt.path, branch: wt.branch, rounds: result.numTurns ?? 0,
       evidencePath: null, committed: false, usedOmniCrawl: false,
-      detail: `${backend.name} session failed (${result.reason}; exit ${result.exitCode ?? 'unknown'}). Check the CLI and retry.`,
+      detail: result.atLine
+        ? `${result.atLine.why}. The work stays in ${wt.path}. ${result.atLine.next
+          ? `Another account can go on: start again with ELANOUS_CODEX_ACCOUNT=${result.atLine.next}`
+          : `No other account can go on now: ${result.atLine.nextWhy}`}`
+        : `${backend.name} session failed (${result.reason}; exit ${result.exitCode ?? 'unknown'}). Check the CLI and retry.`,
     };
     if (deps.isMissionAborted?.()) return { ok: false, reason: 'aborted', worktree: wt.path, branch: wt.branch,
       rounds: result.numTurns ?? 0, evidencePath: null, committed: false, usedOmniCrawl: false, detail: 'aborted' };

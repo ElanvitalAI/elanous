@@ -61,7 +61,7 @@ export function liveStageVerification(root: string, now: number, actions: string
     try { train = parseQueue(readFileSync(landTrainQueuePath(root), 'utf8')); }
     catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
     const store = desk.liveDeskStore(root);
-    return cached = { heads, train, jobs: store.list(), held: phase.held, kinds: phase.kinds(desk.loadJobKinds()),
+    return cached = { heads, train, jobs: store.open(), held: phase.held, kinds: phase.kinds(desk.loadJobKinds()),
       get hosts() { return desk.liveDispatchRoom(root, now, store).room('pregate'); } };
   }, now);
   return (...args) => {

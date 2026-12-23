@@ -6,6 +6,15 @@ check:
   # v2 map-reduce: the combined check runs as these shards in parallel, each placed on a pool host (tsc_hosts · round robin past
   # the hosts the supervisor moved off). A shard on a spot host that is preempted = unmeasured, never red.
   shards: [ratchet, tsc, isolation]
+  # TRAIN-GATES-WITHOUT-TYPES (12-23): the types shared one shard with the focused tests, the build smoke and the ratchets, so a host
+  # without room for the types (slots.mem_gb.tsc) measured none of the four. true = two shards side by side, each on a host with room for
+  # it (slots.mem_gb.gates). A red of either is a red; types without a result are named in the receipt. false = one shard for all four.
+  types_apart: true
+  # UNMEASURED-DOES-NOT-HOLD (12-23, order of the CEO): in 24 h the types shard found 4 red cars, gave no result 117 times and had no
+  # host 107 times, and each of those held the whole train. true = a check that gave no result after another host was tried does not hold
+  # a car: it lands, and the row `train.unmeasured-lands` names what was not measured, for the checks of main after landing. A red
+  # still sends its own PR back, and a check that is still running is waited for. false = the old hold.
+  unmeasured_lands: true
   spot_hosts: ''                # space list of tsc_hosts that are spot (interruptible) · '' = none
   # TRAIN-BUNDLE-FIRST: a red shard whose output matches one of these is a host / infra fact → unmeasured (re-hosted · the bundle
   # stays), never a red that splits the train (12-07: «host fails most shards» 8 · SIGTERM «Polite quit» kills · ssh drops).
@@ -43,6 +52,9 @@ check:
   # window passes (then one attempt re-probes it). Only while another host is eligible. Remove the block to turn it off.
   # Train placement also counts unmeasured and infra outcomes across kinds in the world ledger.
   # At threshold, withhold the host for window_min or until a clean guardian probe. Ops values can override both.
+  # A host whose slots were only all taken comes back after slot_full_min: such work ends in minutes (12-23 07:09: three hosts running one
+  # 1 to 4 minute job each were left out for 45 min, 30 times «no capable host»). Out of memory, faults and an unread reason keep window_min.
   host_unmeasured_bench:
     after: 2
     window_min: 45
+    slot_full_min: 3

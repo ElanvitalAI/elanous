@@ -378,7 +378,8 @@ function cachedOpenPrs(instanceRoot: string | null, maxAgeMin: number, now: Date
     }
   } catch { /* refetch */ }
   try {
-    const r = spawnSync('gh', ['pr', 'list', '--state', 'open', '--limit', '500', '--json', 'number', '-q', '.[].number'], { encoding: 'utf8', timeout: 15_000 });
+    const cwd = (require('../loops/throughput-controller-live.js') as typeof import('../loops/throughput-controller-live.js')).resolveDevRepoRoot();   // a tick stands in the install folder
+    const r = spawnSync('gh', ['pr', 'list', '--state', 'open', '--limit', '500', '--json', 'number', '-q', '.[].number'], { ...(cwd ? { cwd } : {}), encoding: 'utf8', timeout: 15_000 });
     if (r.status !== 0) return null;
     const prs = r.stdout.split('\n').map(Number).filter(n => Number.isInteger(n) && n > 0);
     if (path) atomicJson(path, { at: now.toISOString(), prs });

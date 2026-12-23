@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESIGN-CHECK-PANEL-ED10
+    module: src/ux-sim/sim-world/desktop/design-check-panel-ed10.ts
+    packages: [apps/pwa]

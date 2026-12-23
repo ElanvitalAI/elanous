@@ -20,6 +20,7 @@
 //   latest.json under the policy store dir / 판단 근거 = graphs/policies/supply-refill.yaml ⊕ pipeline-check.yaml (N) / 수복과 인계 =
 //   a busy conductor lock = `deferred` (next tick) · nothing pinnable = `exhausted` with the low-pin list (BRD split material) ·
 //   the low pins stay in the pin store for a human or BRD.
+import { cellDedupReason } from './cell-dedup.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
@@ -336,11 +337,11 @@ export function skipReason(c: ChecklistItem, closed: ReadonlySet<string>, ex: Re
   if ((c.dispatchKind ?? 'code') !== 'code' || c.kind === 'postpub') return 'kind';
   if (policy.exclude_id_patterns.some(p => new RegExp(p, 'u').test(c.id))) return 'excluded-id';
   if (isHumanNeededCell(c) || new RegExp(policy.human_text_pattern, 'iu').test([c.title, c.body, c.doneCriterion].filter(Boolean).join('\n'))) return 'human';
-  if (c.writer) return 'writer';
+  const duplicate = cellDedupReason(c, ex);
+  if (duplicate === 'writer') return duplicate;
   if (!(c.predecessors ?? []).every(id => closed.has(id))) return 'held-predecessor';
   if (!c.doneCriterion?.trim() && !c.title.trim()) return 'no-done';
-  if (new RegExp(`(?<![\\w-])${escapeRe(c.id)}(?![\\w])`, 'u').test(ex.mainLog)) return 'landed-on-main';
-  if (ex.openPrCells.has(c.id)) return 'open-pr';
+  if (duplicate) return duplicate;
   if (ex.conductorLive.has(c.id) || splitOf(c)) return 'in-conductor';
   if (ex.recentlyInjected.has(c.id)) return 'recently-injected';
   return null;
@@ -436,7 +437,9 @@ export function buildRefillGoal(c: ChecklistItem, version: string, pin: Pin, pol
     `S. 보드 ${version} 노랑 칸 ${c.id}(주인 ${c.owner ?? '없음'}): ${oneLine(body || c.title, 1600)}`,
     `C. 칸이 노랑으로 남아 있다(main ${policy.main_window_days}일 커밋·열린 PR·지휘자 큐에 이 id 없음 · DSP supply-refill 자동 확인).`,
     'Q. 아래 바꿀 파일에서 출발해 완료 조건을 만족시키는 가장 작은 변경은?',
-    'A. 재현을 RED 로 남기고 바꿀 파일을 최소로 고친 뒤 장면으로 증명한다.', '',
+    'A. 재현을 RED 로 남기고 바꿀 파일을 최소로 고친 뒤 같은 PR의 장면으로 증명한다.',
+    '장면이 이미 main에 있으면 새 장면 대신 그 장면에 이번 완료 조건의 확인 줄을 더한다. 완료 조건 줄마다 독립적인 장면 확인 한 줄을 넣는다.',
+    'PR 본문에 «완료 조건 줄 → 장면의 확인» 표와 고침을 빼고 실행했을 때의 빨강 출력 줄을 적고 고침을 복원한다.', '',
     `## 바꿀 파일 (origin/main 실재 · pin ${pin.confidence} · ${pin.why})`, '',
     pin.files.join(' · '),
     ...(pin.missing.length ? [`newFiles(신설 후보 · 저장소에 아직 없음 · 칸 본문이 이름만 적음): ${pin.missing.join(' · ')}`] : []),

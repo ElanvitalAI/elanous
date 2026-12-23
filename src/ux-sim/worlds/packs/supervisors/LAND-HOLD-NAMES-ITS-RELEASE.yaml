@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LAND-HOLD-NAMES-ITS-RELEASE
+    module: src/ux-sim/sim-world/supervisors/LAND-HOLD-NAMES-ITS-RELEASE.ts

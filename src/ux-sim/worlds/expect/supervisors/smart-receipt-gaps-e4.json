@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51530-PROOF": {
+      "expect": "green",
+      "reason": "Unavailable heads are unmeasured and unrelated scenes can run while supply is missing.",
+      "greenSince": "0.4.25"
+    },
+    "supervisors/SMART-RECEIPT-GAPS-E4": {
+      "expect": "green",
+      "reason": "Absent scene heads request a scene supply PR without misdiagnosing reads.",
+      "greenSince": "0.4.25"
+    }
+  }
+}

@@ -18,7 +18,7 @@ manifest:
     facts: []
   provides:
     agent: gate-desk
-    kpis: [lanes_over_target, pending_requests, pregate_waiting]
+    kpis: [body_end_to_verdict_min, lanes_over_target, pending_requests, pregate_waiting]
     nodes: []   # tier ② is the shared kind gate-desk.scale — nothing agent-specific
 identity:
   id: gate-desk
@@ -33,6 +33,13 @@ supervisor:
 contract: { file: graphs/contracts/pipeline.yaml, stage: pregate }
 goal: "kind 별 의뢰 줄이 목표 대기(job-kinds.yaml capacity.target_wait_min) 안에서 빠진다 — 모자라면 수호자에게 증설, 비면 축소를 요청한다(깜빡임 0)"
 policies:
+  verdict_target_min: 5   # 출처: 내부 문서 `ELAN-ORGANS`, a body that ends hears its result within five minutes (DIRECTOR 12-23)
+  verdict_late_min: 20
+  verdict_settle_min: 30
+  verdict_window_min: 60
+  verdict_rest_min: 360
+  verdict_ids_max: 200
+  verdict_repairs_max: 2
   lanes_over_target_max: 0     # KPI: lanes whose expected wait is over target right now (need > 0)
   pending_requests_max: 2      # KPI: requests the guardian has not answered yet (each expires by itself after request_ttl_min)
   # PIPELINE-RNR-ONE-STREAM: pregate stage A (was GUARDIAN) — ready PRs without a same-head receipt (the throughput verdict's awaitingPregate)
@@ -67,6 +74,7 @@ phase:
     executed:   { file: '{stateRoot}/gate-desk/events.jsonl', path: [], jsonl: true, count: { where: { ev: launched }, window_min: 60 } }
     failed:     { file: '{stateRoot}/gate-desk/events.jsonl', path: [], jsonl: true, count: { where: { ev: failed }, window_min: 60 } }
 kpis:
+  - { name: body_end_to_verdict_min, at_most: $policies.verdict_target_min, unit: "분", from: kpi.body_end_to_verdict_min }
   - { name: lanes_over_target, at_most: $policies.lanes_over_target_max, unit: "줄", from: kpi.lanesOverTarget }
   - { name: pending_requests, at_most: $policies.pending_requests_max, unit: "건", from: kpi.pendingRequests }
   - { name: pregate_waiting, at_most: $policies.pregate_waiting_max, unit: "PR" }   # 측정 = 상황판 awaitingPregate(liaison-map kpi_tree pregate)

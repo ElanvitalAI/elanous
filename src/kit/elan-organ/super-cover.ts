@@ -389,7 +389,8 @@ export function liveCoverPorts(stateRoot: string, now: Date, options?: HealLever
       const { rxPath, loadElanLedgerPolicy } = require('../elan-ledger/index.js') as typeof import('../elan-ledger/index.js');
       const r = readRxStrict(rxPath(stateRoot, family, {}, loadElanLedgerPolicy()));
       if (r.why) return null;
-      return r.rows.filter(x => x.actor.toUpperCase() === delegate.toUpperCase() && ['open', 'assigned', 'handoff'].includes(x.status)).map(x => ({ ...x, organ: family }));
+      const { runnableRx } = require('../council-acts/index.js') as typeof import('../council-acts/index.js');
+      return runnableRx(stateRoot, r.rows).filter(x => x.actor.toUpperCase() === delegate.toUpperCase() && ['open', 'assigned', 'handoff'].includes(x.status)).map(x => ({ ...x, organ: family }));
     },
     flow: (sub) => { const id = idOf(sub); return id ? sb.liveFlowRead(id, sub, stateRoot, now) : null; },
     subLevers: (sub) => {

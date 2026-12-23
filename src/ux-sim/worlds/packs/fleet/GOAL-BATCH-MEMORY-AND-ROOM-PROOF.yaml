@@ -1,0 +1,23 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-BATCH-MEMORY-AND-ROOM-PROOF
+    module: src/ux-sim/sim-world/fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF.ts
+  - id: GOAL-BATCH-MEMORY-AND-ROOM-PROOF-TWICE
+    module: src/ux-sim/sim-world/fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF.ts
+  - id: GOAL-BATCH-MEMORY-AND-ROOM-PROOF-OTHERS-MEMORY
+    module: src/ux-sim/sim-world/fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF.ts
+  - id: GOAL-BATCH-MEMORY-AND-ROOM-PROOF-LONG-BODIES
+    module: src/ux-sim/sim-world/fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF.ts
+  - id: GOAL-BATCH-MEMORY-AND-ROOM-PROOF-FREE-PLACES
+    module: src/ux-sim/sim-world/fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF.ts
+  - id: GOAL-BATCH-MEMORY-AND-ROOM-PROOF-FREE-THEN-FULL
+    module: src/ux-sim/sim-world/fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF.ts
+  - id: GOAL-BATCH-MEMORY-AND-ROOM-PROOF-LATE-START
+    module: src/ux-sim/sim-world/fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF.ts
+  - id: GOAL-BATCH-MEMORY-AND-ROOM-PROOF-SAME-FILES
+    module: src/ux-sim/sim-world/fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF.ts
+  - id: GOAL-BATCH-MEMORY-AND-ROOM-PROOF-ONE-SIZE-UNKNOWN
+    module: src/ux-sim/sim-world/fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF.ts
+  - id: GOAL-BATCH-MEMORY-AND-ROOM-PROOF-MEMORY-FILE-GONE
+    module: src/ux-sim/sim-world/fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF.ts

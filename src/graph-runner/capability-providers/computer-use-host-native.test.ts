@@ -1,4 +1,24 @@
 import { expect, test } from 'bun:test';
+import { dragDropHand } from '../../ux-sim/sim-world/supervisors/RTCU-DRAG-DROP-HAND.js';
+
+test('drag exercise requires the follow-up look and releases on stop', async () => {
+  const controller = new AbortController();
+  const events: string[] = [];
+  const door = {
+    async execute(command: { cmd_id: string; line: string }) { events.push(command.line); return { ok: true }; },
+    async look() { events.push('look'); return { file: 'file', folder: 'folder' }; },
+    async release() { events.push('release'); },
+  };
+  expect(await dragDropHand(door, { signal: controller.signal, destination: 'folder' }))
+    .toEqual({ status: 'done', reason: 'The file is in the folder' });
+  expect(events).toEqual(['drag 1 2 30 40', 'look']);
+  const missing = { ...door, async look() { return null; } };
+  expect((await dragDropHand(missing, { signal: controller.signal, destination: 'folder' })).status).toBe('needs-human');
+  expect((await dragDropHand(door, { signal: controller.signal, destination: 'trash' })).status).toBe('needs-human');
+  const stopped = { ...door, async execute() { controller.abort(); return { ok: true }; } };
+  expect((await dragDropHand(stopped, { signal: controller.signal, destination: 'folder' })).status).toBe('needs-human');
+  expect(events).toEqual(['drag 1 2 30 40', 'look', 'drag 1 2 30 40', 'release']);
+});
 import { fakeBrain } from '../../ux-sim/sim-world/graph/rtcu-capability-adapter.js';
 import {
   createNativeComputerUseHost, NativeHostUnavailable, type NativeInputBackend, type NativeInputCommand,
@@ -17,6 +37,16 @@ function arrange(apply?: NativeInputBackend['apply'], dom?: DomLayer) {
     dom, backend, ledger: { append: row => { rows.push(row); } }, brain: (req, signal) => brain.host.bind(req, signal) });
   return { brain, rows, received, host };
 }
+
+test('a drag applied as stop arrives is recorded but never reported as successful', async () => {
+  const controller = new AbortController();
+  const { host, rows } = arrange(async () => { controller.abort(); return { applied: true }; });
+  const session = await host.bind(request, new AbortController().signal);
+  expect(await session.execute({ cmd_id: 'd', line: 'drag 1 2 30 40' }, controller.signal))
+    .toMatchObject({ ok: false, status: 'applied', applied: true, retry: false });
+  expect(rows.map(row => row.phase)).toEqual(['begin', 'applied']);
+  await session.close();
+});
 
 test('execute sends one admitted command to the backend with begin and applied ledger rows', async () => {
   const { host, rows, received, brain } = arrange();
@@ -49,6 +79,16 @@ test('bind fails closed without a backend or a ledger, before the brain binds', 
     .rejects.toBeInstanceOf(NativeHostUnavailable);
   await expect(createNativeComputerUseHost({ ...base, backend: { platform: 'synthetic', apply: async () => ({ applied: true }) } })
     .bind(request, signal)).rejects.toBeInstanceOf(NativeHostUnavailable);
+  expect(brain.calls).toEqual([]);
+});
+
+test('a Linux probe cannot supply native execution or bind the brain', async () => {
+  const brain = fakeBrain();
+  const host = createNativeComputerUseHost({
+    gateway: brain.host.gateway, policy: brain.host.policy, brain: brain.host.bind,
+    ledger: { append() {} }, backend: { platform: 'linux', async apply() { return { applied: true }; } },
+  });
+  await expect(host.bind(request, new AbortController().signal)).rejects.toThrow('native input backend missing');
   expect(brain.calls).toEqual([]);
 });
 

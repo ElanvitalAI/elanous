@@ -10,6 +10,8 @@ import { closedPrReader, type ClosedPrReader } from './closed-pr.js';
 const closedPrReaders = new WeakMap<object, {
   prClosed: ClosedPrReader;
   successorPrOf: NonNullable<WorkNextDeps['successorPrOf']>;
+  /** `<version>:<cell>` settled under this context — a context shared by many seats keeps its old board view. */
+  settled: Set<string>;
 }>();
 
 /** LAND-REPAIR-CLOSED-PR-CLAIMABLE — the `work next` deps for obsolete repair cells, as the CLI wires them (exported for the
@@ -21,7 +23,7 @@ export function closedRepairDeps(input: {
   readonly openPrs: () => readonly { readonly number: number; readonly title: string; readonly branch: string }[];
   readonly stateOf: (pr: number, timeoutMs: number) => string | null;
   readonly clock?: () => number; readonly budget?: number;
-}): Required<Pick<WorkNextDeps, 'prClosed' | 'successorPrOf' | 'closeObsoleteRepair'>> {
+}): Required<Pick<WorkNextDeps, 'successorPrOf' | 'closedConfirmed' | 'closeObsoleteRepair'>> & { readonly prClosed: ClosedPrReader } {
   let reader = closedPrReaders.get(input.pullKey);
   if (!reader) {
     let snapshot: { prs: ReturnType<typeof input.openPrs>; numbers: Set<number> } | null | undefined;
@@ -43,18 +45,22 @@ export function closedRepairDeps(input: {
     reader = {
       prClosed,
       successorPrOf: (cell, pr) => open()?.prs.find((o) => o.number !== pr && prNamesCell(o, cell.id))?.number,
+      settled: new Set(),
     };
     closedPrReaders.set(input.pullKey, reader);
   }
-  const { prClosed, successorPrOf } = reader;
+  const { prClosed, successorPrOf, settled } = reader;
   return {
-    prClosed, successorPrOf,
+    prClosed, successorPrOf, closedConfirmed: prClosed.confirm,
     closeObsoleteRepair: (cell, pr, state) => {
+      const key = `${input.version}:${cell.id}`;
+      if (settled.has(key)) return true;
       // A CLOSED PR can be reopened: the write happens only on a live CLOSED read in this pull (never the cache).
       if (state === 'closed' && !prClosed.confirm(pr)) return false;
       const successorNote = state === 'closed' ? ` · no open PR names ${cell.id}` : '';
       const line = `[work next · LAND-REPAIR-CLOSED-PR-CLAIMABLE ${new Date(input.now).toISOString()}] PR #${pr} ${state.toUpperCase()}${successorNote} → obsolete-${state} (done)`;
       setItem(input.version, cell.id, { status: 'done', evidence: cell.evidence ? `${line}\n${cell.evidence}` : line, reason: `PR #${pr} ${state}` }, input.seat);
+      settled.add(key);
       return true;
     },
   };

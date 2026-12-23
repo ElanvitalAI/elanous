@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PHASE-TARGET-IS-WHAT-WAS-SET": {
+      "expect": "green",
+      "greenSince": "2026-12-23 PHASE-TARGET-IS-WHAT-WAS-SET",
+      "reason": "The newest decided target stands, a calibration never lowers it, and a calibration without a named bottleneck sends no card."
+    }
+  }
+}

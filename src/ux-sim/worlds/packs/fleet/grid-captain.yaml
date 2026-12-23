@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GRID-CAPTAIN-PLACES-BY-ITSELF
+    module: src/ux-sim/sim-world/fleet/grid-captain.ts

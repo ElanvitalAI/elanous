@@ -10,6 +10,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { FirstRunSetup, parseFirstRunPolicy, type Detected, type SetupDeps } from '../../../../apps/desktop/src/first-run-setup.js';
+import { createWindowsHost } from '../../../../apps/desktop/src/first-run-win.js';
 import type { SimWorldScenario } from '../types.js';
 
 const repo = resolve(import.meta.dir, '../../../..');
@@ -40,8 +41,8 @@ const legacyOf = (run: Run) => (JSON.parse(run.stdout.trim()) as { legacy: strin
  * YAML there → move the bundle under another folder → run it under `node` (Electron's main runtime). The bundle must use the
  * policy it embedded in all three.
  */
-export async function relocatedBundlePolicy(node: string, source = join(repo, 'src/platform/win-powershell-child.cjs')): Promise<{ baked: boolean; deleted: Run; planted: Run; garbage: Run }> {
-  const root = mkdtempSync(join(tmpdir(), 'win-policy-baked-'));
+export async function relocatedBundlePolicy(node: string, source = join(repo, 'src/platform/win-powershell-child.cjs'), parent = tmpdir()): Promise<{ baked: boolean; deleted: Run; planted: Run; garbage: Run }> {
+  const root = mkdtempSync(join(parent, 'win-policy-baked-'));
   try {
     const build = join(root, 'build-host');
     tree(build, source);
@@ -68,8 +69,8 @@ export async function relocatedBundlePolicy(node: string, source = join(repo, 's
 }
 
 /** Branch 2: plain unbundled Node beside the policy file (repository · npm postinstall) reads THAT file. */
-export function plainNodePolicy(node: string): Run {
-  const root = mkdtempSync(join(tmpdir(), 'win-policy-plain-'));
+export function plainNodePolicy(node: string, parent = tmpdir()): Run {
+  const root = mkdtempSync(join(parent, 'win-policy-plain-'));
   try {
     tree(root, join(repo, 'src/platform/win-powershell-child.cjs'), plantedPolicy());
     const r = spawnSync(node, ['-e', `const child = require(${JSON.stringify(join(root, 'src/platform/win-powershell-child.cjs'))}); ${LEGACY}`], { encoding: 'utf8', cwd: root });
@@ -142,14 +143,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const { legacyPowerShell } = await import('../../../platform/win-powershell-child.cjs');
     assert.match(legacyPowerShell({ SYSTEMROOT: 'C:\\Windows' }), /System32\\WindowsPowerShell/);
     // branch 3 · a relocated bundle: the embedded policy even when the baked folder holds another or broken policy
-    const c1 = await relocatedBundlePolicy(node);
+    const parent = ctx.universeRoot || tmpdir();
+    const c1 = await relocatedBundlePolicy(node, undefined, parent);
     assert.equal(c1.baked, true, 'the bundler still bakes the build folder — the fix must not depend on it');
     for (const [name, run] of Object.entries({ deleted: c1.deleted, planted: c1.planted, garbage: c1.garbage })) {
       assert.equal(run.status, 0, `${name}: ${run.stderr}`);
       assert.match(legacyOf(run), /System32\\WindowsPowerShell/, name);
     }
     // branch 2 · plain unbundled Node: the file beside the module
-    const plain = plainNodePolicy(node);
+    const plain = plainNodePolicy(node, parent);
     assert.equal(plain.status, 0, plain.stderr);
     assert.ok(legacyOf(plain).endsWith(PLANTED), legacyOf(plain));
     // E1 · two failed checks, then a working one
@@ -165,6 +167,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(e1.detects, 3);
     assert.equal(e1.after.checkFailed, undefined);
     assert.equal(e1.after.steps.some((s) => s.status === 'failed'), false);
+    // Exercise the default resume probe through attach, without contacting a live daemon or starting PowerShell.
+    const localAppData = mkdtempSync(join(parent, 'win-resume-'));
+    try {
+      let probes = 0;
+      const host = createWindowsHost({
+        policy, localAppData,
+        env: { NODE_ENV: 'test', get ProgramFiles(): string { probes++; throw new Error(BAKED_ENOENT); } },
+        sleep: async () => assert.fail('a failed probe must not poll a resumed kit'),
+      });
+      const result = await host.runKit({ mode: 'attach', onLine() {}, onProgress() {} });
+      assert.equal(probes, 1);
+      assert.deepEqual(result, {
+        ok: false, restartPending: false, detail: 'The Windows setup kit did not finish its checks after restarting.',
+      });
+    } finally {
+      rmSync(localAppData, { recursive: true, force: true });
+    }
     ctx.recorder.event('desktop.win-policy-path', { bundle: ['deleted', 'planted', 'garbage'], plainNodeReadsFile: true, bakedFolder: c1.baked, failedChecks: 2, detects: e1.detects });
     return { ok: true };
   },

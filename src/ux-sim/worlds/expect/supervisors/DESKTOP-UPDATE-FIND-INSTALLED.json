@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESKTOP-UPDATE-FIND-INSTALLED": {
+      "expect": "green",
+      "greenSince": "2026-12-23 DESKTOP-UPDATE-FIND-INSTALLED",
+      "reason": "Windows HKCU Uninstall DisplayName «Elanous» (no version suffix) is matched by eln desktop update --check and reports 0.4.25, while unrelated apps and invalid versions are refused."
+    }
+  }
+}

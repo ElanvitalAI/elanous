@@ -122,9 +122,9 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
     const early = overdue(5001);
     const late = overdue(5000 + policy.priorityAlarmMin + 1);
 
-    // phase 5 (r1b ①): two confirmed DIRECTOR rows for the same host·op·fields → the older is superseded and still answered as priority
+    // phase 5 (r1b ①): opposing confirmed changes to the same tag → the older is superseded and still answered as priority
     await wc({ op: 'tag', host: hosts[2]!, by: 'DIRECTOR', addTags: ['os:linux'], reason: 'first ask' }, 6000, 'DIRECTOR');
-    await wc({ op: 'tag', host: hosts[2]!, by: 'DIRECTOR', addTags: ['os:macos'], reason: 'second ask' }, 6001, 'DIRECTOR');
+    await wc({ op: 'tag', host: hosts[2]!, by: 'DIRECTOR', removeTags: ['os:linux'], reason: 'second ask' }, 6001, 'DIRECTOR');
     const before5 = mails.length;
     const twice = pass(6002).answered.filter(a => a.proposal.host === hosts[2]).map(a => `${a.proposal.reason}:${a.verdict}${a.priority ? ':priority' : ''}`);
     const twiceMails = mails.slice(before5).filter(m => m.to === 'DIRECTOR' && m.body.includes(`] ${hosts[2]} tag`)).map(m => m.body.slice(0, m.body.indexOf(']') + 1));

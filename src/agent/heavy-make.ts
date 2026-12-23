@@ -29,6 +29,20 @@ export function heavyTestFiles(request: HeavyMakeRequest): string[] {
   return [...new Set([...request.testFiles, 'scripts/ratchets/always-ratchets.test.ts', 'test/rules-contract.test.ts'])];
 }
 
+/** The result, or the stop reason once `signal` aborts: a tool that does not answer its signal cannot hold a stopped body.
+ *  `graceMs` = how long a tool that does answer has to end its command before the body goes on without it. */
+export async function untilStopped<T>(pending: Promise<T>, signal: AbortSignal, graceMs = 0): Promise<T> {
+  let abort: () => void = () => {};
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stopped = new Promise<never>((_, reject) => {
+    abort = () => { if (graceMs) timer = setTimeout(() => reject(signal.reason), graceMs); else reject(signal.reason); };
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+  });
+  try { return await Promise.race([pending, stopped]); }
+  finally { clearTimeout(timer); signal.removeEventListener('abort', abort); }
+}
+
 /** One in-process brain; bounded feedback, no second implementation harness. */
 export class HeavyMake {
   readonly controller = new AbortController();
@@ -55,16 +69,7 @@ export class HeavyMake {
     const timer = setTimeout(() => this.stop('tool timeout; preserve patch for recovery'), this.policy.tool_ms);
     try { return await this.wait(run(this.signal)); } finally { clearTimeout(timer); }
   }
-  async wait<T>(pending: Promise<T>): Promise<T> {
-    let abort: () => void = () => {};
-    const stopped = new Promise<never>((_, reject) => {
-      abort = () => reject(this.signal.reason);
-      this.signal.addEventListener('abort', abort, { once: true });
-      if (this.signal.aborted) abort();
-    });
-    try { return await Promise.race([pending, stopped]); }
-    finally { this.signal.removeEventListener('abort', abort); }
-  }
+  wait<T>(pending: Promise<T>): Promise<T> { return untilStopped(pending, this.signal); }
   async run(work: () => Promise<string>, feedback: (text: string) => void): Promise<string> {
     try {
       for (let repair = 0; repair <= this.policy.repairs; repair++) {

@@ -21,7 +21,7 @@ describe('3차b 재배정 제안 표', () => {
   test('R1 실은 표: OP 68(전부 · 자기 틱 트리거 = RUN-DOCTOR) · GUARDIAN 26 · 받는 이 모두 지도 행위자 · 한 id 는 한 그룹 · GUARDIAN live 68 → 62', () => {
     const r = policy.reassign;
     const n = (from: string) => r.filter(g => g.from === from).reduce((a, g) => a + g.ids.length, 0);
-    expect(n('OP')).toBe(68);
+    expect(n('OP')).toBe(67);   // 68 → 67: 0237d665c6 (RAIL-EVENT-DRIVEN-INSTALL) dropped the rail-on-condition trigger from the table
     // 감독이 자기 틱 트리거의 주인인 꼴 금지(OP 12-17): trigger-steward-agent → RUN-DOCTOR
     expect(r.find(g => g.ids.includes('trigger-steward-agent'))!.to).toBe('RUN-DOCTOR');
     expect(n('GUARDIAN')).toBe(26);

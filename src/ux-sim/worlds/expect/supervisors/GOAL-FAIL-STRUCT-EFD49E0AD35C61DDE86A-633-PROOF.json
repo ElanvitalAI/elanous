@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-EFD49E0AD35C61DDE86A-633-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "train.intake-skip rows with terminal state (state MERGED/CLOSED) are not refusals, and skipped cars without `reason` derive their code from structured fields (`lane`, `reviewFail`, `hold`, `why`) instead of collapsing to unclassified-refusal `train.intake-skip`."
+    }
+  }
+}

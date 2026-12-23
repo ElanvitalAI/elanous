@@ -156,6 +156,7 @@ describe('review finding key', () => {
 
       expect(citedReviewPaths('`terminal.id`, `https://example.test/page`, and `src/old.ts:17`')).toEqual(['src/old.ts']);
       expect(citedReviewPaths('`src/worker.go`, `queries/read.sql`, `src/run-task()`')).toEqual(['src/worker.go', 'queries/read.sql']);
+      expect(citedReviewPaths('`src/a.ts:19-23`, `src/b.ts:19, 40-44`, `src/c.ts §runShard`, `src/d.ts:3:9`')).toEqual(['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts']);
       expect(checkCitedReviewPathsAtHead(finding, repo, oldHead)).toMatchObject({
         status: 'verified', paths: [{ path: 'src/old.ts', status: 'present' }],
       });

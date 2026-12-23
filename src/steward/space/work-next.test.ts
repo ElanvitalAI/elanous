@@ -29,12 +29,11 @@ function deps(over: Partial<WorkNextDeps> = {}, rows: Record<string, unknown>[] 
   };
 }
 
-describe('LAND-REPAIR-CLOSED-PR-CLAIMABLE with claims frozen', () => {
-  function frozenPull(successor = false) {
+describe('LAND-REPAIR-CLOSED-PR-CLAIMABLE', () => {
+  function repairPull(successor = false) {
     const reads: number[] = [];
     const rows: Record<string, unknown>[] = [];
     const result = workNext('HAND-01', deps({
-      claimFreeze: () => ({ on: true, repairLanes: ['LAND-REPAIR-*'] }),
       prMerged: () => false,
       ...closedRepairDeps({
         pullKey: {}, version: V, seat: 'HAND-01', now: NOW, cachePath: join(getElanousConfigDir(), 'closed.json'),
@@ -47,16 +46,15 @@ describe('LAND-REPAIR-CLOSED-PR-CLAIMABLE with claims frozen', () => {
     return { result, rows, reads };
   }
 
-  test('only the open repair is claimed, even with closed WIP and higher priority frozen work', () => {
+  test('only the open repair is claimed, even with closed WIP', () => {
     ledger();
-    addItem(V, { id: 'NEW-WORK', title: 'Frozen', priority: 'P0' });
     for (const pr of [901, 902, 903, 904]) addItem(V, { id: `LAND-REPAIR-${pr}`, title: `Repair #${pr}`, priority: 'P1' });
     setItem(V, 'LAND-REPAIR-901', { owner: 'HAND-01' }, 'test');
-    const { result, rows, reads } = frozenPull();
+    const { result, rows, reads } = repairPull();
     expect(reads.slice(0, 2)).toEqual([901, 901]);
     expect(result.code === 0 && result.cell.id).toBe('LAND-REPAIR-904');
     expect(rows.find(r => r.outcome === 'claimed')).toMatchObject({
-      freeze: 'land-repair', skipped: { 'merged-repair': ['LAND-REPAIR-901', 'LAND-REPAIR-902', 'LAND-REPAIR-903'] },
+      skipped: { 'merged-repair': ['LAND-REPAIR-901', 'LAND-REPAIR-902', 'LAND-REPAIR-903'] },
     });
     expect(rows.find(r => r.outcome === 'obsolete-repair-release')?.cells).toEqual(['LAND-REPAIR-901:#901:closed']);
     expect(listChecklist(V).items.filter(c => c.status === 'done').map(c => c.id).sort())
@@ -66,7 +64,7 @@ describe('LAND-REPAIR-CLOSED-PR-CLAIMABLE with claims frozen', () => {
   test('an open rebuild naming the closed repair on its branch keeps the author’s WIP', () => {
     ledger();
     addItem(V, { id: 'LAND-REPAIR-901', title: 'Repair #901', owner: 'HAND-01', priority: 'P0' });
-    const { result } = frozenPull(true);
+    const { result } = repairPull(true);
     expect(result.code === 4 && result.cell.id).toBe('LAND-REPAIR-901');
     expect(listChecklist(V).items[0]).toMatchObject({ owner: 'HAND-01', status: 'yellow' });
   });
@@ -585,7 +583,17 @@ test('empty names both coordinator reservation and missing contract on a yellow 
   const cell: BoardCell = { id: 'RESERVED-NO-SPEC', title: 'work', status: 'yellow', owner: 'TC', updatedAt: '2026-11-01T00:00:00Z' };
   const result = workNext('TC-1', deps({ cells: () => [cell], isCoordinator: (s) => s === 'TC' }, rows), { handPull: true });
   expect(result.code).toBe(3);
-  expect(result.code === 3 && result.breakdown).toContain('RESERVED-NO-SPEC');
-  expect(result.code === 3 && result.breakdown).toContain('coordinator-owned');
-  expect(result.code === 3 && result.breakdown).toContain('needs-spec');
+  expect(result.code === 3 && result.breakdown).toContain('RESERVED-NO-SPEC: coordinator-owned, needs-spec (if released)');
+});
+
+test('empty reports exclusion reasons against their own cell and respects external predecessor status', () => {
+  const cells: BoardCell[] = [
+    { id: 'RESERVED', title: 'reserved', status: 'yellow', owner: 'TC', updatedAt: '2026-11-01T00:00:00Z' },
+    { id: 'WAITING', title: 'waiting', status: 'yellow', predecessors: ['EXTERNAL'], updatedAt: '2026-11-01T00:00:00Z' },
+  ];
+  const result = workNext('TC-1', deps({ cells: () => cells, isCoordinator: (s) => s === 'TC', crossVersionStatus: () => new Map([['EXTERNAL', 'yellow']]) }), { handPull: true });
+  expect(result.code).toBe(3);
+  if (result.code !== 3) throw new Error('expected empty result');
+  expect(result.breakdown).toContain('RESERVED: coordinator-owned, needs-spec (if released)');
+  expect(result.breakdown).toContain('WAITING: unmet-predecessors');
 });

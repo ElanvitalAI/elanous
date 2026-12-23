@@ -91,6 +91,18 @@ describe('COORD-INBOX-REPLY — every OP ask to a coordinator organ is answered 
     expect(w.overdue(new Date(start.getTime() + 60 * MIN)).map(a => a.id)).not.toContain(id);
   });
 
+  test('TC-TICK-FILES-A-CELL-ONCE: with the filing time spent the mail stays unread without a row or an answer, and the next tick files it', () => {
+    const start = new Date('2026-12-19T03:00:00.000Z');
+    const w = world(start);
+    const id = w.ask('OP', 'TC', '[OP · 오더] 느린 등록 뒤에 온 요청').id; let room = false;
+    const run = (min: number) => intakeOrganMail(tc(), 'tc-super-agent', w.root, new Date(start.getTime() + min * MIN), { ...w.port, fileRoom: () => room });
+    const spent = run(0);
+    expect([spent.read, spent.rows, w.filed, w.replies(id)]).toEqual([0, [], [], []]);
+    room = true;
+    expect([run(10).read, w.filed.length, w.replies(id).length]).toEqual([1, 1, 1]);
+    expect(run(20).read).toBe(0);
+  });
+
   test('a failed answer write leaves the mail unread → the next tick answers exactly once', () => {
     const start = new Date('2026-12-19T03:00:00.000Z');
     const w = world(start);

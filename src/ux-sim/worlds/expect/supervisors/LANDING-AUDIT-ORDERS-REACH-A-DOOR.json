@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LANDING-AUDIT-ORDERS-REACH-A-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Landing audit queues repair-one into repair-wake.json, land-repair-lane reads decision/refuse and train rows, failed acts record 처방 못 함 and escalate after 3 consecutive failures, and remoteBranchOf skips archive/ branches."
+    }
+  }
+}

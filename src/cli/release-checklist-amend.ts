@@ -49,9 +49,16 @@ export function prepareChecklistAmend(version: string, ids: readonly string[], o
     throw new CliUserError('계약 개정은 사유가 필요하다 — 등록된 계약을 바꾼다', `release checklist set ${ids.join(' ')} --contract <file> --reason "<왜 바꾸나>"`);
   if ((opts.proofUniverse !== undefined || opts.proofCommand !== undefined) && (!opts.proofUniverse?.trim() || !opts.proofCommand?.trim()))
     throw new CliUserError('Provide both --proof-universe and --proof-command.', '--proof-universe test --proof-command "bun test src/example.test.ts"');
+  const contract = checklistContractOpt(opts);
+  // The cell's own edge and event change through one door only, which asks for a checker of another company (AMEND-ROWS-ONE-DOOR).
+  if (contract.contract) for (const id of ids) {
+    const old = rows.find((row) => row.id === id)?.contract;
+    const moved = [old?.edges[0] && old.edges[0].case !== contract.contract.edges[0]?.case && 'first edge', old?.universe?.[0] && old.universe[0].event !== contract.contract.universe?.[0]?.event && 'first event'].filter(Boolean);
+    if (moved.length) throw new CliUserError(`${id}: --contract cannot change the ${moved.join(' and the ')} of a registered cell`, `Keep both as they are here. To change them: eln release checklist rows ${id} --file <rows.json>`);
+  }
   const proof = doneProofOpt(opts);
   return {
-    patch: { origin: { by: 'hand', via: 'cli' } as const, ...checklistContractOpt(opts), ...(proof ? { doneProof: proof } : {}), ...(opts.reason?.trim() ? { reason: opts.reason.trim() } : {}) },
+    patch: { origin: { by: 'hand', via: 'cli' } as const, ...contract, ...(proof ? { doneProof: proof } : {}), ...(opts.reason?.trim() ? { reason: opts.reason.trim() } : {}) },
     ...(opts.contract !== undefined ? { statusBefore: new Map(ids.map((id) => [id, rows.find((row) => row.id === id)?.status])) } : {}),
   };
 }

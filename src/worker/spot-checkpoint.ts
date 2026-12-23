@@ -13,18 +13,23 @@
 //          판단 근거 = the work moved since the last snapshot (tree compare) ⊕ the notice body / 수복과 인계 = a snapshot that fails is
 //          named on one line and tried again on the next interval · the end of the capsule keeps the SPOT-SHIP-VIA-HQ ship as before.
 import { withOpsValues, clampOpsNumber } from '../kit/ops-values/reader.js';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { execFile, execFileSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { resolveHostRef, type HostLayout } from './host-layout.js';
+import { NOTE_SUFFIX } from './handover-note.js';
 
 export interface SpotCheckpointPolicy {
   readonly capsule: {
+    /** files that never leave a server in a copy */
+    readonly neverCopy: readonly string[];
     readonly refPrefix: string;
     readonly everyMin: number;
-    readonly interruption: { readonly tokenUrl: string; readonly tokenTtlS: number; readonly actionUrl: string; readonly pollS: number; readonly timeoutMs: number };
+    /** the cadence on a server that a cloud can take back */
+    readonly everyMinSpot: number;
+    readonly interruption: { readonly noticeFile: string; readonly staleMin: number; readonly quietSec: number; readonly tokenUrl: string; readonly tokenTtlS: number; readonly actionUrl: string; readonly pollS: number; readonly timeoutMs: number };
   };
   readonly hq: {
     /** `~/…` (host layout) — the bare checkpoint store on HQ */
@@ -32,6 +37,14 @@ export interface SpotCheckpointPolicy {
     readonly objectsFrom: string;
     readonly fetchRefPrefix: string;
     readonly everyMin: number;
+    /** the copies of missions (src/kit/fleet-conductor/mission-copy.ts) · everyMin 0 = off · hosts = the steps, 0 = all */
+    readonly missionCopy: {
+      readonly everyMin: number; readonly restart: number; readonly hosts: readonly number[]; readonly copyMb: number; readonly fileMb: number;
+      /** left out first when a copy is over copyMb */
+      readonly buildOutput: readonly string[];
+      readonly stopCopySec: number; readonly waitSec: number; readonly stopFailures: number; readonly stopHourMb: number; readonly stopHqSec: number; readonly stopWords: string;
+      readonly widenCopies: number; readonly widen: { readonly copySec: number; readonly copyMb: number; readonly hqSec: number };
+    };
     readonly noticeEveryMin: number;
     readonly gitSsh: string;
     readonly timeoutSec: number;
@@ -65,14 +78,28 @@ export function parseSpotCheckpointPolicy(doc: unknown, layout?: HostLayout): { 
   };
   let store = '';
   try { store = resolveHostRef(h.store, 'hq.store', layout); } catch (e) { errors.push(e instanceof Error ? e.message : String(e)); }
+  const globs = (v: unknown, at: string): string[] => {
+    if (Array.isArray(v) && v.length > 0 && v.every(x => typeof x === 'string' && /^[A-Za-z0-9._*/-]+$/.test(x))) return v as string[];
+    errors.push(`${at}: a list of file patterns is required`); return [];
+  };
   const policy: SpotCheckpointPolicy = {
     capsule: {
-      refPrefix: prefix(c, 'ref_prefix', 'capsule'), everyMin: num(c, 'every_min', 'capsule', 1),
-      interruption: { tokenUrl: str(i, 'token_url', 'capsule.interruption'), tokenTtlS: num(i, 'token_ttl_s', 'capsule.interruption', 1),
+      neverCopy: globs(c.never_copy, 'capsule.never_copy'),
+      refPrefix: prefix(c, 'ref_prefix', 'capsule'), everyMin: num(c, 'every_min', 'capsule', 1), everyMinSpot: num(c, 'every_min_spot', 'capsule', 1),
+      interruption: { noticeFile: str(i, 'notice_file', 'capsule.interruption').replace(/^~(?=\/)/, homedir()), staleMin: num(i, 'stale_min', 'capsule.interruption', 1), quietSec: num(i, 'quiet_sec', 'capsule.interruption', 1), tokenUrl: str(i, 'token_url', 'capsule.interruption'), tokenTtlS: num(i, 'token_ttl_s', 'capsule.interruption', 1),
         actionUrl: str(i, 'action_url', 'capsule.interruption'), pollS: clampOpsNumber('spot-checkpoint.yaml#capsule.interruption.poll_s', num(i, 'poll_s', 'capsule.interruption', 1)), timeoutMs: num(i, 'timeout_ms', 'capsule.interruption', 100) },
     },
     hq: {
       store, objectsFrom: str(h, 'objects_from', 'hq'), fetchRefPrefix: prefix(h, 'fetch_ref_prefix', 'hq'), everyMin: num(h, 'every_min', 'hq'),
+      missionCopy: (m => {
+        const at = 'hq.mission_copy', stop = sec(m.stop, `${at}.stop`), widen = sec(m.widen, `${at}.widen`), words = str(stop, 'words', `${at}.stop`);
+        const steps = Array.isArray(m.hosts) && m.hosts.length > 0 && m.hosts.every(n => Number.isInteger(n) && n >= 0);
+        if (!steps) errors.push(`${at}.hosts: whole numbers are required`);
+        try { new RegExp(words); } catch { errors.push(`${at}.stop.words: not a regular expression`); }
+        return { everyMin: clampOpsNumber('spot-checkpoint.yaml#hq.mission_copy.every_min', num(m, 'every_min', at)), restart: num(m, 'restart', at), hosts: steps ? m.hosts as number[] : [], copyMb: num(m, 'copy_mb', at, 1), fileMb: num(m, 'file_mb', at, 1), buildOutput: globs(m.build_output, `${at}.build_output`),
+          stopCopySec: num(stop, 'copy_sec', `${at}.stop`, 1), waitSec: num(stop, 'wait_sec', `${at}.stop`, num(stop, 'copy_sec', `${at}.stop`, 1) + 1), stopFailures: num(stop, 'failures', `${at}.stop`, 1), stopHourMb: num(stop, 'hour_mb', `${at}.stop`, 1), stopHqSec: num(stop, 'hour_hq_sec', `${at}.stop`, 1), stopWords: words,
+          widenCopies: num(widen, 'copies', `${at}.widen`, 1), widen: { copySec: num(widen, 'copy_sec', `${at}.widen`, 1), copyMb: num(widen, 'copy_mb', `${at}.widen`, 1), hqSec: num(widen, 'hq_sec', `${at}.widen`, 1) } };
+      })(sec(h.mission_copy, 'hq.mission_copy')),
       noticeEveryMin: num(h, 'notice_every_min', 'hq'), gitSsh: str(h, 'git_ssh', 'hq'), timeoutSec: num(h, 'timeout_sec', 'hq', 1),
       budgetSec: num(h, 'budget_sec', 'hq', 1), afterLostMin: num(h, 'after_lost_min', 'hq'), resumeWaitMin: num(h, 'resume_wait_min', 'hq'), resumeRefPrefix: prefix(h, 'resume_ref_prefix', 'hq'), resumePreface: str(h, 'resume_preface', 'hq'),
     },
@@ -96,6 +123,20 @@ export interface SnapshotResult { readonly ref: string | null; readonly head: st
 const SAFE_ID = /^[A-Za-z0-9._-]+$/;
 const IDENT = { GIT_AUTHOR_NAME: 'elanous-capsule', GIT_AUTHOR_EMAIL: 'capsule@elanous.invalid', GIT_COMMITTER_NAME: 'elanous-capsule', GIT_COMMITTER_EMAIL: 'capsule@elanous.invalid' };
 
+/** What a key looks like inside a file (grep -E) — the list the golden image is checked with, scripts/dr/golden-secret-scan.sh. An empty list throws: a copy
+ *  that was not checked does not leave. */
+export function checkpointTokenPatterns(file = join(import.meta.dir, '..', '..', 'scripts', 'dr', 'golden-secret-scan.sh')): string[] {
+  const block = /^pats=\(\n([\s\S]*?)^\)/m.exec(readFileSync(file, 'utf8'))?.[1] ?? '';
+  const out = [...block.matchAll(/^\s*'[a-z-]+:(.+)'$/gm)].map(m => m[1]!);
+  if (!out.length) throw new Error(`no key patterns in ${file}`);
+  return out;
+}
+
+/** One expression for `git log -G`. */
+export const tokenPattern = (): string => checkpointTokenPatterns().map(x => `(${x})`).join('|');
+/** The files the commits of a range changed, side branches too; of a merge only what neither side had. */
+export const OWN_COMMITS = 'log --cc --full-history --format= --name-only';
+
 /** The commit message HQ reads back: `checkpoint <goal>` ⊕ `reason=` ⊕ `base=`. */
 export const checkpointMessage = (goalId: string, reason: string, baseSha: string): string =>
   `checkpoint ${goalId}\n\nreason=${reason.replace(/\s+/g, ' ').slice(0, 200)}\nbase=${baseSha}\n\nSPOT-WORK-CHECKPOINT-TO-HQ: the capsule supervisor's snapshot of in-flight work on a preemptible host (HQ pulls it).`;
@@ -110,33 +151,64 @@ export function parseCheckpointMessage(body: string): { goal: string | null; rea
  */
 export function snapshotCheckpoint(input: {
   readonly goalId: string; readonly baseSha: string; readonly reason: string; readonly refPrefix: string;
-  readonly git: CheckpointGit; readonly tmpIndex: string; readonly force?: boolean;
+  readonly git: CheckpointGit; readonly tmpIndex: string; readonly force?: boolean; readonly neverCopy?: readonly string[];
+  /** what the body knows (handover-note.ts) · null = nothing to tell */
+  readonly note?: () => string | null;
 }): SnapshotResult {
   const { git } = input;
   if (!SAFE_ID.test(input.goalId)) return { ref: null, head: null, line: `checkpoint refused: goal id «${input.goalId}»` };
-  const ref = `${input.refPrefix}${input.goalId}`;
+  const ref = `${input.refPrefix}${input.goalId}`, noteRef = `${ref}${NOTE_SUFFIX}`;
+  /** One commit on top of the saved work. Its parent names the save it belongs to, so a note of another save is no note. */
+  const leaveNote = (saved: string): string => {
+    try {
+      const text = input.note?.() ?? null;
+      if (!text || new RegExp(tokenPattern().replaceAll('[[:space:]]', '\\s')).test(text)) return '';
+      let had = '';
+      try { had = git(['log', '-1', '--format=%P %B', noteRef]).trim(); } catch { /* the first note */ }
+      if (had !== `${saved} ${text}`) git(['update-ref', noteRef, git(['commit-tree', `${saved}^{tree}`, '-p', saved, '-m', text], IDENT).trim()]);
+      return ' noted';
+    } catch { return ''; }   // the saved work goes without it
+  };
   try {
     const head = git(['rev-parse', 'HEAD']).trim();
     const env = { GIT_INDEX_FILE: input.tmpIndex };
-    git(['read-tree', 'HEAD'], env);
+    // From a copy of the checkout's own index git reads only the changed files (12-23: 2–4 s in a full checkout, 33–56 s from HEAD).
+    try { copyFileSync(git(['rev-parse', '--path-format=absolute', '--git-path', 'index']).trim(), input.tmpIndex); }
+    catch { git(['read-tree', 'HEAD'], env); }
     git(['add', '-A'], env);
+    const never = (input.neverCopy ?? []).map(x => `:(glob)${x}`);
+    // Hang the copy on the base and not on the capsule's commits when one of them holds what never leaves a server: the rest of the work still goes.
+    let parent = head;
+    if (never.length) {
+      const token = checkpointTokenPatterns().flatMap(x => ['-e', x]);
+      // What main has itself is not this capsule's work: a made-up key in one of its tests stays as main has it.
+      let from = input.baseSha;
+      try { const main = git(['merge-base', 'HEAD', 'refs/remotes/origin/main']).trim(); git(['merge-base', '--is-ancestor', from, main]); from = main; } catch { /* main was not merged in */ }
+      const found = (args: readonly string[]): string[] => { try { return git(args, env).split('\0').filter(Boolean); } catch (e) { if ((e as { status?: number }).status === 1) return []; throw e; } };
+      const mine = new Set(git(['diff', '--cached', '--name-only', '-z', '--diff-filter=d', from], env).split('\0'));
+      const hits = found(['grep', '--cached', '-lzE', ...token]).filter(f => mine.has(f)).map(f => `:(literal)${f}`);
+      const own = [...OWN_COMMITS.split(' '), `${from}..HEAD`];
+      if (git([...own, '--', ...never]).trim() || git([...own, '-G', tokenPattern()]).trim() || (hits.length && found(['grep', '-lzE', ...token, 'HEAD', '--', ...hits]).length)) parent = from;
+      git(['reset', '-q', parent, '--', ...never, ...hits], env);
+    }
     const tree = git(['write-tree'], env).trim();
-    const headTree = git(['rev-parse', 'HEAD^{tree}']).trim();
-    const ahead = Number(git(['rev-list', '--count', `${input.baseSha}..HEAD`]).trim() || '0');
+    const headTree = git(['rev-parse', `${parent}^{tree}`]).trim();
+    const ahead = parent === head ? Number(git(['rev-list', '--count', `${input.baseSha}..HEAD`]).trim() || '0') : 0;
     let prevTree = ''; let prevParent = '';
     try { prevTree = git(['rev-parse', '--verify', '-q', `${ref}^{tree}`]).trim(); prevParent = git(['rev-parse', '--verify', '-q', `${ref}^1`]).trim(); } catch { /* first snapshot */ }
     if (!input.force && ahead === 0 && tree === headTree) {
       // the work went back to the base: an older checkpoint would bring back what the capsule undid — drop it
-      if (prevTree) { git(['update-ref', '-d', ref]); return { ref: null, head: null, line: `CHECKPOINT ${input.goalId} ref=${ref} dropped (back at base)` }; }
+      if (prevTree) { git(['update-ref', '-d', ref]); git(['update-ref', '-d', noteRef]); return { ref: null, head: null, line: `CHECKPOINT ${input.goalId} ref=${ref} dropped (back at base)` }; }
       return { ref: null, head: null, line: 'nothing to checkpoint' };
     }
     // unchanged = the same tree on the same HEAD (a new commit or an amend with the same content is a new checkpoint)
-    if (!input.force && prevTree === tree && prevParent === head) return { ref, head: null, line: 'checkpoint unchanged' };
-    // always one checkpoint commit on top of HEAD (an empty diff when the work is all committed) — it carries reason ⊕ base to HQ
-    const named = git(['commit-tree', tree, '-p', head, '-m', checkpointMessage(input.goalId, input.reason, input.baseSha)], IDENT).trim();
+    if (!input.force && prevTree === tree && prevParent === parent) { leaveNote(git(['rev-parse', ref]).trim()); return { ref, head: null, line: 'checkpoint unchanged' }; }
+    // always one checkpoint commit on top of its parent (an empty diff when the work is all committed) — it carries reason ⊕ base to HQ
+    const named = git(['commit-tree', tree, '-p', parent, '-m', checkpointMessage(input.goalId, input.reason, input.baseSha)], IDENT).trim();
     git(['update-ref', ref, named]);
     if (input.force) git(['update-ref', `refs/heads/park/${input.goalId}/${named.slice(0, 12)}`, named]);
-    return { ref, head: named, line: `CHECKPOINT ${input.goalId} ref=${ref} head=${named.slice(0, 12)} reason=${input.reason}` };
+    const noted = leaveNote(named);
+    return { ref, head: named, line: `CHECKPOINT ${input.goalId} ref=${ref} head=${named.slice(0, 12)}${noted} reason=${input.reason}` };
   } catch (error) {
     return { ref: null, head: null, line: `checkpoint failed: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 200)}` };
   }
@@ -154,9 +226,62 @@ export function parseInstanceAction(text: string): InterruptionNotice | null {
   } catch { return null; }
 }
 
+/** The notice the server's own watch wrote (every cloud, and a simulated one) · none, unreadable or long past = null. */
+export function readNoticeFile(p: Pick<SpotCheckpointPolicy['capsule']['interruption'], 'noticeFile' | 'staleMin'>, now = Date.now()): InterruptionNotice | null {
+  try {
+    const time = (JSON.parse(readFileSync(p.noticeFile, 'utf8')) as { goneBy?: unknown }).goneBy;
+    return typeof time === 'string' && now - Date.parse(time) < p.staleMin * 60_000 ? { action: 'terminate', time } : null;
+  } catch { return null; }
+}
+/** Only a server with the watch's folder can be taken back. */
+export const onSpot = (p: Pick<SpotCheckpointPolicy['capsule']['interruption'], 'noticeFile'>): boolean => existsSync(dirname(p.noticeFile));
+
+let heardHere: InterruptionNotice | null = null;
+/** What a body heard from its cloud itself: a server whose watch wrote no file is leaving all the same. */
+export const hearHere = (n: InterruptionNotice | null): void => { heardHere = n; };
+/** Is the machine this runs on being taken back? No policy, no notice = no. */
+export function serverLeaves(): boolean {
+  if (heardHere) return true;   // the machine goes with this process
+  try { return readNoticeFile(loadSpotCheckpointPolicy(spotCheckpointPolicyPath(join(import.meta.dir, '..', '..'))).capsule.interruption) !== null; } catch { return false; }
+}
+
+/** The reason of the last copy of a body that is no longer there. Only with this word may its goal start elsewhere while the server still runs. */
+export const STOPPED = 'interruption-notice stopped';
+/** The batch heard the notice before this goal had a body: there is nothing to save, and nothing to wait for. */
+export const NOT_STARTED = 'infra_interrupted: this server is being taken back, the goal did not start';
+/** Shell: true once no process has its working folder below `$1`, asked for `$2` seconds. A tool can outlive the body that started it, also with
+ *  another parent, so the folder is asked and not the body. A list that was not read is never «quiet»: the asking shell must be in it with its own
+ *  folder, and on Linux so must every live process of this user (a login's own sshd, systemd, (sd-pam), ssh-agent and the sftp-server of a file copy never show theirs: on 12-23 one copy from HQ kept a stopped body «at work» for its whole minute, nor does one with another user's or group's
+ *  rights, as sudo or the server's own notice watch: a body does no work as those). */
+export const QUIET = `quiet() { d=$(cd "$1" 2>/dev/null && pwd -P) || return 1; n=$2
+  while :; do
+    if [ -d /proc/self ]; then
+      ours=$(grep -sE '^(Name|State|Uid|Gid):' /proc/[0-9]*/status | awk -v u="$(id -u)" -v g="$(id -g)" '{ split($1, a, "/"); p = a[3] } $1 ~ /Name:$/ { name[p] = $2 } $1 ~ /State:$/ { state[p] = $2 } $1 ~ /Uid:$/ && $2 == u && $3 == u { own[p] = 1 } $1 ~ /Gid:$/ && $2 != g { delete own[p] } END { for (p in own) if (state[p] != "Z" && name[p] !~ /^(sshd.*|systemd|[(]sd-pam[)]|sftp-server|ssh-agent)$/) print p }')
+      seen=$(ls -l /proc/[0-9]*/cwd 2>/dev/null); me="/proc/$$/cwd -> /"
+      case " $(echo $ours) " in *" $$ "*) ;; *) me=unread;; esac
+      for p in $ours; do case "$seen" in *"/proc/$p/cwd -> "*) continue;; esac   # one that is just ending shows no folder: it is asked again by itself
+        if l=$(readlink "/proc/$p/cwd"); then case "$l" in "$d"*) me=busy;; esac
+        else case "$(grep -s '^State:' "/proc/$p/status")" in ''|*Z*|*X*) ;; *) me=unread;; esac; fi; done
+    else seen=$(lsof -a -d cwd -Fpn 2>/dev/null); me="p$$
+fcwd
+n/"; fi
+    case "$seen" in *"$d"*) ;; *"$me"*) return 0;; esac
+    [ "$n" -gt 0 ] || return 1; n=$((n-1)); sleep 1
+  done; }`;
+/** Shell: true when nothing works in any checkout of the repository at `repo` (a batch's bodies each have one). */
+export const quietCheckouts = (repo: string): string => `(${QUIET}
+  all=$(git -C ${repo} worktree list --porcelain) && [ -n "$all" ] || exit 1
+  printf '%s\\n' "$all" | sed -n 's/^worktree //p' | while IFS= read -r w; do [ ! -d "$w" ] || quiet "$w" 2 || exit 1; done)`;
+export const folderQuiet = (folder: string, sec: number): Promise<boolean> =>
+  new Promise(done => execFile('bash', ['-c', `${QUIET}; quiet "$0" ${sec}`, folder], { cwd: '/', timeout: (sec + 20) * 1000 }, // 출처: quiet_sec plus one slow look at a loaded server; no answer = not quiet
+    error => done(!error)));
+export const bodyStopped = (reason: string | null | undefined): boolean => !!reason?.startsWith(STOPPED);
+
 type FetchLike = (url: string, init: { method?: string; headers?: Record<string, string>; signal?: AbortSignal }) => Promise<{ status: number; text(): Promise<string> }>;
-/** One IMDSv2 read (token PUT → instance-action GET) · not on EC2 / no notice / any failure = null (never throws). */
+/** The watch's file, then one IMDSv2 read (token PUT → instance-action GET) · not on EC2 / no notice / any failure = null (never throws). */
 export async function pollInterruption(p: SpotCheckpointPolicy['capsule']['interruption'], fetchImpl: FetchLike = fetch as unknown as FetchLike): Promise<InterruptionNotice | null> {
+  const told = readNoticeFile(p);
+  if (told) return told;
   const signal = AbortSignal.timeout(p.timeoutMs);
   try {
     const t = await fetchImpl(p.tokenUrl, { method: 'PUT', headers: { 'X-aws-ec2-metadata-token-ttl-seconds': String(p.tokenTtlS) }, signal });
@@ -183,9 +308,11 @@ export function startCapsuleCheckpointer(input: {
   readonly poll: () => Promise<InterruptionNotice | null>;
   readonly emit: (line: string) => void;
   readonly timers?: CheckpointerTimers;
+  /** the notice is here, whether or not its copy was made */
+  readonly onNotice?: () => void;
 }): { stop(): void; noticed(): InterruptionNotice | null } {
   const timers = input.timers ?? realTimers;
-  let notice: InterruptionNotice | null = null;
+  let notice: InterruptionNotice | null = null, heard: InterruptionNotice | null = null;
   let polling = false;
   let stopped = false;
   const take = (reason: string, force: boolean) => {
@@ -194,24 +321,26 @@ export function startCapsuleCheckpointer(input: {
     if (force && !r.head) notice = null; // retry until the private ref is durable
     if (r.head || r.line.includes(' dropped ') || r.line.startsWith('checkpoint failed') || r.line.startsWith('checkpoint refused')) input.emit(r.line);
   };
-  const stopSnap = timers.every(input.policy.everyMin * 60_000, () => take('interval', false));
+  const stopSnap = timers.every((onSpot(input.policy.interruption) ? input.policy.everyMinSpot : input.policy.everyMin) * 60_000, () => take('interval', false));
   const stopPoll = timers.every(input.policy.interruption.pollS * 1000, () => {
     if (notice || polling) return;
     polling = true;
     void input.poll().then((n) => {
       polling = false;
       if (!n || notice || stopped) return;
-      notice = n;
+      notice = heard = n;
       input.emit(`INTERRUPTION-NOTICE action=${n.action} time=${n.time}`);
-      take(`interruption-notice action=${n.action} time=${n.time}`, true);
+      try { take(`interruption-notice action=${n.action} time=${n.time}`, true); }
+      catch (error) { notice = null; input.emit(`checkpoint failed: ${String(error).slice(0, 200)}`); }
+      input.onNotice?.();
     }, () => { polling = false; });
   });
-  return { stop: () => { stopped = true; stopSnap(); stopPoll(); }, noticed: () => notice };
+  return { stop: () => { stopped = true; stopSnap(); stopPoll(); }, noticed: () => heard };
 }
 
 /** Live wiring for a capsule: git in `checkout()` (re-picked each snapshot — the graph engine commits in its nested checkout) with a
  *  private index file under the OS temp dir. */
-export function liveCapsuleSnapshot(input: { readonly goalId: string; readonly baseSha: string; readonly refPrefix: string; readonly checkout: () => string }):
+export function liveCapsuleSnapshot(input: { readonly goalId: string; readonly baseSha: string; readonly refPrefix: string; readonly neverCopy?: readonly string[]; readonly checkout: () => string; readonly note?: () => string | null }):
   { snapshot(reason: string, force: boolean): SnapshotResult; dispose(): void } {
   const dir = mkdtempSync(join(tmpdir(), 'elanous-ckpt-'));
   return {
@@ -219,7 +348,7 @@ export function liveCapsuleSnapshot(input: { readonly goalId: string; readonly b
       const cwd = input.checkout();
       const git: CheckpointGit = (args, env = {}) => execFileSync('git', [...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, env: { ...process.env, ...env } });
       rmSync(join(dir, 'index'), { force: true });
-      return snapshotCheckpoint({ goalId: input.goalId, baseSha: input.baseSha, reason, refPrefix: input.refPrefix, git, tmpIndex: join(dir, 'index'), force });
+      return snapshotCheckpoint({ goalId: input.goalId, baseSha: input.baseSha, reason, refPrefix: input.refPrefix, git, tmpIndex: join(dir, 'index'), force, neverCopy: input.neverCopy, note: input.note });
     },
     dispose: () => rmSync(dir, { recursive: true, force: true }),
   };

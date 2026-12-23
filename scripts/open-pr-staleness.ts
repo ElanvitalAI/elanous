@@ -1,10 +1,11 @@
 #!/usr/bin/env bun
 /** Read-only auditor for every open pull request; it never changes pull-request state or metadata. */
+import { EVERY_OPEN_PR } from '../src/git-fs/every-open-pr.js';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 
 export const DEFAULT_STALENESS_DAYS = 14;
-export const OPEN_PULL_REQUEST_LIMIT = 200;
+export const OPEN_PULL_REQUEST_LIMIT = EVERY_OPEN_PR;
 export type Classification = 'intentional-permanent' | 'conditional-hold' | 'recent' | 'stale';
 export interface OpenPullRequest {
   readonly number: number;

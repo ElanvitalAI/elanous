@@ -19,6 +19,7 @@ const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 const tmp = (tag: string) => { const d = mkdtempSync(join(tmpdir(), `jsi-${tag}-`)); dirs.push(d); return d; };
 
+const USERNS = ['capability:userns']; // a sim scene runs only on a host that can cut the network off
 const H = '1234567890ab'.padEnd(40, 'c');
 const sourceAt = (_head: string, path: string) => readFileSync(resolve(import.meta.dir, '../..', path), 'utf8');
 const index = new Map([['RTU-CACHE-LRU', 'worker']]);
@@ -93,6 +94,7 @@ describe('the butler: retry on another host, then ONE infra card — no refusal,
     const mem = fileMemory(join(dir, 'mem'));
     const posted: Array<{ key: string; to: string; body: string }> = [];
     const bodies: string[] = [];
+    let said = 'the progress bar is missing';
     const desk: DeskPort = {
       sceneBodies: () => bodies,
       submit: (kind, params) => { const r = submit(store, kinds, { kind, by: 'JUDGE-BUTLER', params }, nowMs); return { key: r.job.key, status: r.job.status, reused: r.reused, requeued: r.requeued, attempt: r.job.attempt }; },
@@ -104,7 +106,7 @@ describe('the butler: retry on another host, then ONE infra card — no refusal,
       readCell: (id: string) => (id === cell.id ? { ...cell } : null),
       freshFacts: () => new Map(prFacts),
       simSourceAt: sourceAt,
-      simSummaries: () => [run(1, [rec('infra-error', 'legacy', 1), rec('infra-error', 'graph', 1)])],
+      simSummaries: () => [run(1, [{ ...rec('infra-error', 'legacy', 1), diffFirstLine: said as never }, { ...rec('infra-error', 'graph', 1), diffFirstLine: said as never }])],
       expireHolds: () => [], answerHand: () => null, escalateHand: () => null,
       post: (key: string, to: string, body: string) => { posted.push({ key, to, body }); return posted.length; },
       desk,
@@ -112,7 +114,7 @@ describe('the butler: retry on another host, then ONE infra card — no refusal,
     const view = (): ButlerView => ({ now: new Date(nowMs), version: '0.4.6', build: 'e'.repeat(40), cells: [{ ...cell }], prFacts: new Map(prFacts), holds: [], blocks: [], hands: [] });
     // the first run of the scene ran on gcp3 and its runner failed (done rc 1)
     const first = submit(store, kinds, { kind: 'sim-scene', by: 'JUDGE-BUTLER', params: { world: 'worker', scene: 'RTU-CACHE-LRU', pr: '42529', head: H, cell: cell.id } }, nowMs);
-    dispatchOnce(store, kinds, { nowMs, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 1, room: () => [{ host: 'gcp3', free: 1 }] });
+    dispatchOnce(store, kinds, { nowMs, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 1, room: () => [{ host: 'gcp3', free: 1, tags: USERNS }] });
     finish(store, first.job.key, 1, { rc: 1, outTail: 'network-zero simulation requires a usable Linux unshare -rn or bwrap --unshare-net' }, nowMs);
 
     const t1 = await runTick(view(), ports);
@@ -120,7 +122,7 @@ describe('the butler: retry on another host, then ONE infra card — no refusal,
     const j1 = store.read(first.job.key)!;
     expect([j1.status, j1.params.infra_retry, j1.params.avoid_hosts]).toEqual(['queued', '1', 'gcp3']);
     // the desk sends it to aws2, not gcp3 (both have room)
-    const d1 = dispatchOnce(store, kinds, { nowMs, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 2, room: () => [{ host: 'gcp3', free: 2 }, { host: 'aws2', free: 1 }] });
+    const d1 = dispatchOnce(store, kinds, { nowMs, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 2, room: () => [{ host: 'gcp3', free: 2, tags: USERNS }, { host: 'aws2', free: 1, tags: USERNS }] });
     expect(d1.launched.map(l => l.host)).toEqual(['aws2']);
     finish(store, first.job.key, store.read(first.job.key)!.attempt, { rc: 1, outTail: 'infra again' }, nowMs);
 
@@ -133,7 +135,7 @@ describe('the butler: retry on another host, then ONE infra card — no refusal,
     const tWait = await runTick(view(), ports);
     expect(tWait.notSigned.map(x => x.why.split(' · ').pop())).toEqual(['인프라 재시도 2/2 결과 대기']);
     expect(posted).toEqual([]);
-    dispatchOnce(store, kinds, { nowMs, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 3, room: () => [{ host: 'mbp', free: 1 }] });
+    dispatchOnce(store, kinds, { nowMs, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 3, room: () => [{ host: 'mbp', free: 1, tags: USERNS }] });
     finish(store, first.job.key, store.read(first.job.key)!.attempt, { rc: 1, outTail: 'infra third' }, nowMs);
 
     nowMs += 120_000;
@@ -150,6 +152,19 @@ describe('the butler: retry on another host, then ONE infra card — no refusal,
     nowMs += 60_000;
     const recovered = await runTick(view(), ports);
     expect(recovered.signRefused).toEqual([]);
+    expect(store.read(first.job.key)).toMatchObject({ status: 'queued', params: { infra_retry: '1' } });
+
+    // SIM-INFRA-SAME-WORDS-NOT-HOST: the second cycle says the same words on two more hosts. Another new host starts no third cycle.
+    const fail = () => finish(store, first.job.key, store.read(first.job.key)!.attempt, { rc: 1, outTail: 'again' }, nowMs);
+    const go = (host: string) => { dispatchOnce(store, kinds, { nowMs, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 4, room: () => [{ host, free: 1, tags: USERNS }] }); fail(); nowMs += 120_000; };
+    go('replacement'); await runTick(view(), ports); go('spot-2'); await runTick(view(), ports);
+    bodies.push('spot-3'); nowMs += 60_000;
+    const stopped = await runTick(view(), ports);
+    expect(store.read(first.job.key)!.status).toBe('done');
+    expect(stopped.notSigned.map(x => x.why.split(' · ').slice(-2).join(' · '))).toEqual(['the same failure on every host, so no more runs: «the progress bar is missing» · repair the scene']);
+    said = 'the runner has no network isolation'; // other words: this is not the failure that was seen on every host
+    nowMs += 60_000;
+    await runTick(view(), ports);
     expect(store.read(first.job.key)).toMatchObject({ status: 'queued', params: { infra_retry: '1' } });
   });
 
@@ -176,7 +191,7 @@ describe('the butler: retry on another host, then ONE infra card — no refusal,
       post: (key: string) => { posted.push(key); return posted.length; }, desk } as unknown as ButlerPorts;
     const view = (): ButlerView => ({ now: new Date(nowMs), version: '0.4.6', build: 'e'.repeat(40), cells: [{ ...cell }], prFacts: new Map([[42529, fact]]), holds: [], blocks: [], hands: [] });
     const runAll = (only?: string) => { // dispatch every queued job and end it rc 1 (only = end just this scene's job)
-      dispatchOnce(store, kinds, { nowMs, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 9, room: () => [{ host: 'aws2', free: 4 }] });
+      dispatchOnce(store, kinds, { nowMs, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 9, room: () => [{ host: 'aws2', free: 4, tags: USERNS }] });
       for (const j of store.list()) if (j.status === 'running' && (!only || j.params.scene === only)) finish(store, j.key, j.attempt, { rc: 1, outTail: 'infra' }, nowMs);
     };
     for (const sc of ['RTU-CACHE-LRU', 'RTU-DIRTY-PATCH']) submit(store, kinds, { kind: 'sim-scene', by: 'JUDGE-BUTLER', params: { world: 'worker', scene: sc, pr: '42529', head: H, cell: cell.id } }, nowMs);

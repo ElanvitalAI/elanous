@@ -1,0 +1,1 @@
+{"schema": 1, "entries": {"supervisors/OPEN-PR-FILES-FROM-LOCAL-GIT": {"expect": "green", "greenSince": "2026-12-22 OPEN-PR-FILES-FROM-LOCAL-GIT", "reason": "The real snapshot reader over a real git repository: a long PR gets its real change from git, and GitHub file pages are asked only for another base."}}}

@@ -1,7 +1,11 @@
 # BODY-WRAP (대표 12-22 18:1x) — what happens before and after a body's own work, as one walk. The body keeps its own graph
 # (graphs/subagent/code-body.yaml); this one holds the steps around it, where the bodies of 12-22 stopped.
-#   pick → place → prepare → start   the work order, a seat and a brain, the folder, proof that it runs
-#   work → commit → push → pr        the body, then its delivery (checks, review and landing = goal-to-main.yaml)
+#   pick → place → prepare → author → start   the work order, a seat and a brain, the folder, what must be true at the end, proof that it runs
+#                                    author (src/worker/wrap-author.ts) looks at the goal's paths and proof, writes its conditions when they are
+#                                    missing or weak, and never stops a goal
+#   work → check                     the body, then each condition line by line, then its scene: red without each line it names (self-check.ts);
+#                                    a condition that is itself wrong goes back to author, once
+#   commit → push → pr               its delivery (checks, review and landing = goal-to-main.yaml)
 #   decide   reads why a step refused (graphs/policies/body-wrap.yaml reasons) and what was tried · repair = ARG appends one node
 #   again    back to the step that refused; a repair after the push goes through the push again
 #   up       a person gets the first and the last refusal and every repair that was tried
@@ -12,6 +16,7 @@ entry_node: pick
 terminal_nodes: [done, up, failed]
 terminal_status: { done: done, up: failed, failed: failed }
 gates:
+  - { before: commit, must_pass: [check] }
   - { before: pr, must_pass: [push] }
 supervisors:
   - { ref: 'loop:subagent-capsule@1', role: primary, scope: run, authority: [repair, add-node, hitl], requires: [elanous.dev/arg] }
@@ -19,8 +24,10 @@ nodes:
   - { node_id: pick, kind: gate, recipe: 'handler:wrap-pick', max_visits: 12 }
   - { node_id: place, kind: gate, recipe: 'handler:wrap-place', max_visits: 12 }
   - { node_id: prepare, kind: gate, recipe: 'handler:wrap-prepare', max_visits: 12 }
+  - { node_id: author, kind: gate, recipe: 'handler:wrap-author', max_visits: 2 }
   - { node_id: start, kind: gate, recipe: 'handler:wrap-start', max_visits: 12 }
   - { node_id: work, kind: agent, recipe: 'handler:wrap-work', max_visits: 12 }
+  - { node_id: check, kind: gate, recipe: 'handler:wrap-check', max_visits: 12 }
   - { node_id: commit, kind: git, recipe: 'handler:wrap-commit', max_visits: 12 }
   - { node_id: push, kind: gate, recipe: 'handler:wrap-push', max_visits: 12 }
   - { node_id: pr, kind: git, recipe: 'handler:wrap-pr', max_visits: 12 }
@@ -33,12 +40,14 @@ nodes:
 edges:
   - { from: pick, on: outcome, map: { ok: place, refused: decide, fail: failed } }
   - { from: place, on: outcome, map: { ok: prepare, refused: decide, fail: failed } }
-  - { from: prepare, on: outcome, map: { ok: start, refused: decide, fail: failed } }
+  - { from: prepare, on: outcome, map: { ok: author, refused: decide, fail: failed } }
+  - { from: author, on: outcome, map: { ok: start, refused: decide, fail: failed } }
   - { from: start, on: outcome, map: { ok: work, refused: decide, fail: failed } }
-  - { from: work, on: outcome, map: { ok: commit, refused: decide, fail: failed } }
+  - { from: work, on: outcome, map: { ok: check, refused: decide, fail: failed } }
+  - { from: check, on: outcome, map: { ok: commit, refused: decide, fail: failed } }
   - { from: commit, on: outcome, map: { ok: push, refused: decide, fail: failed } }
   - { from: push, on: outcome, map: { ok: pr, refused: decide, fail: failed } }
   - { from: pr, on: outcome, map: { ok: done, refused: decide, fail: failed } }
   - { from: decide, on: outcome, map: { repair: resume, up: up, limit: up, fail: failed } }
   - { from: resume, to: again }
-  - { from: again, on: outcome, map: { pick: pick, place: place, prepare: prepare, start: start, work: work, commit: commit, push: push, fail: failed } }
+  - { from: again, on: outcome, map: { pick: pick, place: place, prepare: prepare, author: author, start: start, work: work, check: check, commit: commit, push: push, fail: failed } }

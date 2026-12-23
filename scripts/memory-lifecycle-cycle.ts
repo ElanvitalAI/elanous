@@ -36,10 +36,10 @@ async function main(): Promise<void> {
   //   이 자식이 스스로 싱크를 달아야 debug.log('memory.lifecycle') 가 logs.db 에 남는다(fail-open).
   let offSink: (() => void) | null = null;
   try {
-    const { registerLogStoreSink, setLogInstanceName } = await import('../src/mss/logging/log-store.js');
+    const { LOG_RETENTION_DEFAULTS, registerLogStoreSink, setLogInstanceName } = await import('../src/mss/logging/log-store.js');
     const lc = getUserConfig().logs;
     setLogInstanceName(lc.instanceName);
-    offSink = registerLogStoreSink((s) => debug.registerSink(s), 'scheduler', lc.retention);
+    offSink = registerLogStoreSink((s) => debug.registerSink(s), 'scheduler', LOG_RETENTION_DEFAULTS);
   } catch { /* fail-open */ }
   log('=== memory-lifecycle 시작 (REM/미엘린 회고 루프) ===');
   // ★ 오프라인 가짜 어댑터 주입 seam (JUD-B #120295 · OP #120302 — #39418 보안 HOLD 이행 · 2026-11-21).

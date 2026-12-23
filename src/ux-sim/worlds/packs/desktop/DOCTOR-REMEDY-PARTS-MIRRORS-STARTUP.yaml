@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DOCTOR-REMEDY-PARTS-MIRRORS-STARTUP
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-PARTS-MIRRORS-STARTUP.ts

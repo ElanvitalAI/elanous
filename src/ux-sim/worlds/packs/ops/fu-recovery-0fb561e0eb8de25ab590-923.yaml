@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: FU-RECOVERY-0FB561E0EB8DE25AB590-923
+    module: src/ux-sim/sim-world/ops/fu-recovery-0fb561e0eb8de25ab590-923.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-TICK-NO-IDLE-GAP
+    module: src/ux-sim/sim-world/judge/JUDGE-TICK-NO-IDLE-GAP.ts

@@ -1,0 +1,4 @@
+schema: 1
+world: browser
+scenarios:
+  - { id: BROWSER-SUBAGENT-L0-RESEARCH-DOOR, module: src/ux-sim/sim-world/browser/BROWSER-SUBAGENT-L0-RESEARCH-DOOR.ts }

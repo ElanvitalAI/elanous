@@ -101,6 +101,11 @@
       "greenSince": "2026-12-22",
       "reason": "A body without a session leaves its record and goes up; no new agent is started under its name."
     },
+    "fleet/SUBAGENT-CODE-MEMBER-PUSHES-PAST-AN-OLD-COPY": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A server that fetches from an old copy and pushes to the remote itself reads its pushed branch at the remote, so finished work ends as done."
+    },
     "fleet/SUBAGENT-CODE-MEMBER-FLEET-PUSHES": {
       "expect": "green",
       "greenSince": "2026-12-22",
@@ -135,6 +140,126 @@
       "expect": "green",
       "greenSince": "2026-12-22",
       "reason": "A slice committed in a checkout below the body's folder is pushed from there, and the receipt names the brain that answered."
+    },
+    "fleet/BODY-WRAP-DRIVER-UNDO": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A repair that removes no error is undone by the driver: the next repair gets the folder the first one got, and its files stay under a ref."
+    },
+    "fleet/BODY-WRAP-DRIVER-MIXED-BATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The conductor places two goals in one batch with the walk on for one: that goal walks the graph and the other repairs as before."
+    },
+    "fleet/BODY-WRAP-EMPTY-WORK": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A body that wrote nothing while main moved on is refused at its work, not pushed: the same session is asked, writes, and its PR opens."
+    },
+    "fleet/BODY-WRAP-EMPTY-WORK-TWICE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A body that still writes nothing after two repairs goes up; origin never gets an empty branch and no push is claimed."
+    },
+    "fleet/BODY-WRAP-EMPTY-WORK-SAID": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A body that names a decision its goal leaves to a person is not asked again: its own words go up."
+    },
+    "fleet/BODY-WRAP-FALSE-BLOCK": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A body that calls a slow check a blocker is asked to go on by the walk, writes the change, and its PR opens."
+    },
+    "fleet/BODY-WRAP-GRAPH-BREAKS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The graph fails in the middle of a walk. It decides nothing: the loop of today repairs the refused push and the pull request opens."
+    },
+    "fleet/BODY-WRAP-POLICY-UNREADABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The policy of the walk cannot be read. The body is delivered by the loop as without the graph, and its answer says why."
+    },
+    "fleet/BODY-WRAP-TOOLS-OUT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A body that runs out of tool calls goes on in its session, its refused push is repaired and its pull request opens."
+    },
+    "fleet/BODY-WRAP-MAIN-CONFLICT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Main takes other words in the same file while the body works. The work still reaches its own pull request whole, and main keeps its own."
+    },
+    "fleet/BODY-WRAP-BRAIN-LIMIT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The account runs out during a repair. What the repair wrote is delivered and the limit is in the answer."
+    },
+    "fleet/BODY-WRAP-CHILD-DIES": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A child process is killed before it says anything. The files it wrote reach a pull request."
+    },
+    "fleet/BODY-WRAP-CHILD-NO-SESSION-GRAPH-BREAKS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A child process without a session ID hits a broken body-wrap graph and a refused push: it is not asked again and both the refusal reason and its work are preserved."
+    },
+    "fleet/BODY-WRAP-SELF-CHECK-AFTER-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The repair of a refused push also breaks a checked line. The change goes through the check again before it is pushed."
+    },
+    "fleet/BODY-WRAP-SELF-CHECK-GRAPH-BREAKS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The graph breaks before the check. The work is kept in a draft and is not called done."
+    },
+    "fleet/BODY-WRAP-SELF-CHECK-GRAPH-ENGINE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A body that runs as a graph reads in its goal file what the check wants, and its work is delivered."
+    },
+    "fleet/BODY-WRAP-GOES-ON-AFTER-A-GRAPH": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A body that ran as a graph is repaired by a new conversation in the same folder, and only checked work gets its pull request."
+    },
+    "fleet/BODY-WRAP-CONDITIONS-LINE-BY-LINE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A body proves one of three conditions. Only the other two go back to it; the one it calls wrong changes once, with the word of another company, and is proven too."
+    },
+    "fleet/BODY-WRAP-SELF-CHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A body says it is done without evidence, then hands in a scene that only calls itself. Both go back to it. Its pull request opens as done after the scene turned red without each named line."
+    },
+    "fleet/BODY-WRAP-SELF-CHECK-NEVER": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The scene never walks the product. The work is kept in one draft pull request and does not count as done."
+    },
+    "fleet/BODY-WRAP-SELF-CHECK-NO-END-LINE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A child process never says it is done. Its files and the runs of its scene say it, and the fleet opens the pull request."
+    },
+    "fleet/SUBAGENT-CODE-MEMBER-LEAVES-IT-TO-HQ": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "UNION-HARVESTS-AT-HQ: a subagent member on a server that hands its work to HQ ends with its commit on a local branch, also when the server is signed in; the remote gets nothing from it."
+    },
+    "fleet/CHILD-HARNESS-CODE-MEMBER-LEAVES-IT-TO-HQ": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "UNION-HARVESTS-AT-HQ: a child harness member on a server that hands its work to HQ ends with its commit on a local branch, also when the server is signed in; the remote gets nothing from it."
+    },
+    "fleet/CHILD-HARNESS-CODE-MEMBER-GOES-ON": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "CHILD-HARNESS-CODE-MEMBER-GOES-ON: a child harness gets a base and the commit an earlier body left on it; its folder starts at that commit, and the delivery holds both commits, counted from the base."
     }
   }
 }

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/mac-apply-missing-posted": {
+      "expect": "green",
+      "greenSince": "2026-12-22 S58-005",
+      "reason": "A helper reply without a posted count must remain uncertain and cannot be retried."
+    },
+    "supervisors/S58-005-SCENES": {
+      "expect": "green",
+      "greenSince": "2026-12-22 S58-005",
+      "reason": "Runs the available finding scene. Other findings remain open."
+    }
+  }
+}

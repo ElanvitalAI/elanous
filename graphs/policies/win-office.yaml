@@ -1,0 +1,9 @@
+# One base VM comes from the carrier's world-facts prl-vm tag; no carrier names here.
+per_vm_gb: 4
+ready_ms: 180000
+timeout_ms: 600000
+min_members: 3
+max_members: 5
+limits: { min_members: 5, max_members: 5, per_vm_gb: 64, ready_ms: 600000, timeout_ms: 1800000 }
+snapshot: office-ready
+actor: loop:guardian

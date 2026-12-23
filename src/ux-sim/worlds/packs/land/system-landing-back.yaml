@@ -1,0 +1,27 @@
+schema: 1
+world: land
+scenarios:
+  - id: SYSTEM-LANDING-BACK-ITS-OWN-RED
+    module: src/ux-sim/sim-world/land/system-landing-back.ts
+  - id: SYSTEM-LANDING-BACK-OLD-RED
+    module: src/ux-sim/sim-world/land/system-landing-back.ts
+  - id: SYSTEM-LANDING-BACK-THE-SERVERS-FAULT
+    module: src/ux-sim/sim-world/land/system-landing-back.ts
+  - id: SYSTEM-LANDING-BACK-CONFLICT
+    module: src/ux-sim/sim-world/land/system-landing-back.ts
+  - id: SYSTEM-LANDING-BACK-REPAIRED-FIRST
+    module: src/ux-sim/sim-world/land/system-landing-back.ts
+  - id: SYSTEM-LANDING-BACK-PROTECTED-PATH
+    module: src/ux-sim/sim-world/land/system-landing-back.ts
+  - id: SYSTEM-LANDING-BACK-LANDED-BY-HAND
+    module: src/ux-sim/sim-world/land/system-landing-back.ts
+  - id: SYSTEM-LANDING-BACK-THREE-IN-TWENTY
+    module: src/ux-sim/sim-world/land/system-landing-back.ts
+  - id: SYSTEM-LANDING-BACK-GREEN-AGAIN
+    module: src/ux-sim/sim-world/land/system-landing-back.ts
+  - id: SYSTEM-LANDING-BACK-PUSH-AGAIN
+    module: src/ux-sim/sim-world/land/system-landing-back.ts
+  - id: SYSTEM-LANDING-BACK-RESUME-AFTER-WINDOW
+    module: src/ux-sim/sim-world/land/system-landing-back.ts
+  - id: SYSTEM-LANDING-BACK-DOOR-ONLY-ITS-OWN-STOP
+    module: src/ux-sim/sim-world/land/system-landing-back.ts

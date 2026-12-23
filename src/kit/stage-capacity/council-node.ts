@@ -8,12 +8,13 @@
 //             meeting) in the TC organ ledger (resource requests: the guardian ledger) · verify = probe:file on latest.json `met`
 //   minutes — <stateRoot>/stage-capacity/council/minutes.jsonl ⊕ last-tick.json (agenda · attendees · rows opened)
 //   (gather also touches checked.json every tick — the trigger goal · a skipped window is done, not missed)
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { acquireLockSync } from '../../storage/file-lock.js';
 import { appendRxOnce, loadElanLedgerPolicy, rxPath, rxRow } from '../elan-ledger/index.js';
 import { convergeSnapshotPath } from '../hand-spawn/converge-tick.js';
+import { councilExecutes, propose } from '../council-acts/index.js';
 import type { BrainHealth } from '../hand-spawn/spawn-health.js';
 import { councilMinutes, tableLine, type MinutesRow, type StageCapacityPolicy, type StageTable } from './index.js';
 import { liaisonOwner, meterBase, loadStageCapacity, readLatestTable, stageCapacityHome, stageCapacityTick, type DoctorBase } from './live.js';
@@ -48,7 +49,22 @@ export const liveCouncilIo: CouncilIo = {
   doctorBase: root => meterBase(root, Date.now(), loadStageCapacity().sources.maxSnapshotAgeMin),
 };
 
+/** The row an owner's lever runs on, for the stages the hourly council chose. */
+export function orderStages(root: string, table: StageTable, stages: readonly string[], nowMs: number): string[] {
+  const p = loadStageCapacity(undefined, undefined, root);
+  return writeRows(root, councilMinutes(table, p, nowMs).filter(r => r.stage && r.key === `stage:${r.stage}` && stages.includes(r.stage)), p, nowMs, new Date(nowMs).toISOString().slice(0, 16));
+}
+
 function writeRows(root: string, rows: readonly MinutesRow[], p: StageCapacityPolicy, nowMs: number, meeting: string): string[] {
+  if (!councilExecutes(root)) {
+    const table = readLatestTable(root, nowMs, 24 * 60); // not-policy: only the numbers beside a proposal
+    propose(root, rows.map(r => {
+      const s = table?.stages.find(x => x.id === r.stage);
+      return { council: 'capacity', at: new Date(nowMs).toISOString(), stage: r.stage ?? r.key, seen: { value: s?.value, target: s?.target, queue: s?.queue },
+        cause: r.cause, action: `${r.owner}: ${r.action}`, expected: r.verify, checkAt: r.due };
+    }));
+    return [];
+  }
   const ledger = loadElanLedgerPolicy();
   const now = new Date(nowMs);
   const opened: string[] = [];
@@ -76,7 +92,7 @@ export function closeAgenda(root: string, chair: string, at: string, board: Boar
     ? 'No measured red stages. Some readings unavailable.' : 'All stages green', action: 'no action' }];
   const missing = red.filter(s => !orders.some(r => r.stage === s.id && ('reason' in r
     ? r.action === 'no action' && r.reason?.trim() : !!r.owner && (!s.owner || r.owner === s.owner) && r.action?.trim() && Number.isFinite(Date.parse(r.due)))));
-  if (missing.length) {
+  if (missing.length && councilExecutes(root)) {
     const ledger = loadElanLedgerPolicy();
     const path = rxPath(root, 'op', {}, ledger);
     const due = new Date(Date.parse(at) + loadStageCapacity().council.dueMin * MIN).toISOString();
@@ -118,7 +134,12 @@ export async function runCapacityCouncil(context: CouncilContext, io: CouncilIo 
       // CAPACITY-COUNCIL-SKIP-GOAL: every tick (meeting or not) touches checked.json — the trigger goal — so an hourly window that
       // only finds the 2h meeting not yet due is done, not «missed» (12-21 09:23Z false council incident).
       writeFileSync(join(home, 'checked.json'), JSON.stringify({ at: new Date(nowMs).toISOString(), due: due ? 1 : 0, failureKpi, failureSummons, last: last === null ? null : new Date(last).toISOString() }));
-      if (!due) return { outcome: 'ok', due: 0, line: `직전 회의 ${Math.round((nowMs - last!) / MIN)}분 전 — 주기 ${policy.council.everyMin}분 안` };
+      if (!due) {
+        // The wake is hourly but a meeting is ~2 h: stamp the file's mtime (the trigger goal + the FED-AUDITOR organ-tick watch read it)
+        // so a skipped wake still shows the organ alive. The meeting time stays in `at` — lastMeetingAt never reads the mtime.
+        utimesSync(join(councilHomeOf(root), 'last-tick.json'), nowMs / 1000, nowMs / 1000);
+        return { outcome: 'ok', due: 0, line: `직전 회의 ${Math.round((nowMs - last!) / MIN)}분 전 — 주기 ${policy.council.everyMin}분 안` };
+      }
       const saved = readLatestTable(root, nowMs, policy.council.tableMaxAgeMin);
       let table = saved?.stages.every(s => s.lever) ? saved : stageCapacityTick(root, nowMs, io.landTarget(), { ...io.doctorBase(root), output: io.output }, policy);
       // Flow may request room. Only the capacity council decides whether to expand.

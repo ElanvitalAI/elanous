@@ -67,6 +67,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           async probe() { attempts.push(host); if (host === facts.browser_hosts[0]) throw Error('synthetic host lost'); },
           async deploy() {},
           async *run() { executions.push(host); yield JSON.stringify({ id: 'install', result: 'needs-human', ms: 0 }); },
+          async stop() { return true; },
           async fetch() {},
         }; },
       });

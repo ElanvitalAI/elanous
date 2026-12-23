@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runGitCommand } from '../../../git-fs/runner.js';
 import { createWorktree } from '../../../git-fs/worktree.js';
+import { dispatchGitCommit } from '../../../tool-runtime/git-commit-runtime.js';
 import type { SimWorldScenario } from '../types.js';
 
 const bundled = 'C:\\App Files\\mingit\\cmd\\git.exe';
@@ -16,6 +17,7 @@ function exercise(files: string[], expected: string, autocrlf: 'true' | 'unset')
   const root = mkdtempSync(join(tmpdir(), 'git-scene-'));
   const repo = join(root, 'src');
   const calls: string[][] = [];
+  const commitCwds: unknown[] = [];
   const env = { NODE_ENV: 'test' as const, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'empty'),
     GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
     GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
@@ -25,8 +27,9 @@ function exercise(files: string[], expected: string, autocrlf: 'true' | 'unset')
     existsSync: (path: string) => files.includes(path),
     spawn(command: string, args: string[], options: SpawnSyncOptions) {
       calls.push([command, ...args]);
+      if (args.includes('commit')) commitCwds.push(options.cwd);
       // Only the process boundary translates the synthetic drive to the fixture.
-      return spawnSync('git', args.map(arg => arg === project ? repo : arg), { ...options, env, encoding: 'utf8' });
+      return spawnSync('git', args.map(arg => arg === project ? repo : arg), { ...options, cwd: options.cwd === project ? repo : options.cwd, env, encoding: 'utf8' });
     },
   };
   try {
@@ -44,7 +47,7 @@ function exercise(files: string[], expected: string, autocrlf: 'true' | 'unset')
     writeFileSync(join(repo, 'notes.txt'), content);
     // Seed an existing LF index independently of the adapter's line-ending policy.
     run(autocrlf === 'true' ? ['-c', 'core.autocrlf=true', 'add', '--', 'notes.txt'] : ['add', '--', 'notes.txt']);
-    run(['-C', project, 'commit', '-qm', 'fixture']);
+    dispatchGitCommit({ message: 'fixture', files: ['notes.txt'] }, { cwd: project, gitHost: git });
     assert.equal(run(['show', 'HEAD:notes.txt']), indexed);
     // Replace the inode so Git must inspect the bytes even on a fast filesystem.
     writeFileSync(join(repo, 'replacement'), content);
@@ -64,7 +67,8 @@ function exercise(files: string[], expected: string, autocrlf: 'true' | 'unset')
     assert.ok(tree.path.length > 260);
     assert.deepEqual(calls.filter(row => row.includes('worktree') && row.includes('add')),
       [[expected, ...config, 'worktree', 'add', '-b', 'topic', tree.path, 'HEAD']]);
-    assert.deepEqual(calls.filter(row => row.includes('commit')), [[expected, ...config, '-C', project, 'commit', '-qm', 'fixture']]);
+    assert.deepEqual(calls.filter(row => row.includes('commit')), [[expected, ...config, 'commit', '-m', 'fixture\n\nCo-Authored-By: Claude Opus 4.7 (1M context) <noreply@anthropic.com>\n']]);
+    assert.deepEqual(commitCwds, [project]);
     assert.equal(run(['show', 'HEAD:notes.txt'], tree.path), indexed);
     assert.equal(readFileSync(join(tree.path, 'notes.txt'), 'utf8'), content);
     const diff = run(['diff', '--exit-code', 'HEAD', '--', 'notes.txt'], tree.path);

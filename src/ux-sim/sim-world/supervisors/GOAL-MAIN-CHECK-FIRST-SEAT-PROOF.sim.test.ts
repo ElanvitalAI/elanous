@@ -36,17 +36,18 @@ afterEach(() => {
 
 const HEAD = 'a'.repeat(40);
 /** Three gate machines: a local one, and two fixed machines whose paid approval is only in the guardian's policy file. */
-function world(load: Record<'local' | 'fixed-a' | 'fixed-b', number>, approved = true) {
+function world(load: Record<'local' | 'fixed-a' | 'fixed-b', number>, approved = true, o: { rolesInRow?: boolean; room?: Partial<Record<string, 'less' | 'stop'>> } = {}) {
   const at = new Date().toISOString();
   recordWorldEvents(Object.entries(load).map(([host, load1]) => {
     const f = missionFact(host, Date.now(), false);
     const readiness = { ...f.readiness!, passed: [...(f.readiness?.passed ?? []), 'bun', 'node', 'git', 'repo', 'node_modules', 'ssh', 'tailnet', 'disk', 'memory', 'clock',
       'gate_mirror', 'build_smoke', 'userns', 'tsc_slot', 'root_disk', 'root_scratch', 'data_disk', 'unheld', 'gate_role', 'gate_runtime', 'tailnet_name', 'hq_harvest', 'brain_auth'] };
     return { event: 'world-actor' as const, at, by: 'loop:guardian', actor: { id: `host:${host}`, kind: 'host' as const, mode: 'owner' as const, registered: true, host,
-      meta: { roles: ['gate', 'test-shard'], tags: ['role:gate', 'role:test-shard'], paid: host !== 'local', health: 'healthy', ncpu: 8, load1, factsAt: at,
+      meta: { ...(o.rolesInRow === false && host !== 'local' ? {} : { roles: ['gate', 'test-shard'], tags: ['role:gate', 'role:test-shard'] }),
+        ...(o.room?.[host] ? { roomHold: { stage: o.room[host], stops: ['tsc', 'pregate'], until: new Date(Date.now() + 3_600_000).toISOString(), why: 'disk 96 GB free, line 100' } } : {}), paid: host !== 'local', health: 'healthy', ncpu: 8, load1, factsAt: at,
         memAvailGb: 58, diskFreeMb: 120_000, readiness, capability: f.capability } } };
   }), process.env.RESOURCE_FACTS_LEDGER!);
-  writeFileSync(process.env.RESOURCE_FACTS_POLICY!, JSON.stringify({ hosts: Object.fromEntries(['fixed-a', 'fixed-b'].map(h => [h, { paid: true, paidApproved: approved, preemptible: false }])) }));
+  writeFileSync(process.env.RESOURCE_FACTS_POLICY!, JSON.stringify({ hosts: Object.fromEntries(['fixed-a', 'fixed-b'].map(h => [h, { paid: true, paidApproved: approved, preemptible: false, ...(o.rolesInRow === false ? { roles: ['gate', 'test-shard'] } : {}) }])) }));
   resetResourceFactsCache();
 }
 async function seat() {
@@ -70,6 +71,23 @@ test('with every gate overloaded the main check still gets the least loaded one,
 test('a paid machine nobody approved is never used', async () => {
   world({ local: 40, 'fixed-a': 1, 'fixed-b': 1 }, false);
   expect(await seat()).toMatchObject({ chosen: 'local' });
+});
+
+// 12-23 23:48-00:33: main had no host for 45 minutes. Four gates were short of room and the other 22 were never asked.
+test('a gate whose role is only in the guardian policy takes the main check when the others may take nothing', async () => {
+  world({ local: 1, 'fixed-a': 2, 'fixed-b': 1 }, true, { rolesInRow: false, room: { local: 'stop' } });
+  expect(await seat()).toMatchObject({ chosen: 'fixed-b' });
+});
+
+test('a host asked to take less work still takes the main check, and refuses other checks', async () => {
+  world({ local: 1, 'fixed-a': 1, 'fixed-b': 1 }, true, { room: { local: 'less', 'fixed-a': 'stop', 'fixed-b': 'stop' } });
+  expect(await seat()).toMatchObject({ chosen: 'local' });
+  expect(gatePlacement(Date.now(), { event() {} }, root)({ kind: 'ratchet', purpose: 'tsc', action: 'test-shard', candidates: [{ host: 'local' }] })).toEqual([]);
+});
+
+test('a host told to stop never takes the main check', async () => {
+  world({ local: 1, 'fixed-a': 1, 'fixed-b': 1 }, true, { room: { local: 'stop', 'fixed-a': 'stop', 'fixed-b': 'stop' } });
+  expect(await seat()).toMatchObject({ chosen: null });
 });
 
 test('no new GREEN for 20 minutes is told to OP once an hour, although the tip keeps moving', async () => {

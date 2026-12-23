@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-50896-PROOF": {
+      "expect": "green",
+      "greenSince": "ONE-50896",
+      "cell": "COORD-SENDERS-REREAD-PER-MAIL",
+      "reason": "Single-card stat/read errors no longer clear healthy loop-card senders, and address-book alias updates are reflected on the next mail even when card files are cached."
+    }
+  }
+}

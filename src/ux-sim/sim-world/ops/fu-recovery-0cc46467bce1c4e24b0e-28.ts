@@ -12,23 +12,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const base = 'a'.repeat(40), landed = 'b'.repeat(40);
     let tip = base, now = new Date('2026-12-21T09:57:00Z');
     const clock = () => now;
-    const reports: string[] = [];
+    const wakes: string[] = [];
+    const wakeCount = () => wakes.length;
     const stale = () => {
       const { result } = catchTick(root, +now, {
         git: args => ({ status: 0, stderr: '', stdout: args[0] === 'rev-parse' ? tip : '25' }),
         hosts: () => ['left', 'right'], decisions: [], snapshot: { at: +now, count: 1 },
-        door(args) {
-          if (args[0] === 'fail' && args[2] === 'Main status stale') reports.push(args.slice(1, 7).join(' '));
-          return { rc: 0, out: '' };
-        },
+        door: () => ({ rc: 0, out: '' }),
+        surgery: { wake: graph => { wakes.push(graph); return true; }, value: () => 'not expected', repair: cell => cell.id },
       });
-      ctx.recorder.event('director.main', { tip, active: result.active, reports: reports.length });
+      ctx.recorder.event('director.main', { tip, active: result.active, wakes: wakes.length });
       return result.active.includes('Main status stale:main');
     };
-    if (!stale() || reports[0] !== 'submit Main status stale --kind loop --ref main')
-      return simWorldFailure('Missing RECOVERY loop report for unverified main');
+    if (!stale() || wakes[0] !== 'four-hour-clear-sweep' || wakeCount() !== 1)
+      return simWorldFailure('Missing clear sweep wake for unverified main');
+    if (!stale() || wakeCount() !== 1)
+      return simWorldFailure('Repeated observation dispatched another wake');
 
     const gate = mainRatchetGate(root, () => tip, async () => [], undefined, undefined, undefined, clock);
+    let rechecks = 0;
     await refreshMain(root, {
       gate, clock, ready: () => true,
       async check(head) {
@@ -37,17 +39,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         now = new Date('2026-12-21T10:01:00Z');
         return { rc: 0, out: '' };
       },
-    });
+    }, undefined, () => { rechecks++; });
     const measured = mainStatus(root, now, tip);
     if (measured.row?.head !== base || measured.row.status !== 'green')
       return simWorldFailure('Moving main discarded or misattributed the completed GREEN');
-    if (!stale()) return simWorldFailure('An unlinked tip inherited GREEN');
+    if (measured.status !== 'stale' || !measured.movedGreen || stale() || rechecks !== 1)
+      return simWorldFailure('Unlinked tip was not stale and immediately queued for recheck without an alert');
     recordFastMain(root, landed, base);
-    if (mainStatus(root, now, tip).status !== 'green-at-ancestor' || stale() || reports.length !== 1)
+    if (mainStatus(root, now, tip).status !== 'green-at-ancestor' || stale() || wakeCount() !== 1)
       return simWorldFailure('Confirmed fast landing did not clear the stale incident');
+    // WATCH closes a healed episode only after its five-minute remeasurement deadline.
+    now = new Date('2026-12-21T10:02:00Z');
+    if (stale()) return simWorldFailure('Linked tip was not healthy at the healing deadline');
     tip = 'c'.repeat(40);
-    if (!stale() || reports.slice(1).length !== 1)
-      return simWorldFailure('A subsequent unverified landing did not reopen the incident');
+    if (mainStatus(root, now, tip).status !== 'stale' || stale() || wakeCount() !== 1)
+      return simWorldFailure('A subsequent unverified landing was not stale during the alert grace period');
+    now = new Date('2026-12-21T10:22:00Z');
+    const overdueActive = stale();
+    if (!overdueActive || wakeCount() !== 2 || wakes[1] !== 'four-hour-clear-sweep')
+      return simWorldFailure(`An overdue unverified landing did not reopen the incident: active=${overdueActive} wakes=${wakeCount()} status=${JSON.stringify(mainStatus(root, now, tip))}`);
     return { ok: true };
   },
 }];

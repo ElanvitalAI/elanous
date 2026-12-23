@@ -1,5 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - id: GOAL-RTCU-ACCESSIBILITY-API-MAC-AX-PROOF
-    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-ACCESSIBILITY-API-MAC-AX-PROOF.ts

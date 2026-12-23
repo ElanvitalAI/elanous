@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/IMMUNE-RECOVERY-HEAL-SUCCESS-RATIO": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "run-doctor loop view renders the dedicated heal_success_ratio KPI row across empty, mixed (0.5 breach), and recovered (1.0 ok) states."
+    }
+  }
+}

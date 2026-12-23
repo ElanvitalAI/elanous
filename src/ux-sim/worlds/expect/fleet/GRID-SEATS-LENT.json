@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-SEATS-LENT": {
+      "expect": "green",
+      "greenSince": "2026-12-23 GRID-SEATS-LENT",
+      "reason": "Seats on several residences are lent to a captain once, end with it, come back only when empty, and no captain takes them all."
+    }
+  }
+}

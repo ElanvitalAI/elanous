@@ -4,7 +4,7 @@
 //   SHIPPED     tc has mail-drain ⊕ close as act doors (undo ⊕ machine verify) · assign stays prescribe (DSP's door)
 //   DRAIN       machine-mail TC-MAIL cells close (undo file first · one act row each) · a person's TC-MAIL cell stays
 //   CAP         over per_hour_max the rest waits for the next hour (no loss · capped counted)
-//   REFUSE      a door without a machine verify is refused when loaded (never acts)
+//   REFUSE      a door without a machine verify is left out when loaded (never acts · the others stay)
 //   ORGAN-TICK  the shipped TC organ tick drains its own machine-mail cells through the door (mail_route.machine_senders)
 //   PORT-FAIL   a refusing port = ok false row with its reason · it does not use the hourly room
 // Expected values are independent literals.
@@ -13,7 +13,7 @@ import { Database } from 'bun:sqlite';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { actsPath, loadActDoors, mailDrainItems, runActDoor, yellowMachineMailCells, type ActItem } from './act-doors.js';
+import { actsPath, loadActDoors, mailDrainItems, readActDoors, runActDoor, yellowMachineMailCells, type ActItem } from './act-doors.js';
 import { observeCoordinatorOrgan } from './coordinator-observe.js';
 import { loadOrgans } from './spec.js';
 
@@ -63,6 +63,13 @@ describe('TC-ACT-DOORS', () => {
     expect(readFileSync(actsPath(root, 'tc'), 'utf8').trim().split('\n').length).toBe(2);
   });
 
+  test('CONTRACT (HQ-TICKS-FIT-THEIR-TIME): a cell only the judge can close is not tried', () => {
+    const root = ledger([{ id: 'TC-MAIL-1', title: '[LAND-GRAPH mail#1] incident' }, { id: 'TC-MAIL-3', title: '[RUN-DOCTOR mail#3] stalled' }]);
+    const db = new Database(join(root, 'release', 'features.sqlite'));
+    db.exec("ALTER TABLE assignments ADD COLUMN goal_contract TEXT; UPDATE assignments SET goal_contract = '{}' WHERE feature_id = 'TC-MAIL-1'"); db.close();
+    expect(yellowMachineMailCells(root, 'TC-MAIL-', Object.keys(MACHINE), 400).map(c => c.id)).toEqual(['TC-MAIL-3']);
+  });
+
   test('PERSON (r1 m1): a machine-titled cell whose original mail has a person behind it · or no original · stays', () => {
     const cells = [{ id: 'TC-MAIL-5', title: '[GUARDIAN mail#5] TC 1순위' }, { id: 'TC-MAIL-6', title: '[LAND-GRAPH mail#6] gone' }, { id: 'TC-MAIL-7', title: '[RUN-DOCTOR mail#7] stalled' }];
     const orig: Record<number, { personBehind: boolean } | null> = { 5: { personBehind: true }, 6: null, 7: { personBehind: false } };
@@ -110,11 +117,13 @@ describe('TC-ACT-DOORS', () => {
     expect(runActDoor({ stateRoot: root, organ: 'tc', door, items: items.slice(2), port, now: new Date(NOW.getTime() + 61 * 60_000) }).acted.map(a => a.item)).toEqual(['C']);
   });
 
-  test('REFUSE: an act door without a machine verify is refused when loaded', () => {
+  test('REFUSE: an act door without a machine verify is left out and named; the next door still loads', () => {
     const dir = mkdtempSync(join(tmpdir(), 'act-auth-')); roots.push(dir);
     const p = join(dir, 'a.yaml');
-    writeFileSync(p, "organs:\n  tc:\n    decisions:\n      close: { mode: act, door: d, per_hour_max: 5, undo: reopen, verify: 'no recurrence in 24 h' }\n");
-    expect(() => loadActDoors('tc', p)).toThrow('an act door needs door · per_hour_max · undo · a machine verify');
+    writeFileSync(p, "organs:\n  tc:\n    decisions:\n      close: { mode: act, door: d, per_hour_max: 5, undo: reopen, verify: 'no recurrence in 24 h' }\n      rail-now: { mode: act, door: d, per_hour_max: 1, undo: none, verify: 'kpi:x<=0' }\n");
+    const read = readActDoors('tc', p);
+    expect(read.doors.map(d => d.id)).toEqual(['rail-now']);
+    expect(read.leftOut).toMatchObject([{ id: 'close', why: expect.stringContaining('an act door needs door · per_hour_max · undo · a machine verify') }]);
   });
 
   test('PORT-FAIL: a refusing door = ok false with the reason · does not spend the ok room (another item still acts)', () => {

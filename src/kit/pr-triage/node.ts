@@ -117,10 +117,20 @@ async function dispatch(j: JobEffect, io: JobPorts, pol: PrTriagePolicy, root: s
       merged[j.key] = head;
     }
     if (!pol.afterMerge) return { ok: false, why: 'Missing post-merge gate door' };
-    const gate = await io.door(fill(pol.afterMerge, { ...j, head: merged[j.key]! }));
-    const gatedHead = merged[j.key];
-    if (gate.ok) delete merged[j.key];
-    return { ...gate, gatedHead };
+    const gatedHead = merged[j.key]!;
+    const gate = await io.door(fill(pol.afterMerge, { ...j, head: gatedHead }));
+    if (!gate.ok) return gate;
+    const answer: unknown = JSON.parse(gate.stdout?.trim().split('\n').at(-1) ?? '');
+    if (!answer || typeof answer !== 'object') return { ok: false, why: 'Missing gate job' };
+    const job = answer as { key?: unknown; kind?: unknown; status?: unknown; params?: { pr?: unknown; head?: unknown }; result?: { rc?: unknown; receiptPath?: unknown } };
+    const kindAt = pol.afterMerge.indexOf('--kind');
+    const kind = kindAt < 0 ? undefined : pol.afterMerge[kindAt + 1];
+    const active = job.status === 'queued' || job.status === 'running';
+    const answered = job.status === 'done' && job.result?.rc === 0 && typeof job.result.receiptPath === 'string' && !!job.result.receiptPath;
+    if (typeof job.key !== 'string' || !job.key || !kind || job.kind !== kind || job.params?.pr !== String(j.pr)
+      || job.params.head !== gatedHead || (!active && !answered)) return { ok: false, why: 'Invalid gate job response' };
+    delete merged[j.key];
+    return { ok: true, gatedHead };
   } catch (error) { return { ok: false, why: String(error).slice(0, 160) }; }
 }
 

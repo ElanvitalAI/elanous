@@ -19,10 +19,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const rx = diagnoseBottleneck(facts, config).prescription;
     const actual = [facts.metrics.review_tick_gap_min, facts.metrics.review_waiting, facts.metrics.review_held_prs,
       facts.metrics.review_train_waiting, facts.metrics.lands_per_hour, facts.metrics.review_tick_health, rx?.stage, rx?.cause_key];
-    const expected = [11, 0, 4, 43, 1, 1, 'review', 'review_tick_health'];
+    const expected = [11, 1, 4, 43, 1, 1, 'review', 'review_tick_health'];
     ctx.recorder.event('replay', { actual, expected, tickGapMin: config.policy.review.tick_gap_min });
     if (JSON.stringify(actual) !== JSON.stringify(expected) || !(11 > config.policy.review.tick_gap_min)) {
-      return { ok: false, reason: 'Historical replay differs', diff: JSON.stringify({ actual, expected }) };
+      return { ok: false, reason: 'Stopped-loop replay differs', diff: JSON.stringify({ actual, expected }) };
     }
     // The existing supervisor scenes exercise the real rank/act/verify and council nodes,
     // including the test-run replay, binding ready, ineffective follow-ups and synthetic events.

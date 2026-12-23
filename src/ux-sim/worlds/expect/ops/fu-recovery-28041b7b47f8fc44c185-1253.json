@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-28041B7B47F8FC44C185-1253": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-28041B7B47F8FC44C185-1253",
+      "reason": "A terminal failed hand-tab is observed but never re-raised as a repair incident"
+    }
+  }
+}

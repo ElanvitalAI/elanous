@@ -46,8 +46,9 @@ classes:
     door: disk-reclaim
     remeasure: 'next macrophage pass — the hold lifts at hand_wt_age.hold.release_free_mb_at_least'
     back: 'hold released → lane open (live)'
+  # «registry health onboarding» is a server on its way back, waiting for its readiness check: 12-23 it was put down after 22 minutes of that.
   - id: boot-failure
-    match: 'push-failed|push failed|rc=?128|source_tree_fresh|bundle|node_modules|\bnode\b|onboard'
+    match: 'push-failed|push failed|rc=?128|source_tree_fresh|bundle|node_modules|\bnode\b|(?<!registry health )onboard'
     state: quarantined
     rule: { source: graphs/policies/guardian-spot-workers.yaml, key: onboard.checklist, ledger: false }
     door: host-quarantine

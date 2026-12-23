@@ -13,7 +13,7 @@ import { liveCellLeases } from './leases-live.js';
  * FLEET-SKIP-CLAIMED-CELLS — `busyOf` for a hand's pull: another seat's live claim (the board's claim ledger rows) · an open PR of
  * another seat naming the cell (title head `[seat] CELL` · `(CELL)` · body `칸:` · the cell's `pr:N` evidence) · the fleet
  * conductor's goal in flight for it (its ledger — 12-13 audit «work next 가 지휘자 원장 안 봄»). Every source is read once per
- * pull and fails open (unreadable = not busy · the existing doors still apply). Absent policy = undefined (no check).
+ * pull. An unreadable PR list blocks the pull; other unreadable sources still fail open. Absent policy = undefined (no check).
  */
 export function liveBusyOf(seat: string, version: string, nowMs: number, ctx: WorkNextContext, stateRoot?: string): ((cell: BoardCell, caller: string) => string | null) | undefined {
   let policy: CellBusyPolicy;
@@ -45,6 +45,7 @@ export function liveBusyOf(seat: string, version: string, nowMs: number, ctx: Wo
     return conductor;
   };
   return (cell, caller) => {
+    if (!factsOf().openByCell) return 'PR status unknown';
     if (policy.exemptCells?.test(cell.id)) return null;
     return cellBusyWhy({ id: cell.id, version, owner: cell.owner ?? null, evidence: cell.evidence ?? null }, factsOf(), policy, caller)
       ?? conductorRows().get(cell.id) ?? null;

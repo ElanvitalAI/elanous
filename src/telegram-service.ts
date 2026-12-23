@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { prodInstanceRoot } from './instance/resolve.js';
 import { renderLaunchdPlist, stableInstalledScriptPath } from './nexus/install/launchd.js';
 import { renderSystemdServiceUnit } from './nexus/install/systemd.js';
+import { prepareTelegramService } from './telegram-service-preserve.js';
 
 export const TELEGRAM_LAUNCHD_LABEL = 'com.elanous.telegram';
 export const TELEGRAM_SYSTEMD_UNIT_NAME = 'elanous-telegram.service';
@@ -104,9 +105,12 @@ export function installTelegramService(
   }
   const steps: string[] = [];
   let backup: string | undefined;
+  let previous: string | undefined;
+  try { file = prepareTelegramService(file, (path) => { previous = deps.readFile(path); return previous; }); }
+  catch (error) { return { ok: false, steps, reason: (error as Error).message }; }
   deps.mkdir(join(file.path, '..'));
-  if (deps.exists(file.path)) {
-    if (deps.readFile(file.path) !== file.content) {
+  if (previous !== undefined) {
+    if (previous !== file.content) {
       backup = `${file.path}.bak-${Date.now()}`;
       // Restrict before moving: if chmod fails nothing has moved and the live plist stays in place.
       deps.chmod(file.path, 0o600);
@@ -116,7 +120,7 @@ export function installTelegramService(
       steps.push('service file unchanged');
     }
   }
-  if (!deps.exists(file.path)) { deps.writeFile(file.path, file.content); steps.push(`wrote ${file.path}`); }
+  if (!deps.exists(file.path)) { deps.writeFile(file.path, file.content); deps.chmod(file.path, 0o600); steps.push(`wrote ${file.path}`); }
   const commands: Array<[string, string[], boolean]> = file.platform === 'darwin'
     ? [
         // 이미 실려 있으면 내리고(없으면 실패해도 무방) 다시 싣는다 — 새 파일 내용이 먹게.

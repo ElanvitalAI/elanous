@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { nodePlace, readLedger, loadFleetConductorPolicy, type ConductorDeps, type ConductorPorts, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { scheduled } from '../../../kit/fleet-conductor/subagent-scheduler.js';
+import { kindOf } from '../../../kit/fleet-conductor/index.js';
 import { setOpsValue } from '../../../kit/ops-values/live.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -26,7 +27,7 @@ export async function kindTagScene(root: string, name: typeof kindTagCases[numbe
     ...(id === 'guarded' ? { contract: { core: [{ security4: 'authz' }] } } : {}) } as unknown as GoalRow]));
   writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
   const d = { dir, runId: 'kind-tags', now: new Date(at), ports: ports as unknown as ConductorPorts,
-    policy: { ...p, placement: { ...p.placement, hostBatchesMax: 100, hostCoresPerBatch: 1 }, yield: { ...p.yield, subagentShare: 1, subagentCodeMax: 100, subagentBatchMax: 32 } } } as ConductorDeps;
+    policy: { ...p, placement: { ...p.placement, hostBatchesMax: 100, hostCoresPerBatch: 1 }, yield: { ...p.yield, subagentShare: 1, subagentCodeMax: 100, subagentBatchMax: 32, subagentHostMax: 32, subagentBrainMax: 32 } } } as ConductorDeps;
   for (let i = 0; i < 10 && Object.keys(placed).length < 5; i++) nodePlace({ ...d, now: new Date(Date.parse(at) + i * 60_000) });
   const writer = name === 'open' ? { body: 'subagent', level: 'L2b' } : { body: 'child-harness', level: 'L3' };
   const heavy = { body: 'child-harness', level: 'L3' };
@@ -35,7 +36,7 @@ export async function kindTagScene(root: string, name: typeof kindTagCases[numbe
     return { ok: Object.keys(placed).length === 5 && Object.values(placed).every(p => p.body !== 'subagent')
       && pinned.join() === 'evidence,guarded', placed, pinned };
   }
-  const expected = { build: writer, scene: writer, review: { body: 'subagent', level: 'L1' }, evidence: heavy, guarded: heavy };
+  const expected = { build: writer, scene: writer, review: writer, evidence: heavy, guarded: heavy };
   const ok = Object.entries(expected).every(([id, want]) => placed[id]?.body === want.body && placed[id]?.level === want.level);
   return { ok, placed };
 }
@@ -82,8 +83,31 @@ export async function namedBriefScene(root: string) {
     webOnly: level('implement', 'Read https://example.com/a/b.html, shown by src/kit/a.test.ts.'),
     redTest: level('main-red', 'Test identifier "test/rules-contract.test.ts > a rule"'), redNothing: level('main-red', 'Something on main is red.'),
   };
+  // A cell's name is not its kind of work: the goal text of a REVIEW- or CHEAP-CHECK- cell asks for code, so it needs a shell and counts in the share.
+  const closed = { ...d, policy: { ...d.policy, yield: { ...d.policy.yield, subagentShare: 0 } } } as ConductorDeps;
+  const named = 'Change src/kit/part.ts, shown by src/kit/part.test.ts.';
+  const cells = ['review', 'cheap-check'].map(kind => [level(kind, named), level(kind, 'The reviewer spends rounds.'), scheduled(closed, { id: 'BRIEF', kind, goal: named, attempts: 0 } as unknown as GoalRow).level,
+    p.templates[kind] === p.templates.implement].join()).join('|');
+  // An earlier placement left its read-only tag and level on the row. The goal's own `verb` still counts.
+  const placedBefore = { isolationTags: ['verb:verify'], isolationLevel: 'L1' };
+  const again = [level('review', named, placedBefore), level('review', 'The reviewer spends rounds.', placedBefore), level('review', named, { ...placedBefore, verb: 'verify' })].join();
+  // The same row with other tags beside it, at both ends of the share. A risk on the row still keeps the work on a child harness.
+  const mixed = (tags: string[], open: ConductorDeps = d) => scheduled(open, { id: 'BRIEF', kind: 'review', goal: named, attempts: 0, isolationTags: tags, isolationLevel: 'L1' } as unknown as GoalRow).level;
+  const beside = [mixed(['repo:read', 'verb:verify']), mixed(['repo:read', 'verb:verify'], closed), mixed(['verb:verify', 'risk:host-env'])].join();
   const want = { repeated: 'L3', fileOnly: 'L3', testOnly: 'L3', stepsOnly: 'L3', both: 'L2b', listed: 'L2b', document: 'L2b', listedRoot: 'L2b', webOnly: 'L3', redTest: 'L2b', redNothing: 'L3' };
-  return { ok: JSON.stringify(got) === JSON.stringify(want), got };
+  return { ok: JSON.stringify(got) === JSON.stringify(want) && cells === 'L2b,L3,L3,true|L2b,L3,L3,true' && again === 'L2b,L3,L1' && beside === 'L2b,L3,L3', got, cells, again, beside };
+}
+/** A board cell about reviews asks for code like any other: its name must not send it to a body that can only read. */
+export async function reviewCellScene(root: string) {
+  const open = await setOpsValue({ key: 'capsule-isolation.yaml#capsule.isolation.max_subagent_level', value: 3, by: 'OP', why: 'Synthetic ceiling' }, { stateRoot: root });
+  if (!open.ok) throw Error(JSON.stringify(open));
+  const policy = loadFleetConductorPolicy(), d = { dir: join(root, 'loop-agents', 'fleet-conductor'), policy } as unknown as ConductorDeps;
+  const level = (id: string, more: object = {}) => scheduled(d, { id, kind: kindOf(id, policy), attempts: 0,
+    goal: `${id} — implement board cell ${id} to its done-when in src/kit/part.ts, shown by src/kit/part.test.ts.`, ...more } as unknown as GoalRow).level;
+  const got = { cell: level('REVIEW-THROUGHPUT-KPI'), check: level('CHEAP-CHECK-SPEED'), plain: level('THROUGHPUT-KPI'),
+    refusedBefore: level('REVIEW-THROUGHPUT-KPI', { isolationLevel: 'L1', isolationTags: ['verb:verify'] }),
+    asksToRead: level('REVIEW-THROUGHPUT-KPI', { verb: 'verify' }), asksToWatch: level('REVIEW-THROUGHPUT-KPI', { isolationTags: ['verb:watch'] }) };
+  return { ok: JSON.stringify(got) === JSON.stringify({ cell: 'L3', check: 'L3', plain: 'L3', refusedBefore: 'L3', asksToRead: 'L1', asksToWatch: 'L0' }), got };
 }
 export const simWorldScenarios: readonly SimWorldScenario[] = [...kindTagCases.map((name): SimWorldScenario => ({
   id: name === 'open' ? 'GOAL-SUBAGENT-CAPSULE-KIND-TAGS-PROOF' : name === 'ceiling-l1' ? 'SUBAGENT-CAPSULE-KIND-TAGS-CEILING' : 'SUBAGENT-CAPSULE-KIND-TAGS-UNMEASURED-HOST',
@@ -100,4 +124,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [...kindTagCases.m
   async run(ctx) {
     const r = await namedBriefScene(ctx.universeRoot); ctx.recorder.event('named-brief', r);
     return r.ok ? { ok: true as const } : { ok: false as const, reason: 'named brief mismatch', diff: JSON.stringify(r) };
+  } }, { id: 'SUBAGENT-REVIEW-CELL-CAN-WRITE', title: 'A cell named REVIEW- gets a body that can write, also when a reading body refused it before',
+  async run(ctx) {
+    const r = await reviewCellScene(ctx.universeRoot); ctx.recorder.event('review-cell', r);
+    return r.ok ? { ok: true as const } : { ok: false as const, reason: 'review cell mismatch', diff: JSON.stringify(r) };
   } }];

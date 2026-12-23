@@ -86,7 +86,7 @@ function scanRoot(root: string): LeakHit[] {
   const listed = spawnSync('git', ['-C', root, 'ls-files', '-z'], { encoding: 'utf8', maxBuffer: 1 << 28 });
   if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr.trim()}`);
   const tracked = listed.stdout.split('\0').filter(Boolean);
-  const files = selectExportFiles(tracked, loadExportConfig(root));
+  const files = selectExportFiles(tracked, loadExportConfig(root), root);
   return [...scanLeaks(root, files), ...scanRuntimePaths(root, files, tracked)];
 }
 

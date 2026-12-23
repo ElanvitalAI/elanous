@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-0963247D2AF98822F8B4-805": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Local gate host aws8 satisfies B-PREGATE via root_disk without repeating data_disk capability gap"
+    }
+  }
+}

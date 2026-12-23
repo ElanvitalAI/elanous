@@ -114,6 +114,8 @@ export interface GrantPolicy {
   spotBrain?: { roles: string[]; turns: number; concurrent: number; maxOutput: number; timeoutMs: number; maxBytes: number };
   rehearsal?: { bind: string; ttlMinutes: number };
   relay: { bind: string; port: number; publicBase: string | null; maxBodyBytes: number;
+    /** CLASS-REDEEM-REBIND-UNUSED — how long a device may take back its own never-used seat without its retry key · 0 = off */
+    redeemRebindMs: number;
     redeemFailPerDevicePerMin: number; redeemFailPerPeerPerMin: number;
     /** 1-release alias of redeemFailPerPeerPerMin (kept for existing callers and host overlays). */
     redeemPerPeerPerMin: number;
@@ -306,6 +308,7 @@ export function parseGrantPolicy(
       redeemFailPerDevicePerMin,
       redeemFailPerPeerPerMin,
       redeemPerPeerPerMin: redeemFailPerPeerPerMin,
+      redeemRebindMs: Math.min(3_600_000, num(relay.redeem_rebind_ms, 0, 0)),
       trustedProxies: parseTrustedProxies(relay.trusted_proxies),
     },
     defaults: { runsPerSeatPerHour: num(defaults.runs_per_seat_per_hour, 20, 1), concurrentPerSeat: num(defaults.concurrent_per_seat, 1, 1) },

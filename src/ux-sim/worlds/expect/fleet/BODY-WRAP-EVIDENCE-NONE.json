@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BODY-WRAP-EVIDENCE-NONE": {
+      "expect": "green",
+      "greenSince": "BODY-WRAP-EVIDENCE",
+      "reason": "When evidence search finds nothing, the goal returns without using a seat."
+    }
+  }
+}

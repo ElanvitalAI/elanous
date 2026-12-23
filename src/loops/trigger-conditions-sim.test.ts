@@ -5,7 +5,7 @@
  * GO at the phase clock → NO-GO card, never a silent advance; an explicit NO-GO → recovery card, no run).
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Database } from 'bun:sqlite';
@@ -192,6 +192,102 @@ describe('SIM condition triggers', () => {
       expect(cards).toHaveLength(1);
       expect(cards[0]).toContain('SIM-OWNER|[graph-trigger max-wait] release-l2: condition not met by 2026-11-26T08:30:00Z');
       expect(cards[0]).toContain('missing/unbound TC');
+    });
+
+    test('a claim committed without its fire row recovers on restart and the phase clock fires once', async () => {
+      // The old claimConditionFire wrote last_fire_at, then inserted the fire row. A process that stopped in
+      // between left a claim and no run; maxWaitAt then returned forever from `state.last_fire_at`.
+      const goalPath = join(dir, 'state', 'phase-goal.txt');
+      writeFileSync(goalPath, 'phase-advanced');
+      registerTrigger(db, trigger('phase', { predicate: { kind: 'watch', watch: 'pr-merged:999' }, cooldownMin: 0,
+        maxWaitAt: '2026-11-26T08:30:00Z', onMaxWait: 'fire' },
+        { goal: { kind: 'ledger-line', path: goalPath, contains: 'phase-advanced' }, maxAttempts: 1 }),
+        { now: new Date('2026-11-26T07:00:00Z'), update: true });
+      db.query('INSERT OR IGNORE INTO graph_trigger_conditions (graph_id) VALUES (?)').run('phase');
+      const planted = db.query(`UPDATE graph_trigger_conditions SET fired_key = ?, last_fire_at = ? WHERE graph_id = ?`)
+        .run('max-wait@2026-11-26T08:30:00.000Z', '2026-11-26T08:30:00.000Z', 'phase');
+      expect(planted.changes).toBe(1);
+      expect(listFires(db, 'phase')).toHaveLength(0);
+      // Simulate process restart after the interrupted claim.
+      db.close();
+      db = openTriggerRegistry(join(dir, 'state'));
+      at('2026-11-26T08:30:00Z'); await tick();
+      expect(runs).toHaveLength(1);
+      expect(runs[0]!.reason).toContain('max-wait:');
+      at('2026-11-26T09:30:00Z'); await tick();
+      at('2026-11-26T10:30:00Z'); await tick();
+      expect(runs).toHaveLength(1);
+      expect(listFires(db, 'phase')).toHaveLength(1);
+    });
+
+    test('a graph with prior fire history still recovers a later orphan claim on restart', async () => {
+      const goalPath = join(dir, 'state', 'phase-history-goal.txt');
+      writeFileSync(goalPath, 'phase-advanced');
+      registerTrigger(db, trigger('phase-history', { predicate: { kind: 'watch', watch: 'pr-merged:999' }, cooldownMin: 0,
+        maxWaitAt: '2026-11-26T08:30:00Z', onMaxWait: 'fire' },
+        { goal: { kind: 'ledger-line', path: goalPath, contains: 'phase-advanced' }, maxAttempts: 1 }),
+        { now: new Date('2026-11-26T07:00:00Z'), update: true });
+      // Prior completed fire an hour before the maxWaitAt deadline.
+      db.query(`INSERT INTO graph_trigger_fires (graph_id, window, stage, status, attempt, updated_at, reason, cause)
+        VALUES (?, ?, 'live', 'done', 1, ?, 'prior fire', 'predicate')`)
+        .run('phase-history', '2026-11-26T07:30:00.000Z', '2026-11-26T07:31:00.000Z');
+      db.query('INSERT OR IGNORE INTO graph_trigger_conditions (graph_id) VALUES (?)').run('phase-history');
+      const planted = db.query(`UPDATE graph_trigger_conditions SET fired_key = ?, last_fire_at = ? WHERE graph_id = ?`)
+        .run('max-wait@2026-11-26T08:30:00.000Z', '2026-11-26T08:30:00.000Z', 'phase-history');
+      expect(planted.changes).toBe(1);
+      db.close();
+      db = openTriggerRegistry(join(dir, 'state'));
+      at('2026-11-26T08:30:00Z'); await tick();
+      expect(runs).toHaveLength(1);
+      expect(listFires(db, 'phase-history')).toHaveLength(2);
+      // A subsequent restart must not release the real fire or run a second time.
+      db.close();
+      db = openTriggerRegistry(join(dir, 'state'));
+      at('2026-11-26T09:30:00Z'); await tick();
+      expect(runs).toHaveLength(1);
+      expect(listFires(db, 'phase-history')).toHaveLength(2);
+    });
+
+    test('late recovery stamps fire updated_at with tick time so a concurrent tick does not mark it stale', async () => {
+      const goalPath = join(dir, 'state', 'phase-late-goal.txt');
+      registerTrigger(db, trigger('phase-late', { predicate: { kind: 'watch', watch: 'pr-merged:999' }, cooldownMin: 0,
+        maxWaitAt: '2026-11-26T08:30:00Z', onMaxWait: 'fire' },
+        { goal: { kind: 'ledger-line', path: goalPath, contains: 'phase-advanced' }, goalDeadlineMin: 1, maxAttempts: 2 }),
+        { now: new Date('2026-11-26T07:00:00Z'), update: true });
+      db.query('INSERT OR IGNORE INTO graph_trigger_conditions (graph_id) VALUES (?)').run('phase-late');
+      const planted = db.query(`UPDATE graph_trigger_conditions SET fired_key = ?, last_fire_at = ? WHERE graph_id = ?`)
+        .run('max-wait@2026-11-26T08:30:00.000Z', '2026-11-26T08:30:00.000Z', 'phase-late');
+      expect(planted.changes).toBe(1);
+      db.close();
+      db = openTriggerRegistry(join(dir, 'state'));
+
+      let enteredRun!: () => void;
+      const inRun = new Promise<void>(resolve => { enteredRun = resolve; });
+      let releaseRun!: () => void;
+      const holdRun = new Promise<void>(resolve => { releaseRun = resolve; });
+      const lateDeps = (t: string): TriggerTickDeps => ({
+        ...deps(),
+        now: () => new Date(t),
+        runGraph: async (_d, input, runId) => {
+          runs.push({ window: input.window, ...(input.reason ? { reason: input.reason } : {}) });
+          enteredRun();
+          await holdRun;
+          writeFileSync(goalPath, 'phase-advanced');
+          return { status: 'done', runId };
+        },
+      });
+      // Recover 90m late (well past goalDeadlineMin + RUNNING_GRACE_MIN relative to 08:30).
+      const firstTick = tickTriggers(db, lateDeps('2026-11-26T10:00:00Z'), { only: 'phase-late' });
+      await inRun;
+      // Concurrent tick while first dispatch is in flight must not mistake the fresh running row for stale.
+      await tickTriggers(db, lateDeps('2026-11-26T10:00:05Z'), { only: 'phase-late' });
+      releaseRun();
+      await firstTick;
+      await tickTriggers(db, lateDeps('2026-11-26T10:01:00Z'), { only: 'phase-late' });
+      const fires = listFires(db, 'phase-late');
+      expect(runs).toHaveLength(1);
+      expect(fires).toHaveLength(1);
+      expect(fires[0]!.status).toBe('done');
     });
 
     test('an explicit NO-GO → recovery card once, no run', async () => {

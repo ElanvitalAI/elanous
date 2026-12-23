@@ -8,6 +8,7 @@
 //      function green-triage uses — ⊕ the cells' evidence trail (`trail`) for a legacy PR's own-evidence basis.
 //   ② capsule slot: a leased sub-agent that would PRODUCE missing evidence («영수 칸 → 영수 생성 판»). The capsule runner is not
 //      on main yet → the default slot leases nothing and the cell stays «missing» with its exact step (the ✋ answer names it).
+import { sceneCovers, type SceneCover } from '../kit/review-loop/proof.js';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { readMeta } from '../kit/pr-facts/meta-batch.js';
 import { sceneIndexStamp } from '../kit/pr-facts/sign-cache.js';
@@ -24,7 +25,7 @@ import type { ImmutablePrFacts } from '../kit/pr-facts/envelope.js';
 /** `body` absent = a cache row from before JUDGE-GREEN-PR-BINDING (re-read) · null = the PR has no body. */
 export interface PrMeta { readonly head: string | null; readonly files: readonly string[] | null; readonly title?: string; readonly body?: string | null; readonly headRef?: string | null;
   readonly base?: string; readonly baseRef?: string; readonly state?: string; readonly reviewDecision?: string | null;
-  readonly labels?: readonly string[]; readonly changedFiles?: number; readonly additions?: number; readonly deletions?: number;
+  readonly labels?: readonly string[]; readonly snapshot?: true; readonly changedFiles?: number; readonly additions?: number; readonly deletions?: number;
   /** SIM-SCENES-OWN-DIFF: the registered scene ids in the PR-own change lines of `ownScenesHead` (cached · a merged head never changes). */
   readonly ownScenes?: readonly string[]; readonly ownScenesHead?: string; readonly ownScenesScoped?: boolean;
   /** JUDGE-SCENE-FROM-PR-DIFF: the scenes the PR-own change registers under sim_evidence.scene_paths at `diffScenesHead` (cached). */
@@ -59,7 +60,7 @@ export interface CollectorDeps {
   readonly receiptDelta?: (pr: number, oldHead: string, head: string) => PrFacts['receiptDelta'];
   readonly security: (pr: number, head: string) => string[];
   /** JUD-LOOP-STANDARDS: the review verdict of `head` (the land graph's Terra read · security-4 paths only) · absent = none on file. */
-  readonly contractReview?: (pr: number, head: string) => { reviewCoreClear: boolean; securityClear: boolean; reviewCarriedFrom?: string; reviewCarryWhy?: string; reviewSceneAbsent?: readonly string[] };
+  readonly contractReview?: (pr: number, head: string, supplies?: readonly SceneCover[]) => { reviewCoreClear: boolean; securityClear: boolean; reviewCarriedFrom?: string; reviewCarryWhy?: string; reviewSceneAbsent?: readonly string[]; reviewEdgeRuled?: PrFacts['reviewEdgeRuled'] };
   readonly terra?: (pr: number, head: string) => { readonly verdict: string } | null;
   readonly cacheDir?: string;
   /** JUDGE-GREEN-PR-BINDING: the release's cells (ids for the «칸»/title/branch match · `source` «PR #N» = registered from it). Absent → every PR unbound. */
@@ -128,6 +129,7 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
   let dirty = false; let fetches = 0; let diffReads = 0;
   const simPolicy = d.simPolicy ?? loadSimEvidencePolicy();
   const out = new Map<number, PrFacts>();
+  const supplies = new Map<number, SceneCover[]>();
   let sceneData: { index: ReturnType<typeof simSceneIndex>; stamp: string } | undefined;
   const factsPath = b ? join(d.cacheDir!, FACTS_FILE) : null;
   let stored: Record<string, FactsRow> = {};
@@ -169,7 +171,7 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
       const over = clock() - t0 >= b.budgetMs || !hard?.hasTime() || !tickHasTime();
       const row = stored[String(pr)];
       const head = d.landedHead(pr); // carry only against the ledger's landed head — an unconfirmed head is read fresh (Terra #43107)
-      if (over && row && head && row.facts.landedHead === head && clock() - row.at <= b.carryMaxMs && meta) {
+      if (over && row && head && row.facts.landedHead === head && clock() - row.at <= b.carryMaxMs && meta && meta.head === head) {
         const own = !d.cells ? null : bindingOf(pr, meta, { cells: d.cells, ...(d.pipelineCells ? { pipeline: d.pipelineCells } : {}), ...(d.trail ? { trail: d.trail } : {}), ...(d.policy ? { policy: d.policy } : {}) });
         const { securityPostLand: _was, ...carried } = row.facts;
         out.set(pr, { ...carried, carried: true, binding: own, ...(postLand ? { securityPostLand: true } : {}) });
@@ -185,14 +187,14 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
     const readFresh = () => {
       const publish = d.signingCache?.begin(pr, attempt ? 'sign' : 'collect');
       const ledgerHead = d.landedHead(pr);
-      if (d.signingCache && ledgerHead && meta?.head !== ledgerHead) meta = undefined;
+      if (ledgerHead && meta?.head !== ledgerHead) meta = undefined;
       const needHead = !meta?.head || !meta.files;
       if ((needHead || meta?.body === undefined) && (needHead || d.deferMissingMeta || d.metaFetchPerTick === undefined || fetches < d.metaFetchPerTick)) {
         fetches++;
         const fetched = (() => {
           try {
             const row = d.prMeta(pr);
-            return d.signingCache && ledgerHead && row?.head !== ledgerHead ? null : row;
+            return ledgerHead && row?.head !== ledgerHead ? null : row;
           } catch { return null; }
         })();
         if (fetched?.head && fetched.files) { meta = fetched; cache[String(pr)] = fetched; dirty = true; } else meta = needHead ? (fetched ?? { head: null, files: null }) : meta;
@@ -229,6 +231,7 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
       const { stamp } = sceneData ??= { index, stamp: sceneIndexStamp(index) };
       let ownText: string | null | undefined; // read once per PR per call (undefined = not read)
       const readOwn = (head: string): string | null => { check(); if (ownText === undefined) ownText = (() => { try { return d.ownChange!(pr, head); } catch { return null; } })(); return ownText; };
+      const declaresCover = !!landedHead && meta.head === landedHead && !!meta.body?.includes('covers #');
       let scenes = meta.body ? scenesNamed(meta.body, index) : [];
       if (scenes.length && landedHead && d.ownChange) {
         const row = cache[String(pr)];
@@ -249,7 +252,7 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
       let diffScenes: readonly string[] = [];
       let diffNames: readonly string[] | undefined;
       let diffReadFailed = false;
-      if (!scenes.length && landedHead && d.ownChange) {
+      if ((!scenes.length || declaresCover) && landedHead && d.ownChange) {
         const row = cache[String(pr)];
         let ds: readonly string[] | null = row?.diffScenesHead === landedHead && row.diffScenesScoped === true && row.diffScenesIndex === stamp && Array.isArray(row.diffScenes) ? row.diffScenes : null;
         if (row?.diffScenesHead === landedHead) diffNames = row.diffNames; // the names of a merged head never change
@@ -275,8 +278,15 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
       check();
       const review = landedHead ? d.contractReview?.(pr, landedHead) : undefined;
       check();
-      const facts: PrFacts = { pr, merged: true, landedHead, ...(ledgerHead ? { ledgerHead } : {}), receipt, files: meta.files, securityFindings, ...review, binding: own, ...(terraVerdict ? { terraVerdict } : {}), ...(postLand ? { securityPostLand: true } : {}), ...(olderReceiptHead ? { olderReceiptHead } : {}), ...(receiptDelta ? { receiptDelta } : {}), ...(scenes.length ? { scenes } : {}), ...(diffScenes.length ? { diffScenes } : {}), ...(diffNames ? { diffNames } : {}), ...(diffReadFailed ? { diffReadFailed: true } : {}), ...(simTests.length ? { simTests } : {}), ...(meta.body !== undefined ? { body: meta.body } : {}), ...(meta.headRef !== undefined ? { headRef: meta.headRef } : {}) };
+      const facts: PrFacts = { pr, merged: true, landedHead, ...(ledgerHead ? { ledgerHead } : {}), receipt, files: meta.files, securityFindings, ...review, binding: own, ...(terraVerdict ? { terraVerdict } : {}), ...(postLand ? { securityPostLand: true } : {}), ...(olderReceiptHead ? { olderReceiptHead } : {}), ...(receiptDelta ? { receiptDelta } : {}), ...(scenes.length ? { scenes } : {}), ...(!scenes.length && diffScenes.length ? { diffScenes } : {}), ...(diffNames ? { diffNames } : {}), ...(!scenes.length && diffReadFailed ? { diffReadFailed: true } : {}), ...(simTests.length ? { simTests } : {}), ...(meta.body !== undefined ? { body: meta.body } : {}), ...(meta.headRef !== undefined ? { headRef: meta.headRef } : {}) };
       out.set(pr, facts);
+      if (declaresCover && landedHead && meta.body) {
+        for (const cover of sceneCovers(pr, landedHead, meta.body, diffScenes)) {
+          const group = supplies.get(cover.target) ?? [];
+          group.push(cover);
+          supplies.set(cover.target, group);
+        }
+      }
       // A quota-deferred diff is not a measured empty diff.
       publish?.(facts, !d.ownChange || scenes.length > 0 || immutable.diff !== undefined);
       if (b && landedHead) { const { binding: _b, ...keep } = facts; stored[String(pr)] = { at: clock(), facts: keep }; factsDirty = true; }
@@ -288,6 +298,22 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
       if (!(err instanceof TickBudgetExpired) || !hard) throw err;
       pass.deferred++;
     }
+  }
+  // Join after collection so citation order cannot decide the verdict. Never cache a cross-PR clear.
+  for (const [target, group] of supplies) {
+    const prior = out.get(target);
+    if (!prior?.landedHead || prior.carried || prior.reviewCoreClear || !d.contractReview) continue;
+    const reread = () => {
+      check();
+      const review = d.contractReview!(target, prior.landedHead!, group);
+      check();
+      if (review.reviewCoreClear) {
+        const { reviewSceneAbsent: _absent, ...facts } = prior;
+        out.set(target, { ...facts, ...review });
+      }
+    };
+    try { if (hard) withTickBudget(hard, reread); else reread(); }
+    catch (err) { if (!(err instanceof TickBudgetExpired) || !hard) throw err; }
   }
   flush();
   d.signingCache?.flush(!!b); // a budgeted pass saves now · sign-time reads save at most every 20 s

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
 import { budget, withTickBudget } from '../../../kit/tick-clock/index.js';
+import { readLoopAgentFacts } from '../../../kit/liaison/index.js';
+import { readMailAddressBook } from '../../../kit/mail-door/addresses.js';
 import { liveOwnInboxPass } from '../../../loop-agent/own-inbox-pass.js';
 import { MsgStore } from '../../../msg/msg-store.js';
 import type { SimWorldScenario } from '../types.js';
@@ -63,6 +66,60 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal((await tick('dsp'))?.answered, 0);
       verify(infra, 'GUARDIAN', 'RES-INFRA');
       assert.equal(voiced.length, 4);
+      // Enumerate from the shipped roster and book, not the reply step's alias resolver.
+      const book = readMailAddressBook();
+      assert.deepEqual(book.problems, []);
+      const owners = readLoopAgentFacts();
+      assert.ok(owners.length > 0, 'loop roster is empty');
+      const resolveOwner = (start: string) => {
+        let address = start;
+        const visited = new Set<string>();
+        while (!visited.has(address)) {
+          visited.add(address);
+          const row = book.rows.get(address);
+          const next = row?.forward ?? row?.automation;
+          if (!next) break;
+          address = next;
+        }
+        return address;
+      };
+      const requests: { id: number; owner: string; alias: string; agent: string }[] = [];
+      for (const owner of owners) {
+        const aliases = new Set(owner.voices.map(a => a.toUpperCase()));
+        for (const row of book.rows.values()) {
+          if (row.address !== owner.address && resolveOwner(row.address) === owner.address) aliases.add(row.address);
+        }
+        aliases.delete(owner.address);
+        for (const alias of aliases) requests.push({ id: 0, owner: owner.address, alias, agent: owner.id });
+      }
+      assert.ok(requests.length > 0, 'no registered aliases measured');
+      // Historical envelopes are necessary: write-time forwarding otherwise conceals an unread old inbox.
+      // The existing store is live, so use a separate unforwarded ledger for this exhaustive walk.
+      store.close();
+      const exhaustiveRoot = join(stateRoot, 'all-aliases');
+      mkdirSync(exhaustiveRoot, { recursive: true });
+      const allOpen = () => new MsgStore(join(exhaustiveRoot, 'mail.db'), {
+        now: () => now, addressBook: null, readers: null, cosDoor: null, batonDir: null, incidentStateRoot: null,
+      });
+      store = allOpen();
+      for (const request of requests) request.id = store.post({ from: 'OP', to: request.alias, kind: 'request', intent: 'request',
+        needsAck: true, body: 'How much capacity is available?' }, { dedupe: false }).id;
+      const heard = new Set<number>();
+      for (const agent of new Set(requests.map(r => r.agent))) {
+        await withTickBudget(budget('mail', { mail: 10 }, { clock: () => 0 }), () => liveOwnInboxPass(agent, {
+          stateRoot: exhaustiveRoot, now, fallback: { address: agent.toUpperCase(), l0: 'OP' },
+          openStore() { const s = allOpen(); return { store: s, close: () => s.close() }; },
+          voice: async m => { heard.add(Number(m.id)); return { reply: 'Capacity checked.', folded: false, refs: [] }; },
+        }));
+      }
+      for (const r of requests) {
+        const replies = store.listReplies(r.id);
+        assert.ok(heard.has(r.id) && replies.some(x => x.from === r.owner && x.to === 'OP'), `C1 ${r.agent}/${r.alias} #${r.id}: no owner reply`);
+        assert.equal(replies.filter(x => x.from === r.owner && x.to === 'OP').length, 1, `E1 ${r.agent}/${r.alias} #${r.id}: expected one reply`);
+        assert.ok(replies.some(x => x.replyTo === r.id && x.from === r.owner && x.to === 'OP'), `U1 ${r.agent}/${r.alias} #${r.id}: no reply to request`);
+      }
+      for (const alias of ['RES', 'RES-INFRA']) assert.ok(requests.some(r => r.owner === 'GUARDIAN' && r.alias === alias), `E1/U1 missing GUARDIAN alias ${alias}`);
+      ctx.recorder.event('all-aliases', { requests: requests.length, agents: new Set(requests.map(r => r.agent)).size });
       ctx.recorder.event('reopened', { voiced: voiced.length });
       return { ok: true };
     } catch (error) {

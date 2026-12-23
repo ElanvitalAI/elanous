@@ -1,0 +1,36 @@
+import { expect, test } from 'bun:test';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createDesignBoard } from '../../design/design-model.js';
+import { createDesignStore } from '../../design/design-store.js';
+import { handleDesignBoards, type DesignBoardsRouteDeps } from './design-boards.js';
+
+const url = `http://${['example', 'invalid'].join('.')}/`;
+const recipe = { id: 'recipe', frameId: 'f', url, steps: [{ kind: 'open', url }], contract: { kind: 'layout-contract@1', visible: [], hidden: [], minWidth: {} } };
+const box = { id: 'button', x: 10, y: 100, width: 80, height: 40 };
+const browser = (boxes: unknown[], width = 800, height = 900) => async (tool: string) => tool === 'desktop_browser_open' ? { ok: true } : { ok: true, value: JSON.stringify({ url, width, height, boxes }) };
+test('route saves named differences and reports an unavailable screen', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'three-screen-'));
+  const store = createDesignStore({ projectRoot: root });
+  store.saveBoard(createDesignBoard({ id: 'board', projectId: 'p', title: 'Board', updatedAt: 'now', frames: [{ id: 'f', title: 'Frame', stepId: null, device: 'desktop', width: 800, height: 900, layers: [{ id: 'btn', name: 'Button', kind: 'button', tokenRefs: {}, dataEl: 'button', bounds: { x: 10, y: 100, width: 80, height: 40 } }] }] }));
+  const deps = { resolveRepository: () => ({ repoRoot: root, repoSource: 'config' as const }), screen: browser([box]), windowsScreen: browser([{ ...box, y: 130 }]), phoneScreen: browser([{ ...box, x: 380 }], 390, 844) };
+  const call = (ports: Partial<DesignBoardsRouteDeps> = deps) => handleDesignBoards(new Request(`${url}v1/design/boards/board`, { method: 'POST', body: JSON.stringify({ action: 'three-screens', recipe, runId: 'run' }) }), '/v1/design/boards/board', ports);
+  const body = await (await call()).json() as any;
+  expect(body.ok).toBe(true);
+  expect(body.pins).toEqual([{ screen: 'windows', dataEl: 'button', kind: 'moved', by: 30 }, { screen: 'phone', dataEl: 'button', kind: 'moved', by: 370 }, { screen: 'phone', dataEl: 'button', kind: 'outside', by: 70 }]);
+  expect(store.loadBoard('board')!.frames[0]!.verification!.cards).toEqual([{ dataEl: 'button', detail: 'windows: moved (30 px)' }, { dataEl: 'button', detail: 'phone: moved (370 px)' }, { dataEl: 'button', detail: 'phone: outside (70 px)' }]);
+  const absent = await (await call({ ...deps, windowsScreen: undefined as any })).json() as any;
+  expect(absent.ok).toBe(false);
+  expect(absent.notMeasured).toEqual(['windows']);
+  const resetFailure = async (tool: string, args: Record<string, unknown>) => args.clearDesignViewport ? { ok: false } : browser([{ ...box, x: 380 }], 390, 844)(tool);
+  const notReset = await (await call({ ...deps, phoneScreen: resetFailure })).json() as any;
+  expect(notReset.ok).toBe(false);
+  expect(notReset.notMeasured).toEqual(['phone']);
+  let touched = false;
+  const forbidden = { ...recipe, steps: [{ kind: 'open', url: `${url}?token=secret` }] };
+  const response = await handleDesignBoards(new Request(`${url}v1/design/boards/board`, { method: 'POST', body: JSON.stringify({ action: 'three-screens', recipe: forbidden, runId: 'run' }) }), '/v1/design/boards/board', { ...deps, screen: async () => { touched = true; return { ok: true }; }, windowsScreen: undefined, phoneScreen: undefined });
+  const refused = await response.json() as any;
+  expect(refused.ok).toBe(false);
+  expect(touched).toBe(false);
+});

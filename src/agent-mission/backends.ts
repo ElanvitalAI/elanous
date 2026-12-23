@@ -14,7 +14,7 @@ import { debug } from '../debug/log.js';
 import { classifyAuthError } from '../oauth/codex.js';
 import { type FallbackStep } from '../oauth/fallback-chain.js';
 import { screenNeedsTrust } from './parse.js';
-import { applyCodexCliHome } from './codex-cli-home.js';
+import { applyCodexCliHome, type LiveCodexHomePorts } from './codex-cli-home.js';
 import type { AgentBackend } from './driver-types.js';
 
 // ── Agent backend (agent-agnostic PTY RFC) ──
@@ -201,6 +201,7 @@ export function resolveBackendSpawn(
   backend: AgentBackend,
   baseEnv: Record<string, string | undefined>,
   missionWorktree?: string,
+  codexHomePorts?: LiveCodexHomePorts,
 ): { cmd: string; args: string[]; env: Record<string, string>; unsetEnv: string[]; nestedEnvRemovedCount: number; forcedEnv: string[] } {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(baseEnv)) if (v != null) env[k] = v;
@@ -219,7 +220,7 @@ export function resolveBackendSpawn(
   if (backend.name === 'openclaw' && missionWorktree) env.OPENCLAW_WORKSPACE_DIR = resolve(missionWorktree);
   // CODEX-CLI-BODY-ACCOUNT-HOME: a codex mission child (headless `codex exec` and PTY alike) runs on the CODEX_HOME of the placement's
   // account (ELANOUS_CODEX_ACCOUNT · else lowest pace) — backend-provided homes also pass policy admission.
-  if (backend.name === 'codex' && missionWorktree) applyCodexCliHome(env, baseEnv);
+  if (backend.name === 'codex' && missionWorktree) applyCodexCliHome(env, baseEnv, codexHomePorts);
   let nestedEnvRemovedCount = 0;
   for (const key of NESTED_AGENT_ENV_BLOCKLIST) {
     if (key in env) {

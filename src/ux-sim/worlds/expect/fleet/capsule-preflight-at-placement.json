@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-CAPSULE-PREFLIGHT-AT-PLACEMENT-PROOF": {
+      "expect": "green",
+      "reason": "Real placement and harvest preserve admission, attempts, and measured execution yield.",
+      "greenSince": "2026-12-21"
+    },
+    "fleet/CAPSULE-PREFLIGHT-MISSING-TEST": {
+      "expect": "green",
+      "reason": "Real placement and harvest preserve admission, attempts, and measured execution yield.",
+      "greenSince": "2026-12-21"
+    },
+    "fleet/CAPSULE-PREFLIGHT-MISSING-CONTRACT": {
+      "expect": "green",
+      "reason": "Real placement and harvest preserve admission, attempts, and measured execution yield.",
+      "greenSince": "2026-12-21"
+    },
+    "fleet/CAPSULE-PREFLIGHT-HQ": {
+      "expect": "green",
+      "reason": "Real placement and harvest preserve admission, attempts, and measured execution yield.",
+      "greenSince": "2026-12-21"
+    },
+    "fleet/CAPSULE-PREFLIGHT-DRIFT": {
+      "expect": "green",
+      "reason": "Real placement and harvest preserve admission, attempts, and measured execution yield.",
+      "greenSince": "2026-12-21"
+    },
+    "fleet/CAPSULE-PREFLIGHT-MIXED": {
+      "expect": "green",
+      "reason": "Real placement and harvest preserve admission, attempts, and measured execution yield.",
+      "greenSince": "2026-12-21"
+    },
+    "fleet/CAPSULE-PREFLIGHT-UNKNOWN-DISPATCHED": {
+      "expect": "green",
+      "reason": "Real placement and harvest preserve admission, attempts, and measured execution yield.",
+      "greenSince": "2026-12-21"
+    },
+    "fleet/CAPSULE-PREFLIGHT-UNKNOWN-LOCAL": {
+      "expect": "green",
+      "reason": "Real placement and harvest preserve admission, attempts, and measured execution yield.",
+      "greenSince": "2026-12-21"
+    },
+    "fleet/CAPSULE-PREFLIGHT-PARTIAL": {
+      "expect": "green",
+      "reason": "Repeated partial harvest and prelaunch identity death preserve attempts and exclude admission from yield.",
+      "greenSince": "2026-12-21"
+    },
+    "fleet/CAPSULE-PREFLIGHT-IDENTITY-DIED": {
+      "expect": "green",
+      "reason": "Repeated partial harvest and prelaunch identity death preserve attempts and exclude admission from yield.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

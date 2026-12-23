@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { nodeFacts, nodeLaunch, loadFleet, nodeGuard, nodeDecide, nodeRetire, saveFleet, type SpotOffer } from '../../../res-graphs/spot-workers.js';
+import { setOpsValue } from '../../../kit/ops-values/door.js';
 import { spotWorld } from '../fleet/guardian-spot-workers.js';
 
 // Synthetic cloud responses at the actual guardian/OP supply entry point. No cloud credentials or subprocess lifecycle is involved.
@@ -14,7 +15,7 @@ test('supervisors/GOAL-CLOUD-SUPPLY-UNIFIED-3PROVIDER-V2-PROOF', async () => {
     const offers = ['spot', 'on-demand'].flatMap(market => ['aws', 'gcp', 'azure'].map(provider => ({ ...base,
       id: `${provider}-${market}`, provider, market, type: provider === 'azure' ? 'Standard_D4s_v5' : `${provider}-shape`, memGb: 16, maxHourlyUsd: 0.6,
     } as SpotOffer)));
-    d.policy = { ...d.policy, offers, replaceOffers: [] };
+    d.policy = { ...d.policy, offers, replaceOffers: [], spot: { ...d.policy.spot, first: null } }; // the order here is by score alone
     d.ratesTsv = () => 'vm\taws-shape\tregion\tlinux\t0.5\nvm\tgcp-shape\tregion\tlinux\t0.5\nvm-spot\tgcp-shape\tregion\tlinux\t0.05\n';
     let allSpotOut = false, unknown = false;
     const calls: string[] = [], remnants = new Set<string>();
@@ -67,11 +68,14 @@ test('supervisors/GOAL-CLOUD-SUPPLY-UNIFIED-3PROVIDER-V2-PROOF', async () => {
     unknown = true; afterWait();
     await nodeFacts(d);
     await nodeLaunch(d, undefined, req);
-    expect(calls).toEqual(['aws-spot']); // ambiguous create never buys a second machine
+    expect(calls).toEqual(['gcp-spot']); // ambiguous create never buys a second machine (the pool that kept running out is asked last)
     unknown = false;
-    // Expiry feeds the existing parkJobs path; a running job prevents termination.
     d.now = new Date(+d.now + 61 * 60_000); d.stateRoot = root;
-    d.deskJobs = () => [{ key: 'running-job', host: String(second.host), status: 'running', runner: undefined, endedAt: undefined, updatedAt: d.now.toISOString() }];
+    const runningJobs = () => [{ key: 'running-job', host: String(second.host), status: 'running' as const, runner: undefined, endedAt: undefined, updatedAt: d.now.toISOString() }];
+    d.deskJobs = runningJobs;
+    // IDLE-FIXED-MACHINE-ASKS: past its date the fixed one keeps its place and its work, and nobody is asked while it works.
+    const asked: string[] = [], fixed = String(second.host);
+    d.askOp = key => { asked.push(key); };
     d.placedBatches = () => ({});
     const fleetPath = join(d.root, 'spot-workers/fleet.json'), fleet = loadFleet(d.root);
     for (const row of fleet.workers.filter(w => remnants.has(w.host))) { row.state = 'ready'; row.stateAt = d.now.toISOString(); }
@@ -81,13 +85,32 @@ test('supervisors/GOAL-CLOUD-SUPPLY-UNIFIED-3PROVIDER-V2-PROOF', async () => {
     facts.at = d.now.toISOString(); facts.placed = {}; facts.desk = { [String(second.host)]: 1 };
     facts.demand = { ...facts.demand, plan: [], measuredStages: [], extra: 0 };
     writeFileSync(factsPath, JSON.stringify(facts));
+    const row = () => loadFleet(d.root).workers.find(w => w.host === fixed);
     nodeGuard(d);
-    expect(loadFleet(d.root).workers.find(w => w.host === second.host)).toMatchObject({ state: 'draining', parkJobs: ['running-job'] });
+    expect([row()?.state, row()?.parkJobs, row()?.burstDraining, asked]).toEqual(['ready', undefined, undefined, []]);
     await nodeDecide(d);
     await nodeRetire(d);
-    expect(remnants.has(String(second.host))).toBe(true);
+    expect(remnants.has(fixed)).toBe(true);
     const receiptPath = join(root, 'finished-job.json'); writeFileSync(receiptPath, '{}');
     d.deskJobs = () => [{ key: 'running-job', host: String(second.host), status: 'done', runner: undefined, endedAt: d.now.toISOString(), updatedAt: d.now.toISOString(), result: { rc: 0, receiptPath } }]; facts.desk = {}; writeFileSync(factsPath, JSON.stringify(facts));
+    // Spots go. The fixed one, now idle, stays in service and is asked about once, whichever way the call came. A question that did not
+    // go out is asked again.
+    d.askOp = () => { throw Error('no door to a person'); };
+    nodeGuard(d);
+    expect(row()?.deleteAsked).toBeUndefined();
+    d.askOp = key => { asked.push(key); };
+    for (const by of [undefined, undefined, fixed]) { nodeGuard(d); await nodeDecide(d); await nodeRetire(d, by); }
+    expect([[...remnants], asked, row()?.state]).toEqual([[fixed], ['machine:' + fixed], 'ready']);
+    // The value a person sets lets it go.
+    expect((await setOpsValue({ key: 'machine-lifecycle.yaml#replace_deletes', value: 1, by: 'DIRECTOR', why: 'CEO «Synthetic yes»' }, { stateRoot: root })).ok).toBe(true);
+    // Then expiry feeds the parkJobs path: a running job still prevents termination.
+    const finished = d.deskJobs; d.deskJobs = runningJobs; facts.desk = { [fixed]: 1 }; writeFileSync(factsPath, JSON.stringify(facts));
+    nodeGuard(d);
+    expect(row()).toMatchObject({ state: 'draining', parkJobs: ['running-job'] });
+    await nodeDecide(d);
+    await nodeRetire(d);
+    expect(remnants.has(fixed)).toBe(true);
+    d.deskJobs = finished; facts.desk = {}; writeFileSync(factsPath, JSON.stringify(facts));
     nodeGuard(d);
     await nodeDecide(d);
     await nodeRetire(d);

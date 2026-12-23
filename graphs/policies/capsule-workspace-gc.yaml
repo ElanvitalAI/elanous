@@ -5,3 +5,5 @@ orphan_grace_ms: 21600000
 dead_ttl_ms: 21600000
 upper_quota_bytes: 3221225472
 eviction_order: [snapshot, harvested, autopsy]
+# Ignored folders a build makes again. Any other ignored path (a .env, a result) keeps a finished mission folder.
+rebuildable_folders: [node_modules, .next, __pycache__]

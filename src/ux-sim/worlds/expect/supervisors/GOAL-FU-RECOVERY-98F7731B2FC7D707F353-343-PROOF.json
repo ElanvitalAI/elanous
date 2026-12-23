@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-98F7731B2FC7D707F353-343-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-RECOVERY-98F7731B2FC7D707F353-343",
+      "reason": "The review loop reports one empty-fleet shortage for a 110.03803333333333 minute wait, and three later hot checks observe that same open incident instead of raising its count or a structural cell."
+    }
+  }
+}

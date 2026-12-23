@@ -21,16 +21,23 @@ export function changedSince(cwd: string, base: string, head = 'HEAD', commitOnl
 }
 
 /** Which of `paths` this result itself changed. A body may start again from a newer main, and files that main already holds in the same
- *  content are not its change. Main is asked from its repository, outside the checkout: every ref and setting inside is the body's to edit. */
+ *  content are not its change. It may also start from an older main (12-23: a server's `origin/main` was three hours behind, and what others
+ *  had landed since was counted as the body's), so a file must also differ from where the result left main: two file states are compared,
+ *  not commits, so a change made only inside a merge counts. Without that point nothing can be judged, and the caller refuses. Main is asked from its repository, outside the checkout: every ref and setting inside is the body's to edit. */
 function notOnMain(cwd: string, paths: readonly string[], mainUrl: string, head: string | undefined, commitOnly?: boolean): string[] {
   const run = (at: string, ...args: string[]) => execFileSync('git', args, { cwd: at, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000,
-    env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_TERMINAL_PROMPT: '0' } });
+    env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_GRAFT_FILE: '/dev/null', GIT_TERMINAL_PROMPT: '0' } });
   const main = run(tmpdir(), 'ls-remote', mainUrl, 'refs/heads/main').split('\t')[0]!;
   if (!/^[a-f0-9]{40}$/.test(main)) throw Error('main was not found in the repository');
   try { run(cwd, 'cat-file', '-e', `${main}^{commit}`); }
   catch { run(cwd, 'fetch', '-q', '--no-tags', '--no-write-fetch-head', mainUrl, main); }
   const own = new Set(changedSince(cwd, main, head, commitOnly));
-  return paths.filter(path => own.has(path));
+  // The parents are read from the commits themselves: a graft, a replaced object or a commit-graph file could name others, and the shallow
+  // file could hide some. A server's own repository may really be shallow (two of ours are): the answer lies far above its end, and a walk
+  // that does reach the end finds a parent missing and fails, which is a refusal.
+  const forks = run(cwd, '--shallow-file', '', '--no-replace-objects', '-c', 'core.commitGraph=false', 'merge-base', '--all', main, head ?? 'HEAD').trim().split('\n');
+  const sinceFork = new Set(forks.flatMap(fork => changedSince(cwd, fork, head, commitOnly)));
+  return paths.filter(path => own.has(path) && sinceFork.has(path));
 }
 
 /** What a refused body had already sent past the hook, for the receipt: remote branches whose head this checkout once had. */

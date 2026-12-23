@@ -34,8 +34,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const [open, gone] = failures(root) as [ReturnType<typeof failures>[number], ReturnType<typeof failures>[number]];
       appendFileSync(join(root, 'failure-inbox.jsonl'), JSON.stringify({ ...gone, status: 'closed', proof: `stale-close ${nonce}` }) + '\n');
       const ids = { open: `FU-RECOVERY-${open.id}`, gone: `FU-RECOVERY-${gone.id}`, plain: 'SIM-PLAIN-CELL' };
-      const max = loadFleetConductorPolicy().write.factsMaxChars;
-      const crossing = (head: string): string => `${head}${'.'.repeat(max - head.length - 11)} ${secret}${' end'.repeat(30)}`; // the cut falls inside the secret
+      const crossing = (head: string): string => `${head}${'.'.repeat(9_000)} ${secret}${' end'.repeat(30)} LAST`;
       for (const id of Object.values(ids)) addItem(V, { id, title: id, priority: 'P0', doneCriterion: 'done', body: crossing(`body of ${id} ${nonce} for sim customer `) });
 
       const place = (door: 'capsule' | 'mission', ports: Partial<ConductorPorts>) => {
@@ -68,7 +67,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.ok(sent[ids.plain]!.includes(`body of ${ids.plain} ${nonce}`) && !sent[ids.plain]!.includes('Failure record'), `${door}: a plain cell carries its body only`);
         for (const t of Object.values(sent)) {
           assert.ok(!t.includes(secret.slice(4, 8)) && !/sim customer/i.test(t), `${door}: no secret or customer name leaves HQ`);
-          assert.ok(t.includes(`cut at ${max} characters`), `${door}: a long body is cut and says so`);
+          assert.ok(t.includes('.'.repeat(9_000)) && t.includes(' end LAST'), `${door}: a long body travels whole`);
           assert.ok(t.includes('[customer #2]'), `${door}: the mask says which name it hid`);
         }
         assert.equal(goals[ids.gone]!.why, `Failure record closed: stale-close ${nonce}`);
@@ -78,7 +77,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const blind = place('capsule', { failureFacts: () => { throw new Error('inbox torn'); } });
       assert.ok(blind.sent[ids.open] && blind.events.some(e => e.kind === 'goal-facts-unread' && String(e.why).includes('inbox torn')), 'an unreadable inbox is named and holds nothing');
       const noList = place('capsule', { failureFacts: liveGoalFactPorts(root).failureFacts, customerNames: () => { throw new Error('list torn'); } });
-      assert.ok(noList.sent[ids.open] && !noList.sent[ids.open]!.includes('Cell body') && noList.events.some(e => e.kind === 'goal-facts-unread' && e.source === 'customer names'),
+      assert.ok(noList.sent[ids.open] && !noList.sent[ids.open]!.includes('Cell body (') && noList.sent[ids.open]!.includes('Cell body not sent: the customer name list') && noList.events.some(e => e.kind === 'goal-facts-unread' && e.source === 'customer names'),
         'an unreadable name list sends the goal without facts');
       return { ok: true };
     } catch (e) {

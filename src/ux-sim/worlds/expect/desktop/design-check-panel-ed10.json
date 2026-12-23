@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-CHECK-PANEL-ED10": {
+      "expect": "green",
+      "reason": "Selected frame checks preserve independently measured axes.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

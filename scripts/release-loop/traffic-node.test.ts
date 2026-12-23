@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runGraph } from '../../src/graph-runner/runner.js';
+import { decideGraphApproval, runGraph } from '../../src/graph-runner/runner.js';
 import type { GraphContext } from './node-verdict.js';
 import { runTrafficNode } from './traffic-node.js';
 import { applyReleaseTrafficEvent, type TrafficFile } from './traffic-transition.js';
@@ -70,10 +70,14 @@ async function scenario(failNode?: 'pwa' | 'docs-land') {
         return { exitCode: failed ? 1 : 0,
           stdout: JSON.stringify({ outcome: failed ? 'fail' : 'ok', verdict: failed ? 'fail' : 'pass', summary: 'fixture' }) + '\n', stderr: '' };
       };
-    const state = await runGraph(GRAPH, {
-      input: { version: '0.2.38-rc.1', previousVersion: '0.2.37' },
-      deps: { root, runBash, releaseGraphEventAdapters: false },
-    });
+    const deps = { root, runBash, releaseGraphEventAdapters: false };
+    let state = await runGraph(GRAPH, { input: { version: '0.2.38', previousVersion: '0.2.37' }, deps });
+    // WIN-AUTO-UPDATE-CHAIN-1218 (#46899): the release graph ends with an owner approval for the signed Windows upload, and an approval accepts only a release version (no -rc suffix).
+    if (state.status === 'awaiting-approval') {
+      expect(state.pending?.nodeId).toBe('approve-win-signed-upload');
+      decideGraphApproval(state.graphId, state.runId, 'approved', 'OP', root);
+      state = await runGraph(GRAPH, { resumeRunId: state.runId, deps });
+    }
     return { state, initial, snapshots, reports, trafficFile,
       resume: (fromNodeId: string) => runGraph(GRAPH, { resumeRunId: state.runId, fromNodeId, deps: { root, runBash, releaseGraphEventAdapters: false } }),
       cleanup: () => rmSync(root, { recursive: true, force: true }) };

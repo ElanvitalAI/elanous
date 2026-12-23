@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CELL-PR-LINK-READ-BY-ASSIGN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Partial evidence: work-next blocks when the PR snapshot cannot be read."
+    }
+  }
+}

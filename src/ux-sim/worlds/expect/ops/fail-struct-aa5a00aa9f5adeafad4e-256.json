@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-AA5A00AA9F5ADEAFAD4E-256": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FAIL-STRUCT-AA5A00AA9F5ADEAFAD4E-256",
+      "reason": "A quiet-window single unmeasured train check no longer fires the 100% ratio signal while a real 2/2 cluster still alerts and a mixed window stays quiet."
+    }
+  }
+}

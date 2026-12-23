@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LANDLINE-HAND-LANE-ABSORB-PROOF": {
+      "expect": "green",
+      "reason": "Owner result files ride the land-batch train as first-class riders: name inspection, 828a bundle typing (one batch per type), review-first exclusion, collect-once, and the 10-min tick budget — fail closed on empty or broken rules, no hand ingest.",
+      "greenSince": "2026-12-23 LANDLINE-HAND-LANE-ABSORB"
+    }
+  }
+}

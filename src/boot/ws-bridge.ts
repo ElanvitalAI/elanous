@@ -27,7 +27,8 @@ import type {
   PwaVoiceSession,
 } from '../voice/channel-adapters/pwa-voice-adapter.js';
 import { PWA_VOICE_FRAME_KIND } from '../voice/channel-adapters/pwa-voice-adapter.js';
-import { isSameOriginRequest } from './check-same-origin.js';
+import { hasProxyMarker, isSameOriginRequest, isTrustedSameOriginPeer } from './check-same-origin.js';
+import { verifyDesktopSecretHeader } from './desktop-secret.js';
 import {
   buildDevProxyWsUrl,
   closeDevProxyUpstream,
@@ -63,6 +64,7 @@ interface AcpPerSocketState {
   kind: 'acp';
   authed: boolean;
   audience: AcpAudience;
+  localDesktop: boolean;
   controller?: ReadableStreamDefaultController<Uint8Array>;
 }
 
@@ -88,6 +90,8 @@ export interface WsBridgeOpts {
   wsAuthVerifier?: AcpAuthVerifier;
   /** Classify the ACP upgrade request once (operator-only taps read it). Absent or throwing = 'unknown'. */
   acpAudienceForUpgrade?: (req: Request) => AcpAudience;
+  /** Override desktop-secret verification for tests. */
+  verifyLocalDesktop?: (req: Request) => boolean;
   /** PWA voice adapter. When omitted or `available=false`, /v1/voice/ws
    *  returns 404. */
   voiceAdapter?: PwaVoiceAdapter;
@@ -189,6 +193,8 @@ export function createWsBridge(opts: WsBridgeOpts): WsBridge {
       writable,
       peerId: `ws:${opts.hostname}:${opts.port}#${Math.random().toString(36).slice(2, 10)}`,
       audience: state.audience,
+      localDesktop: state.localDesktop,
+      webClient: true,
       async close() { ws.close(1000); },
     };
     Promise.resolve(opts.acpOnConnection!(conn)).catch(() => { /* swallow */ });
@@ -266,10 +272,14 @@ export function createWsBridge(opts: WsBridgeOpts): WsBridge {
       }
       let audience: AcpAudience = 'unknown';
       try { audience = opts.acpAudienceForUpgrade?.(req) ?? 'unknown'; } catch { audience = 'unknown'; }
+      const localDesktop = isTrustedSameOriginPeer(server.requestIP?.(req)?.address)
+        && !hasProxyMarker(req)
+        && (opts.verifyLocalDesktop ? opts.verifyLocalDesktop(req) : verifyDesktopSecretHeader(req));
       const acpState: AcpPerSocketState = {
         kind: 'acp',
         authed,
         audience,
+        localDesktop,
       };
       // ⚠️ 실측(2026-09-01 · 격리 데몬 raw 101):
       //     요청  Sec-WebSocket-Protocol: bearer.<token>
@@ -369,7 +379,7 @@ export function createWsBridge(opts: WsBridgeOpts): WsBridge {
   const websocket: WsHandlers = {
     open(ws) {
       const data = (ws as unknown as { data?: { state?: PerSocketState } }).data;
-      const state: PerSocketState = data?.state ?? { kind: 'acp', authed: !opts.wsAuthVerifier, audience: 'unknown' };
+      const state: PerSocketState = data?.state ?? { kind: 'acp', authed: !opts.wsAuthVerifier, audience: 'unknown', localDesktop: false };
       states.set(ws, state);
       if (state.kind === 'voice') {
         trace('[voice-ws-trace] socket-open', { authed: state.authed });

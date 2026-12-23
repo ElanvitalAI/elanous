@@ -67,7 +67,8 @@ test('the actual Tcl readiness regex requires every marker in one cleared frame'
   const matches = (screen: string) => {
     const encoded = Buffer.from(screen).toString('hex');
     const script = `set sample [encoding convertfrom utf-8 [binary format H* {${encoded}}]]\nif {[regexp {${NEXT_TUI_READY_SCREEN_TCL_REGEX}} $sample]} {exit 0} else {exit 1}`;
-    const result = spawnSync('expect', ['-c', script], { encoding: 'utf8' });
+    const result = spawnSync('tclsh', [], { input: script, encoding: 'utf8' });
+    expect(result.error).toBeUndefined();
     expect(result.stderr).toBe('');
     return result.status;
   };

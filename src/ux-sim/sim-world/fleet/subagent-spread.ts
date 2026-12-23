@@ -35,6 +35,7 @@ export async function spreadScene(root: string, edge: Edge) {
   for (let i = 0; i < 9; i++) goals[`code-${i}`] = { id: `code-${i}`, title: `code-${i}`, done: '', version: 'sim', kind: 'implement', world: 'fleet', priority: 'P0', route: 'goal', why: '',
     status: 'verified', at, attempts: 0, triedHosts: [], goal: `Synthetic code ${i} in src/ux-sim/part.ts, shown by src/ux-sim/part.test.ts`, isolationTags: ['verb:make'] };
   const save = (l: Ledger) => writeFileSync(join(dir, 'ledger.json'), JSON.stringify(l));
+  // #52091 removed the fleet-wide canary gate; spread no longer needs a release fixture.
   save({ goals, batches: {}, pregates: {} });
   const code = (l: Ledger) => Object.values(l.batches).filter(b => b.executionPath === 'subagent' && b.state === 'placed' && b.goals.some(g => b.scheduler?.[g]?.level === 'L2b'));
   const tick = () => { nodePlace(d); d = { ...d, now: new Date(+d.now + 60_000) }; return code(readLedger(d)); };

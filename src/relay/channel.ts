@@ -97,7 +97,7 @@ export class EncryptedChannel {
     this.receiveKey = new Uint8Array(receiveKey);
   }
 
-  seal(plaintext: Uint8Array): ChannelResult<Uint8Array> {
+  seal(plaintext: Uint8Array): ChannelResult<Uint8Array<ArrayBuffer>> {
     if (!(plaintext instanceof Uint8Array)) return rejected('invalid plaintext');
     if (plaintext.length + SEQUENCE_BYTES + MAC_BYTES > MAX_FRAME_BYTES) return rejected('frame exceeds 1MB');
     if (this.sendSequence > MAX_SEQUENCE) return rejected('send sequence exhausted');
@@ -138,7 +138,7 @@ export class EncryptedChannel {
 
 export interface PhoneChannel {
   /** Sent to the daemon during handshake; the private key stays on the phone. */
-  phonePublicKey: Uint8Array;
+  phonePublicKey: Uint8Array<ArrayBuffer>;
   serverId: string;
   channel: EncryptedChannel;
 }
@@ -158,7 +158,7 @@ export async function createPhoneChannel(
   try {
     const keys = sodium.crypto_kx_client_session_keys(phoneKeys.publicKey, phoneKeys.privateKey, daemonPublicKey);
     return { ok: true, value: {
-      phonePublicKey: phoneKeys.publicKey,
+      phonePublicKey: new Uint8Array(phoneKeys.publicKey),
       serverId: serverIdFromPublicKey(daemonPublicKey),
       channel: new EncryptedChannel(keys.sharedTx, keys.sharedRx),
     } };

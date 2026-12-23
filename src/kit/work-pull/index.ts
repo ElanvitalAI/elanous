@@ -296,15 +296,26 @@ export function readRoster(root: string): RosterLedger | undefined {
   } catch { return undefined; }
 }
 
-/** cell id → rank (0 = first) for `version`, or undefined. */
-export function rosterRank(ledger: RosterLedger | undefined, version: string): Map<string, number> | undefined {
+/** OP's newest list for another board, while it still counts (work-pull.yaml roster.carry_days). The cut moves unfinished cells to the
+ *  next board and the order was left behind (12-24 04:00: 1,400 ranked cells would have moved without it). */
+function carriedCells(rows: readonly RosterLedger[], version: string, nowMs: number): readonly string[] {
+  const days = livePullPolicy().policy.roster?.carryDays ?? 0;
+  const at = (r: RosterLedger): number => Date.parse(r.at ?? '');
+  const counts = (age: number): boolean => age >= 0 && age < days * 86_400_000;   // a row dated ahead of the clock never counts
+  return rows.filter(r => r.version !== version && r.by !== 'BRD' && counts(nowMs - at(r))).sort((a, b) => at(b) - at(a))[0]?.cells ?? [];
+}
+
+/** cell id → rank (0 = first) for `version`, or undefined. OP's own list for the board is the order. Without one, OP's newest list for
+ *  another board comes first and BRD's list for this board after it. */
+export function rosterRank(ledger: RosterLedger | undefined, version: string, nowMs = Date.now()): Map<string, number> | undefined {
   if (!ledger) return undefined;
-  const selected = ledger.version === version ? ledger : ledger.rows?.find(r => r.version === version);
-  if (!selected || !selected.cells.length) return undefined;
-  const out = new Map<string, number>();
+  const rows = [ledger, ...ledger.rows ?? []], selected = rows.find(r => r.version === version && r.cells.length);
   // BRD stores the reserve tail for accounting. Only main gets the explicit OP rank override.
-  const cells = selected.by === 'BRD' ? selected.cells.slice(0, livePullPolicy().policy.roster?.main) : selected.cells;
-  cells.forEach((id, i) => { if (!out.has(id)) out.set(id, i); });
+  const cells = selected && selected.by !== 'BRD' ? selected.cells
+    : [...carriedCells(rows, version, nowMs), ...(selected?.cells.slice(0, livePullPolicy().policy.roster?.main) ?? [])];
+  if (!cells.length) return undefined;
+  const out = new Map<string, number>();
+  for (const id of cells) if (!out.has(id)) out.set(id, out.size);
   return out;
 }
 
@@ -336,8 +347,8 @@ export function activateRoster(root: string, version: string): boolean {
 /** RELEASE-ROSTER-NEXT-AUTO E2: rank ids of `version` that are not on its board (moved off) — reported, never blocking; the
  *  rest of the rank still orders work next. An unread board (empty list) names nothing (no false «missing»). */
 export function rosterOffBoard(ledger: RosterLedger | undefined, version: string, board: readonly string[]): string[] {
-  const rank = rosterRank(ledger, version);
-  if (!rank || !board.length) return [];
+  const own = [ledger, ...ledger?.rows ?? []].find(r => r?.version === version);
+  if (!own || !board.length) return [];
   const on = new Set(board);
-  return [...rank.keys()].filter((id) => !on.has(id));
+  return (own.by === 'BRD' ? own.cells.slice(0, livePullPolicy().policy.roster?.main) : own.cells).filter((id) => !on.has(id));
 }

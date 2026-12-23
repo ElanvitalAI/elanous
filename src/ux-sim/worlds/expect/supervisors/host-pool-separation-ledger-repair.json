@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-POOL-SEPARATION-LEDGER-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "HOST-POOL-SEPARATION-LEDGER-REPAIR: Guardian pool rebalance moves effective legacy roles and persists across consumer selection and next tick."
+    }
+  }
+}

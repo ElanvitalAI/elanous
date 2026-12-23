@@ -5,9 +5,31 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
-import { requiresMoneyApproval, boundedMoney, applyOverlay, checkValue, expiryPoints, getPath, parseValueText, rowLive, ruleFor, splitKey, type OpsRegistry, type OpsValue, type OpsValueRow } from './index.js';
+import { requiresMoneyApproval, boundedMoney, usedValue, applyOverlay, checkValue, expiryPoints, getPath, parseValueText, rowLive, ruleFor, splitKey, type OpsRegistry, type OpsValue, type OpsValueRow } from './index.js';
 import { buildCache, invalidateOpsValues, loadOpsRegistry, opsRegistryPath, policiesDir, readersDir, repoRoot, resolveOpsValues, snapshotState, writeCacheFile, type Resolved } from './reader.js';
+import { CHECK_POOL_OPS_KEY, gateHostsMovedForShare, isEligibleGateHost, SHARE_OPS_KEY } from '../resource-facts/check-pool.js';
 import { OpsValueStore } from './store.js';
+
+function syncCheckPoolRow(store: OpsValueStore, reg: OpsRegistry, sharePct: number, by: string, why: string, until: string | null, now: Date, ref: string | null): void {
+  if (!ruleFor(reg, CHECK_POOL_OPS_KEY)) return;
+  let moved: string[] = [];
+  if (sharePct > 0) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { resourceFacts } = require('../resource-facts/facts.js') as typeof import('../resource-facts/facts.js');
+      const gateHosts = resourceFacts({ fresh: true, now }).hosts.filter(isEligibleGateHost);
+      moved = gateHostsMovedForShare(gateHosts, sharePct);
+    } catch { /* no resource facts available yet */ }
+  }
+  const after = moved.length ? moved.join(',') : 'none';
+  const prevRow = store.get(CHECK_POOL_OPS_KEY);
+  const live = !!prevRow && rowLive(prevRow, now.getTime());
+  const before = live ? prevRow.value : 'none';
+  const prevUntil = prevRow?.until ?? null;
+  if (!prevRow || !live || before !== after || prevUntil !== until) {
+    store.set(CHECK_POOL_OPS_KEY, after, by, `${SHARE_OPS_KEY}=${sharePct}: ${why}`, until, now.toISOString(), { before, after, ref });
+  }
+}
 
 // ── the write door ───────────────────────────────────────────────────────────────────────────────────────────────────────
 type WholeFileCheck = (doc: unknown) => void;
@@ -101,6 +123,20 @@ export async function unsetOpsValue(key: string, by: string, why: string, deps: 
   return writeDoor('unset', { key, value: '', by, why, ref }, deps);
 }
 
+/** The value a stop by the train manager replaced, with its end time · null = the live value is not its stop (or nothing stood before it). */
+export function valueBeforeStop(store: OpsValueStore, key: string, now: Date): { value: OpsValue; until: string | null } | null {
+  const row = store.get(key);
+  if (!row || row.by !== 'TRAIN-MANAGER' || row.value !== 0 || !rowLive(row, now.getTime())) return null;
+  const [stop, prior] = store.history(key, 200).filter(e => e.type !== 'rejected');   // not-policy: refused tries between the two writes
+  return stop?.seq === row.rev && prior?.type === 'set' && prior.value !== null ? { value: prior.value, until: prior.until } : null;
+}
+/** SYSTEM-LANDING-BACK: the train manager may stop the system's landings, and take its own stop back: the same value to the same end time. */
+function stopOrPutBack(store: OpsValueStore, w: WriteIn, now: Date): boolean {
+  if (String(w.value).trim() === '0') return true;
+  const was = valueBeforeStop(store, w.key, now);
+  return !!was && String(w.value).trim() === String(was.value) && (w.untilMs ? new Date(w.untilMs).toISOString() : null) === was.until;
+}
+
 async function writeDoor(op: 'set' | 'unset', w: WriteIn, deps: DoorDeps): Promise<WriteOut> {
   const root = deps.root ?? repoRoot(); const stateRoot = deps.stateRoot ?? elanousStateRoot(); const now = deps.now ?? new Date();
   const { reg, error } = loadOpsRegistry(opsRegistryPath(root));
@@ -116,12 +152,19 @@ async function writeDoor(op: 'set' | 'unset', w: WriteIn, deps: DoorDeps): Promi
       const refuse = (e: string, v: unknown): WriteOut => { store.reject(w.key, v, by || '-', why || '-', `${op}: ${e}`, now.toISOString(), { ref }); return { ok: false, error: e }; };
       if (reg.deferred[w.key] !== undefined) return refuse(`${w.key} is not ledger-adjustable yet (${reg.deferred[w.key]}) — its YAML stays canonical`, w.value);
       if (!rule || !sp) return refuse(`${w.key} is not a registered operating value (graphs/policies/ops-values.yaml keys) — a rule change is a PR`, w.value);
-      if (requiresMoneyApproval(rule)) {
-        if (w.key !== rule.pattern) return refuse('Use the canonical money key', w.value);
+      // CROWN-OWNED: a value the CEO owns (money, or the switch that deletes fixed machines) moves on the CEO's words only. Going back to the
+      // default of one that is not money, by unset or by value, is open to any writer.
+      // A switch marked `on_needs_ceo` is the same for turning it on only.
+      const money = requiresMoneyApproval(rule);
+      const turnsOn = rule.onNeedsCeo === true && op === 'set' && String(w.value).trim().toLowerCase() !== 'false';
+      if (money || turnsOn || rule.owner === 'CROWN' && op === 'set' && String(w.value).trim() !== String(getPath(doc, sp.path))) {
+        if (w.key !== rule.pattern) return refuse('Use the canonical key', w.value);
         const quote = /\bCEO\b[^«“"\n]*(?:«([^»\n]+)»|“([^”\n]+)”|"([^"\n]+)")/iu.exec(why);
         if (!['CROWN', 'DIRECTOR'].includes(by) || !quote?.slice(1).some(text => text?.trim()))
-          return { ...refuse('Money requires CROWN or DIRECTOR and a CEO quote in --why (CEO «…»)', w.value), forbidden: true };
-      } else if (!reg.writers.includes(by) && !(by === 'RECOVERY' && w.key === 'land-train.yaml#train.max_cars' && (op === 'unset' || w.value === 1))) return refuse(`--by ${by || '(none)'} may not write operating values (writers: ${reg.writers.join(' · ')})`, w.value);
+          return { ...refuse((money ? 'Money' : w.key) + ' requires CROWN or DIRECTOR and a CEO quote in --why (CEO «…»)', w.value), forbidden: true };
+      } else if (!reg.writers.includes(by)
+        && !(by === 'RECOVERY' && w.key === 'land-train.yaml#train.max_cars' && (op === 'unset' || w.value === 1))
+        && !(by === 'TRAIN-MANAGER' && w.key === SHARE_OPS_KEY && op === 'set' && stopOrPutBack(store, w, now))) return refuse(`--by ${by || '(none)'} may not write operating values (writers: ${reg.writers.join(' · ')})`, w.value);
       if (!why) return refuse('--why is required (the CEO line or the reason)', w.value);
       if (docError) return refuse(docError, w.value);
       const live = store.current().filter(r => r.key !== w.key && rowLive(r, now.getTime()));
@@ -139,7 +182,9 @@ async function writeDoor(op: 'set' | 'unset', w: WriteIn, deps: DoorDeps): Promi
         if (prev === null) return refuse(`${w.key} has no ledger value (already the YAML default)`, null);
         const bad = transitionError(reg, rule.file, doc, live, now.getTime(), check);
         if (bad) return refuse(bad, null);
-        return { ok: true, rev: store.unset(w.key, by, why, now.toISOString(), { before, after: boundedMoney(rule, yamlNow) as OpsValue | null, ref })!, prev };
+        const rev = store.unset(w.key, by, why, now.toISOString(), { before, after: boundedMoney(rule, yamlNow) as OpsValue | null, ref })!;
+        if (w.key === SHARE_OPS_KEY) syncCheckPoolRow(store, reg, Number(yamlNow ?? 0), by, why, null, now, ref);
+        return { ok: true, rev, prev };
       }
       if (w.untilMs !== undefined && w.untilMs !== null && w.untilMs <= now.getTime()) return refuse('--until is in the past', w.value);
       let value: OpsValue;
@@ -154,6 +199,7 @@ async function writeDoor(op: 'set' | 'unset', w: WriteIn, deps: DoorDeps): Promi
       const badT = transitionError(reg, rule.file, doc, [...live, candidate], now.getTime(), check);
       if (badT) return refuse(badT, value);
       const rev = store.set(w.key, value, by, why, until, now.toISOString(), { before, after: value, ref });
+      if (w.key === SHARE_OPS_KEY && typeof value === 'number') syncCheckPoolRow(store, reg, value, by, why, until, now, ref);
       deps.beforeSetCommit?.(rev);
       return { ok: true, rev, prev, yamlDefault, value };
     });
@@ -192,7 +238,7 @@ export function showRows(deps: DoorDeps = {}): { rows: ShowRow[]; resolved: Reso
       const def = defOf(rule.file, sp.path);
       const led = resolved.rows.find(r => r.key === key) ?? null;
       const live = !!led && rowLive(led, now.getTime());
-      rows.push({ key, owner: rule.owner, yamlDefault: def, ledger: led, effective: boundedMoney(rule, live ? led!.value : def), source: led ? (live ? 'ledger' : 'expired') : 'yaml' });
+      rows.push({ key, owner: rule.owner, yamlDefault: def, ledger: led, effective: live ? usedValue(rule, led!.value) : boundedMoney(rule, def), source: led ? (live ? 'ledger' : 'expired') : 'yaml' });
     }
     for (const key of Object.keys(reg.deferred).sort()) {
       const sp = splitKey(key)!; const def = defOf(sp.file, sp.path);

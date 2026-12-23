@@ -77,6 +77,9 @@ export function createRunCmd(groupExists: (pid: number) => boolean = processGrou
 
 export const defaultRunCmd: RunCmd = (cmd, args, cwd, timeoutMs) => runCmdImpl(cmd, args, cwd, timeoutMs, processGroupExists);
 
+/** A failed step keeps every word it said: the log would cut a text at 256 characters. */
+const WHOLE = { compact: { stringMax: Number.POSITIVE_INFINITY } };
+
 const runCmdImpl = (
   cmd: string, args: string[], cwd: string, timeoutMs: number,
   groupExists: (pid: number) => boolean,
@@ -85,7 +88,9 @@ const runCmdImpl = (
     cwd,
     detached: process.platform !== 'win32',
     // ⛔ tsc 스텝이 V8 기본 힙(≈4GB)을 넘는다(📏 2026-09-23 RSS 5.0GB) — 명시 힙을 싣는다(bun 스텝엔 무해).
-    env: { ...tscEnv(), ELANOUS_NO_WATCHDOG: '1' },
+    // A check thinks with no brain: the mark of a dispatched body stays with the body. 12-23: with it, `--help` was refused whenever the
+    // body's brain could not be read at that moment, and two bodies were sent back to repair files that were right.
+    env: { ...tscEnv(), ELANOUS_NO_WATCHDOG: '1', ELANOUS_CAPSULE_PROD_DISPATCH: undefined },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const processGroupId = child.pid;
@@ -327,7 +332,14 @@ export async function runIntegrityGate(
     const hasFilters = !!filters && filters.length > 0;
     const args = hasFilters ? ['test', ...filters] : def.args;
     const startedAt = Date.now();
-    const r = await runCmd(def.cmd, args, cwd, def.timeoutMs);
+    let r = await runCmd(def.cmd, args, cwd, def.timeoutMs);
+    // A CLI that did not start is asked once more before the change is blamed: what the host could not read a moment ago may be back. The same
+    // failure twice is the change's.
+    if (name === 'cli-smoke' && r.code !== 0) {
+      debug.log('gate.step', 'retry', { name, code: r.code, timedOut: r.timedOut, output: `${r.stdout}${r.stderr}` }, WHOLE);
+      logs.push(`[${name}] RETRY once — first run code=${r.code}`);
+      r = await runCmd(def.cmd, args, cwd, def.timeoutMs);
+    }
     const elapsedMs = Date.now() - startedAt;
     // `test` 출력은 필터 유무와 관계없이 파싱한다. 필터 없는 전체 실행도 직전 라운드보다
     // 통과 수가 줄면 테스트 삭제를 감춰서는 안 된다. 필터 no-match 판정은 기존처럼 필터 실행에만 적용한다.
@@ -341,7 +353,10 @@ export async function runIntegrityGate(
       && parsed.pass < opts.previousPassCount;
     const ok = r.code === 0 && !r.timedOut && !ranNothing && !passCountRegressed;
     if (passCountRegressed) sawPassCountRegression = true;
-    const tail = (r.stderr || r.stdout).split('\n').filter(Boolean).slice(-3).join(' | ').slice(0, 200);
+    const lines = (r.stderr || r.stdout).split('\n').filter(Boolean);
+    // The last lines of a crash are its stack: the sentence that was thrown goes first.
+    const thrown = ok ? undefined : [...lines].reverse().find(line => /^\w*error: /i.test(line));
+    const tail = `${thrown ? `${thrown.slice(0, 300)} | ` : ''}${lines.slice(-3).join(' | ').slice(0, 200)}`;
     // ⛔⭐ 감소했을 때«만» 싣지 않는다 — 그러면 「비교했는데 통과」와 「비교 자체를 안 함」이
     //   산출에서 구별되지 않는다. 무인 리뷰 must-fix(2026-08-04)가 이 자리를 짚었다.
     //   #6925 와 같은 형태: ***도구가 「무엇을 봤는지」를 말해야 「아무것도 안 봤다」가 통과로 안 읽힌다.***
@@ -363,6 +378,7 @@ export async function runIntegrityGate(
             : ok ? `pass (${facts})` : `fail(code ${r.code}; ${facts}): ${tail}`;
     results.push({ name, status: ok ? 'passed' : 'failed', ok, skipped: false, summary, ...(ok ? {} : { output: `${r.stdout}${r.stderr}` }) });
     logs.push(`[${name}] ${ok ? 'PASS' : 'FAIL'} ${formatExecutedCommand(def.cmd, args)} — ${ranNothing ? summary : tail}`);
+    if (!ok) debug.log('gate.step', 'failed', { name, code: r.code, timedOut: r.timedOut, output: `${r.stdout}${r.stderr}` }, WHOLE);
     if (!ok) { passed = false; if (opts.failFast) break; }
   }
   const passedStepCount = results.filter((step) => step.status === 'passed').length;

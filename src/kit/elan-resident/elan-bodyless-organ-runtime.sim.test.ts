@@ -75,11 +75,13 @@ function tcWorld(): string {
     CREATE TABLE assignments (feature_id TEXT NOT NULL, version TEXT NOT NULL, status TEXT NOT NULL, owner TEXT, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL, priority TEXT, PRIMARY KEY(feature_id, version));
     CREATE TABLE release_schedules (version TEXT PRIMARY KEY, cut_at TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL);`);
   db.run(`INSERT INTO release_schedules VALUES ('0.4.20', '2026-12-20T19:00:00.000Z', '2026-12-10T00:00:00.000Z', 'sim')`);
-  for (let i = 0; i < 230; i++) {
-    const id = `TC-WAIT-${String(i).padStart(3, '0')}`; const since = at(-200 + i % 60).toISOString();
-    db.run('INSERT INTO features VALUES (?, ?, ?, NULL, ?)', [id, id, 'TC', since]);
-    db.run('INSERT INTO assignments VALUES (?, ?, ?, NULL, ?, ?, ?)', [id, '0.4.20', 'yellow', since, 'sim', 'P1']);
-  }
+  db.transaction(() => {
+    for (let i = 0; i < 230; i++) {
+      const id = `TC-WAIT-${String(i).padStart(3, '0')}`; const since = at(-200 + i % 60).toISOString();
+      db.run('INSERT INTO features VALUES (?, ?, ?, NULL, ?)', [id, id, 'TC', since]);
+      db.run('INSERT INTO assignments VALUES (?, ?, ?, NULL, ?, ?, ?)', [id, '0.4.20', 'yellow', since, 'sim', 'P1']);
+    }
+  })();
   db.close();
   return root;
 }
@@ -88,13 +90,16 @@ async function tcTick(root: string, now: Date, seen: Seen, compiled: Compiled, l
   const train = join(root, 'loop-agents', 'train-manager');
   mkdirSync(train, { recursive: true });
   writeFileSync(join(train, 'last-tick.json'), JSON.stringify({ at: now.toISOString(), kpiOk: true, acted: 1 }));
-  const organ = elanOrganObserveWith({ mail: () => undefined, organs: () => loadOrgans().flatMap(x => (x.spec ? [x.spec] : [])), liveness: () => false });
+  const organ = elanOrganObserveWith({ mail: () => undefined, organs: () => loadOrgans(undefined, undefined, []).flatMap(x => (x.spec ? [x.spec] : [])), liveness: () => false });
   const runners: Record<string, KindRunner> = {
-    'elan-organ.observe': organ, 'loop-scale-out.dispatch': async () => ({ summary: {}, text: 'stub' }), 'risk-report.respond': async () => ({ summary: {}, text: 'stub' }),
+    'elan-organ.observe': async o => { console.error('organ start', Date.now()); const r = await organ(o); console.error('organ end', Date.now()); return r; }, 'loop-scale-out.dispatch': async () => ({ summary: {}, text: 'stub' }), 'risk-report.respond': async () => ({ summary: {}, text: 'stub' }),
   };
   const deps = organDeps(AGENT, root, seen, ladder);
-  return runListedTick({ agentId: AGENT, stateRoot: root, home: join(root, 'loop-agents', AGENT), compiled, level: 'live',
+  console.error('tick start', now.toISOString(), Date.now());
+  const result = await runListedTick({ agentId: AGENT, stateRoot: root, home: join(root, 'loop-agents', AGENT), compiled, level: 'live',
     wall: budget('none', {}), startedMs: now.getTime(), nowMs: now.getTime(), now: () => now, runners, supervisor: 'OP', deps: async () => deps });
+  console.error('tick end', now.toISOString(), Date.now());
+  return result;
 }
 /** the shipped TC definition with the pre-#48192 contract line (and optionally one more organ nobody built) */
 const tcWith = (extra?: string): Compiled => {

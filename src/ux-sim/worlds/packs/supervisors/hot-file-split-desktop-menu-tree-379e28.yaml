@@ -1,5 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - id: HOT-FILE-SPLIT-DESKTOP-MENU-TREE-379E28
-    module: src/ux-sim/sim-world/supervisors/hot-file-split-desktop-menu-tree-379e28.ts

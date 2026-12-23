@@ -16,7 +16,7 @@
       "reason": "WATCH production entry orders owner repair and verifies the original signal; edge gates remain closed.",
       "greenSince": "2026-12-22"
     },
-    "supervisors/watch-heal-approval": {
+    "supervisors/watch-heal-surgery": {
       "expect": "green",
       "reason": "WATCH production entry orders owner repair and verifies the original signal; edge gates remain closed.",
       "greenSince": "2026-12-22"

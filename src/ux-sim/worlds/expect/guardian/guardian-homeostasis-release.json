@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-HOMEOSTASIS-RELEASE": {
+      "expect": "green",
+      "reason": "Load (move-heavy-work) and disk holds placed by homeostasis are released by the guardian's consume-prescriptions tick once the measured reading recovers, with no relief door, and a hold-release row is retained. A host still above the line stays held; a disk reading never lifts a load hold.",
+      "greenSince": "2026-12-22 GUARDIAN-HOMEOSTASIS-RELEASE"
+    }
+  }
+}

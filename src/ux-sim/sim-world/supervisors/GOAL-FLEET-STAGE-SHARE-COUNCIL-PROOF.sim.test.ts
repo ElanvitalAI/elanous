@@ -13,7 +13,7 @@ import { loadFleetConductorPolicy, nodePlace, type ConductorPorts, type GoalRow 
 import { foldStageTable } from '../../../kit/stage-capacity/index.js';
 import { loadStageCapacity, writeTable } from '../../../kit/stage-capacity/live.js';
 
-test('TC review spike changes the first fleet launch, clearing restores implementation', async () => {
+test('TC review spike gives reviews the turns after the first, new work keeps its floor, clearing restores implementation', async () => {
   const root = mkdtempSync(join(tmpdir(), 'stage-share-'));
   try {
     const start = Date.now();
@@ -24,7 +24,7 @@ test('TC review spike changes the first fleet launch, clearing restores implemen
       const table = foldStageTable({ reviewers: [], claimable: 100, handsWorking: 10, handsLive: 10,
         idleWithWork: 0, submitsPerHour: 100, pregateGreensPerHour: 100, pregateRedsPerHour: 0,
         pregateWaiting: 0, pregateRoom: 8, reviewWaiting, reviewRequestsPerHour: 100, reviewResultsPerHour: 0,
-        trainTakenPerHour: 0, landsPerHour: 2, flow: { impl: { queue: 1 }, pregate: { running: 0 } },
+        trainTakenPerHour: 0, landsPerHour: 2, trainQueue: 0, flow: { impl: { queue: 1 }, pregate: { running: 0 }, judge: { queue: 0 } }, // every queue the share weighs was read
         window: { taken: 0, landed: 0, reviewResults: 0, reviewPassed: 0, pregateDone: 0,
           pregateGreen: 0, submits: 0, handsWorkingMean: 10 } }, 50, loadStageCapacity(undefined, undefined, root), now);
       writeTable(root, table);
@@ -39,7 +39,7 @@ test('TC review spike changes the first fleet launch, clearing restores implemen
       const dir = join(root, 'loop-agents', 'fleet-conductor');
       mkdirSync(dir, { recursive: true });
       const goals: Record<string, GoalRow> = {};
-      for (const id of ['BUILD-X', 'REVIEW-X']) goals[id] = {
+      for (const id of ['BUILD-X', 'BUILD-Y', 'REVIEW-X']) goals[id] = {
         id, title: id, version: 'test', kind: kindOf(id, policy), world: 'ops', priority: 'P0',
         // 출처: 내부 문서 `SIMKIT` §1 · synthetic fresh goal, no prior launch attempts
         done: '', route: 'goal', why: '', status: 'verified', attempts: 0, at: new Date(now).toISOString(), triedHosts: [],
@@ -54,14 +54,15 @@ test('TC review spike changes the first fleet launch, clearing restores implemen
         },
       } as unknown as ConductorPorts;
       nodePlace({ dir, now: new Date(now), runId: String(minute), policy, ports });
-      return { first: launched[0], share: policy.mix.stageShare };
+      return { first: launched.slice(0, 2), share: policy.mix.stageShare };
     };
     const before = await tick(0, 0);
-    expect(before).toMatchObject({ first: 'BUILD-X', share: { impl: 1, review: 0, repair: 0,
+    expect(before).toMatchObject({ first: ['BUILD-X', 'BUILD-Y'], share: { impl: 1, review: 0, repair: 0,
       'cheap-check': 0, cleanup: 0, 'judge-evidence': 0 } });
     const spike = await tick(1, 200);
-    expect(spike.share!.review).toBeGreaterThan(spike.share!.impl);
-    expect(spike.first).toBe('REVIEW-X');
+    expect(spike.share!.review).toBeCloseTo(0.4, 9);
+    expect(spike.share!.impl).toBeCloseTo(0.6, 9);
+    expect(spike.first).toEqual(['BUILD-X', 'REVIEW-X']);
     expect(await tick(2, 0)).toEqual(before);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30000);

@@ -5,6 +5,7 @@ import { parse } from 'yaml';
 import { canaryLedger, queueCanary } from '../../worker/fleet-canary-ledger.js';
 import { canaryPolicy } from '../pr-steward/fleet-canary.js';
 import { hqInstalledSha, projectRail, readRailRows } from '../stage-ledger/rail.js';
+import { landingPolicy } from '../../loops/rail-landing-policy.js';
 import { RAIL_LOCK_FILENAME } from '../stage-ledger/rail-desired.js';
 import type { ConductorDeps, Ledger } from './graph-nodes.js';
 import type { BoardItem } from './index.js';
@@ -16,6 +17,7 @@ const lead = 'FLEET-LEAD';
 
 export interface FleetDoors {
   railDir?: string;
+  lastInstallAt?: () => string | undefined;
   sinceInstall(sha: string): string[] | null;
   railNow(cell: string): boolean;
   canary(request: string): Promise<void>;
@@ -134,7 +136,14 @@ export async function supervise(d: ConductorDeps, l: Ledger, board: Map<string, 
       if (!locked && !fix && sha.startsWith(here) && !installed.started && !results.length && install)
         await pull('fleet-canary-run', 1, async () => { await ports.canary(install.id); return true; });
     }
-    if (!locked && (fix || cell) && (!same || !prev.pushed || now - prev.pushed >= stall * minute))
+    let spacingHeld = false;
+    if (!locked && fix) {
+      let last = NaN, due = NaN;
+      try { last = Date.parse(ports.lastInstallAt?.() ?? ''); due = last + landingPolicy(root).spacing_min * minute; } catch { /* hold if the record or policy cannot be read */ }
+      if (!Number.isFinite(last) || !Number.isFinite(due)) { errors.push('install spacing held: last install time unreadable'); spacingHeld = true; }
+      else if (now < due) { errors.push('install spacing held until ' + new Date(due).toISOString()); spacingHeld = true; }
+    }
+    if (!locked && (fix || cell) && !spacingHeld && (!same || !prev.pushed || now - prev.pushed >= stall * minute))
       await pull('fleet-chain-push', cells.length + Number(!!fix), () => fix ? ports.railNow(fix) :
         d.ports.mail('fleet-priority:' + cell!.id + ':' + since, lead, 'TRAIN-MANAGER', 'Prioritize fleet repair or re-pregate ' + summary()));
     if (age > stall && !(same && prev.escalated))

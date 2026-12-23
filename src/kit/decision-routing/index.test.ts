@@ -30,7 +30,7 @@ describe('the live policy parses and names the owners of DECISION-TIERS §2', ()
     expect(row('gate-capacity')).toEqual(['delegated', 'GATE-DESK']);
     expect(row('resource')).toEqual(['delegated', 'GUARDIAN']);
     expect(row('llm-supply')).toEqual(['delegated', 'GUARDIAN']);
-    expect(row('judge')).toEqual(['delegated', 'JUDGE-BUTLER']);
+    expect(row('judge')).toEqual(['delegated', 'REVIEW-LOOP']);
     expect(row('release')).toEqual(['delegated', 'RELEASE-ROCKET']);
     expect(row('tech')).toEqual(['delegated', 'TC']);
     expect(row('ux-surface')).toEqual(['delegated', 'UX']);
@@ -114,7 +114,7 @@ describe('escalationOwner · ladderNext · ownersPrimer', () => {
     const line = ownersPrimer(live());
     // 출처: 내부 문서 `DECISION-TIERS` §5 — ownersPrimer one-line cap (prompt cache · primer budget)
     expect(line.length).toBeLessThanOrEqual(260);
-    for (const owner of ['DSP', 'TRAIN-MANAGER', 'GUARDIAN', 'JUDGE-BUTLER', 'TC']) expect(line).toContain(`→${owner}`);
+    for (const owner of ['DSP', 'TRAIN-MANAGER', 'GUARDIAN', 'REVIEW-LOOP', 'TC']) expect(line).toContain(`→${owner}`);
     expect(line).not.toContain('→OP');
     expect(ownersPrimer(null)).toBe('');
   });

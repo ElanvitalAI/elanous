@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TelegramBot } from './telegram.js';
+import { consumeTelegramMemberCode, issueTelegramMemberCode } from './telegram-member-scrap.js';
 import { setUserConfigOverlay } from './user-config.js';
 import { resetToxRuntimeDepsForTest } from './task-orchestrator/runtime-deps.js';
 
@@ -17,9 +18,12 @@ afterEach(() => {
   stateDir = undefined;
 });
 
-test('saved Telegram link reports a failed task post instead of falling through to an ordinary answer', async () => {
+// Since #37336 a saved link is a member scrap (the retired intake-event task post is gone): a connected member whose save fails
+// is told so and the link never falls through to an ordinary answer.
+test('saved Telegram link reports a failed member scrap save instead of falling through to an ordinary answer', async () => {
   stateDir = mkdtempSync(join(tmpdir(), 'telegram-intake-failure-'));
   process.env.ELANOUS_STATE_DIR = stateDir;
+  expect(consumeTelegramMemberCode(stateDir, { botId: '123', userId: 42, chatId: 42 }, issueTelegramMemberCode(stateDir, 'member-a'))).toBe(true);
   setUserConfigOverlay((cfg) => ({
     ...cfg,
     skills: { ...cfg.skills, urlRouting: { ...cfg.skills.urlRouting, enabled: true, twoStage: true, absorbKeywords: ['저장'] } },
@@ -43,10 +47,13 @@ test('saved Telegram link reports a failed task post instead of falling through 
   }) as typeof fetch;
   bot = new TelegramBot({
     token: '123:fake', allowedUsers: [42], fetchImpl, perChatGapMs: 0, pollTimeoutSec: 0,
+    scrapRouteOptions: { instanceRoot: stateDir, memberActive: () => true, extractors: { digestWeb: async () => { throw new Error('reader unavailable'); } } },
     readContextNow: () => ({ at: '2026-11-12T00:00:00.000Z', topic: null, facts: [], events: [], guide: [] }),
     onMessage: async () => { turns++; return 'misleading summary'; },
   });
   await bot.start();
   expect(turns).toBe(0);
-  expect(sent).toEqual(['링크는 받았지만 저장 작업을 시작하지 못했습니다. 잠시 후 다시 보내 주세요.']);
+  expect(sent).toHaveLength(2);
+  expect(sent[0]).toContain('접수했습니다');
+  expect(sent.slice(1)).toEqual(['링크 저장과 요약을 완료하지 못했습니다. 잠시 후 다시 보내 주세요.']);
 });

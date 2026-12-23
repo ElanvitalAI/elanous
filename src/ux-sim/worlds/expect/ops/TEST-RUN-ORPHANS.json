@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TEST-RUN-ORPHANS": {
+      "expect": "green",
+      "greenSince": "2026-12-23 TEST-RUN-ORPHANS",
+      "reason": "A runner killed outright and a test that ends by itself leave no process behind, a test over the memory line is ended with a reason, and the periodic reaper takes only old parentless leftovers."
+    }
+  }
+}

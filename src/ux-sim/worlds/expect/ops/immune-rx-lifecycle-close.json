@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/IMMUNE-RX-LIFECYCLE-CLOSE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 IMMUNE-RX-LIFECYCLE-CLOSE",
+      "reason": "One prescription transitions to verified (closed) once only after machine-confirmed fulfillment; duplicate and late outcomes cannot reopen or double-close it."
+    }
+  }
+}

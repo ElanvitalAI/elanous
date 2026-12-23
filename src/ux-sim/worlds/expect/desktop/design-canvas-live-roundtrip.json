@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-CANVAS-LIVE-ROUNDTRIP": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "The editor applies reviewed CSS, refreshes the linked preview, rereads code, and refuses unsafe changes."
+    }
+  }
+}

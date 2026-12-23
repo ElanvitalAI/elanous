@@ -470,8 +470,9 @@ test('CLI selects the installed graph provider from its plugin declaration', asy
     const outDir = join(root, 'output');
     const input = { structuredDesignPath: join(dir, 'examples/structured-general.json'), outDir, resourceRoot: join(dir, '../..') };
     const result = await simCli(['graph', 'run', join(installed.path, 'graphs/architecture-deliverables.yaml'),
-      '--input', JSON.stringify(input), '--json'], { mode: 'spawn', stateRoot: join(root, 'isolation'),
+      '--input', JSON.stringify(input), '--json'], { mode: 'spawn', stateRoot: root,
       allowPaths: [['graph', 'run']], timeoutMs: 60_000 }); // Source: #36522
+    if (result.exitCode !== 0) throw new Error(`${result.stderr} ${result.stdout}`);
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(readFileSync(join(outDir, 'verification.json'), 'utf8')).status).toBe('verified');
   } finally { rmSync(root, { recursive: true, force: true }); }

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: RTCU-REMOTE-SUPPORT-TAILNET
+    module: src/ux-sim/sim-world/ops/rtcu-remote-support-tailnet.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: RTCU-DESKTOP-SCENARIO-SUITE-NEXT
+    module: src/ux-sim/sim-world/desktop/rtcu-desktop-scenario-suite-next.ts

@@ -325,7 +325,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const stub = stubWorld(u.root, row.head);
         const rules: Rule[] = row.source === 'train'
           ? [] // the real identity door reads the real receipt and writes the OK line itself
-          : [{ node: row.inject!.node, cmd: row.inject!.node === 'waiver' || row.inject!.node === 'ratchet-preflight' ? 'zsh' : 'bun', rc: row.inject!.rc, out: row.inject!.stdout ? `${row.inject!.stdout}\n` : '' }];
+          : [{ node: row.inject!.node, cmd: row.inject!.node === 'waiver' ? 'zsh' : 'bun', rc: row.inject!.rc, out: row.inject!.stdout ? `${row.inject!.stdout}\n` : '' }];
         const got = await replay(u, stub, row, rules);
         const want = { rc: row.script.rc, text: `${row.script.lines.join('\n')}\n` };
         const d = compare(row, got, want);
@@ -385,7 +385,7 @@ if [ "$n" = bun ]; then
   # the repo's own modules the node bodies call run for real (identity door · squash message) — only meta / merge (git · gh) are faked
   prev=""; to=""; bo=""; sf=""; bf=""; mode=""
   for a in "$@"; do
-    case "\${a##*/}" in direct-land-identity.ts|squash-message.ts) exec "$REAL_BUN" "$@";; esac
+    case "\${a##*/}" in direct-land-identity.ts|squash-message.ts) exec "$REAL_BUN" "$@";; absence-delegation.ts) echo "ACTIVE scene"; echo "APPROVED_BY scene"; exit 0;; esac
     case "$prev" in --title-out) to="$a";; --body-out) bo="$a";; --subject-file) sf="$a";; --body-file) bf="$a";; esac
     case "$a" in meta) mode=meta;; merge) mode=merge;; esac
     prev="$a"
@@ -436,8 +436,8 @@ const EXIT_CONTRACT: ReadonlyArray<{ name: string; rules: Rule[]; rc: number; li
   { name: 'head-moved', rules: [{ node: 'base-main', cmd: 'bun', rc: 9, err: '현재 PR head(x) 와 기대 head(y) 가 다르다\n' }], rc: 7, lines: ['STOP merge rc=1'] },
   { name: 'stale-base-revert', rules: [{ node: 'stale-base-revert', cmd: 'bun', arg: 'stale-base-revert.ts', rc: 2 }], rc: 3, lines: ['HOLD stale-base-revert infra rc=2'] },
   { name: 'name-diff-main', rules: [{ node: 'name-diff-main', cmd: 'python3', rc: 1 }], rc: 8, lines: ['STOP baseline failure-name diff'] },
-  { name: 'ratchet', rules: [{ node: 'ratchet-preflight', cmd: 'zsh', rc: 6 }], rc: 6, lines: ['STOP preflight rc=6'] },
-  { name: 'ratchet-unmeasured', rules: [{ node: 'ratchet-preflight', cmd: 'zsh', rc: 124 }], rc: 6, lines: ['STOP preflight rc=124'] },
+  { name: 'ratchet', rules: [{ node: 'ratchet-preflight', cmd: 'bun', rc: 6 }], rc: 6, lines: ['STOP preflight rc=6'] },
+  { name: 'ratchet-unmeasured', rules: [{ node: 'ratchet-preflight', cmd: 'bun', rc: 124 }], rc: 6, lines: ['STOP preflight rc=124'] },
   { name: 'tsc', rules: [{ node: 'tsc-preflight', cmd: 'bun', rc: 1 }], rc: 10, lines: ['STOP tsc-preflight rc=1 (land-enqueue 와 같은 main-delta 타입검사 · 11-20 #38817 main 빨강 재발 방지)'] },
   { name: 'tsc-timeout', rules: [{ node: 'tsc-preflight', cmd: 'bun', rc: 124 }], rc: 10, lines: ['STOP tsc-preflight rc=124 (land-enqueue 와 같은 main-delta 타입검사 · 11-20 #38817 main 빨강 재발 방지)'] },
   { name: 'tsc-oom', rules: [{ node: 'tsc-preflight', cmd: 'bun', rc: 137 }], rc: 10, lines: ['STOP tsc-preflight rc=137 (land-enqueue 와 같은 main-delta 타입검사 · 11-20 #38817 main 빨강 재발 방지)'] },

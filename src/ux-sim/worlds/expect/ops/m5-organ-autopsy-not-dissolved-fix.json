@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Three live organ runs dissolve with zero not-dissolved classifications; the live graph and supervision edges are checked."
+    }
+  }
+}

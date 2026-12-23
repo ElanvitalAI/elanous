@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: INDIVIDUAL-RED-RELEASED-BY-LATER-GREEN
+    module: src/ux-sim/sim-world/land/INDIVIDUAL-RED-RELEASED-BY-LATER-GREEN.ts

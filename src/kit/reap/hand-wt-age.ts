@@ -17,6 +17,7 @@
 //          hold and release are values there / 수복과 인계 = the pass removes (a dirty tree's patch first) · the hold takes the
 //          host out of routing and puts it back · a host still held past the guardian's case SLA → the L0 (detector hand-disk).
 import { checkoutsIn, originAsker, startsOf } from './origin-saved.js';
+import type { DeletionList } from './listed-first.js';
 import { missionIndex, missionProtection, reapMissionWorktrees } from './mission-worktrees.js';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statfsSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
@@ -43,6 +44,8 @@ export interface HandWtAgePolicy {
   readonly originAskSec: number;
   readonly hostTimeoutSec: number;
   readonly runStaleMin: number;
+  /** a folder stands on the list this long before a pass deletes it */
+  readonly listedForMin: number;
   readonly pressure: { readonly freeMbBelow: number; readonly maxAgeHours: number; readonly fleetBatchRoot: string; readonly fleetBatchMaxAgeHours: number; readonly caches: readonly string[] };
   readonly hold: { readonly freeMbBelow: number; readonly releaseFreeMbAtLeast: number };
 }
@@ -76,6 +79,7 @@ export function parseHandWtAgePolicy(yamlText: string): HandWtAgePolicy {
     originAskSec: pos(raw.origin_ask_sec, 'origin_ask_sec') || fail('origin_ask_sec must be positive'),
     hostTimeoutSec: pos(raw.host_timeout_sec, 'host_timeout_sec'),
     runStaleMin: pos(raw.run_stale_min, 'run_stale_min'),
+    listedForMin: pos(raw.listed_for_min, 'listed_for_min'),
     pressure: { freeMbBelow: pos(pr.free_mb_below, 'pressure.free_mb_below'), maxAgeHours: pos(pr.max_age_hours, 'pressure.max_age_hours'), fleetBatchRoot, fleetBatchMaxAgeHours: pos(pr.fleet_batch_max_age_hours, 'pressure.fleet_batch_max_age_hours'), caches },
     hold: { freeMbBelow: pos(hd.free_mb_below, 'hold.free_mb_below'), releaseFreeMbAtLeast: pos(hd.release_free_mb_at_least, 'hold.release_free_mb_at_least') },
   };
@@ -126,10 +130,9 @@ export function planHandTrees(trees: readonly HandTreeObs[], p: HandWtAgePolicy)
     if (t.busy) return { path: t.path, verdict: 'keep', why: 'busy' };
     if (t.recent === null) return { path: t.path, verdict: 'keep', why: 'mtime-unreadable' };
     if (t.recent) return { path: t.path, verdict: 'keep', why: 'recent' };
-    // an orphan (its gitdir gone) passed busy and recent above: its edits are salvaged as files (no git), then it goes
-    if (t.dirty === null && !t.orphan) return { path: t.path, verdict: 'keep', why: 'git-unreadable' };
-    if (t.unasked && !t.orphan) return { path: t.path, verdict: 'keep', why: 'origin-unasked' };
-    if (t.unsaved && !t.orphan) return { path: t.path, verdict: 'keep', why: 'commits-only-here' };
+    if (t.dirty === null) return { path: t.path, verdict: 'keep', why: 'git-unreadable' };
+    if (t.unasked) return { path: t.path, verdict: 'keep', why: 'origin-unasked' };
+    if (t.unsaved) return { path: t.path, verdict: 'keep', why: 'commits-only-here' };
     if (n >= p.maxRemovePerRun) return { path: t.path, verdict: 'keep', why: 'run-cap' };
     n += 1;
     if (t.orphan) return { path: t.path, verdict: 'orphan-salvage-remove' };
@@ -179,6 +182,8 @@ export interface HandWtAgeReceipt {
   readonly salvaged: readonly string[];
   readonly kept: Readonly<Record<string, number>>;
   readonly caches: readonly string[];
+  /** may go, but no earlier list named them (LISTED-BEFORE-DELETED): the next pass after listed_for_min may delete them */
+  readonly waiting?: readonly string[];
   /** set when the pass refused to remove anything (busy paths unverified …) */
   readonly refused?: string;
 }
@@ -328,6 +333,10 @@ export interface RunHandWtAgeInput {
   readonly policy?: HandWtAgePolicy;
   readonly homeDir?: string;
   readonly stateRoot?: string;
+  /** finished fleet folders go under this much free space too (the caller's own line, host-room.yaml) · absent = only in pressure mode */
+  readonly fleetBelowMb?: number;
+  /** Every folder is named here first, in a dry run too. Absent = the caller deletes what it finds (tests). */
+  readonly list?: DeletionList;
 }
 
 /** One host pass. Dry run (apply false) plans and reports only. Busy paths that cannot be read refuse the removal (fail-closed). */
@@ -344,6 +353,11 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
   const kept: Record<string, number> = {};
   const bump = (why: string) => { kept[why] = (kept[why] ?? 0) + 1; };
   const removed: string[] = []; const salvaged: string[] = []; const caches: string[] = [];
+  /** A dry run shows it, a pass deletes it only when an earlier list named it. */
+  const mayGo = (path: string): boolean => {
+    if (!input.list || input.list.named(path) || !input.apply) return true;
+    bump('not-listed-before'); return false;
+  };
   const base = { schema: 'hand-wt-age-receipt/1' as const, at, root, apply: input.apply, mode, cutoff: new Date(cutoffMs).toISOString(), freeMbBefore, trees: trees.length };
   const ask = originAsker(deps, p.originAskSec * 1_000);   // not-policy: seconds to ms
   let busy: readonly string[];
@@ -366,6 +380,7 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
   const salvageDest = join(root, p.salvageDir, at.slice(0, 10).replace(/-/g, ''));
   for (const v of planHandTrees(obs, p)) {
     if (v.verdict === 'keep') { bump(v.why); continue; }
+    if (!mayGo(v.path)) continue;
     if (!input.apply) { (v.verdict === 'remove' ? removed : salvaged).push(v.path); continue; }
     if (v.verdict === 'orphan-salvage-remove') {
       const s = salvageOrphan(v.path, root, salvageDest, p);
@@ -384,14 +399,16 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
   if (fleet && (input.stateRoot || input.homeDir)) reapMissionWorktrees({
     fleet, records, apply: input.apply,
     cutoff: now.getTime() - p.missionIdleHours * MS_PER_HOUR, cap: p.maxRemovePerRun,
-    busy, deps, ask, removed, keep: bump,
+    busy, deps, ask, removed, keep: bump, mayGo,
   });
-  if (mode === 'pressure') {
+  if (mode === 'pressure' || (freeMbBefore !== null && freeMbBefore < (input.fleetBelowMb ?? 0))) {
+    // Above the pressure line there is time: a finished folder keeps the same quiet hours as a finished mission.
+    const fleetIdleMs = (mode === 'pressure' ? p.pressure.fleetBatchMaxAgeHours : p.missionIdleHours) * MS_PER_HOUR;
     /** a finished mission capsule (its launcher pid gone): the receipts are kept, a clean tree/ worktree is removed by git, then the
      *  folder · a dirty or unreadable tree, a live pid, a busy path or a recent change keeps it (never removed unsaved). */
     const reapMissionCapsule = (batch: string, name: string): void => {
       if (busy.some((b) => matchesBusyEntry(batch, b))) { bump('busy'); return; }
-      const recent = hasRecentChange(batch, now.getTime() - p.pressure.fleetBatchMaxAgeHours * MS_PER_HOUR, p.mtimeScanDepth, p.mtimeSkipDirs);
+      const recent = hasRecentChange(batch, now.getTime() - fleetIdleMs, p.mtimeScanDepth, p.mtimeSkipDirs);
       if (recent !== false) { bump(recent === null ? 'mtime-unreadable' : 'recent'); return; }
       // «what we cannot read, we do not delete»: an unreadable · empty · non-numeric pid cannot prove the launcher ended
       let raw: string;
@@ -411,6 +428,7 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
       const keep = ['receipt.json', 'result.md', 'prompt.txt', 'launch.log'].filter((f) => statSync(join(batch, f), { throwIfNoEntry: false })?.isFile());
       try {
         if (keep.some((f) => statSync(join(batch, f)).size > MIB)) { bump('fleet-receipt-oversized'); return; }
+        if (!mayGo(batch)) return;
         if (input.apply) {
           mkdirSync(salvageDest, { recursive: true });
           for (const f of keep) writeFileSync(join(salvageDest, `fleet__${name}.${f}`), readFileSync(join(batch, f)), { flag: 'wx' });
@@ -433,7 +451,7 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
         if (statSync(join(batch, 'launch.pid'), { throwIfNoEntry: false })?.isFile()) { reapMissionCapsule(batch, entry.name); continue; }
         if (!statSync(goals, { throwIfNoEntry: false })?.isFile() || !statSync(rc, { throwIfNoEntry: false })?.isFile()) { bump('fleet-layout-unknown'); continue; }
         if (busy.some((b) => matchesBusyEntry(batch, b))) { bump('busy'); continue; }
-        const fleetCutoffMs = now.getTime() - p.pressure.fleetBatchMaxAgeHours * MS_PER_HOUR;
+        const fleetCutoffMs = now.getTime() - fleetIdleMs;
         const recent = hasRecentChange(batch, fleetCutoffMs, p.mtimeScanDepth, p.mtimeSkipDirs);
         if (recent !== false) { bump(recent === null ? 'mtime-unreadable' : 'recent'); continue; }
         const pidFile = join(batch, 'batch.pid');
@@ -451,6 +469,7 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
         // Fail closed on oversized or unreadable receipts rather than deleting evidence.
         try {
           if (statSync(goals).size > MIB || statSync(rc).size > MIB) { bump('fleet-receipt-oversized'); continue; }
+          if (!mayGo(batch)) continue;
           if (input.apply) {
             mkdirSync(salvageDest, { recursive: true });
             writeFileSync(join(salvageDest, `fleet__${entry.name}.goals.json`), readFileSync(goals), { flag: 'wx' });
@@ -461,15 +480,15 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
         } catch { bump('fleet-salvage-failed'); }
       }
     }
-    for (const entry of p.pressure.caches) {
+    if (mode === 'pressure') for (const entry of p.pressure.caches) {
       const abs = cachePathUnderHome(entry, home);
-      if (!abs || !isDir(abs)) continue;
+      if (!abs || !isDir(abs) || !mayGo(abs)) continue;
       if (!input.apply || deps.removeDir(abs)) caches.push(abs);
     }
   }
   const freeMbAfter = deps.freeMb(disk);
   const freedBytes = input.apply && freeMbBefore !== null && freeMbAfter !== null ? Math.max(0, freeMbAfter - freeMbBefore) * MIB : 0;
-  return { ...base, freeMbAfter, freedBytes, removed, salvaged, kept, caches };
+  return { ...base, freeMbAfter, freedBytes, removed, salvaged, kept, caches, ...(input.apply && input.list ? { waiting: [...input.list.waiting] } : {}) };
 }
 
 // ── the receipt file ⊕ one pass at a time (the guardian starts it detached and harvests it on its next spawn) ────────────
@@ -606,11 +625,11 @@ export function sweepHandDisk(hosts: readonly string[], o: {
   readonly ask?: (host: string, local: boolean, held: boolean) => HandWtAgeAnswer | { error: string };
 }): HandDiskRow[] | null {
   const rl = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
-  const { foldWorld } = require('../../resource-ledger/world-registry.js') as typeof import('../../resource-ledger/world-registry.js');
+  const { readWorldView } = require('../../resource-ledger/room-view.js') as typeof import('../../resource-ledger/room-view.js');
   const now = o.now ?? new Date(); const path = o.path ?? rl.resourceLedgerPath();
   let policy: HandWtAgePolicy; try { policy = loadHandWtAgePolicy(); } catch { return null; }
   let actors: ReadonlyArray<{ id: string; meta: Readonly<Record<string, unknown>> }>;
-  try { actors = foldWorld(rl.readResourceLedger(path), now).actors; } catch { return null; }
+  try { actors = readWorldView(path, now).actors; } catch { return null; }
   const ask = o.ask ?? ((h, l, held) => askHostHandWtAge(h, l, policy, held));
   const at = now.toISOString();
   const rows = hosts.map((host) => {

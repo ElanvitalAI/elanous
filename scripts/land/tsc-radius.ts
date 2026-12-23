@@ -22,7 +22,7 @@ import { slotWaitSec, loadLandChecksPolicy, type LandChecksPolicy } from '../../
 import { buildGraph, closureBits, naiveShards, planShards, rankChainCuts, reverseLayers, type ImportGraph } from '../../src/kit/tsc-radius/graph.js';
 import {
   baseCacheKey, newDiagnostics, normalizeDiagnostics, planRadius, radiusTsconfig, readBaseCache, writeBaseCacheOk,
-  compilerCrashed, SLOT_KINDS, type Compiler, type RadiusPlan, type SlotKind, type TscRadiusPolicy,
+  compilerCrashed, slotCompiler, slotGb, SLOT_KINDS, type Compiler, type RadiusPlan, type SlotKind, type TscRadiusPolicy,
 } from '../../src/kit/tsc-radius/index.js';
 import { expandHome, loadTscRadiusPolicy, resolveCompiler, withTscSlot } from '../../src/kit/tsc-radius/live.js';
 import tsApi from '../../src/self-implement/lazy-typescript.js';
@@ -98,11 +98,11 @@ type TscOut = { rc: number | null; out: string; refused?: string };
 /** Run the judge (its script from the PR tree — base and head always share one compiler) on `config` in `tree`, under a slot. */
 function runTsc(tree: string, config: string, kind: SlotKind, owner: string, policy: TscRadiusPolicy, judge: Judge): TscOut {
   if (!existsSync(judge.script)) return { rc: null, out: `${judge.compiler.name}-missing` };
-  const gb = judge.compiler.name === 'tsgo' ? policy.slots.gbTsgo[kind] : policy.slots.gb[kind];
+  const gb = slotGb(policy.slots, slotCompiler(judge.compiler), kind);
   const r = withTscSlot(kind, owner, () => withRemoteSlotMarker(() => spawnSync(process.execPath, [judge.script, '--noEmit', '--pretty', 'false', '-p', config], {
     cwd: tree, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
     env: { ...process.env, NODE_OPTIONS: `${(process.env.NODE_OPTIONS ?? '').replace(/--max-old-space-size(?:=|\s+)\d+/g, '')} --max-old-space-size=${Math.round(gb * 1024 * 1.5)}`.trim() },
-  })), undefined, judge.compiler.name, slotWait());
+  })), undefined, slotCompiler(judge.compiler), slotWait());
   if ('refused' in r) return { rc: null, out: '', refused: r.refused };
   return { rc: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
 }

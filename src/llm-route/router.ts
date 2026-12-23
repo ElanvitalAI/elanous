@@ -101,6 +101,19 @@ const COST_RANK: Readonly<Record<CostClass, number>> = { subscription: 0, credit
 
 const emptyHealth = (): RouteHealth => ({ failures: [], repairs: [] });
 
+// An error arrives here as text. A number in it is an error code only in the place where callers write one: at the start (after one
+// name at most: «nexus 503»), after http/status/code/error/api/returned/failed, in brackets, or before its own reason phrase. A count, a
+// price or a PR number in the sentence is not (12-23: «its credits fell by 20,401» was read as a sign-in fault and closed two accounts).
+const CODE_BEFORE = /(?:^\s*(?:\S+\s+)?|(?:http|status|code|error|api|returned|failed|response)[^\p{L}\p{N}]{0,4}|[([])$/u;
+const CODE_AFTER = /^\s*(?:\{|unauthori[sz]ed|forbidden|payment required|too many requests|rate[ _-]?limit|internal server|bad gateway|service unavailable|overloaded|\(?no body)/u;
+/** Does lower-case text carry one of these HTTP codes in the place of an error code? */
+export function hasErrorCode(text: string, codes: readonly string[]): boolean {
+  for (const m of text.matchAll(/\d+(?:[.,]\d+)*/gu)) {
+    if (codes.includes(m[0]) && (CODE_BEFORE.test(text.slice(0, m.index)) || CODE_AFTER.test(text.slice(m.index + m[0].length)))) return true;
+  }
+  return false;
+}
+
 /** Classify a provider/tool failure text. Order matters: expiry before auth, quota before overload (429 + quota words). */
 export function classifyFailure(text: string): FailureClass {
   const t = text.toLowerCase();
@@ -108,9 +121,9 @@ export function classifyFailure(text: string): FailureClass {
   // provider fault — it must not read as an expired credential.
   if (/\bpolicy\b|authority expired|no-lease|no-candidate|only\b.*\b(?:engine|host)|unsupported (?:review )?engine/u.test(t)) return 'policy';
   if (/expired|invalid_grant|refresh[ _-]?token|token (?:has )?expired|re-?login|session expired/u.test(t)) return 'expired';
-  if (/\b401\b|\b403\b|unauthori[sz]ed|invalid[ _-]api[ _-]key|not logged in|authentication|forbidden: auth/u.test(t)) return 'auth';
-  if (/insufficient_quota|quota|usage limit|limit reached|exhausted|out of credits|credit balance|billing|\b402\b/u.test(t)) return 'quota';
-  if (/overload|server_is_overloaded|\b529\b|\b503\b|\b502\b|\b500\b|rate[ _-]?limit|\b429\b|too many requests|capacity/u.test(t)) return 'overload';
+  if (hasErrorCode(t, ['401', '403']) || /unauthori[sz]ed|invalid[ _-]api[ _-]key|not logged in|authentication|forbidden: auth/u.test(t)) return 'auth';
+  if (/insufficient_quota|quota|usage limit|limit reached|exhausted|out of credits|credit balance|billing/u.test(t) || hasErrorCode(t, ['402'])) return 'quota';
+  if (/overload|server_is_overloaded|rate[ _-]?limit|too many requests|capacity/u.test(t) || hasErrorCode(t, ['529', '503', '502', '500', '429'])) return 'overload';
   if (/econn|etimedout|enotfound|socket hang up|connection (?:refused|reset|closed)|ssh:|network|timed? ?out|unreachable/u.test(t)) return 'network';
   if (/refus|forbidden|not allowed|unsupported/u.test(t)) return 'policy';
   return 'unknown';

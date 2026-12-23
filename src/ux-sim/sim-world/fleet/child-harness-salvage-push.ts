@@ -184,11 +184,15 @@ async function runSeedTrial(
   const worktreeExists = existsSync(join(repo, driverPolicy.workspaceDir!, id));
   const salvageDir = join(repo, driverPolicy.salvageDir!, id);
   const receipts = readFileSync(join(salvageDir, 'salvage.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  if (receipts.length !== (seedDef.expectedPushed ? 2 : 1)
+  if (receipts.length !== 2
     || receipts.some(row => row.id !== id || row.branch !== branch || row.remote !== salvagePolicy.remote)
-    || receipts[0].stage !== 'push' || receipts[0].pushed !== seedDef.expectedPushed
-    || (seedDef.expectedPushed && (receipts[1].stage !== 'draft' || receipts[1].prUrl !== prUrl
-      || receipts.some(row => row.head !== remoteTip)))) return `${seedDef.id}: lost salvage receipt on restart`;
+    || (seedDef.expectedPushed
+      ? receipts[0].stage !== 'push' || receipts[0].pushed !== true
+        || receipts[1].stage !== 'draft' || receipts[1].prUrl !== prUrl
+        || receipts.some(row => row.head !== remoteTip)
+      : receipts[0].stage !== 'autopsy' || receipts[0].pushed !== false
+        || receipts[0].reason !== (seedDef.pushError ?? 'Injected salvage push failure')
+        || receipts[1].stage !== 'push' || receipts[1].pushed !== false)) return `${seedDef.id}: lost salvage receipt on restart`;
   const salvageFiles = existsSync(salvageDir) ? readdirSync(salvageDir).sort() : [];
 
   ctx.recorder.event('salvage.seed-result', {

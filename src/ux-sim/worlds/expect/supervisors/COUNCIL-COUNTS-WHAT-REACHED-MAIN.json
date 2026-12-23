@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COUNCIL-COUNTS-WHAT-REACHED-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The stage table counts what reached main by any door, and says unmeasured when main cannot be read."
+    }
+  }
+}

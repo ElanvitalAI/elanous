@@ -17,6 +17,7 @@ import { createWorkerFleet } from '../../../worker/fleet.js';
 import { liveRelay } from '../../../worker/subagent-relay-live.js';
 import { currentElanWorkdirFacts, loadElanWorkdirPolicy, resolveElanWorkdirContract } from '../../../worker/workdir-contract.js';
 import type { SimWorldScenario } from '../types.js';
+import { ownBrain } from './GOAL-ENDLESS-BODY-STOPS-PROOF.js';
 
 export type RelayLiveKind = 'hands-over' | 'other-process' | 'off';
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -95,11 +96,11 @@ const WANT: Record<RelayLiveKind, { title: string; ok(r: Awaited<ReturnType<type
   off: { title: 'With the switch off one subagent goes on compacting in place', ok: r => r.state === 'done' && r.legs === 1 && r.log.length === 5 && !r.left },
 };
 export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'SUBAGENT-RELAY-LIVE-TOOL-RUNNING', title: 'No fresh subagent starts while a tool of the old one still runs',
-  async run(ctx) { const r = await toolRunningScene(ctx.universeRoot); return /still running/.test(r.refused) && r.sameLeg ? { ok: true as const } : { ok: false as const, reason: 'the old tool was not waited for', diff: JSON.stringify(r) }; } },
+  async run(ctx) { const r = await ownBrain(() => toolRunningScene(ctx.universeRoot)); return /still running/.test(r.refused) && r.sameLeg ? { ok: true as const } : { ok: false as const, reason: 'the old tool was not waited for', diff: JSON.stringify(r) }; } },
   ...(Object.keys(WANT) as RelayLiveKind[]).map(kind => ({
   id: `SUBAGENT-RELAY-LIVE-${kind.toUpperCase()}`, title: WANT[kind].title,
   async run(ctx: Parameters<SimWorldScenario['run']>[0]) {
-    const r = await relayLiveScene(ctx.universeRoot, kind);
+    const r = await ownBrain(() => relayLiveScene(ctx.universeRoot, kind));
     return WANT[kind].ok(r) ? { ok: true as const } : { ok: false as const, reason: `${kind} did not hold`, diff: JSON.stringify(r).slice(0, 1500) };
   },
 }))];

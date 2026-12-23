@@ -62,7 +62,7 @@ axes:
   cloud:
     values: [gcp, aws, local, runpod]
   billing:
-    values: [spot, ondemand, owned, fixed]
+    values: [spot, ondemand, owned, fixed, on-demand]
   # Windows lease probes also accept this platform declaration from the registry.
   platform:
     values: [windows]
@@ -96,6 +96,20 @@ axes:
 # role:<r> without a rule. role:gate → role:test-shard keeps today's land-train shard pool (hostsFor('tsc')) unchanged.
 implies:
   'role:gate': ['role:test-shard']
+
+# HOST-POOL-SEPARATION-LEDGER (0.4.23 P0): the gate pool and the implementation (hand · fleet) pool are ledger rows, not host lists.
+# A pool = the hosts carrying its tag. GUARDIAN's tick (src/guardian/host-pools.ts · host-registry-reconcile graph) keeps them apart
+# by load: a host in both pools whose load1/cores passes a pool's load_max leaves every pool but the one that needs it most; a pool
+# with no host under its load_max borrows the least-loaded host from another pool that keeps ≥ min_hosts (the tag moves, it is not copied).
+host_pools:
+  gate:
+    tag: 'role:gate'
+    load_max: 0.9
+    min_hosts: 1
+  implementation:
+    tag: 'role:hand'
+    load_max: 0.9
+    min_hosts: 1
 
 # Route purposes that select by tag instead of by legacy role (src/kit/resource-facts/route.ts eligibility).
 purpose_tags:
@@ -198,6 +212,7 @@ changes:
   meter_lookback_days: 7
   # the cloud audit window searched for who made an out-of-band change (CloudTrail lookup-events · GCP admin activity · read-only)
   audit_lookback_h: 48
+  start_settle_min: 10        # a machine started less than this ago and not on the provider's list yet is not called deleted
   # a reported change equal to the host's last reported change within this window is the same change (no second row)
   same_report_window_min: 10
   # the trigger event a record emits (graphs/triggers/host-change-react.yaml waits on it · the inline reaction already ran)

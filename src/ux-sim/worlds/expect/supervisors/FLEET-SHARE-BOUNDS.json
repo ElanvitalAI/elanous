@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-SHARE-BOUNDS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The flow council keeps a floor for new work and a ceiling for cleanup whatever the queues say."
+    }
+  }
+}

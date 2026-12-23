@@ -1742,7 +1742,28 @@ export function setLaunchGrokWeeklyReaderForTesting(reader: (() => number | unde
 }
 
 /**
- * 발사 한 번에 `elanous usage --json`(약 3초) 을 «한 번만» 부른다 — 주간 사용률(재배분)과 잔량(경고)이 같은 출력을 나눈다.
+ * Reads `elanous usage --json` output from a finished command.
+ * Exit code 1 means at least one account is red, so JSON with a `rows` array is still a valid measurement.
+ * Any other status, signal/timeout, non-JSON output, or JSON without `rows` is a failed measurement (`null`).
+ */
+export function readLaunchUsageJsonOutput(result: {
+  status: number | null;
+  signal?: string | null;
+  stdout?: string | null;
+}): string | null {
+  if (result.signal) return null;
+  if (result.status !== 0 && result.status !== 1) return null;
+  if (typeof result.stdout !== 'string' || !result.stdout.trim()) return null;
+  try {
+    const parsed = JSON.parse(result.stdout) as { rows?: unknown } | null;
+    return parsed !== null && typeof parsed === 'object' && Array.isArray(parsed.rows) ? result.stdout : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Run `elanous usage --json` once per launch; weekly usage and quota share the output.
  * 한 CLI 프로세스 = 한 발사이므로 프로세스 안 60초 캐시로 충분하다(실패 null 도 캐시 — 같은 발사에서 20초 타임아웃을 두 번 물지 않게).
  */
 let launchUsageJsonCache: { at: number; stdout: string | null } | undefined;
@@ -1754,7 +1775,7 @@ export function runLaunchUsageJsonOnce(): string | null {
   try {
     const cli = new URL('../../bin/elanous.mjs', import.meta.url).pathname;
     const r = spawnSync(process.execPath, [cli, ...(IN_TEST_PROCESS() || process.env.ELANOUS_TEST_MODE === '1' ? ['--test'] : []), 'usage', '--json'], { encoding: 'utf8', timeout: 20_000 });
-    stdout = r.status === 0 ? r.stdout : null;
+    stdout = r.error ? null : readLaunchUsageJsonOutput(r);
   } catch { stdout = null; }
   launchUsageJsonCache = { at: now, stdout };
   return stdout;

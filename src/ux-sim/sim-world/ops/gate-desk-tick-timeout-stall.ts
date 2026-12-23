@@ -1,5 +1,5 @@
 // Gate-desk budget and timeout recovery through the shipped recipe, main-thread runner, and trigger scheduler.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { recipesFor } from '../../../graph-runner/runner/handler-call.js';
 import { mainThreadRunBash, subThreadDir, subThreadLedgerPath, liveMainThreadDeps } from '../../../graph-runner/main-thread.js';
@@ -74,5 +74,35 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           diff: JSON.stringify({ budgetOk, timeoutOk, assignmentOk }) };
       } finally { db.close(); }
     } finally { try { process.kill(-meta.pid, 'SIGKILL'); } catch { /* child already stopped */ } }
+  },
+}, {
+  id: 'SLOW-TICK-STARTS-NEXT',
+  title: 'A desk whose passes outlive the 30 s budget works on every tick, never twice at once, and every result is read once',
+  async run(ctx) {
+    const repo = resolve(import.meta.dir, '../../../..');
+    const recipes = recipesFor(join(repo, 'graphs/triggers/gate-desk.yaml'), readFileSync(join(repo, 'graphs/triggers/recipes.yaml'), 'utf8'));
+    const seen: Record<string, unknown> = {}, nodeId = 'tick';
+    for (const id of ['gate-desk-dispatch', 'gate-desk-agent-tick']) {
+      const recipe = recipes[id], m = recipe && 'main_thread' in recipe ? recipe.main_thread : undefined;
+      if (!m) return { ok: false, reason: `${id} has no main_thread`, diff: `${id}: expected main_thread; observed none` };
+      const root = join(ctx.universeRoot, id), log = join(root, 'passes.log'); mkdirSync(root, { recursive: true });
+      const receipt = join(subThreadDir(root, id, nodeId), 'exit');
+      // Each look at the clock is 10 s, so a pass that really takes 0.3 s outlives the budget, as at HQ (12-23: 40 to 80 s).
+      let clock = Date.parse('2026-12-23T07:00:00Z');
+      const deps = { ...liveMainThreadDeps(psProcessStartMs, START_TOLERANCE_MS), now: () => (clock += 10_000), pollMs: 10 };
+      const read: string[] = [];
+      for (let tick = 1; tick <= 6; tick++) {
+        const r = await mainThreadRunBash({ root, graphId: id, nodeId, runId: `r${tick}`, spec: { budgetMs: m.budget_ms, subTimeoutMs: m.sub_timeout_ms, startNext: m.start_next }, deps })(
+          `echo begin >> '${log}'; sleep 0.3; echo end >> '${log}'; echo pass-${tick}`, {});
+        const said = r.stdout.trim();
+        if (said.startsWith('pass-')) read.push(said);
+        for (let i = 0; i < 500 && !existsSync(receipt) && existsSync(subThreadDir(root, id, nodeId)); i++) await new Promise(done => setTimeout(done, 10)); // the next tick comes later
+      }
+      const lines = readFileSync(log, 'utf8').trim().split('\n');
+      seen[id] = { passes: lines.filter(l => l === 'begin').length, together: lines.some((l, i) => l === lines[i - 1]), read };
+    }
+    ctx.recorder.event('gate-desk.passes', seen);
+    const want = { passes: 6, together: false, read: ['pass-1', 'pass-2', 'pass-3', 'pass-4', 'pass-5'] };
+    return JSON.stringify(Object.values(seen)) === JSON.stringify([want, want]) ? { ok: true } : { ok: false, reason: 'a slow desk does not work on every tick', diff: JSON.stringify(seen) };
   },
 }];

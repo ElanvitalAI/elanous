@@ -3,9 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  createRecipeStore, hitTest, parseRecipe, recipeId, recipeKey, runWithRecipe, trimToTail,
+  createRecipeStore, hitTest, parseRecipe, recipeId, recipeKey, runWithRecipe, suggestApiPromotions, trimToTail,
   type RecipeDriver, type RecipePlanner, type ScreenElement, type ScreenView,
 } from './computer-use-recipe.js';
+import { renderApiPromotionSuggestions } from './reaction-bench.js';
 
 const KEY = 'unit-signing-key'; // a synthetic signing key for this file only
 const el = (layer: ScreenElement['layer'], name: string, x: number, y: number, w: number, h: number): ScreenElement =>
@@ -163,4 +164,31 @@ test('trimToTail: a tail runs as is; a restated plan runs past its prefix only w
   expect(trimToTail(['click 5 5', 'click 5 25'], next, last, [page1])).toMatchObject({ ok: false });
   // A tail from this screen that starts on a fresh target runs as is.
   expect(trimToTail(['click 5 25'], next, last, [page1])).toEqual({ ok: true, tail: ['click 5 25'] });
+});
+
+test('suggestApiPromotions identifies repeated UI workflow steps and refuses tampered recipes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'recipe-suggest-'));
+  try {
+    const store = createRecipeStore(dir, KEY);
+    const app = oneButton();
+    const deps = { store, driver: app.driver, planner: async () => ({ ok: true as const, lines: ['click 2 3'] }), now: () => 0, scenario: 's' };
+    await runWithRecipe({ goal: 'Open settings', target_app: 'A' }, deps);
+    expect(suggestApiPromotions(dir, KEY)).toEqual([]);
+    app.state.pressed = false;
+    await runWithRecipe({ goal: 'Open settings', target_app: 'A' }, deps);
+    const candidates = suggestApiPromotions(dir, KEY);
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]).toMatchObject({
+      app: 'A',
+      goal: 'Open settings',
+      repeats: 2,
+      steps: ['click button «Go»'],
+      stepsSummary: 'click button «Go»',
+      status: 'candidate',
+    });
+    const list = readFileSync(join(dir, 'api-promotion-suggestions.md'), 'utf8');
+    expect(list).toBe(renderApiPromotionSuggestions(candidates));
+    expect(list).toContain('click button «Go»');
+    expect(suggestApiPromotions(dir, 'wrong-key')).toEqual([]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

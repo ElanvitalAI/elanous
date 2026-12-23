@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-AF51DEEB597345AA743C-812": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Owned single-volume host keeps its granted test-shard; the B-SHARD capability gap closes and is not refiled."
+    }
+  }
+}

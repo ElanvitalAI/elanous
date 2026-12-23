@@ -222,8 +222,8 @@ test('numeric answers and ISO-offset cut are measured without mistaking version 
 });
 
 test('main refuses non-once and unknown options before any probe effects', async () => {
-  expect(main([])).rejects.toThrow('--once 필요');
-  expect(main(['--once', '--unknown'])).rejects.toThrow('알 수 없는 옵션');
+  await expect(main([])).rejects.toThrow('--once 필요');
+  await expect(main(['--once', '--unknown'])).rejects.toThrow('알 수 없는 옵션');
 });
 
 test('green count reads in every word order: «0.2.10 초록 57개» · «57개가 초록» · «초록 57»', async () => {

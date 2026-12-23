@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESK-ENDED-CHECK-FREES-SEAT": {
+      "expect": "green",
+      "greenSince": "DESK-ENDED-CHECK-FREES-SEAT",
+      "reason": "The seat of a check its server calls ended is filled in the same pass without waiting for the result; at work, unknown and unread ones keep theirs."
+    }
+  }
+}

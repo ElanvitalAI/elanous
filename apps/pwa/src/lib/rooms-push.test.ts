@@ -33,7 +33,7 @@ describe('room push client', () => {
     const f = fixture(true); await enableRoomPush(f.client, f.sw, async () => 'granted');
     expect(f.getSubscribed()).toBe(0);
     const denied = fixture();
-    expect(enableRoomPush(denied.client, denied.sw, async () => 'denied')).rejects.toThrow();
+    await expect(enableRoomPush(denied.client, denied.sw, async () => 'denied')).rejects.toThrow();
     expect(denied.calls).toEqual([]);
   });
 });

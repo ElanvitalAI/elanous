@@ -195,10 +195,11 @@ describe('installLaunchd · happy path', () => {
     expect(existsSync(res.plistPath)).toBe(true);
     const body = readFileSync(res.plistPath, 'utf-8');
     expect(body).toContain('<string>/usr/local/bin/elanous</string>');
-    // Should bootout-then-bootstrap (idempotent install).
-    expect(calls.length).toBe(2);
-    expect(calls[0]).toEqual(['launchctl', 'bootout', 'gui/501/com.elanous.nexus']);
-    expect(calls[1]).toEqual(['launchctl', 'bootstrap', 'gui/501', res.plistPath]);
+    // Should print-then-bootout-then-bootstrap (idempotent install).
+    expect(calls.length).toBe(3);
+    expect(calls[0]).toEqual(['launchctl', 'print', 'gui/501/com.elanous.nexus']);
+    expect(calls[1]).toEqual(['launchctl', 'bootout', 'gui/501/com.elanous.nexus']);
+    expect(calls[2]).toEqual(['launchctl', 'bootstrap', 'gui/501', res.plistPath]);
   });
 
   test('--no-start writes the plist but skips bootstrap', async () => {
@@ -217,7 +218,7 @@ describe('installLaunchd · happy path', () => {
     if (res.outcome !== 'installed') return;
     expect(res.bootstrapped).toBe(false);
     expect(existsSync(res.plistPath)).toBe(true);
-    expect(calls.length).toBe(0);
+    expect(calls).toEqual([['launchctl', 'print', 'gui/501/com.elanous.nexus']]);
   });
 
   test('reports shell-only auxiliary keys by name, use, and count without values or plist entries', async () => {
@@ -299,10 +300,12 @@ describe('installLaunchd · happy path', () => {
     expect(a.outcome).toBe('installed');
     const b = await installLaunchd({ platformOverride: 'darwin', uid: 501, plistDir, runCli: stub });
     expect(b.outcome).toBe('installed');
-    // 4 calls total — 2 per install.
-    expect(calls.length).toBe(4);
-    expect(calls[0]?.[1]).toBe('bootout');
-    expect(calls[2]?.[1]).toBe('bootout');
+    // 6 calls total — 3 per install (print, bootout, bootstrap).
+    expect(calls.length).toBe(6);
+    expect(calls[0]?.[1]).toBe('print');
+    expect(calls[1]?.[1]).toBe('bootout');
+    expect(calls[3]?.[1]).toBe('print');
+    expect(calls[4]?.[1]).toBe('bootout');
   });
 
   test('bootstrap exit non-zero → outcome:error with stderr in reason', async () => {
@@ -322,6 +325,182 @@ describe('installLaunchd · happy path', () => {
     if (res.outcome !== 'error') return;
     expect(res.reason).toContain('permission denied');
     expect(res.plistPath).toContain('com.elanous.nexus.plist');
+  });
+});
+
+describe('installLaunchd · other-home service guard', () => {
+  const otherHomePlist = renderLaunchdPlist({
+    command: ['/Users/other/.local/share/elanous/bin/elanous', 'nexus', 'run'],
+    workingDirectory: '/Users/other',
+    stdoutPath: '/Users/other/.elanous/nexus/logs/nexus-stdout.log',
+    stderrPath: '/Users/other/.elanous/nexus/logs/nexus-stderr.log',
+    env: {
+      HOME: '/Users/other',
+      ELANOUS_HOME: '/Users/other/.local/share/elanous',
+      ELANOUS_STATE_DIR: '/Users/other/.elanous',
+    },
+  });
+
+  test('interactive: different home running → asks user, decline leaves service and plist unchanged', async () => {
+    const existingPlistPath = joinPath(plistDir, `${LAUNCHD_LABEL}.plist`);
+    mkdirSync(plistDir, { recursive: true });
+    writeFileSync(existingPlistPath, otherHomePlist, 'utf8');
+
+    const calls: string[][] = [];
+    const asked: string[] = [];
+    const recorded: string[] = [];
+    const stub = makeStubRunCli({
+      launchctl: (cmd) => {
+        calls.push(cmd);
+        if (cmd[1] === 'print') {
+          return { exitCode: 0, stdout: `state = running\npid = 4242\npath = ${existingPlistPath}\n`, stderr: '' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+
+    const res = await installLaunchd({
+      platformOverride: 'darwin',
+      uid: 501,
+      plistDir,
+      env: {
+        HOME: '/Users/current',
+        ELANOUS_HOME: '/Users/current/.local/share/elanous',
+        ELANOUS_STATE_DIR: '/Users/current/.elanous',
+      },
+      isInteractive: true,
+      askReplaceOtherHome: async (conflict) => {
+        asked.push(...conflict.mismatches);
+        return false;
+      },
+      recordReason: (reason) => { recorded.push(reason); },
+      runCli: stub,
+    });
+
+    expect(res.outcome).toBe('skipped-other-home');
+    if (res.outcome !== 'skipped-other-home') return;
+    expect(res.headless).toBe(false);
+    expect(res.targetHome).toBe('/Users/current');
+    expect(asked.length).toBeGreaterThan(0);
+    expect(recorded).toEqual([res.reason]);
+    expect(calls).toEqual([['launchctl', 'print', 'gui/501/com.elanous.nexus']]);
+    expect(readFileSync(existingPlistPath, 'utf8')).toBe(otherHomePlist);
+  });
+
+  test('interactive: different home running → user accepts → replaces plist and relaunches', async () => {
+    const existingPlistPath = joinPath(plistDir, `${LAUNCHD_LABEL}.plist`);
+    mkdirSync(plistDir, { recursive: true });
+    writeFileSync(existingPlistPath, otherHomePlist, 'utf8');
+
+    const calls: string[][] = [];
+    const stub = makeStubRunCli({
+      launchctl: (cmd) => {
+        calls.push(cmd);
+        if (cmd[1] === 'print') {
+          return { exitCode: 0, stdout: `state = running\npid = 4242\npath = ${existingPlistPath}\n`, stderr: '' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+
+    const res = await installLaunchd({
+      platformOverride: 'darwin',
+      uid: 501,
+      plistDir,
+      env: {
+        HOME: '/Users/current',
+        ELANOUS_HOME: '/Users/current/.local/share/elanous',
+        ELANOUS_STATE_DIR: '/Users/current/.elanous',
+      },
+      isInteractive: true,
+      askReplaceOtherHome: async () => true,
+      runCli: stub,
+    });
+
+    expect(res.outcome).toBe('installed');
+    if (res.outcome !== 'installed') return;
+    expect(res.bootstrapped).toBe(true);
+    expect(calls.map((c) => c[1])).toEqual(['print', 'bootout', 'bootstrap']);
+    expect(readFileSync(existingPlistPath, 'utf8')).toContain('<string>/Users/current</string>');
+  });
+
+  test('headless: different home running → leaves unchanged, records reason, and stops', async () => {
+    const existingPlistPath = joinPath(plistDir, `${LAUNCHD_LABEL}.plist`);
+    mkdirSync(plistDir, { recursive: true });
+    writeFileSync(existingPlistPath, otherHomePlist, 'utf8');
+
+    const calls: string[][] = [];
+    const recorded: string[] = [];
+    const stub = makeStubRunCli({
+      launchctl: (cmd) => {
+        calls.push(cmd);
+        if (cmd[1] === 'print') {
+          return { exitCode: 0, stdout: `state = running\npid = 4242\npath = ${existingPlistPath}\n`, stderr: '' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+
+    const res = await installLaunchd({
+      platformOverride: 'darwin',
+      uid: 501,
+      plistDir,
+      env: {
+        HOME: '/Users/current',
+        ELANOUS_HOME: '/Users/current/.local/share/elanous',
+        ELANOUS_STATE_DIR: '/Users/current/.elanous',
+      },
+      isInteractive: false,
+      recordReason: (reason) => { recorded.push(reason); },
+      runCli: stub,
+    });
+
+    expect(res.outcome).toBe('skipped-other-home');
+    if (res.outcome !== 'skipped-other-home') return;
+    expect(res.headless).toBe(true);
+    expect(res.reason).toContain('another home');
+    expect(res.reason).toContain('headless');
+    expect(recorded).toEqual([res.reason]);
+    expect(calls).toEqual([['launchctl', 'print', 'gui/501/com.elanous.nexus']]);
+    expect(readFileSync(existingPlistPath, 'utf8')).toBe(otherHomePlist);
+  });
+
+  test('same home running → relaunches as before', async () => {
+    const existingPlistPath = joinPath(plistDir, `${LAUNCHD_LABEL}.plist`);
+    mkdirSync(plistDir, { recursive: true });
+    writeFileSync(existingPlistPath, otherHomePlist, 'utf8');
+
+    const calls: string[][] = [];
+    let asked = false;
+    const stub = makeStubRunCli({
+      launchctl: (cmd) => {
+        calls.push(cmd);
+        if (cmd[1] === 'print') {
+          return { exitCode: 0, stdout: `state = running\npid = 4242\npath = ${existingPlistPath}\n`, stderr: '' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+
+    const res = await installLaunchd({
+      platformOverride: 'darwin',
+      uid: 501,
+      plistDir,
+      env: {
+        HOME: '/Users/other',
+        ELANOUS_HOME: '/Users/other/.local/share/elanous',
+        ELANOUS_STATE_DIR: '/Users/other/.elanous',
+      },
+      isInteractive: true,
+      askReplaceOtherHome: async () => { asked = true; return false; },
+      runCli: stub,
+    });
+
+    expect(asked).toBe(false);
+    expect(res.outcome).toBe('installed');
+    if (res.outcome !== 'installed') return;
+    expect(res.bootstrapped).toBe(true);
+    expect(calls.map((c) => c[1])).toEqual(['print', 'bootout', 'bootstrap']);
   });
 });
 

@@ -15,7 +15,7 @@
 //                no dev-bump/publish (cut evidence ⊕ schedule) · the real board walk hands out the next board's cells (its own
 //                ⊕ carried), then the LATER board's cell (fallthrough · next board 0 claimable), then «일감 0» · one run
 // Expected values are literals or come from how the world was built (rule 11) — never from the code under test.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { effectiveInstanceRoot } from '../../../instance/resolve.js';
@@ -120,8 +120,13 @@ async function night(ctx: SimWorldScenarioContext, seed: number, hand: boolean):
   const knobRows = readFileSync(knobLedgerPath(stateRoot), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { from: string; to: string; by: string });
   if (knobRows.length !== 1 || knobRows[0]!.from !== prev || knobRows[0]!.to !== cut || knobRows[0]!.by !== 'release-rocket') return fail(`knob ledger ${JSON.stringify(knobRows)}`);
   if (loadRun(stateRoot, cut)?.createdBy !== 'release-rocket' || loadRun(stateRoot, cut)?.profile !== 'quick-surgery') return fail('run not by release-rocket / not quick-surgery');
+  // the executor rewrites its heartbeat file on every tick (RELEASE-ROCKET-TICK-WATCHDOG) — the sim executor does the same at the sim clock
+  const beat = (at: Date): void => {
+    const file = join(stateRoot, 'release-graph', 'last-tick.json');
+    mkdirSync(join(stateRoot, 'release-graph'), { recursive: true }); writeFileSync(file, `${at.toISOString()}\n`); utimesSync(file, at, at);
+  };
   // ② graph ticks (2 min grain) — the cut runs once, or the hand cut is adopted; rollover to the next scheduled board
-  for (let m = 1; m <= 7; m += 2) { clock = new Date(t0.getTime() + m * MIN); await tickRelease(cut, exec()); }
+  for (let m = 1; m <= 7; m += 2) { clock = new Date(t0.getTime() + m * MIN); await tickRelease(cut, exec()); beat(clock); }
   const run = loadRun(stateRoot, cut)!;
   const cutRuns = started.filter((s) => s === 'cut').length;
   if (run.steps.cut?.status !== 'done') return fail(`cut ${run.steps.cut?.status}`);
@@ -134,7 +139,7 @@ async function night(ctx: SimWorldScenarioContext, seed: number, hand: boolean):
   if (JSON.stringify(carried) !== JSON.stringify([...cutReady].sort())) return fail(`rollover to ${next}: ${carried.join(',')}`);
   // ③ the rocket after the cut — one wake, never twice; nothing else to start
   const acted: string[] = [];
-  for (let m = 8; m <= 20; m += 2) acted.push(...(await tickAgent(card, body, ports, new Date(t0.getTime() + m * MIN))).acted);
+  for (let m = 8; m <= 20; m += 2) { beat(new Date(t0.getTime() + m * MIN)); acted.push(...(await tickAgent(card, body, ports, new Date(t0.getTime() + m * MIN))).acted); }
   if (JSON.stringify(acted) !== JSON.stringify([`wake-after-cut:${cut}`])) return fail(`after-cut acted ${JSON.stringify(acted)}`);
   if (JSON.stringify(wakes) !== JSON.stringify([cut])) return fail(`wakes ${JSON.stringify(wakes)}`);
   // ④ hands (no dev-bump, no publish yet): the working version is the next board, and the REAL board walk (pullBoards over the

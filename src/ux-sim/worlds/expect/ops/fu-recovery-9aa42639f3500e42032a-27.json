@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-9AA42639F3500E42032A-27": {
+      "expect": "green",
+      "reason": "One failed recovery capsule is placed again. At placement.retry_max the goal stays failed and is not launched.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

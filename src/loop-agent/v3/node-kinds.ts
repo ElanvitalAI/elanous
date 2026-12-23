@@ -167,7 +167,8 @@ export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
   },
   'loop-scale-out.dispatch': {
     kind: 'loop-scale-out.dispatch', status: 'ready',
-    describe: 'shared horizontal scale-out dispatcher (kit/loop-scale-out · agent.yaml scale:) — queue-age sizing · WorkerRegistryStore atomic lease & generation fence · els tab projection · host slot & guardian budget caps · dead-capsule reassignment · scale-down to 0',
+    describe: 'shared horizontal scale-out dispatcher (kit/loop-scale-out · agent.yaml scale:) — queue-age sizing · WorkerRegistryStore atomic lease & generation fence · els tab projection · host slot & guardian budget caps · dead-capsule reassignment · scale-down to 0 · policy scale_outside_tick 1 = the runs go on in a process of their own',
+    optionalPolicies: ['scale_outside_tick'],
   },
   // SHADOW-AGREEMENT-OBSERVE (0.4.3 · TC 그림자 일치율 실가동): shared generic shadow-agreement observer — reads canonical actual
   // coordinator decisions (seat-mail · land-ledger · repair-lane), runs coordinator-tier shadow prediction, evaluates agreement

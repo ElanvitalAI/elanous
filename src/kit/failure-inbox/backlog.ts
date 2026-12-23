@@ -48,3 +48,26 @@ export function sweepRecoveryBacklog(version: string): BacklogVerdict[] {
     }
   });
 }
+
+/**
+ * RECOVERY-CELL-CARRIES-ITS-RECORD: when the record behind a generated cell is closed with proof, nobody should pick the cell up any more
+ * (12-22: 322 of 385 such cells stayed P0 work after their record had closed). It leaves the work list as `umbrella` with the proof on it —
+ * never `done`: the record closing is not a judgement of the cell. A cell somebody holds, or that names a pull request, is left alone; what a hand wrote on it stays.
+ */
+export function retireClosedRecordCells(version: string, max: number, root = elanousStateRoot()): string[] {
+  const closed = new Map(failures(root).filter(row => row.closed !== undefined && row.proof?.trim())
+    .flatMap(row => ['FU-RECOVERY-', 'FAIL-STRUCT-'].map(kind => [kind + row.id, row] as const)));
+  const out: string[] = [];
+  for (const item of listChecklist(version).items) {
+    if (out.length >= max) break;
+    const row = closed.get(item.id);
+    if (!row || item.status !== 'yellow' || item.dispatchKind === 'umbrella' || item.writer || /#\d|\bpr:\d/iu.test(item.evidence ?? '')
+      || (item.owner && item.owner !== 'RECOVERY')) continue;
+    try {
+      setItemIfSnapshot(version, item.id, { dispatchKind: 'umbrella',
+        evidence: (item.evidence ? item.evidence + '\n' : '') + '[record-closed] ' + row.proof!.trim() + ' · original record: eln fail show ' + row.id + ' · not a completion judgement' }, 'RECOVERY', item);
+      out.push(item.id);
+    } catch { /* the cell changed meanwhile: the next sweep reads it again */ }
+  }
+  return out;
+}

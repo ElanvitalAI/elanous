@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-THROUGHPUT-KPI": {
+      "expect": "green",
+      "greenSince": "REVIEW-THROUGHPUT-KPI",
+      "reason": "A truncated review ledger cannot establish reviewer liveness."
+    }
+  }
+}

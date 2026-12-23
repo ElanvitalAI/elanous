@@ -3,7 +3,7 @@
   "entries": {
     "elan-organ/OP-ELAN-LANDING-AUDITOR-3": {
       "expect": "green",
-      "reason": "Only the remote branch tip triggers repair. A tag-only head records a branch-unknown skip.",
+      "reason": "A repair order reaches the repair lane on the own branch of that PR, also when another branch has the same tip. A deleted branch, a moved head, a branch that cannot be told apart and an unreadable branch list are four answers, and none of them orders a repair.",
       "greenSince": "2026-12-17"
     }
   }

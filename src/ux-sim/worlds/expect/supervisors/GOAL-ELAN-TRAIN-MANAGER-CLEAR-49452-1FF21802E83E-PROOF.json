@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-TRAIN-MANAGER-CLEAR-49452-1FF21802E83E-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 CLEAR-49452-1FF21802E83E",
+      "reason": "Real gatePlacement, dispatchOnce, and runShard dispatch entry points assign gate/shard work only to mirror-ready (seeded) hosts, with 0 assignments to mirror-less hosts, and re-placement reproduces pinned results."
+    }
+  }
+}

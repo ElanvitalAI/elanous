@@ -1,3 +1,4 @@
+import { loadHandSpawnPolicy } from '../kit/hand-spawn/policy.js';
 import { windowsDoctorPolicy, windowsDoctorText } from './doctor-onboarding.js';
 import { remediesFor, type DistroFamily } from './doctor-distro.js';
 import type { UsableLlm } from '../llm/usable-llm.js';
@@ -68,6 +69,8 @@ export interface ReadinessDeps {
   rgOnPath?: boolean | null;
   rgInstalledOffPath?: boolean;
   codexOnPath?: boolean | null;
+  /** Version of the first Codex on PATH; null means the probe failed. */
+  codexVersion?: string | null;
   /** Codex CLI uses a node shebang; null/undefined means not measured. */
   nodeOnPath?: boolean | null;
   /** PATH 의 codex 가 node 스크립트인가(false = 정적 바이너리 → node 불필요) · null/undefined = 못 쟀다. */
@@ -281,10 +284,24 @@ function ghAuth(deps: ReadinessDeps): ReadinessItem {
   return item('gh-auth', 'manual', `gh auth status exited ${deps.ghAuthStatus}`, GH_AUTH_REMEDY);
 }
 
+/** Strict release comparison: malformed or prerelease versions remain unmeasured. */
+export function compareToolVersions(a: string, b: string): number | null {
+  if (!/^\d+\.\d+\.\d+$/.test(a) || !/^\d+\.\d+\.\d+$/.test(b)) return null;
+  const left = a.split('.').map(Number), right = b.split('.').map(Number);
+  if (![...left, ...right].every(Number.isSafeInteger)) return null;
+  for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return left[i]! < right[i]! ? -1 : 1;
+  return 0;
+}
+
 function harnessTools(deps: ReadinessDeps, separateRg: boolean): ReadinessItem | undefined {
   const { rgOnPath, codexOnPath, nodeOnPath } = deps;
   const needsRg = !separateRg && rgOnPath === false;
   const missing = [needsRg ? 'rg' : '', codexOnPath === false ? 'codex' : ''].filter(Boolean);
+  if (codexOnPath === true && deps.codexVersion !== undefined) {
+    const minimum = loadHandSpawnPolicy().codex.pinVersion;
+    const comparison = deps.codexVersion === null ? null : compareToolVersions(deps.codexVersion, minimum);
+    if (comparison !== null && comparison < 0) return item('harness-tools', 'manual', `codex ${deps.codexVersion} is older than ${minimum} on PATH`, 'upgrade codex on PATH');
+  }
   // 정적 codex 바이너리(node 불필요)가 이미 있으면 node 부재는 결손이 아니다.
   // Windows 네이티브에서는 MCP(npx)와 실습 코드가 Node 를 기대하므로 node 부재도 처방 대상이다.
   const nodeMissing = nodeOnPath === false && (deps.platform === 'win32' || !(codexOnPath === true && deps.codexNeedsNode === false));
@@ -293,6 +310,9 @@ function harnessTools(deps: ReadinessDeps, separateRg: boolean): ReadinessItem |
     return item('harness-tools', 'manual', 'codex binary has no codex-code-mode-host next to it — its shell tool cannot start', deps.platform === 'linux' ? 'elanous doctor --fix --yes' : undefined);
   }
   if (!missing.length && !nodeMissing) {
+    if (codexOnPath === true && deps.codexVersion !== undefined &&
+      (deps.codexVersion === null || compareToolVersions(deps.codexVersion, loadHandSpawnPolicy().codex.pinVersion) === null))
+      return item('harness-tools', 'unknown', 'codex version could not be measured');
     if (separateRg && codexOnPath != null && nodeOnPath != null) return undefined;
     return rgOnPath == null || codexOnPath == null || nodeOnPath == null
       ? item('harness-tools', 'unknown', 'rg, codex or node on PATH was not measured')

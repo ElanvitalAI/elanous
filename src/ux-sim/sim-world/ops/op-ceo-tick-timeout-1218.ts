@@ -1,14 +1,14 @@
 import { strict as assert } from 'node:assert';
 import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { parse } from 'yaml';
+import { join, resolve } from 'node:path';
+import { runGraph } from '../../../graph-runner/runner.js';
 import { runOpDecide } from '../../../kit/op-decide/live.js';
 import { buildLiveTick, runCeoTick, verifyTick } from '../../../kit/op-mandate/live.js';
 import type { SimWorldScenario } from '../types.js';
 
 const nowMs = Date.parse('2026-12-18T06:00:00Z');
 const old = Date.parse('2026-12-15T06:00:00Z');
-const graph = parse(readFileSync(new URL('../../../../graphs/triggers/op-ceo-tick.yaml', import.meta.url), 'utf8'));
+const graphPath = resolve(import.meta.dir, '../../../../graphs/triggers/op-ceo-tick.yaml');
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'OP-CEO-TICK-TIMEOUT-1218',
@@ -72,7 +72,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           live.decide.worktrees('OP');
           assert.deepEqual(calls, []);
         }
-        await runCeoTick({ ...live, root, nowMs, version: '0.4.19' });
+        const graphState = await runGraph(graphPath, {
+          quiet: true,
+          deps: {
+            root,
+            runBash: async (command) => {
+              if (command.includes(' verify')) {
+                const judge = verifyTick(root, live.mandate, nowMs + elapsed, 15);
+                return { stdout: JSON.stringify(judge), stderr: '', exitCode: 0 };
+              }
+              const row = await runCeoTick({ ...live, root, nowMs, version: '0.4.19' });
+              return { stdout: JSON.stringify({ outcome: 'ok', result: row }), stderr: '', exitCode: 0 };
+            },
+          },
+        });
         assert.ok(elapsed <= 150_000);
         if (mode === 'hang') assert.ok(calls.length > 0);
         if (mode === 'spent') assert.deepEqual(calls, []);
@@ -81,10 +94,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.equal(JSON.parse(rows[0]!).at, '2026-12-18T06:00:00.000Z');
         const decisions = readFileSync(join(op, 'decisions.jsonl'), 'utf8').trim().split('\n');
         assert.ok(decisions.some(line => JSON.parse(line).key === 'breach:JUDGE-BUTLER'));
-        const judge = verifyTick(root, live.mandate, nowMs + elapsed, 15);
-        const status = graph.edges.find((e: { from: string }) => e.from === 'verify').map[String(judge.outcome)];
-        assert.equal(status, 'done');
-        ctx.recorder.event('op-ceo-tick', { mode, status, elapsed, rows: rows.length, decisions: decisions.length });
+        const expectedStatus = mode === 'hang' ? 'done' : 'failed';
+        assert.equal(graphState.status, expectedStatus);
+        assert.deepEqual(graphState.path, ['run', 'verify', expectedStatus]);
+        ctx.recorder.event('op-ceo-tick', { mode, status: graphState.status, path: graphState.path, elapsed, rows: rows.length, decisions: decisions.length });
       }
       ctx.recorder.event('op-ceo-tick.calls', { mode, calls });
     }

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/E4-DESK-READS-HOST-SLOTS": {
+      "expect": "green",
+      "greenSince": "2026-12-23 E4-DESK-READS-HOST-SLOTS",
+      "reason": "Gate desk places e4-evidence up to host slots from measured size or hostCaps and requeues busy responses without burning an infra attempt."
+    },
+    "supervisors/E4-DESK-READS-HOST-SLOTS-STALE-EDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 E4-DESK-READS-HOST-SLOTS",
+      "reason": "Stale capacity facts fall back to default hostCap and repeated busy responses never burn infra attempts."
+    },
+    "supervisors/E4-DESK-READS-HOST-SLOTS-INFRA-EDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 E4-DESK-READS-HOST-SLOTS",
+      "reason": "Real infra failures on e4-evidence still burn an infra attempt and add the failed host to avoid_hosts."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-SPOTS-NEED-NO-ASK-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 GUARDIAN-SPOTS-NEED-NO-ASK",
+      "reason": "The guardian is told that the spot fleet grows by itself inside the approved budget. It asks OP only for a new fixed machine."
+    }
+  }
+}

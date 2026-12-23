@@ -16,7 +16,7 @@
 //          수복과 인계 = an out-of-range write is refused whole (named knob · range); `--cap <knob>=-` returns the host to the YAML default.
 import type { HostTagSchema } from './host-tags.js';
 
-export const KNOB = { loadLine: 'load_line', minFreeCores: 'min_free_cores', memReserveGb: 'mem_reserve_gb', eligible: 'eligible', cpuByUse: 'cpu_by_use' } as const;
+export const KNOB = { loadLine: 'load_line', minFreeCores: 'min_free_cores', memReserveGb: 'mem_reserve_gb', eligible: 'eligible', cpuByUse: 'cpu_by_use', reviewCap: 'review_cap', memorySeats: 'memory_seats', slots: 'slots', keepUntil: 'keep_until' } as const;
 export const eligibleKnob = (purpose: string): string => `${KNOB.eligible}.${purpose}`;
 
 /** Anything that carries the registry row's GUARDIAN fields (HostFact · CapacityFact · a sim row). */
@@ -28,6 +28,12 @@ export function knobOf(f: KnobCarrier | null | undefined, key: string): number |
   if (!cap || typeof cap !== 'object') return null;
   const v = (cap as Record<string, unknown>)[key];
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+/** Pure: the moment up to which the values on this host were asked to stay · null = none, or it has passed. */
+export function keptUntil(f: KnobCarrier | null | undefined, now: Date): Date | null {
+  const sec = knobOf(f, KNOB.keepUntil);
+  return sec !== null && sec * 1000 > now.getTime() ? new Date(sec * 1000) : null;
 }
 
 export interface ResolvedKnob { readonly value: number; readonly source: 'ledger' | 'yaml' }

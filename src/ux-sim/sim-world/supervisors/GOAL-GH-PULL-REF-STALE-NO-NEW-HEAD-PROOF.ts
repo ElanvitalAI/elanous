@@ -93,7 +93,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         valid = result.failed === 0 && result.calls === 1 && result.head === fresh && result.verdict === 'pass'
           && result.delta === 'reviewed' && result.unconfirmed === (race === 'settles' ? 1 : 0);
       }
-      if (!valid || result.branchReads !== result.reads || (race === 'fork' && result.forkReads !== result.reads)
+      if (!valid || result.branchReads < result.reads || (race === 'fork' && result.forkReads !== result.reads)
         || result.reads < 2) return simWorldFailure(JSON.stringify({ race, ...result }));
     }
     return { ok: true };

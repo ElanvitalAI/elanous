@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-WATCH-BY-WORDS": {
+      "expect": "green",
+      "reason": "A chat turn registers, reports once, lists and stops a watch; a missing target is explained.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

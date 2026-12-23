@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/SUBAGENT-GRAPH-BODY-LEDGER-SCENE-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Ledger write failure (EISDIR) during suspended tool batch surfaces '[subagent incomplete · reason: graph body error: ... EISDIR]' in parent-readable task.result."
+    }
+  }
+}

@@ -91,7 +91,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return response;
       } finally { appHost.close(); }
     }
+    let step = 'init';
     try {
+      step = 'seed-notes-history';
       writeFileSync(join(sourceRoot, 'app.yaml'), `apiVersion: elanous.app/v0
 slug: notes
 title: Notes
@@ -125,6 +127,32 @@ roles: { owner: { via: nexus-session }, public: { via: public-read } }
         thumbnails.put(key, Buffer.from(`preview-${appVersion}`), { contentType: 'image/png' });
         versions.checkpoint(appId, { eventId: event.id, trigger: 'edit', summary: appVersion, thumbnailObjectKey: key });
       }
+      step = 'seed-foreign-checkpoint';
+      const foreignId = 'foreign';
+      const foreignVersion = 'foreign-v1';
+      const foreignRunId = 'foreign-run-1';
+      const foreignReceiptId = 'foreign-receipt-1';
+      const foreignFingerprint = fingerprintAppSourceDirectory(sourceRoot);
+      const foreignThumbKey = `apps/${foreignId}/versions/${foreignVersion}/${foreignFingerprint}/${foreignReceiptId}.png`;
+      lifecycle.ensureCreated(createAppLifecycleEvent({ appId: foreignId, action: 'created', environment, actor: 'user' },
+        { id: () => 'foreign-created', now: () => new Date('2026-11-12T00:00:00Z') }));
+      const foreignEvent = createAppLifecycleEvent({
+        appId: foreignId, action: 'simulated', environment, actor: 'system', outcome: 'succeeded',
+        appVersion: foreignVersion, appFingerprint: foreignFingerprint, receiptId: foreignReceiptId, runId: foreignRunId,
+      }, { id: () => 'foreign-event-1', now: () => new Date('2026-11-12T01:30:00Z') });
+      lifecycle.appendEvent(foreignEvent);
+      simulations.record({ runId: foreignRunId,
+        events: [{ kind: 'app.sim.step', appId: foreignId, runId: foreignRunId, ts: 1, data: { step: 'preview', message: 'ok', receiptId: foreignReceiptId } }],
+        receipts: [{ id: foreignReceiptId, appId: foreignId, runId: foreignRunId, appFingerprint: foreignFingerprint, outcome: 'passed', summary: foreignVersion }],
+      });
+      thumbnails.put(foreignThumbKey, Buffer.from('preview-foreign-v1'), { contentType: 'image/png' });
+      const foreignCheckpoint = versions.checkpoint(foreignId, {
+        eventId: foreignEvent.id, trigger: 'edit', summary: foreignVersion, thumbnailObjectKey: foreignThumbKey,
+      });
+      const foreignBefore = versions.list(foreignId);
+      strictEqual(foreignBefore.length, 1);
+
+      step = 'auth-and-list-versions';
       const latest = git('rev-parse', 'HEAD');
       const initial = join(root, 'initial');
       cpSync(sourceRoot, join(initial, appId), { recursive: true });
@@ -135,8 +163,11 @@ roles: { owner: { via: nexus-session }, public: { via: public-read } }
       deepStrictEqual(before.map(v => v.versionId), ['v2', 'v1']);
       const target = before[1]!;
       const request = { requestId: 'restore-request', appId, targetVersionId: target.versionId, environment, actor: 'user' } as const;
+      step = 'reject-missing-and-cross-app';
       await rejects(restore.restore({ ...request, targetVersionId: 'stale' }), { code: 'target-not-found' });
-      await rejects(restore.restore({ ...request, appId: 'foreign' }), { code: 'target-not-found' });
+      await rejects(restore.restore({ ...request, appId: foreignId }), { code: 'target-not-found' });
+      await rejects(restore.restore({ ...request, targetVersionId: foreignCheckpoint.versionId }), { code: 'target-not-found' });
+      step = 'reject-fingerprint-mismatch';
       // Leave only a different tree under the selected deployment's source prefix.
       const key = sourceKeys.get(target.versionId)!;
       const saved = join(root, 'original.json');
@@ -144,11 +175,16 @@ roles: { owner: { via: nexus-session }, public: { via: public-read } }
       thumbnails.delete(key);
       createAppSourceSnapshot(source(target.versionId));
       await rejects(restore.restore(request), { code: 'materialize-failed', message: /fingerprints differ/ });
+      step = 'reject-interrupted-materialize';
       thumbnails.put(key, readFileSync(saved), { contentType: 'application/json' });
       await rejects(restore.restore(request), { code: 'materialize-failed', message: /interrupted after staging/ });
+      step = 'verify-pre-restore-invariants';
       strictEqual(git('rev-parse', 'HEAD'), latest);
       deepStrictEqual(versions.list(appId), before);
+      deepStrictEqual(versions.list(foreignId), foreignBefore);
       strictEqual(lifecycle.events(appId).length, 3);
+      strictEqual(lifecycle.events(foreignId).length, 2);
+      step = 'restore-v1';
       restore.close();
       interrupt = false;
       restore = openRestore();
@@ -171,12 +207,14 @@ roles: { owner: { via: nexus-session }, public: { via: public-read } }
       strictEqual(git('rev-parse', 'HEAD^'), latest);
       strictEqual(git('rev-parse', 'v2'), latest);
       strictEqual(git('rev-parse', 'HEAD^{tree}'), git('rev-parse', 'v1^{tree}'));
+      step = 'replay-and-conflict';
       restore.close();
       restore = openRestore();
       deepStrictEqual(await restore.restore(request), { ...result, replayed: true });
       await rejects(restore.restore({ ...request, targetVersionId: 'v2' }), { code: 'request-conflict' });
       strictEqual(git('rev-parse', 'HEAD'), head);
       deepStrictEqual(await (await read(history)).json(), { versions: [checkpoint, ...before] });
+      step = 'verify-http-and-sqlite';
       const page = await read('/v1/apps');
       strictEqual(page.status, 200);
       const { apps: [app] } = await page.json() as { apps: Array<{
@@ -196,6 +234,7 @@ roles: { owner: { via: nexus-session }, public: { via: public-read } }
         strictEqual(receipt.appFingerprint, target.fingerprint);
         strictEqual(receipt.outcome, 'passed');
       } finally { db.close(); }
+      step = 'verify-preview-and-thumbnail';
       const preview = await read(publicAppAddress({ appSlug: appId, userSlug }));
       strictEqual(preview.status, 200);
       strictEqual((await preview.text()).includes(git('show', 'v1:web/index.html')), true);
@@ -204,7 +243,8 @@ roles: { owner: { via: nexus-session }, public: { via: public-read } }
       ctx.recorder.event('app.restore.proved', { from: target.versionId, to: checkpoint.versionId, head, receipt: checkpoint.receiptId });
       return { ok: true };
     } catch (error) {
-      return { ok: false, diff: error instanceof Error ? error.message : String(error) };
+      const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
+      return { ok: false, reason: `step:${step}`, diff: `[${step}] ${detail}` };
     } finally { restore.close(); versions.close(); simulations.close(); lifecycle.close(); }
   },
 }];

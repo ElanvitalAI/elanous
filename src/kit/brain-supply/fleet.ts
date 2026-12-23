@@ -10,10 +10,11 @@ export function fleetBrainRequest(g: Goal, batchBrain: string | undefined, contr
   weights = liveMixWeights) {
   const shape = g.deliverable ? 'document' : 'code';
   const brain = g.brain ?? batchBrain;
-  if (brain || g.deliverable || !contract.fleet) return { shape, ...(brain ? { brain } : {}) };
+  if (brain) return { shape, brain };
   const cellId = g.cellId ?? g.id;
   // CAPSULE-BRAIN-BY-DOOR: HQ's brain door already chose for this host, in order — the worker pings, it does not draw again.
   if (g.brains?.length) return { shape, tierLadder: [...g.brains] };
+  if (g.deliverable || !contract.fleet) return { shape };
   const words = new Set([cellId, g.goal, g.priority, g.difficulty].join(' ').toLowerCase().split(/[^a-z0-9]+/u));
   const { tiers } = contract.fleet;
   const tier = (['hard', 'medium', 'easy'] as const).find(t =>

@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { acceptSpotSignal, spotDrain, spotSafety } from '../../../worker/spot-park.js';
 import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath } from '../../../worker/spot-checkpoint.js';
-import { missionParkScript, nodeCheckpoint, nodePlace, readCheckpointState, readLedger } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { nodeCheckpoint, nodePlace, readCheckpointState, readLedger } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { missionParkScript } from '../../../kit/fleet-conductor/mission-copy-script.js';
 import { liveFetchCheckpoints, liveSeedResume } from '../../../kit/fleet-conductor/spot-checkpoint-hq.js';
 import { dispatchOnce, fileDeskStore, finish } from '../../../kit/gate-desk/index.js';
 import { loadJobKinds } from '../../../kit/gate-desk/live.js';
@@ -23,8 +24,8 @@ test('GOAL-SPOT-PARK-GRACEFUL-PROOF · warning, interruption, durable handoff an
     const io = { policy, storeAbs: join(root, 'store'), objectsFromAbs: w.hq, remoteRepo: '', url: (h: string) => h === source ? w.spot : w.next };
     const drain = (host: string) => spotDrain(root, host);
     const c = rig(join(root, 'fleet'), id, h => h === source, { drain,
-      goingAway: h => drain(h)?.signal === 'interrupt',
-      parkMission: () => { execFileSync('sh', ['-c', missionParkScript(id, policy.capsule.refPrefix)], { cwd: w.spot }); return true; },
+      goingAway: h => drain(h)?.signal === 'interrupt', cancelMission: () => true,
+      parkMission: (_h, _b, _id, stopped) => { execFileSync('sh', ['-c', missionParkScript(id, policy, stopped ? 'stopped' : true)], { cwd: w.spot }); return true; },
       fetchCheckpoints: h => liveFetchCheckpoints(h, io), seedResume: (h, ck) => liveSeedResume(h, ck, io),
     }, policy);
     c.hosts = [source];

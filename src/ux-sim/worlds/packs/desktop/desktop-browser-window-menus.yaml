@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: ELANOUS-BROWSER-WINDOW-MENUS
-    module: src/ux-sim/sim-world/desktop/desktop-browser-window-menus.ts

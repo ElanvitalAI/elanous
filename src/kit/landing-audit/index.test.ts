@@ -2,7 +2,9 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { auditLanding, loadAuditPolicy, refusalRows } from './index.js';
+import { landRepairPlan } from '../elan-organ/rx-levers-bodies.js';
+import { readRepairWake } from '../smart-merge/repair-lane.js';
+import { actResultOf, auditLanding, consecutiveDoorFailures, loadAuditPolicy, refusalRows } from './index.js';
 import { observeLedgerReceivers, runAudit } from './live.js';
 
 const NOW = Date.parse('2026-12-09T00:30:00Z');
@@ -104,7 +106,7 @@ test('the previous owner did not consume (no row on a prescribed PR since) → i
   expect(took.notices).toEqual([]);
 });
 
-test('live: COS through its intake ledger · OP not-landed without ceo ticks (never «unobserved») · build-red carries cars', () => {
+test('live: COS through steward-mail tick time · OP not-landed without ceo ticks (never «unobserved») · build-red carries cars', () => {
   const root = mkdtempSync(join(tmpdir(), 'landing-audit-live-'));
   try {
     mkdirSync(join(root, 'land-graph'), { recursive: true });
@@ -112,6 +114,8 @@ test('live: COS through its intake ledger · OP not-landed without ceo ticks (ne
     writeFileSync(join(root, 'land-graph', 'train.jsonl'), train.map(r => JSON.stringify(r)).join('\n') + '\n');
     mkdirSync(join(root, 'cos'), { recursive: true });
     writeFileSync(join(root, 'cos', 'intake.jsonl'), JSON.stringify({ id: 'i1', at: NOW - 5 * 60_000, decidedAt: NOW - 5 * 60_000, decision: 'direct', owner: 'TRAIN-MANAGER' }) + '\n');
+    mkdirSync(join(root, 'loop-agents', 'steward-mail'), { recursive: true });
+    writeFileSync(join(root, 'loop-agents', 'steward-mail', 'last-tick.json'), JSON.stringify({ at: new Date(NOW - 5 * 60_000).toISOString() }));
     const a = runAudit({ stateRoot: root, nowMs: NOW, run: null });
     if ('reason' in a) throw new Error(a.reason);
     expect(a.receivers.COS).toBe('up');
@@ -119,6 +123,20 @@ test('live: COS through its intake ledger · OP not-landed without ceo ticks (ne
     expect(a.observed?.COS).toMatchObject({ state: 'up', ageMin: 5, prescription: true });
     expect(a.top[0]).toMatchObject({ id: 'build-red', count: 2, prs: [44531, 44532], trains: [{ culprit: 'unattributed', cars: [44531, 44532] }] });
     expect([a.receivers.COS, a.receivers.OP]).not.toContain('unobserved');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('live: COS liveness reads steward-mail tick time rather than intake.jsonl last line', () => {
+  const root = mkdtempSync(join(tmpdir(), 'landing-audit-cos-tick-'));
+  try {
+    mkdirSync(join(root, 'cos'), { recursive: true });
+    mkdirSync(join(root, 'loop-agents', 'steward-mail'), { recursive: true });
+    writeFileSync(join(root, 'cos', 'intake.jsonl'), JSON.stringify({ id: 'i1', at: NOW - 180 * 60_000, decidedAt: NOW - 180 * 60_000, decision: 'direct', owner: 'TRAIN-MANAGER' }) + '\n');
+    writeFileSync(join(root, 'loop-agents', 'steward-mail', 'last-tick.json'), JSON.stringify({ at: new Date(NOW - 3 * 60_000).toISOString() }));
+    expect(observeLedgerReceivers(root, NOW, 60, 1 << 20).COS).toEqual({ state: 'up', ledger: 'cos/intake.jsonl', ageMin: 3, prescription: false });
+    writeFileSync(join(root, 'cos', 'intake.jsonl'), JSON.stringify({ id: 'i2', at: NOW - 1 * 60_000, decidedAt: NOW - 1 * 60_000, decision: 'direct', owner: 'TRAIN-MANAGER' }) + '\n');
+    writeFileSync(join(root, 'loop-agents', 'steward-mail', 'last-tick.json'), JSON.stringify({ at: new Date(NOW - 95 * 60_000).toISOString() }));
+    expect(observeLedgerReceivers(root, NOW, 60, 1 << 20).COS).toEqual({ state: 'down', ledger: 'cos/intake.jsonl', ageMin: 95, prescription: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -139,9 +157,119 @@ test('live: a quiet COS intake with a fresh capacity heartbeat is up · both sta
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('live: valid steward-mail tick takes precedence over a newer cos/inspection.json', () => {
+  const root = mkdtempSync(join(tmpdir(), 'landing-audit-cos-tick-priority-'));
+  try {
+    mkdirSync(join(root, 'cos'), { recursive: true });
+    mkdirSync(join(root, 'loop-agents', 'steward-mail'), { recursive: true });
+    writeFileSync(join(root, 'loop-agents', 'steward-mail', 'last-tick.json'), JSON.stringify({ at: new Date(NOW - 95 * 60_000).toISOString() }));
+    const beat = join(root, 'cos', 'inspection.json');
+    writeFileSync(beat, '{"missing":0}');
+    utimesSync(beat, new Date(NOW - 2 * 60_000), new Date(NOW - 2 * 60_000));
+    expect(observeLedgerReceivers(root, NOW, 60, 1 << 20).COS).toEqual({ state: 'down', ledger: 'cos/intake.jsonl', ageMin: 95, prescription: false });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('a repair lane conflict goes directly to recovery', () => {
   const rows = refusalRows([], [{ at: at(1), event: 'decision', action: 'refuse', cls: 'merge-conflict',
     pr: 42, head: 'a'.repeat(40), why: 'repair-lane' }], NOW - 3_600_000, NOW + 1);
   const audit = auditLanding({ ...base, rows });
   expect(audit.acts.find(a => a.act === 'repair-one')).toMatchObject({ owner: 'RUN-DOCTOR', pr: 42 });
+});
+
+test('repair-one queues into repair-wake.json idempotently; failed acts record 처방 못 함 and escalate after 3 consecutive failures', () => {
+  expect(actResultOf(0)).toBe('done');
+  expect(actResultOf(null)).toBe('처방 못 함');
+  expect(actResultOf(1)).toBe('처방 못 함');
+
+  const root = mkdtempSync(join(tmpdir(), 'landing-audit-wake-'));
+  try {
+    mkdirSync(join(root, 'land-graph'), { recursive: true });
+    writeFileSync(join(root, 'land-graph', 'ledger.jsonl'), [
+      JSON.stringify({ at: at(10), event: 'decision', action: 'refuse', cls: 'ratchet-preflight', pr: 71, head: 'a'.repeat(40), why: 'ratchet=1' }),
+      JSON.stringify({ at: at(5), event: 'decision', action: 'refuse', cls: 'stale-head', pr: 72, head: 'b'.repeat(40), why: 'stale' }),
+    ].join('\n') + '\n');
+    const calls: string[][] = [];
+    const run = (argv: readonly string[]) => { calls.push([...argv]); return { rc: null, out: 'timeout' }; };
+    const a1 = runAudit({ stateRoot: root, nowMs: NOW, run, branchOf: () => null });
+    if ('reason' in a1) throw new Error(a1.reason);
+    expect(calls.some(c => c[0] === 'land' && c[1] === 'repair')).toBe(false);
+    expect(readRepairWake(root)?.prs.map(p => p.pr)).toEqual([71]);
+    expect(a1.acts.find(a => a.act === 'repair-one')?.result).toBe('done');
+    expect(a1.acts.find(a => a.act === 'pregate-head')?.result).toBe('처방 못 함');
+
+    const a2 = runAudit({ stateRoot: root, nowMs: NOW + 60_000, run, branchOf: () => null });
+    const a3 = runAudit({ stateRoot: root, nowMs: NOW + 120_000, run, branchOf: () => null });
+    if ('reason' in a2 || 'reason' in a3) throw new Error('unexpected reason');
+    expect(readRepairWake(root)?.prs.filter(p => p.pr === 71)).toHaveLength(1);
+    expect(consecutiveDoorFailures([a1, a2], a3.acts, 3).map(d => d.act)).toContain('pregate-head');
+    expect(a3.notices?.some(n => n.why.includes('pregate-head') && n.why.includes('3번 연속'))).toBe(true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('landRepairPlan reads decision/refuse and train rows in addition to refused', () => {
+  const plan = landRepairPlan({
+    churnClasses: ['merge-conflict'],
+    ledger: [{ at: at(10), pr: 81, head: 'a'.repeat(40), event: 'decision', action: 'refuse', cls: 'merge-conflict' }],
+    train: [{ at: at(5), pr: 82, head: 'b'.repeat(40), event: 'train.parked', why: 'needs-merge' } as never],
+    repairs: [],
+    excluded: new Map(),
+    wake: [],
+  }, NOW);
+  expect(plan.classes.length).toBeGreaterThanOrEqual(2);
+  expect(plan.heads.map(h => h.pr)).toEqual([81, 82]);
+});
+
+test('landRepairPlan tracks newer heads and train.landed from train rows and prunes stale wakes', () => {
+  const h1 = '1'.repeat(40);
+  const h2 = '2'.repeat(40);
+  const h3 = '3'.repeat(40);
+  const plan = landRepairPlan({
+    churnClasses: ['merge-conflict'],
+    ledger: [],
+    train: [
+      { at: at(20), pr: 91, head: h1, event: 'train.parked', why: 'needs-merge' },
+      { at: at(10), pr: 91, head: h2, event: 'train.unpark' },
+      { at: at(18), pr: 92, head: h3, event: 'train.parked', why: 'needs-merge' },
+      { at: at(8), pr: 92, head: h3, event: 'train.landed' },
+    ],
+    repairs: [],
+    excluded: new Map(),
+    wake: [
+      { pr: 91, head: h1, at: at(19) },
+      { pr: 92, head: h3, at: at(17) },
+    ],
+  }, NOW);
+  expect(plan.heads).toEqual([]);
+  expect(plan.prune.sort()).toEqual([`91@${h1}`, `92@${h3}`].sort());
+});
+
+test('consecutiveDoorFailures escalates fail-fail-fail-success in one runAudit and resets streak for the next run', () => {
+  const root = mkdtempSync(join(tmpdir(), 'landing-audit-streak-'));
+  try {
+    mkdirSync(join(root, 'land-graph'), { recursive: true });
+    writeFileSync(join(root, 'land-graph', 'ledger.jsonl'), [
+      JSON.stringify({ at: at(20), event: 'decision', action: 'refuse', cls: 'stale-head', pr: 101, head: 'a'.repeat(40), why: 'stale' }),
+      JSON.stringify({ at: at(18), event: 'decision', action: 'refuse', cls: 'stale-head', pr: 102, head: 'b'.repeat(40), why: 'stale' }),
+      JSON.stringify({ at: at(16), event: 'decision', action: 'refuse', cls: 'stale-head', pr: 103, head: 'c'.repeat(40), why: 'stale' }),
+      JSON.stringify({ at: at(14), event: 'decision', action: 'refuse', cls: 'stale-head', pr: 104, head: 'd'.repeat(40), why: 'stale' }),
+    ].join('\n') + '\n');
+    const policy = { ...base.policy, acts_per_class_max: 4, door_fail_escalate_after: 3 };
+    let call = 0;
+    const run = () => {
+      call++;
+      return call <= 3 ? { rc: 1, out: `fail-${call}` } : { rc: 0, out: 'ok' };
+    };
+    const a1 = runAudit({ stateRoot: root, nowMs: NOW, run, policy, branchOf: () => 'OP/test' });
+    if ('reason' in a1) throw new Error(a1.reason);
+    expect(a1.acts.map(a => a.rc)).toEqual([1, 1, 1, 0]);
+    expect(a1.notices?.some(n => n.why.includes('pregate-head') && n.why.includes('3번 연속'))).toBe(true);
+
+    writeFileSync(join(root, 'land-graph', 'ledger.jsonl'),
+      JSON.stringify({ at: at(5), event: 'decision', action: 'refuse', cls: 'stale-head', pr: 105, head: 'e'.repeat(40), why: 'stale' }) + '\n',
+    );
+    const a2 = runAudit({ stateRoot: root, nowMs: NOW + 60_000, run: () => ({ rc: 1, out: 'fail-after-reset' }), policy, branchOf: () => 'OP/test' });
+    if ('reason' in a2) throw new Error(a2.reason);
+    expect(a2.notices?.some(n => n.why.includes('pregate-head'))).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

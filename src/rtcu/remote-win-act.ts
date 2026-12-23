@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { mkdirSync, rmdirSync } from 'node:fs';
+import { join } from 'node:path';
 import policy from '../../graphs/policies/remote-win-act.yaml';
 import { debug } from '../debug/log.js';
 import {
@@ -98,7 +101,11 @@ export interface WindowsActTransport {
    */
   send(step: RemoteActStep): Promise<RemoteActReceipt>;
 }
-export async function runRemoteWindowsActs(run: string, steps: readonly RemoteActStep[], transport: WindowsActTransport) {
+/** journalDir must be an existing durable directory shared by all dispatchers for this run.
+ * A remaining run marker means delivery may have occurred: a person must inspect the member
+ * ledger and reconcile the run before removing it. Never clear markers automatically on restart.
+ */
+export async function runRemoteWindowsActs(run: string, steps: readonly RemoteActStep[], transport: WindowsActTransport, journalDir: string) {
   const receipts: RemoteActReceipt[] = [];
   for (const step of steps) {
     let row: RemoteActReceipt = { run, id: step.id, member: step.member, status: 'needs-human', attempts: 0, reason: 'Invalid run identity' };
@@ -106,12 +113,16 @@ export async function runRemoteWindowsActs(run: string, steps: readonly RemoteAc
       if (step.run === run) {
         if (!await transport.ready(step.member)) row = { ...row, status: 'waiting', reason: 'Member offline; resume when ready' };
         else {
+          // Exclusive creation fences concurrent dispatchers and survives process restart.
+          const marker = join(journalDir, createHash('sha256').update(run).digest('hex'));
+          mkdirSync(marker);
           const reply = await transport.send(step);
           row = reply.run === run && reply.id === step.id && reply.member === step.member
             && ['done', 'waiting', 'needs-human'].includes(reply.status)
             && Number.isInteger(reply.attempts) && reply.attempts >= 0 && reply.attempts <= retries + 1
             && (reply.status !== 'done' || !!reply.screenshot)
             ? reply : { ...row, reason: 'Member receipt mismatch or missing screenshot' };
+          if (row.status === 'done') rmdirSync(marker);
         }
       }
     } catch { row = { ...row, reason: 'Delivery uncertain; reconcile member ledger before retry' }; }

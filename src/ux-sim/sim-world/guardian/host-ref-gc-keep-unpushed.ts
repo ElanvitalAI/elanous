@@ -28,6 +28,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     git('init', '-q', '--bare', '-b', 'main', origin);
     git('remote', 'add', 'origin', origin);
     git('push', '-q', 'origin', 'main');
+    // the forge by name, this folder in fact: only what the forge holds may confirm a deletion
+    const policy = loadGitHygienePolicy();
+    const url = `https://${policy.fetch.forge_host}/sample/project.git`;
+    git('remote', 'set-url', 'origin', url);
+    git('config', `url.${origin}.insteadOf`, url);
     git('branch', 'merged');
     git('branch', 'OP/native');
     git('pack-refs', '--all');
@@ -45,12 +50,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     rmSync(stale, { recursive: true });
     const admin = join(repo, '.git/worktrees/stale');
     const hadAdmin = existsSync(admin);
-    const [row] = convergeGitHost({ ...loadGitHygienePolicy(),
-      repos: { fixture: { paths: [repo], open_prs: false, ref_budget: 20 } } }, Date.now(), home);
+    const hygiene = { ...policy, repos: { fixture: { paths: [repo], open_prs: false, ref_budget: 20 } } };
+    const now = Date.now();
+    const [early] = convergeGitHost(hygiene, now, home); // the first pass only starts the clock
+    const waited = early?.status === 'ok' && early.deleted?.length === 0 && git('rev-parse', '--verify', 'refs/heads/merged') === base;
+    const [row] = convergeGitHost(hygiene, now + (policy.deletion.min_age_days + 1) * 86_400_000, home);
     execFileSync('bash', ['-c', MAINT_STEPS.find(step => step.id === 'worktrees')!.cmd], { env });
     const heads = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads').split('\n');
     const C1 = heads.includes('refs/heads/loose-only ' + tip) && heads.includes('refs/heads/op/native ' + base);
-    const E1 = hadAdmin && !existsSync(admin) && !heads.some(h => h.startsWith('refs/heads/merged '))
+    const E1 = waited && hadAdmin && !existsSync(admin) && !heads.some(h => h.startsWith('refs/heads/merged '))
       && row?.kept?.some(k => k.reason === 'kept-unpushed' && k.branch === 'loose-only' && k.tip === tip);
     const U1 = packed.includes(base + ' refs/heads/OP/native\n') && loose === tip
       && git('rev-parse', '--verify', 'refs/heads/OP/native') === tip

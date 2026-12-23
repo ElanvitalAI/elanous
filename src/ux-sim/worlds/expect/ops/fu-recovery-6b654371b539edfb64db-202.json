@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-6B654371B539EDFB64DB-202": {
+      "expect": "red",
+      "reason": "The original failure-inbox record is unavailable, so its root cause and regression remain unverified.",
+      "redReason": "Original failure record unavailable"
+    }
+  }
+}

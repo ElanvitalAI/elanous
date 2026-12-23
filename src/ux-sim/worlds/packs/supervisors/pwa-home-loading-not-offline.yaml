@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PWA-HOME-LOADING-NOT-OFFLINE
+    module: src/ux-sim/sim-world/supervisors/pwa-home-loading-not-offline.ts
+    packages: [apps/pwa]

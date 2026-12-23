@@ -22,6 +22,9 @@ const hosts: PlacementHost[] = [
   { host: 'mbp', cap: 8, load1: 6, ncpu: 10 }, // 출처: #43687 remote host fixture with a higher load.
 ];
 
+// source: the 12-09 incident — two terra slots on the HQ lane (review-host-caps.yaml placement.acp_local_slots.terra at the time)
+const TERRA_SLOTS_1209 = 2;
+
 test('12-07 11:1x: Claude stays on signed-in HQ, then the same PR falls back to load-spread Terra', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'review-brain-sim-'));
   const path = join(dir, 'events.jsonl');

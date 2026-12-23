@@ -14,7 +14,7 @@ import type { PrInfo } from '../../../land-graph/land-graph.js';
 import { loadReviewHoldPolicy, readReviewWaivers, reviewAdmission, type ReviewHoldFacts, type ReviewRecord } from '../../../land-graph/review-hold.js';
 import { readReviewProof } from '../../../kit/review-loop/proof.js';
 import { loadReviewTriagePolicy, type TriageContract } from '../../../land-graph/review-finding-triage.js';
-import { loadReviewWaiverPolicy, readAudit, runReviewWaiver, type ReviewWaiverPorts, type Sec4Llm } from '../../../land-graph/review-waiver.js';
+import { loadReviewWaiverPolicy, readAudit, runReviewWaiver, type ReviewWaiverPorts } from '../../../land-graph/review-waiver.js';
 import type { SimWorldScenario } from '../types.js';
 
 export interface TriageSample { readonly pr: number; readonly expect: 'delegate' | 'repair' | 'split'; readonly findings: readonly string[] }
@@ -68,7 +68,7 @@ export const SECURITY_ONLY: TriageSample = { pr: 45901, expect: 'delegate', find
 /** `contracts` = the cell contract the live port reads per PR · `priorMust` = the must of an earlier FAIL head of the PR (one saved
  *  review-results row on another head · REVIEW-TRIAGE-DEFAULT-NOT-EDGE carry-over). */
 export async function runTriageTick(samples: readonly TriageSample[], o: { triage?: boolean; failRounds?: Readonly<Record<number, number>>;
-  contracts?: Readonly<Record<number, TriageContract>>; priorMust?: Readonly<Record<number, readonly string[]>>; recheckLlm?: Sec4Llm | null;
+  contracts?: Readonly<Record<number, TriageContract>>; priorMust?: Readonly<Record<number, readonly string[]>>;
   /** An authorized seat's «[review-over-strict]» rationale comment on these PRs (written after the FAIL). */
   rationale?: readonly number[];
   /** The saved review history exists but cannot be read (review-results is a file). */
@@ -127,7 +127,6 @@ export async function runTriageTick(samples: readonly TriageSample[], o: { triag
       reviewHoldPolicy: () => hold, callLLM: null,
       ...(o.triage === false ? {} : { reviewTriagePolicy: () => loadReviewTriagePolicy() }),
       ...(o.contracts ? { contractOf: (p: PrInfo) => o.contracts?.[p.number] ?? null } : {}),
-      ...(o.recheckLlm ? { triageRecheckLlm: o.recheckLlm } : {}),
       ...(o.r1Overlap !== undefined ? { r1ClaimOverlap: () => o.r1Overlap ?? null } : {}),
     };
     const out = await runReviewWaiver(ports, policy, { root: join(root, 'graph-state') });
@@ -141,7 +140,6 @@ export async function runTriageTick(samples: readonly TriageSample[], o: { triag
       admissionAfter: new Map(items.map(p => [p.number, ports.admission!(p)])), waiverRows: samples.map(s => readReviewWaivers(root, hold, s.pr).length).reduce((a, b) => a + b, 0),
       waiverBy: samples.flatMap(s => readReviewWaivers(root, hold, s.pr).map(w => String((w as { by?: unknown }).by))),
       autoRationale: audit.filter(a => a.outcome === 'auto-rationale-posted').length, commentReads, posted,
-      rechecks: audit.filter(a => String(a.outcome).startsWith('triage-recheck')).map(a => ({ pr: a.pr, outcome: String(a.outcome), why: String((a as { why?: unknown }).why ?? '') })),
       waiting: out.waiting.length, detail: JSON.stringify({ waived: out.waived, repair: out.repair, waiting: out.waiting, timing: out.timing }).slice(0, 2000),
     };
   } finally { rmSync(root, { recursive: true, force: true }); }

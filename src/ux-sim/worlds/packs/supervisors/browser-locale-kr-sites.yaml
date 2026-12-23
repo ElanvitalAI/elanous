@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-LOCALE-KR-SITES-PROOF
+    module: src/ux-sim/sim-world/browser-world/kr-site-friction.ts
+  - id: BROWSER-LOCALE-KR-SITES-EMPTY
+    module: src/ux-sim/sim-world/browser-world/kr-site-friction.ts
+  - id: BROWSER-LOCALE-KR-SITES-UNSAFE-URL
+    module: src/ux-sim/sim-world/browser-world/kr-site-friction.ts

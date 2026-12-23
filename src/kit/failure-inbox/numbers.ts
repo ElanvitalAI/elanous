@@ -1,4 +1,5 @@
 import { causeSignature } from '../incident/read-failure.js';
+import { failureRetro } from './retro.js';
 import { failures, type Failure } from './index.js';
 import { opsNumber } from '../ops-values/reader.js';
 const minute = 60_000, hour = 60 * minute;
@@ -28,7 +29,7 @@ function failureClusters(open: Failure[]) {
 }
 
 export function failureNumbers(root: string, now: number) {
-  const rows = failures(root).filter(r => r.submitted <= now);
+  const rows = failures(root).filter(r => r.submitted <= now && r.verdict !== 'SUPPRESSED');
   const active = rows.filter(r => r.closed === undefined || r.closed > now);
   const clusters = failureClusters(active);
   const top = clusters[0];
@@ -60,8 +61,9 @@ export function failureNumbers(root: string, now: number) {
   const closeTarget = targets.failure_close_p50_min;
   const closeState = closeP50 === null ? 'unmeasured' : closeP50 <= closeTarget ? 'met' : 'breached';
   const kpiLine = `failure_close_p50_min · ${closeP50 ?? 'unmeasured'} · target <= ${closeTarget} min · ${closeState}`;
-  return { ...metrics, targets, clusters, open: ages.length, oldestMin: oldest, closedPerHour: closed,
-    line: `failures · open ${ages.length} · oldest ${oldest}m · closed/h ${closed}\n${kpiLine}\n${clusterLine}` };
+  const retro = failureRetro(rows, root, now);
+  return { ...metrics, retro, targets, clusters, open: ages.length, oldestMin: oldest, closedPerHour: closed,
+    line: `failures · open ${ages.length} · oldest ${oldest}m · closed/h ${closed}\n${kpiLine}\n${clusterLine}\n${retro.line}` };
 }
 
 /** Stable incident identity prevents a persistent breach from summoning every tick. */

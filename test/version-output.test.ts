@@ -9,6 +9,12 @@ setDefaultTimeout(240_000);
 const repo = join(import.meta.dir, '..');
 const cli = join(repo, 'bin/elanous.mjs');
 
+function matchesVersionOutput(output: string, packageVersion: string, revision: string): boolean {
+  const fields = output.split(' ');
+  return fields[0] === packageVersion && fields.at(-1) === revision &&
+    (fields.length === 2 || (fields.length === 3 && /^\d{6}_\d{4}$/.test(fields[1]!)));
+}
+
 function version(cwd: string, flag = '--version'): string {
   const result = spawnSync('bun', [cli, flag], {
     cwd,
@@ -32,7 +38,16 @@ test('version reports the package version and current checkout revision', () => 
   const packageVersion = (JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')) as { version: string }).version;
   const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' });
   expect(head.status, head.stderr).toBe(0);
-  expect(output).toBe(`${packageVersion} ${head.stdout.trim()}`);
+  // cliVersionLine keeps the revision last and may insert a KST build stamp (yymmdd_hhmm).
+  expect(matchesVersionOutput(output, packageVersion, head.stdout.trim())).toBe(true);
+});
+
+test('version output accepts a KST stamp and preserves the exact version and revision', () => {
+  expect(matchesVersionOutput('0.4.23 261221_1337 abc123', '0.4.23', 'abc123')).toBe(true);
+  expect(matchesVersionOutput('0.4.23 abc123', '0.4.23', 'abc123')).toBe(true);
+  expect(matchesVersionOutput('0x4x23 261221_1337 abc123', '0.4.23', 'abc123')).toBe(false);
+  expect(matchesVersionOutput('0.4.23 261221_133 abc123', '0.4.23', 'abc123')).toBe(false);
+  expect(matchesVersionOutput('0.4.23 261221_1337 wrong', '0.4.23', 'abc123')).toBe(false);
 });
 
 test('standalone -V uses the same package version and checkout revision', () => {

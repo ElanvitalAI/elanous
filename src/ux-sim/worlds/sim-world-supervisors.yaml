@@ -162,6 +162,10 @@ scenarios:
   - { id: GOAL-IMMUNE-RECOVERY-TRIAGE-ROUTE-V3-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-RECOVERY-TRIAGE-ROUTE-V3-PROOF.ts }
   - { id: immune-triage-concurrent-supply, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-RECOVERY-TRIAGE-ROUTE-V3-PROOF.ts }
   - { id: immune-triage-stale-alias-timeout, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-RECOVERY-TRIAGE-ROUTE-V3-PROOF.ts }
+  - { id: GOAL-IMMUNE-FAILURE-RECEIPT-PR-LINK-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-FAILURE-RECEIPT-PR-LINK-PROOF.ts }
+  - { id: immune-link-reissued-pr, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-FAILURE-RECEIPT-PR-LINK-PROOF.ts }
+  - { id: immune-link-explicit-close-isolated, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-FAILURE-RECEIPT-PR-LINK-PROOF.ts }
+  - { id: immune-link-every-closing-path, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-FAILURE-RECEIPT-PR-LINK-PROOF.ts }
   - id: GOAL-UNION-PATTERN-MAPREDUCE-PROOF
     module: src/ux-sim/sim-world/supervisors/union-pattern-mapreduce.ts
   - id: UNION-MAP-CONCURRENT-WRITER
@@ -185,3 +189,12 @@ scenarios:
     module: src/ux-sim/sim-world/supervisors/union-pattern-teammates.ts
   - id: UNION-PIPELINE-BOUNDED-ROUNDS
     module: src/ux-sim/sim-world/supervisors/union-pattern-teammates.ts
+
+  - id: GOAL-FAIL-CLOSE-REAPS-FU-GOALS-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-FAIL-CLOSE-REAPS-FU-GOALS-PROOF.ts
+
+  - id: FAIL-CLOSE-REAPS-STALE-AND-OPEN
+    module: src/ux-sim/sim-world/supervisors/GOAL-FAIL-CLOSE-REAPS-FU-GOALS-PROOF.ts
+
+  - id: FAIL-CLOSE-REAPS-LEDGER-BUSY
+    module: src/ux-sim/sim-world/supervisors/GOAL-FAIL-CLOSE-REAPS-FU-GOALS-PROOF.ts

@@ -15,6 +15,21 @@ export interface PlayStub {
   readonly delayMs?: number;
 }
 
+export interface SimGridEvent {
+  readonly node: string;
+  readonly device: string;
+  readonly kind: 'vm' | 'pod' | 'spot';
+  readonly phase: 'leased' | 'warning' | 'reclaimed' | 'pod-death' | 'released';
+  readonly at: string;
+  readonly evidence?: string;
+}
+
+export interface SimGridSnapshot {
+  readonly events: readonly SimGridEvent[];
+  readonly activeLeases: number;
+  readonly costUsd: number;
+}
+
 /** A named set of assumptions — everything that goes INTO a Play, in one place (대표 06:4x «가정·변수 쉽게 통제»). */
 export interface PlayAssumptionSet {
   readonly name: string;
@@ -28,8 +43,8 @@ export interface PlayAssumptionSet {
   readonly failFirst?: Readonly<Record<string, number>>;
   /** LLM-shaped nodes: replay a recorded cassette or answer with a deterministic stub. Never a live call. */
   readonly llm?: 'replay' | 'stub';
-  /** Grid devices the Play's body nodes see (M1 · ignored in M0 except echoed back). */
-  readonly grid?: Readonly<Record<string, { readonly state: 'up' | 'down' | 'slow' | 'reclaimed'; readonly latencyMs?: number }>>;
+  /** Grid devices available to Play. Device names are local to the assumption set. */
+  readonly grid?: Readonly<Record<string, { readonly state: 'up' | 'down' | 'slow' | 'reclaimed'; readonly latencyMs?: number; readonly kind?: 'vm' | 'pod' | 'spot'; readonly preset?: string }>>;
   readonly budgetUsd?: number;
   /** Node id → `with:` overrides applied for this set only (never written to the graph). */
   readonly vars?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
@@ -128,6 +143,7 @@ export interface PlayResult {
   readonly interventions: readonly PlayIntervention[];
   /** Always 0 in sim (fake boundary) — shown so the user sees «0원 Play». */
   readonly costUsd: number;
+  readonly grid?: SimGridSnapshot;
   readonly llmCalls: { readonly replayed: number; readonly stubbed: number; readonly live: 0 };
 }
 

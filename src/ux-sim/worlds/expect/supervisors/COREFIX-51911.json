@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-51911": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-51911",
+      "reason": "The update repairs the command file the installer broke and leaves a file the person changed byte for byte, naming it."
+    }
+  }
+}

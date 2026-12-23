@@ -1,4 +1,4 @@
-// TC STAGE METER — the cmd node of graphs/triggers/stage-meter.yaml (recipe stage-meter-node · one operation: measure).
+// TC STAGE METER — the cmd node of graphs/triggers/stage-meter.yaml (recipe stage-meter-node · operations: measure, situation).
 // 대표 12-21 08:2x «병목 의사는 필요 없다 · TC 가 흡수»: the bottleneck doctor's prescription body retires; its measurement stays as
 // TC's gauge (decision BD-MERGE-INTO-TC 12-19 «진단 = TC 감지 멤버 · 처방·사다리 = TC 하나»). One writer of the stage numbers:
 // <stateRoot>/stage-meter/observations.jsonl (one row per tick: at · metrics · throughputAt · probes) ⊕ last-tick.json.
@@ -10,6 +10,7 @@ import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { loadDoctor, observe, type Config, type ObserveIo } from '../bottleneck-doctor/live.js';
 import type { Facts } from '../bottleneck-doctor/index.js';
 
+import { situationDir } from '../liaison/live.js';
 import { liveOutput } from '../stage-capacity/output.js';
 import { stageMeterHome, stageMeterLogPath } from './paths.js';
 export { STAGE_METER_LOG, stageMeterHome, stageMeterLogPath } from './paths.js';
@@ -31,11 +32,41 @@ export async function meterOnce(root: string, now: number, io: { observe: Observ
   return row;
 }
 
-interface Context { input?: { vars?: { stateRoot?: string } }; nodeInput: { operation: string } }
+/** Rewrite the situation file only when it is older than refresh_min (declared on the trigger node): BRD and other readers
+ *  refuse it after 30 minutes, one write takes about 15 s, and the meter runs every 5 minutes. */
+export interface SituationIo { writtenAt: (root: string) => number | null; write: (root: string, now: Date) => Promise<void> }
 
-export async function runStageMeterNode(context: Context, io?: { observe: Observe }): Promise<{ outcome: 'ok'; at: string; metrics: number }> {
+const liveSituation: SituationIo = {
+  writtenAt: root => {
+    try { const at = Date.parse(JSON.parse(readFileSync(join(situationDir(root), 'situation.json'), 'utf8')).at); return Number.isFinite(at) ? at : null; } catch { return null; }
+  },
+  write: async (root, now) => {
+    const seatState = (await import('../../loops/trigger-cli.js')).seatStateRoot();
+    await (await import('../../loops/throughput-controller-live.js')).writeSituationNow({ stateRoot: root, seatState }, now);
+  },
+};
+
+/** SITUATION-WRITER-LOST: the retired op-pulse (12-18) was the only schedule that wrote situation.json, so BRD judged from
+ *  whatever someone's hand had last refreshed. A write that leaves the file old is an error, never a quiet ok. */
+export async function refreshSituation(root: string, now: number, refreshMin: number, io: SituationIo = liveSituation): Promise<{ outcome: 'ok'; situation: 'fresh' | 'written' }> {
+  const old = (at: number | null) => at === null || now - at >= refreshMin * 60_000;
+  if (!old(io.writtenAt(root))) return { outcome: 'ok', situation: 'fresh' };
+  await io.write(root, new Date(now));
+  if (old(io.writtenAt(root))) throw new Error('situation.json is still old after its write');
+  return { outcome: 'ok', situation: 'written' };
+}
+
+interface Context { input?: { vars?: { stateRoot?: string } }; nodeInput: { operation: string; refresh_min?: number } }
+
+export async function runStageMeterNode(context: Context, io?: { observe?: Observe; situation?: Partial<SituationIo> }): Promise<{ outcome: 'ok'; at: string; metrics: number } | { outcome: 'ok'; situation: 'fresh' | 'written' }> {
+  const root = context.input?.vars?.stateRoot ?? elanousStateRoot();
+  if (context.nodeInput.operation === 'situation') {
+    const refreshMin = context.nodeInput.refresh_min;
+    if (typeof refreshMin !== 'number' || !Number.isFinite(refreshMin) || refreshMin <= 0) throw new Error('situation node requires positive refresh_min');
+    return refreshSituation(root, Date.now(), refreshMin, { ...liveSituation, ...io?.situation });
+  }
   if (context.nodeInput.operation !== 'measure') throw new Error(`Unknown stage meter node ${context.nodeInput.operation}`);
-  const row = await meterOnce(context.input?.vars?.stateRoot ?? elanousStateRoot(), Date.now(), io);
+  const row = await meterOnce(root, Date.now(), io?.observe ? { observe: io.observe } : undefined);
   return { outcome: 'ok', at: row.at, metrics: Object.keys(row.metrics).length };
 }
 

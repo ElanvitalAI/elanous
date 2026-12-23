@@ -26,12 +26,14 @@ export function isSafeSelector(v: unknown): v is string {
 }
 
 export type DesignPageToMain =
+  | { readonly kind: 'refresh'; readonly id: number; readonly selector: string; readonly property: string; readonly url: string }
   | { readonly kind: 'preview'; readonly id: number; readonly selector: string | null; readonly properties: Record<string, string>; readonly url?: string }
   | { readonly kind: 'hello' }
   | { readonly kind: 'bye' }
   | { readonly kind: 'highlight'; readonly selector: string | null; readonly url?: string };
 
 export type DesignMainToPage =
+  | { readonly kind: 'refreshed'; readonly id: number; readonly value: string | null }
   | { readonly kind: 'previewed'; readonly id: number; readonly ok: boolean }
   | { readonly kind: 'ready'; readonly browserOpen: boolean; readonly stylePreview?: boolean }
   | { readonly kind: 'gone' }
@@ -48,10 +50,14 @@ export function parseDesignPageLine(line: string): DesignPageToMain | null {
   try { v = JSON.parse(line.slice(DESIGN_BROWSER_LINE.length)); } catch { return null; }
   if (!v || typeof v !== 'object') return null;
   const r = v as Record<string, unknown>;
-  if (r.kind === 'preview' && Number.isSafeInteger(r.id) && (r.selector === null || isSafeSelector(r.selector))
-    && (r.url === undefined || isWebUrl(r.url)) && r.properties && typeof r.properties === 'object'
+  if (r.kind === 'refresh' && Number.isSafeInteger(r.id) && isSafeSelector(r.selector) && r.property === 'border-radius' && isWebUrl(r.url)) return { kind: 'refresh', id: r.id as number, selector: r.selector, property: r.property, url: r.url };
+  if (r.kind === 'preview' && Number.isSafeInteger(r.id)
+    && r.properties && typeof r.properties === 'object'
     && !Array.isArray(r.properties) && Object.values(r.properties).every(v => typeof v === 'string')) {
-    return { kind: 'preview', id: r.id as number, selector: r.selector as string | null, properties: r.properties as Record<string, string>, ...(typeof r.url === 'string' ? { url: r.url } : {}) };
+    if (r.selector === null && Object.keys(r.properties).length === 0) return { kind: 'preview', id: r.id as number, selector: null, properties: {} };
+    if (isSafeSelector(r.selector) && isWebUrl(r.url)) {
+      return { kind: 'preview', id: r.id as number, selector: r.selector, properties: r.properties as Record<string, string>, url: r.url };
+    }
   }
   if (r.kind === 'hello') return { kind: 'hello' };
   if (r.kind === 'bye') return { kind: 'bye' };
@@ -63,6 +69,16 @@ export function parseDesignPageLine(line: string): DesignPageToMain | null {
   return null;
 }
 
+/** Extract the integer `id` from a malformed `preview` console line so main can still reply `{ ok: false }`. */
+export function parseDesignPreviewId(line: string): number | null {
+  if (!line.startsWith(DESIGN_BROWSER_LINE)) return null;
+  let v: unknown;
+  try { v = JSON.parse(line.slice(DESIGN_BROWSER_LINE.length)); } catch { return null; }
+  if (!v || typeof v !== 'object') return null;
+  const r = v as Record<string, unknown>;
+  return r.kind === 'preview' && Number.isSafeInteger(r.id) ? (r.id as number) : null;
+}
+
 const isWebUrl = (v: unknown): v is string => {
   if (typeof v !== 'string' || v.length > MAX_URL) return false;
   try { const u = new URL(v); return u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'file:'; } catch { return false; }
@@ -72,6 +88,7 @@ const isWebUrl = (v: unknown): v is string => {
 export function parseDesignMainDetail(detail: unknown): DesignMainToPage | null {
   if (!detail || typeof detail !== 'object') return null;
   const r = detail as Record<string, unknown>;
+  if (r.kind === 'refreshed' && Number.isSafeInteger(r.id) && (r.value === null || (typeof r.value === 'string' && r.value.length <= 200))) return { kind: 'refreshed', id: r.id as number, value: r.value as string | null };
   if (r.kind === 'previewed' && Number.isSafeInteger(r.id) && typeof r.ok === 'boolean') return { kind: 'previewed', id: r.id as number, ok: r.ok };
   if (r.kind === 'ready') return { kind: 'ready', browserOpen: r.browserOpen === true, ...(r.stylePreview === true ? { stylePreview: true } : {}) };
   if (r.kind === 'gone') return { kind: 'gone' };

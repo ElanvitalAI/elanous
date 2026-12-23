@@ -32,17 +32,23 @@ retire_check:                # asked of the guest before a spot is terminated (s
   max_checkpoint_mb: 32      # unsaved work copied to the HQ; larger = the machine is kept. 12-22 live hosts: 0.15 to 0.45 MB
   timeout_s: 420             # git status over up to 240 work trees took 8 to 66 s
   overload_notice_min: 120   # an overloaded HQ keeps every spot; after this long the guardian says so once
+  unread_notice_min: 30      # a working record nobody can read keeps every idle spot; after this long the guardian names it
 
 watch:
   reclaim_failures: 3  # consecutive lease transport failures before cloud confirmation
   concurrency: 8
   deadline_s: 40
   write_reserve_s: 2
+  list_wait_s: 15      # each cloud is asked once which spots run (12-23: one question took 3-6 s with HQ load at 74); then its spots are asked singly
+  leaving_ask_s: 5     # the desk asks the cloud about its busy spots at most this long per pass, then goes on (one call took 0.7 s on 12-22)
 
 launch_when:
   autoscale_dir: vm-autoscale        # {RES graph-state}/vm-autoscale/candidates.json (pressure.sustained · allowed starts)
   require_on_demand_pool_exhausted: false
   max_fact_age_min: 25
+  place_count_max_age_min: 75  # the conductor counts its placeable goals once a round; 12-23: 31 to 51 min from one count to the next. A hand-proof request stands as long
+  host_s: 10           # one machine's answer to the round's load question (its login gives up after 8 s)
+  facts_s: 45          # the round waits this long for machines in all, then goes on with what it has (12-23: 5 to 6.6 min, one key after another)
 
 # Demand (the guardian's stage-slots · {stateRoot}/loop-agents/guardian/stage-slots.json): each stage that is ON, blocked by host
 # room, with wait/slot above the target adds ⌈(wait/slot − target) × cap ÷ slots_per_worker⌉ workers. Priority = list order
@@ -61,13 +67,16 @@ demand:
   relay_hq_load_per_cpu_max: 5
   wait_per_slot_target: 2
   # With impl on, outstanding fleet repairs keep one spot warm until ta-launch has a spot.
-  # Then use slots_per_worker for the queue. A hand-proof request expires at launch_when.max_fact_age_min.
+  # Then use slots_per_worker for the queue. A hand-proof request expires at launch_when.place_count_max_age_min.
   slots_per_worker: 3                # a spot worker (r8g.2xlarge · 8 vCPU) takes ~3 pregate/test slots
   drain_target_min: 30               # the queue beyond target should clear within this
   # GUARDIAN-SCALE-ON-DESK-REQUEST (12-09 P0): the gate desk's latest unfilled scale-up request per lane (refused · expired · partial ·
   # unanswered) younger than this adds ⌈unfilled slots ÷ slots_per_worker⌉ workers above the ready spots — the desk asks every ~20–30 min
   # (capacity.cooldown_min 10 ⊕ scale_up_after_min 3 ⊕ the lease answer), so 45 keeps one ask alive between two requests.
   desk_ask_max_age_min: 45
+  # QUEUED-CHECKS-KEEP-SPOTS (12-23): these kinds of waiting desk jobs run on spots. ⌈waiting ÷ slots_per_worker⌉ machines are no surplus, and
+  # that many of the ones on their way out come back. Jobs that only HQ runs (land-finisher, land-facts, pr-repair) are not in the list.
+  desk_check_kinds: [pregate-light, cheap-check, sim-scene, e4-evidence, offload-run, test-run]
   # SPOT-WANT-FROM-QUEUE-DEPTH (12-17 P0): the desk caps each ask at step_max_slots (4 → 2 spots) while its own queue-depth need
   # (reason.needSlots = ⌈queued × est ÷ target⌉ − room − running) read 15+ for userns test-runs (queue 151) — read the need, not the
   # step. max_workers · budget pace · stage daily cap · idle_min still bound and shrink it. Revert = false.
@@ -110,6 +119,9 @@ modules:
 # Mass preemption: notices from this many DIFFERENT pools (type @ zone) within window_min → the cloud is taking spot back region-wide.
 # Spot launches stop for hold_min. Fixed capacity requires a separate machine request. One pool reclaimed at once is
 # handled by the launch ranking instead (placement score · zone_cooloff_h) — 08:03 live: both 2c r8g pilots went together.
+# 12-23: two pools closed all 12 Seoul offers for an hour while 11 machines were wanted (180 min of the last 24 h). Machines launched within
+# 4 h of such a pair were reclaimed less often than the rest (1 of 19 against 6 of 30 inside an hour), so two pools say little about the region.
+# The four numbers are operating values (ops-values.yaml): the ledger holds the live ones, proposed 4 pools for 20 min.
 mass_preemption:
   count: 2
   host_count: 7                      # seven reclaimed workers also trigger a hold in the same pool
@@ -124,6 +136,10 @@ spot:
   # AWS omits MaxPrice by default. A ratio is a fraction of the type's on-demand rate.
   max_price: on_demand
   spread_pools: 3
+  paused_providers: none
+  # The CEO asked for more x86 on GCP (12-23). A vacancy goes to this provider while it has room and stock, then to the others.
+  # Beyond only_above live spots it is the only one bought, so a raised fleet.max_workers adds machines of this provider alone.
+  first: { provider: gcp, only_above: 20 }
 price:
   sources:
     request_timeout_s: 30 # Reader clamps each request to 1..60 seconds.
@@ -135,6 +151,14 @@ price:
   # A zone whose spot worker was reclaimed by the cloud within this many hours goes after every other usable zone; among the rest
   # the zone holding fewer live workers goes first (12-04 08:0x live: both pilots in 2c were reclaimed together ~12 min in).
   zone_cooloff_h: 6
+  # The same machine type in the same zone (SPOT-RECLAIM-BY-POOL). On 12-23 every zone had a reclaim inside 6 h, so the zone rule told
+  # nothing apart: m7g in 2d had lost 0 of 13 and r8g in 2c was bought twice and lost twice. A pool with a reclaim in this many hours
+  # goes after every pool without one, the worst last; a reclaim counts less as it ages, and a pool that ran for an hour or more
+  # without one goes before a pool nobody tried. The ledger keeps 24 h.
+  pool_cooloff_h: 24
+  # This many workers taken back from one type and zone inside window_h: it goes after everything else until the oldest leaves the window.
+  # 12-23 14:40: two r8g in 2a were bought as «64 GB first» and both were gone 14 min later, while m7g in 2d had kept every worker.
+  pool_shut: { count: 2, window_h: 2 }
   on_demand_fallback: true  # Retained for ranking explicit fixed requests only. Burst filters the catalog first.
 
 # Both spot admission paths use the same daily share of the live VM ceiling.
@@ -158,35 +182,43 @@ budget:
 # Capacity diversification (08:03 live: both r8g.2xlarge pilots in 2c were reclaimed 14 min in — AWS placement score for r8g.2xlarge
 # was 1/10 in every zone). Five Graviton shapes × four zones (arm64 golden-aws image fits all), each 8 vCPU; c8g = 16 GB (tests, not
 # full tsc), m* = 32 GB, r* = 64 GB. The launch ranks spot offers by the cloud's own spot placement score (capacity-optimized ·
-# spot-actuator.sh `score`), then away from a lately reclaimed zone, then the emptier zone, then price.
+# spot-actuator.sh `score`), then away from a lately reclaimed zone, then the emptier zone, then price. For desk work the price per
+# desk slot (ncpu · mem_gb) goes before the placement score, and an offer without a slot is not launched.
 offers:
-  - { id: aws-spot-m7g-2xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: m7g.2xlarge, mem_gb: 32, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.30 }
-  - { id: aws-spot-m7g-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: m7g.2xlarge, mem_gb: 32, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.30 }
-  - { id: aws-spot-m7g-2xl-c, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2c, type: m7g.2xlarge, mem_gb: 32, image_family: golden-aws, subnet: subnet-098a90f1ccef3d88c, max_hourly_usd: 0.30 }
-  - { id: aws-spot-m7g-2xl-d, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2d, type: m7g.2xlarge, mem_gb: 32, image_family: golden-aws, subnet: subnet-04ba2c7a988bcf218, max_hourly_usd: 0.30 }
-  - { id: aws-spot-r7g-2xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: r7g.2xlarge, mem_gb: 64, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.35 }
-  - { id: aws-spot-r7g-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: r7g.2xlarge, mem_gb: 64, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.35 }
-  - { id: aws-spot-r7g-2xl-c, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2c, type: r7g.2xlarge, mem_gb: 64, image_family: golden-aws, subnet: subnet-098a90f1ccef3d88c, max_hourly_usd: 0.35 }
-  - { id: aws-spot-r7g-2xl-d, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2d, type: r7g.2xlarge, mem_gb: 64, image_family: golden-aws, subnet: subnet-04ba2c7a988bcf218, max_hourly_usd: 0.35 }
-  - { id: aws-spot-m8g-2xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: m8g.2xlarge, mem_gb: 32, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.30 }
-  - { id: aws-spot-m8g-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: m8g.2xlarge, mem_gb: 32, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.30 }
-  - { id: aws-spot-m8g-2xl-c, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2c, type: m8g.2xlarge, mem_gb: 32, image_family: golden-aws, subnet: subnet-098a90f1ccef3d88c, max_hourly_usd: 0.30 }
-  - { id: aws-spot-m8g-2xl-d, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2d, type: m8g.2xlarge, mem_gb: 32, image_family: golden-aws, subnet: subnet-04ba2c7a988bcf218, max_hourly_usd: 0.30 }
-  - { id: aws-spot-c8g-2xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: c8g.2xlarge, mem_gb: 16, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.25 }
-  - { id: aws-spot-c8g-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: c8g.2xlarge, mem_gb: 16, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.25 }
-  - { id: aws-spot-c8g-2xl-c, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2c, type: c8g.2xlarge, mem_gb: 16, image_family: golden-aws, subnet: subnet-098a90f1ccef3d88c, max_hourly_usd: 0.25 }
-  - { id: aws-spot-c8g-2xl-d, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2d, type: c8g.2xlarge, mem_gb: 16, image_family: golden-aws, subnet: subnet-04ba2c7a988bcf218, max_hourly_usd: 0.25 }
-  - { id: aws-spot-r8g-2xl-c, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2c, type: r8g.2xlarge, mem_gb: 64, image_family: golden-aws, subnet: subnet-098a90f1ccef3d88c, max_hourly_usd: 0.35 }
-  - { id: aws-spot-r8g-2xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: r8g.2xlarge, mem_gb: 64, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.35 }
-  - { id: aws-spot-r8g-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: r8g.2xlarge, mem_gb: 64, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.35 }
-  - { id: aws-spot-r7i-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: r7i.2xlarge, mem_gb: 64, image_family: elanous-fixed-golden-amd64, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.35 }
-  - { id: aws-spot-m7i-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: m7i.2xlarge, mem_gb: 32, image_family: elanous-fixed-golden-amd64, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.30 }
-  - { id: aws-spot-c7i-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: c7i.2xlarge, mem_gb: 16, image_family: elanous-fixed-golden-amd64, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.25 }
-  - { id: gcp-spot-c2d-16-b, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-b, type: c2d-standard-16, mem_gb: 32, image_family: elanous-hq-golden, max_hourly_usd: 0.40 }
-  - { id: gcp-spot-c2d-16-c, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-c, type: c2d-standard-16, mem_gb: 32, image_family: elanous-hq-golden, max_hourly_usd: 0.40 }
-  - { id: azure-spot-linux, provider: azure, market: spot, type: Standard_D4s_v5, mem_gb: 16 }
-  - { id: azure-fixed-linux, provider: azure, market: on-demand, type: Standard_D4s_v5, mem_gb: 16 }
-  - { id: aws-od-r8g-2xl-b, provider: aws, market: on-demand, region: ap-northeast-2, zone: ap-northeast-2b, type: r8g.2xlarge, mem_gb: 64, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.60 }
+  - { id: aws-spot-m7g-2xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: m7g.2xlarge, ncpu: 8, mem_gb: 32, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.30 }
+  - { id: aws-spot-m7g-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: m7g.2xlarge, ncpu: 8, mem_gb: 32, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.30 }
+  - { id: aws-spot-m7g-2xl-c, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2c, type: m7g.2xlarge, ncpu: 8, mem_gb: 32, image_family: golden-aws, subnet: subnet-098a90f1ccef3d88c, max_hourly_usd: 0.30 }
+  - { id: aws-spot-m7g-2xl-d, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2d, type: m7g.2xlarge, ncpu: 8, mem_gb: 32, image_family: golden-aws, subnet: subnet-04ba2c7a988bcf218, max_hourly_usd: 0.30 }
+  - { id: aws-spot-r7g-2xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: r7g.2xlarge, ncpu: 8, mem_gb: 64, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.35 }
+  - { id: aws-spot-r7g-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: r7g.2xlarge, ncpu: 8, mem_gb: 64, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.35 }
+  - { id: aws-spot-r7g-2xl-c, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2c, type: r7g.2xlarge, ncpu: 8, mem_gb: 64, image_family: golden-aws, subnet: subnet-098a90f1ccef3d88c, max_hourly_usd: 0.35 }
+  - { id: aws-spot-r7g-2xl-d, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2d, type: r7g.2xlarge, ncpu: 8, mem_gb: 64, image_family: golden-aws, subnet: subnet-04ba2c7a988bcf218, max_hourly_usd: 0.35 }
+  - { id: aws-spot-m8g-2xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: m8g.2xlarge, ncpu: 8, mem_gb: 32, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.30 }
+  - { id: aws-spot-m8g-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: m8g.2xlarge, ncpu: 8, mem_gb: 32, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.30 }
+  - { id: aws-spot-m8g-2xl-c, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2c, type: m8g.2xlarge, ncpu: 8, mem_gb: 32, image_family: golden-aws, subnet: subnet-098a90f1ccef3d88c, max_hourly_usd: 0.30 }
+  - { id: aws-spot-m8g-2xl-d, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2d, type: m8g.2xlarge, ncpu: 8, mem_gb: 32, image_family: golden-aws, subnet: subnet-04ba2c7a988bcf218, max_hourly_usd: 0.30 }
+  - { id: aws-spot-c8g-2xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: c8g.2xlarge, ncpu: 8, mem_gb: 16, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.25 }
+  - { id: aws-spot-c8g-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: c8g.2xlarge, ncpu: 8, mem_gb: 16, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.25 }
+  - { id: aws-spot-c8g-2xl-c, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2c, type: c8g.2xlarge, ncpu: 8, mem_gb: 16, image_family: golden-aws, subnet: subnet-098a90f1ccef3d88c, max_hourly_usd: 0.25 }
+  - { id: aws-spot-c8g-2xl-d, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2d, type: c8g.2xlarge, ncpu: 8, mem_gb: 16, image_family: golden-aws, subnet: subnet-04ba2c7a988bcf218, max_hourly_usd: 0.25 }
+  - { id: aws-spot-r8g-2xl-c, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2c, type: r8g.2xlarge, ncpu: 8, mem_gb: 64, image_family: golden-aws, subnet: subnet-098a90f1ccef3d88c, max_hourly_usd: 0.35 }
+  - { id: aws-spot-r8g-2xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: r8g.2xlarge, ncpu: 8, mem_gb: 64, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.35 }
+  - { id: aws-spot-r8g-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: r8g.2xlarge, ncpu: 8, mem_gb: 64, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.35 }
+  - { id: aws-spot-r7i-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: r7i.2xlarge, ncpu: 8, mem_gb: 64, image_family: elanous-fixed-golden-amd64, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.35 }
+  - { id: aws-spot-m7i-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: m7i.2xlarge, ncpu: 8, mem_gb: 32, image_family: elanous-fixed-golden-amd64, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.30 }
+  - { id: aws-spot-c7i-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: c7i.2xlarge, ncpu: 8, mem_gb: 16, image_family: elanous-fixed-golden-amd64, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.25 }
+  # x86 of the same golden image as c2d, each on its own CPU limit (12-23: c2d 96/100, n2 4/200, n2d 0/16). Spot list prices 12-23 13:3x
+  # for 16 vCPU · 64 GB in Seoul (cloud.google.com/spot-vms/pricing): n2d $0.2222 · n2 $0.3132 · c2d $0.3271. e2 $0.3742 and c3 $0.4665
+  # for 22 cost more and t2d is not sold in Seoul.
+  - { id: gcp-spot-n2d-16-b, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-b, type: n2d-standard-16, ncpu: 16, mem_gb: 64, image_family: elanous-hq-golden, max_hourly_usd: 0.30 }
+  - { id: gcp-spot-n2-16-b, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-b, type: n2-standard-16, ncpu: 16, mem_gb: 64, image_family: elanous-hq-golden, max_hourly_usd: 0.40 }
+  - { id: gcp-spot-n2-16-c, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-c, type: n2-standard-16, ncpu: 16, mem_gb: 64, image_family: elanous-hq-golden, max_hourly_usd: 0.40 }
+  - { id: gcp-spot-n2-16-a, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-a, type: n2-standard-16, ncpu: 16, mem_gb: 64, image_family: elanous-hq-golden, max_hourly_usd: 0.40 }
+  - { id: gcp-spot-c2d-16-b, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-b, type: c2d-standard-16, ncpu: 16, mem_gb: 64, image_family: elanous-hq-golden, max_hourly_usd: 0.40 }
+  - { id: gcp-spot-c2d-16-c, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-c, type: c2d-standard-16, ncpu: 16, mem_gb: 64, image_family: elanous-hq-golden, max_hourly_usd: 0.40 }
+  - { id: azure-spot-linux, provider: azure, market: spot, type: Standard_D4s_v5, ncpu: 4, mem_gb: 16 }
+  - { id: azure-fixed-linux, provider: azure, market: on-demand, type: Standard_D4s_v5, ncpu: 4, mem_gb: 16 }
+  - { id: aws-od-r8g-2xl-b, provider: aws, market: on-demand, region: ap-northeast-2, zone: ap-northeast-2b, type: r8g.2xlarge, ncpu: 8, mem_gb: 64, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.60 }
 # The small offer of the live drill (one worker · 3 small fleet goals · simulated notice · stop).
 drill_offer: { id: aws-spot-r8g-xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: r8g.xlarge, mem_gb: 32, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.15 }
 
@@ -201,9 +233,12 @@ replace_offers:
   # so the fixed count could not come down to max_fixed_* (대표 12-21 15:4x «고정 VM 은 2대까지»). Registered here (launched by id only,
   # never by demand) so the normal retire/terminate path closes them. x86 → the amd64 fixed golden image (AMI name prefix).
   - { id: aws-od-r7i-4xl-fixed, provider: aws, market: on-demand, region: ap-northeast-2, zone: ap-northeast-2b, type: r7i.4xlarge, mem_gb: 128, image_family: elanous-fixed-golden-amd64, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 1.40 }
-  - { id: gcp-od-c2d-16-b, provider: gcp, market: on-demand, region: asia-northeast3, zone: asia-northeast3-b, type: c2d-standard-16, mem_gb: 32, image_family: elanous-hq-golden, max_hourly_usd: 1.00 }
+  - { id: gcp-od-c2d-16-b, provider: gcp, market: on-demand, region: asia-northeast3, zone: asia-northeast3-b, type: c2d-standard-16, mem_gb: 64, image_family: elanous-hq-golden, max_hourly_usd: 1.00 }
   - { id: gcp-spot-n2hm-16-a, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-a, type: n2-highmem-16, mem_gb: 128, image_family: elanous-hq-golden, max_hourly_usd: 0.45 }
-  - { id: gcp-spot-c2d-32-a, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-a, type: c2d-standard-32, mem_gb: 64, image_family: elanous-hq-golden, max_hourly_usd: 0.90 }
+  - { id: gcp-spot-c2d-32-a, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-a, type: c2d-standard-32, mem_gb: 128, image_family: elanous-hq-golden, max_hourly_usd: 0.90 }
+  # WORKER-IMAGE-COMPLETE: the image made for workers alone, one machine by id until it has brought a goal to a PR; then the demand offers move to it.
+  - { id: gcp-spot-n2-16-worker-b, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-b, type: n2-standard-16, ncpu: 16, mem_gb: 64, image_family: elanous-worker-golden, disk_gb: 250, max_hourly_usd: 0.40 }
+  - { id: gcp-spot-c2d-16-worker-b, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-b, type: c2d-standard-16, ncpu: 16, mem_gb: 64, image_family: elanous-worker-golden, disk_gb: 250, max_hourly_usd: 0.40 }
 
 # Provider plumbing shared by every offer of a provider (no per-host literal in code). ssh_key = the HQ key the workers already
 # trust (HQ ~/.ssh/config Host aws2 · gcp4 IdentityFile) — a spot worker gets its public half at join.
@@ -220,12 +255,15 @@ providers:
   # SPOT-GATE-TOOLS-ZSH (12-14 14:5x: the first spot gate hosts — Ubuntu 24.04 golden-aws, no zsh — failed every pregate that runs a
   # `#!/bin/zsh` script, e.g. scripts/train/test_serve_watchdog.py → train-auto-loop.sh «FileNotFoundError»): every shell a scripts/
   # shebang names joins this list (src/res-graphs/spot-workers.test.ts SPOT-GATE-TOOLS-ZSH reads the shebangs).
-  apt_packages: [ripgrep, zsh]
+  apt_packages: [ripgrep, zsh, bubblewrap]   # bubblewrap: a subagent's shell runs only inside it
   repo_subdir: repo.git        # the worker checkout under the HQ root segment (golden image) — auth · smoke · tasks run there
   # the tailnet join key's one-time drop (Terra #42562 must-fix 1): a private bucket (public access blocked · SSE) — the key object lives
   # from launch to join (deleted then, on a failed launch and at terminate); the instance gets only a 15-min presigned URL
   join_bucket: elanvital-elanous-ops
   join_region: ap-northeast-2
+  # SPOT-SOURCE-FROM-BUCKET (CEO 12-23): the repository goes through the private bucket above, never from HQ to the worker. A full history
+  # this often, plus the commits since then at each launch. Objects older than keep_days are removed. The signed URL ends after url_s.
+  source: { full_every_h: 24, keep_days: 7, url_s: 900 }
   aws:
     key_name: elanous-burst
     security_group: sg-031e78375e5bd2898
@@ -257,10 +295,12 @@ mesh_peers:
 # hosts.<host> · roles below · note «guardian-spot …» = the guardian's own row, removed on going-away/retire).
 # SPOT-IMPLEMENT-ROLE: `hand` (route purpose ta-launch) is written only when (1) a real fleet capsule PASSed end to end (done ⊕ its
 # PR) on a spot worker of the same image family — `spot-workers.ts hand-proof <host> <batch>` writes
-# spot-workers/<proof_dir>/<image_family>.json — and (2) the brain keys below were leased to this host. Otherwise gate ⊕ test only
+# spot-workers/<proof_dir>/<image_family>.json — and (2) HQ's brain relay answers on this host. Otherwise gate ⊕ test only
 # (event «handHeld» says why). The row also carries `preemptible: true` — the resource fact the fleet conductor's brain pin reads.
 onboard:
   concurrency: 2
+  takes_new_min: 12 # one guardian-spot-prepare run starts machines handed over this long; later ones get the next run, so a run always ends inside its 60 min.
+  ledger_wait_min: 5  # a prepared machine asks for the busy fleet ledger again this long; after that the next prepare run goes on with it
   event_rows: 10000
   step_timeout_s: { detect: 120, sanitize: 300, catchup: 900, auth: 120 }
   checklist:
@@ -275,6 +315,7 @@ onboard:
   # eln to the HQ's installed commit: in this checkout (the golden image's install source) fetch ⊕ detach at the commit ⊕ bun
   # install ⊕ `eln self-update --from <it> --dev --skip-pwa-build` (12-06 live ≈ 4 min per worker), then the commit must match.
   catchup_source_dir: source/elanous-ready
+  pack_retry_min: 5   # SPOT-CATCHUP-FROM-BUNDLE: ask the fixed servers again for a version's packs; they get the version minutes after HQ
   # RESOURCE-READINESS-CONTRACT git_identity (12-21: 스팟 6대가 git 신원 없이 편입 → 함대·발행 준비 lane 후보 아님): 편입 catch-up 이
   # 비어 있을 때만 --global 로 넣는 커밋 신원(비밀 아님) — HQ 가 받아 싣는 캡슐 커밋과 같은 값(src/worker/capsule-ship-to-hq.ts).
   git_identity: { name: elanous-capsule, email: capsule@elanous.invalid }
@@ -295,7 +336,7 @@ onboard:
   hand:
     role: hand
     proof_dir: hand-proof
-    secret_leases: [openrouter]
+    secret_leases: []   # A hand thinks through HQ's relay only. No paid key goes to a rented or fixed server.
     # Required before requesting a proof capsule and before granting hand.
     relay_leases: [brain-relay]
   # SPOT-ONBOARD-ONE-DEFINITION (0.4.12 P0 · RESOURCE-LADDER-RCA-1211 R4): the ONE «onboarded» definition. The guardian's world rows

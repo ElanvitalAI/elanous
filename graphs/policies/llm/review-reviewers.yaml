@@ -6,5 +6,5 @@ reviewers:
   terra: { engine: terra, acp_backend: codex, native_provider: openai-codex, account_env: ELANOUS_CODEX_ACCOUNT, input_cap_bytes: 1000000, model_pattern: '\bterra\b', channels: [native, acp] }
   claude-acp: { engine: claude-acp, acp_backend: claude, backend_default: true, account_pool: claude, account_env: CLAUDE_CONFIG_DIR, channels: [acp] }
   gemini-acp: { engine: gemini-neon-acp, acp_backend: agy, backend_default: true, channels: [acp] }   # 대표 12-10 08:5x review = agy neon medium (hands stay hydrogen)
-  agy-claude: { engine: agy-claude-acp, acp_backend: agy, channels: [acp] }   # 대표 12-17 02:2x «agy 안에서도 neon 과 claude 둘 다» (agy CLAUDE group)
-  grok: { engine: grok, acp_backend: grok, native_provider: grok, channels: [native, acp] }
+  agy-claude: { engine: agy-claude-acp, acp_backend: agy, omit_at_zero: true, channels: [acp] }   # 대표 12-17 02:2x «agy 안에서도 neon 과 claude 둘 다» (agy CLAUDE group)
+  grok: { engine: grok, acp_backend: grok, native_provider: grok, omit_at_zero: true, fallback_only: true, channels: [native, acp] }

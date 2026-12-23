@@ -49,13 +49,14 @@ test('every fixed machine overloaded means no launch', () => {
 });
 
 /** One admission with the policy file the live door reads. */
-function admit(load: Record<string, number>, pads: number | null, purpose: 'ta-launch' | 'pregate' = 'ta-launch') {
+function admit(load: Record<string, number>, pads: number | null, purpose: 'ta-launch' | 'pregate' = 'ta-launch', gates: number | null = 1) {
   const root = mkdtempSync(join(tmpdir(), 'fixed-pads-'));
   const before = process.env.ELANOUS_RESOURCE_READINESS_POLICY;
   try {
     const file = join(root, 'resource-readiness.yaml');
     const text = readFileSync(readinessContractPath(), 'utf8');
-    writeFileSync(file, text.replace(/^  fixed_pads_max: .*\n/m, pads === null ? '' : `  fixed_pads_max: ${pads}\n`));
+    writeFileSync(file, text.replace(/^  fixed_pads_max: .*\n/m, pads === null ? '' : `  fixed_pads_max: ${pads}\n`)
+      .replace(/^  fixed_gates_max: .*\n/m, gates === null ? '' : `  fixed_gates_max: ${gates}\n`));
     process.env.ELANOUS_RESOURCE_READINESS_POLICY = file;
     const facts = Object.entries(load).map(([host, load1], priority) => ({ ...missionFact(host, +now, false), priority, load1 }))
       .map(f => {   // ready for the gate lanes too, so only the one-fallback rule can turn a machine away
@@ -90,7 +91,15 @@ test('a policy without the value keeps one machine', () => {
   expect(admit(three, null).hosts).toEqual(['first']);
 });
 
-test('gates keep one fixed fallback whatever the pad value says', () => {
-  const row = admit(three, 9, 'pregate');
-  expect(row).toEqual({ hosts: ['first'], skipped: { second: 'outside fixed fallback', third: 'outside fixed fallback' } });
+test('gates and pads are counted apart, and a policy without the value keeps one gate', () => {
+  const one = { hosts: ['first'], skipped: { second: 'outside fixed fallback', third: 'outside fixed fallback' } };
+  expect(admit(three, 9, 'pregate')).toEqual(one);
+  expect(admit(three, 9, 'pregate', null)).toEqual(one);
+  expect(admit(three, 1, 'ta-launch', 9).hosts).toEqual(['first']);
+});
+
+test('fixed_gates_max lets that many paid gates take checks, the idle ones first (12-23: two of three stood outside)', () => {
+  expect(admit(three, 1, 'pregate', 3)).toEqual({ hosts: ['first', 'second', 'third'], skipped: {} });
+  expect(admit({ first: 60, second: 1, third: 1 }, 1, 'pregate', 2).hosts).toEqual(['second', 'third']);
+  expect(admit({ first: 60, second: 60, third: 1 }, 1, 'pregate', 3).hosts).toEqual(['third']); // a full one is still refused
 });

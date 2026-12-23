@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CHEAP-CHECK-FAR-LATE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Far tests that do not end are stopped and named; the check still answers."
+    },
+    "land/CHEAP-CHECK-OWN-LATE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A PR's own test that does not end is no answer, never GREEN."
+    },
+    "land/CHEAP-CHECK-OWN-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A PR's own failure stays RED."
+    },
+    "land/CHEAP-CHECK-FAR-RED-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A measured far failure stays RED."
+    },
+    "land/CHEAP-CHECK-ROOM-FOR-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The second run on main fits: its time is set aside as failures appear."
+    }
+  }
+}

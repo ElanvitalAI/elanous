@@ -57,3 +57,36 @@ test('a card-shaped tool answer missing a field the card view reads is ignored, 
   expect(outputCardFromToolOutput({ ...card, buttons: [{ door: 'recipe' }] })).toBeNull();
   expect(outputCardFromToolOutput({ ...card, blocked: { what: 'x' } })).toBeNull();
 });
+
+test('each live door opens its destination on success and stays closed on failure', async () => {
+  const threeDoors = {
+    ...card,
+    buttons: [
+      { door: 'recipe', label: 'Save as recipe', runId: 'r1', disabled: false },
+      { door: 'weave', label: 'Open in Weave', runId: 'r1', disabled: false },
+      { door: 'video', label: 'Make video', runId: 'r1', disabled: false },
+    ],
+  } as unknown as OutputCard;
+  let failNext = false;
+  const client = {
+    fetchJson: async (_path: string, init: RequestInit) => {
+      if (failNext) throw new Error('door refused');
+      const { event } = JSON.parse(String(init.body)) as { event: { door: string } };
+      if (event.door === 'recipe') return { runId: 'r1', kind: 'recipe', payload: { goal: 'Format the heading', target_app: 'Notes', irreversible: [], source: card.ref, replay: 'elanous://rtcu-replay?run=r1' } };
+      if (event.door === 'weave') return { runId: 'r1', kind: 'weave', payload: { graph: { id: 'screen-recipe', purpose: 'Format the heading' }, entry: 'preview', nodes: [{ id: 'preview', type: 'computer-use', with: { target_app: 'Notes', goal: 'Format the heading' } }] } };
+      return { runId: 'r1', kind: 'video', payload: { brief: { goal: 'Format the heading', seconds: 6, aspect: '16:9' }, scenes: [{ id: 'preview', shots: [{ id: 'screen', dur_s: 6, action: 'Notes — Format the heading', camera: { move: 'locked', lens: '35mm', framing: 'wide' } }] }] } };
+    },
+  };
+  let view!: ReturnType<typeof create>;
+  await act(async () => { view = create(<DaemonContext.Provider value={{ client } as never}><OutputCardView card={threeDoors} /></DaemonContext.Provider>); });
+  for (const door of ['recipe', 'weave', 'video'] as const) {
+    await act(async () => { await view.root.findByProps({ 'data-output-card-door': door }).props.onClick(); });
+    expect(view.root.findByProps({ 'data-output-card-destination': door }).props['data-run-id']).toBe('r1');
+  }
+  await act(async () => { view.root.findByProps({ 'data-output-card-destination': 'video' }).props.onKeyDown({ key: 'Escape' }); });
+  expect(view.root.findAllByProps({ 'data-output-card-destination': 'video' })).toHaveLength(0);
+  failNext = true;
+  await act(async () => { await view.root.findByProps({ 'data-output-card-door': 'recipe' }).props.onClick(); });
+  expect(view.root.findAllByProps({ 'data-output-card-destination': 'recipe' })).toHaveLength(0);
+  await act(async () => view.unmount());
+});

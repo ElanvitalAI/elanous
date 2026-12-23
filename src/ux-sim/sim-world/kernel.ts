@@ -30,6 +30,7 @@ import { DEFAULT_SIM_WORLD_PACK_ROOT, discoverSimWorldIds } from './world-regist
 
 const REPO_ROOT = resolve(import.meta.dir, '../../..');
 export const SIM_WORLD_PACK_ROOT = DEFAULT_SIM_WORLD_PACK_ROOT;
+const HOST_LOST = /\b(?:ECONN(?:RESET|REFUSED|ABORTED)|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOMEM|ENOSPC|EMFILE)\b|out of memory|connection (?:reset|refused|closed)/iu;
 const VERDICTS: readonly SimWorldVerdict[] = ['pass', 'xfail', 'promoted', 'promote-required', 'regression', 'ratchet-violation', 'infra-error', 'unlisted',
   'wrong-reason-red', 'unmeasured', 'malformed', 'contract-violation'];
 
@@ -171,9 +172,13 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
           }
         }
       } catch (error) {
-        actual = 'infra-error';
         const message = error instanceof Error ? error.message : String(error);
-        diff = undeclaredToolMissing(message) ?? firstLine(message);
+        const tool = undeclaredToolMissing(message);
+        // SCENE-ASSERT-IS-RED: an assertion of the scene that does not hold is what the scene measured, not a broken runner.
+        // An assertion about a lost connection, memory or disk says nothing about the scene either.
+        const measured = tool === null && !HOST_LOST.test(message) && error instanceof Error && (error.name === 'AssertionError' || (error as { code?: unknown }).code === 'ERR_ASSERTION');
+        actual = measured ? 'fail' : 'infra-error';
+        diff = tool ?? firstLine(message);
       } finally {
         // Precheck 5: devices are disposed inside the scenario's universe, and the process-global test root is
         // restored on every path (including a throw from dispose itself).

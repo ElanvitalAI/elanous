@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SMALL-CHECK-ONLY-WITH-ITS-BUN
+    module: src/ux-sim/sim-world/supervisors/small-check-only-with-its-bun.ts

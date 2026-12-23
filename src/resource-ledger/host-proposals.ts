@@ -125,7 +125,7 @@ export interface ConsumeDeps {
   /** the ledger rows (proposals ⊕ cognition ⊕ observations) */
   events(): readonly { event: string }[];
   /** the guardian's one write door (writeHost) */
-  write(w: HostWrite): HostWritePlan;
+  write(w: HostWrite, key?: string): HostWritePlan;
   /** append the answer rows */
   record(rows: readonly WorldHostCognitionEvent[]): void;
   /** one reply mail to the proposer · absent = no mail. A priority reply counts as delivered only when this neither throws nor
@@ -203,11 +203,11 @@ export function consumeProposals(d: ConsumeDeps): ConsumeReport {
     const priority = isPriorityProposal(x, p);
     const pr = priority ? { priority } : {};
     if (!(age <= p.maxAgeHours * 3600_000)) { out.push({ key, proposal: x, verdict: 'expired', ...pr, why: `older than ${p.maxAgeHours}h — never applied late; re-propose if it still holds` }); continue; }
-    // superseded only by a newer row asking for the same fields (a later health set does not swallow an earlier tag change)
-    const fields = JSON.stringify(Object.keys(x.change).sort());
+    // Only a newer proposal covering every affected unit replaces this one. Different tags are independent.
+    const units = unitsOf(x);
     // GUARDIAN-DIRECTOR-PRIORITY r5 ①: a confirmed priority row is out of the newer/supersede search for any unconfirmed row
     // (only a newer confirmed one replaces it) · the general same-pass conflict model = EDGE cell GUARDIAN-DIRECTOR-CONFLICT-RESOLVE
-    const newer = pending.find(y => y !== x && y.by === x.by && y.host === x.host && y.op === x.op && JSON.stringify(Object.keys(y.change).sort()) === fields && Date.parse(y.at) > Date.parse(x.at)
+    const newer = pending.find(y => y !== x && y.by === x.by && y.host === x.host && y.op === x.op && units.length > 0 && units.every(u => unitsOf(y).includes(u)) && Date.parse(y.at) > Date.parse(x.at)
       && (isPriorityProposal(y, p) || !isPriorityProposal(x, p)));
     if (newer) { out.push({ key, proposal: x, verdict: 'superseded', ...pr, why: `a newer ${x.op} by ${x.by} for ${x.host} (${newer.at}) is the one answered` }); continue; }
     if (!isFrom(x.by, p.applyFrom)) { out.push({ key, proposal: x, verdict: 'left-for-crown', why: `${x.by} is not in proposals.apply_from (${p.applyFrom.join(' · ')}) — CROWN reviews it` }); continue; }
@@ -225,7 +225,7 @@ export function consumeProposals(d: ConsumeDeps): ConsumeReport {
     // the proposal's change first: it can never override op · host · by · reason
     const w: HostWrite = { ...(change as Partial<HostWrite>), op: x.op as HostWrite['op'], host: x.host, by, reason: `proposal ${x.by}@${x.at}: ${x.reason}`.slice(0, 1000) };
     let plan: HostWritePlan | null = null;
-    try { plan = d.write(w); } catch (e) { out.push({ key, proposal: x, verdict: 'refused', ...(priority ? { priority } : {}), why: `write failed — ${e instanceof Error ? e.message : String(e)}` }); continue; }
+    try { plan = d.write(w, key); } catch (e) { out.push({ key, proposal: x, verdict: 'refused', ...(priority ? { priority } : {}), why: `write failed — ${e instanceof Error ? e.message : String(e)}` }); continue; }
     const ok = plan.result === 'applied' || plan.result === 'noop';
     if (ok && priority) for (const u of unitsOf(x)) won.add(u);
     const trimmed = clash ? ` · applied without what a confirmed priority request set this pass (${JSON.stringify(x.change)} → ${JSON.stringify(change)})` : '';
@@ -280,11 +280,16 @@ export function liveConsumeProposals(now = new Date(), opts: { ledgerPath?: stri
   const hr = require('./host-registry.js') as typeof import('./host-registry.js');
   /* eslint-enable @typescript-eslint/no-require-imports */
   const path = opts.ledgerPath ?? rl.resourceLedgerPath();
-  return consumeProposals({
-    now, policy,
-    events: () => rl.readResourceLedger(path),
-    write: w => hr.writeHost(w, { ledgerPath: path, now }),
-    record: rows => rl.recordWorldEvents(rows, path),
-    ...(opts.reply ? { reply: opts.reply } : {}),
+  let report: ConsumeReport | null = null;
+  // Serialize passes across guardian processes; each write has its own ledger lock.
+  rl.withResourceLedgerLock(`${path}.proposal-pass`, () => {
+    report = consumeProposals({
+      now, policy,
+      events: () => rl.readResourceLedger(path),
+      write: (w, key) => hr.writeHost(w, { ledgerPath: path, now, proposalSafety: true, proposalKey: key }),
+      record: rows => rl.recordWorldEvents(rows, path),
+      ...(opts.reply ? { reply: opts.reply } : {}),
+    });
   });
+  return report;
 }

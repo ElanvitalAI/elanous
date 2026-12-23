@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-BF90B7403B26F3AA5361": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "test/cli/pr-cli.test.ts isolates ELANOUS_TRACK and ELANOUS_TRAIN_RUNNER in beforeEach/afterEach so 명시된 --commit-message 는 «이미 있는 커밋 제목»을 이긴다 passes even under ambient mission/seat environments."
+    }
+  }
+}

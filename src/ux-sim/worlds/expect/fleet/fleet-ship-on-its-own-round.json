@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-SHIP-ON-ITS-OWN-ROUND": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "fleet-ship sends finished work on its own round with short ticket/result turns while freed seats refill and failing/slow/late/notice ships stay isolated."
+    }
+  }
+}

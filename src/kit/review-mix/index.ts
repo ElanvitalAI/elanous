@@ -20,13 +20,14 @@ import { curveFactorFor } from '../resource-facts/llm-mix.js';
 // Claude ACP and agy are both out for hours, grok is terra's regular pair — a weighted reviewer (PR-number slot · sticky), not only the
 // last fallback. Its weight is optional in the YAML (absent = 0 · the old files and fingerprints are unchanged).
 // REVIEW-AGY-CLAUDE (대표 12-17 02:2x «agy 안에서도 neon 과 claude 둘 다 허용»): agy-claude = the agy login's CLAUDE quota group over agy acp.
-export type MixReviewer = 'terra' | 'claude-acp' | 'gemini-acp' | 'agy-claude' | 'grok';
+// REVIEW-NO-HARDCODED-REVIEWERS B3a (대표 12-17 07:5x): the reviewer set is the review.yaml `reviewers` keys — no name list in code.
+export type MixReviewer = string;
 export type Reviewer = MixReviewer;
-export const MIX_REVIEWERS: readonly MixReviewer[] = ['terra', 'claude-acp', 'gemini-acp', 'agy-claude', 'grok'];
-export const REVIEWERS: readonly Reviewer[] = MIX_REVIEWERS;
-/** The mix weights: terra · claude-acp · gemini-acp always written · grok optional (absent = 0). */
-export type MixWeights = Readonly<Record<Exclude<MixReviewer, 'grok' | 'agy-claude'>, number>> & { readonly grok?: number; readonly 'agy-claude'?: number };
-/** One reviewer's weight (an absent grok weight = 0). */
+/** The reviewers of a policy in its written order (the slot order · the fingerprint order). */
+export const reviewersOf = (policy: Pick<ReviewMixPolicy, 'reviewers'>): Reviewer[] => Object.keys(policy.reviewers);
+/** The mix weights (a reviewer whose row is `omit_at_zero` is absent at weight 0 · absent = 0). */
+export type MixWeights = Readonly<Record<string, number>>;
+/** One reviewer's weight (absent = 0). */
 export const weightOf = (mix: MixWeights, r: MixReviewer): number => mix[r] ?? 0;
 /** REVIEW-NATIVE-ACP-CHANNELS (대표 12-03 18:0x «리뷰는 native, ACP 두 채널로 다 공급»): how one reviewer's subscription is reached.
  *  native = our own provider call on the subscription (codex OAuth · grok CLI-session proxy) · acp = the vendor's own CLI over ACP. */
@@ -48,12 +49,16 @@ export type CodexLevel = typeof LEVELS[number];
 export interface ReviewMixPolicy {
   readonly mix: MixWeights;
   readonly sticky: 'pr';
-  readonly stickyReassign?: { readonly prFailureRuns: number; readonly pendingExpiryMin: number; readonly prFailureCooldownMin: number };
+  readonly stickyReassign?: { readonly prFailureRuns: number; readonly prTimeLimitRuns: number; readonly pendingExpiryMin: number; readonly prFailureCooldownMin: number };
   /** How each reviewer runs: its model = the resource-facts LLM route of `engine`; with `acpBackend` it runs over ACP
    *  (`--acp --acp-backend <id> --acp-model <model>` — an explicit model so the responder reports it). */
   readonly reviewers: Readonly<Record<Reviewer, { readonly engine: string; readonly acpBackend?: string; readonly nativeProvider?: string;
     /** #47141 r1 should ②: this ACP-only row is its backend's default (the `--acp --acp-backend <b>` model pin) — not the row order. */
     readonly backendDefault?: boolean;
+    /** B3a: absent from the mix (and the fingerprint) at weight 0 — an optional reviewer (review.yaml omit_at_zero). */
+    readonly omitAtZero?: boolean;
+    /** B3a: a fallback-only reviewer — not a fallback of the policy reads «no fallback in policy» (review.yaml fallback_only). */
+    readonly fallbackOnly?: boolean;
     /** REVIEW-NO-HARDCODED-REVIEWERS B4: this reviewer's input byte budget per rendered turn (absent = the policy's `input_cap_bytes`). */
     readonly inputCapBytes?: number;
     /** #47149 r1 m1: model ids this reviewer claims beyond its catalog routes (case-insensitive regex · review.yaml model_pattern). */
@@ -118,6 +123,9 @@ export interface Independence {
   readonly unknownAuthor: 'mix';
 }
 
+/** The reviewer had the PR and its time ran out (review-body's words), so the run is spent although placement reports «unavailable». */
+export const ranOutOfTime = (cause: string | null | undefined): boolean => /\btime limit \d+s\b/u.test(cause ?? '');
+
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -130,18 +138,7 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
   if (!forbid.includes('glm')) bad('forbid (glm must stay forbidden — CEO 11-01)');
   const forbidden = (s: string) => forbid.some((f) => s.toLowerCase().includes(f));
   const mixRaw = isObj(v.review_mix) ? v.review_mix : bad('review_mix');
-  for (const k of Object.keys(mixRaw)) {
-    if (forbidden(k)) bad(`review_mix.${k} (forbidden reviewer)`);
-    if (!(MIX_REVIEWERS as readonly string[]).includes(k)) bad(`review_mix.${k} (unknown reviewer — ${MIX_REVIEWERS.join(' | ')})`);
-  }
-  const w = (k: MixReviewer): number => {
-    const n = mixRaw[k] ?? 0;
-    return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : bad(`review_mix.${k}`);
-  };
-  const grokW = w('grok');
-  const agyClaudeW = w('agy-claude');
-  const mix: MixWeights = { terra: w('terra'), 'claude-acp': w('claude-acp'), 'gemini-acp': w('gemini-acp'), ...(agyClaudeW > 0 ? { 'agy-claude': agyClaudeW } : {}), ...(grokW > 0 ? { grok: grokW } : {}) };
-  if (MIX_REVIEWERS.every((r) => weightOf(mix, r) <= 0)) bad('review_mix (all zero)');
+  for (const k of Object.keys(mixRaw)) if (forbidden(k)) bad(`review_mix.${k} (forbidden reviewer)`);
   if (v.sticky !== 'pr') bad('sticky');
   const stickyReassign = v.sticky_reassign === undefined ? undefined : (() => {
     const row = isObj(v.sticky_reassign) ? v.sticky_reassign : bad('sticky_reassign');
@@ -152,12 +149,15 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
       const value = row[key];
       return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : bad(`sticky_reassign.${key}`);
     };
-    return { prFailureRuns: runs as number, pendingExpiryMin: duration('pending_expiry_min'),
+    return { prFailureRuns: runs as number, prTimeLimitRuns: duration('pr_time_limit_runs'), pendingExpiryMin: duration('pending_expiry_min'),
       prFailureCooldownMin: duration('pr_failure_cooldown_min') };
   })();
   const rv = isObj(v.reviewers) ? v.reviewers : bad('reviewers');
   const reviewers = {} as Record<Reviewer, { -readonly [K in keyof ReviewMixPolicy['reviewers'][Reviewer]]: ReviewMixPolicy['reviewers'][Reviewer][K] }>;
+  const REVIEWERS: readonly Reviewer[] = Object.keys(rv); // the policy's reviewers, written order (B3a)
+  if (REVIEWERS.length === 0) bad('reviewers (none)');
   for (const r of REVIEWERS) {
+    if (forbidden(r)) bad(`reviewers.${r} (forbidden reviewer)`);
     const row = isObj(rv[r]) ? rv[r] as Obj : bad(`reviewers.${r}`);
     const engine = typeof row.engine === 'string' && row.engine.trim() ? row.engine.trim() : bad(`reviewers.${r}.engine`);
     const acpBackend = row.acp_backend === undefined ? undefined : typeof row.acp_backend === 'string' && row.acp_backend.trim() ? row.acp_backend.trim() : bad(`reviewers.${r}.acp_backend`);
@@ -182,10 +182,23 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
       if (typeof row.model_pattern !== 'string' || !row.model_pattern.trim()) return bad(`reviewers.${r}.model_pattern`);
       try { return new RegExp(row.model_pattern, 'iu'); } catch { return bad(`reviewers.${r}.model_pattern (not a regex)`); }
     })();
+    const flag = (key: string): true | undefined => row[key] === undefined ? undefined : row[key] === true ? true : bad(`reviewers.${r}.${key}`);
+    const omitAtZero = flag('omit_at_zero'); const fallbackOnly = flag('fallback_only');
     reviewers[r] = { engine, ...(acpBackend ? { acpBackend } : {}), ...(nativeProvider ? { nativeProvider } : {}), ...(backendDefault ? { backendDefault } : {}),
+      ...(omitAtZero ? { omitAtZero } : {}), ...(fallbackOnly ? { fallbackOnly } : {}),
       ...(accountPool ? { accountPool } : {}), ...(accountEnv ? { accountEnv } : {}), ...(inputCapBytes ? { inputCapBytes } : {}), ...(modelPattern ? { modelPattern } : {}), channels };
   }
-  for (const k of Object.keys(rv)) if (!(k in reviewers)) bad(`reviewers.${k} (unknown reviewer)`);
+  // B3a: the mix weights are read for the policy's reviewers in their written order (an omit_at_zero reviewer is absent at 0)
+  for (const k of Object.keys(mixRaw)) {
+    if (forbidden(k)) bad(`review_mix.${k} (forbidden reviewer)`);
+    if (!REVIEWERS.includes(k)) bad(`review_mix.${k} (unknown reviewer — ${REVIEWERS.join(' | ')})`);
+  }
+  const w = (k: MixReviewer): number => {
+    const n = mixRaw[k] ?? 0;
+    return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : bad(`review_mix.${k}`);
+  };
+  const mix: MixWeights = Object.fromEntries(REVIEWERS.flatMap((r) => { const n = w(r); return n > 0 || !reviewers[r].omitAtZero ? [[r, n]] : []; }));
+  if (REVIEWERS.every((r) => weightOf(mix, r) <= 0)) bad('review_mix (all zero)');
   for (const b of new Set(Object.values(reviewers).flatMap((x) => (x.backendDefault && x.acpBackend ? [x.acpBackend] : [])))) {
     if (Object.values(reviewers).filter((x) => x.backendDefault && x.acpBackend === b).length > 1) bad(`reviewers.*.backend_default (two defaults for ${b})`);
   }
@@ -225,7 +238,7 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
   const age = cp.probe_max_age_min;
   if (typeof age !== 'number' || !Number.isFinite(age) || age <= 0) bad('claude_pool.probe_max_age_min');
   if (typeof cp.probe_model !== 'string' || !cp.probe_model.trim() || forbidden(cp.probe_model)) bad('claude_pool.probe_model');
-  const independence = v.independence === undefined ? undefined : parseIndependence(v.independence, bad);
+  const independence = v.independence === undefined ? undefined : parseIndependence(v.independence, REVIEWERS, bad);
   const fsRaw = blocked.failure_streak;
   const failureStreak = fsRaw === undefined ? undefined : (() => {
     const f = isObj(fsRaw) ? fsRaw : bad('blocked.failure_streak');
@@ -262,7 +275,7 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
     ...(nonReviewerReasonsAfterHeal ? { nonReviewerReasonsAfterHeal } : {}),
     ...(grokCapPercent !== undefined ? { grokCapPercent } : {}),
     ...(stickyReassign ? { stickyReassign } : {}),
-    ...(v.adaptive !== undefined ? { adaptive: parseAdaptive(v.adaptive, MIX_REVIEWERS, bad)! } : {}),
+    ...(v.adaptive !== undefined ? { adaptive: parseAdaptive(v.adaptive, REVIEWERS, bad)! } : {}),
     channel: parseChannelPolicy(v.channel, bad),
   };
 }
@@ -294,7 +307,7 @@ export function reviewChannels(reviewer: Reviewer, pr: number, policy: Pick<Revi
   if (policy.channel.order === 'acp-first') first = 'acp';
   else if (policy.channel.order === 'split' && policy.channel.split) {
     const { native, acp } = policy.channel.split;
-    const live = MIX_REVIEWERS.filter((r) => weightOf(policy.mix, r) > 0);
+    const live = reviewersOf(policy).filter((r) => weightOf(policy.mix, r) > 0);
     const g = live.reduce((acc, r) => gcd(acc, weightOf(policy.mix, r)), 0) || 1;
     const mixTotal = Math.max(1, live.reduce((a, r) => a + weightOf(policy.mix, r) / g, 0));
     const cg = gcd(native, acp) || 1;
@@ -304,7 +317,7 @@ export function reviewChannels(reviewer: Reviewer, pr: number, policy: Pick<Revi
   return first === 'native' ? ['native', 'acp'] : ['acp', 'native'];
 }
 
-function parseIndependence(raw: unknown, bad: (path: string) => never): Independence {
+function parseIndependence(raw: unknown, REVIEWERS: readonly Reviewer[], bad: (path: string) => never): Independence {
   const v = isObj(raw) ? raw : bad('independence');
   if (v.rule !== 'author-runtime-differs') bad('independence.rule');
   const rf = isObj(v.reviewer_family) ? v.reviewer_family : bad('independence.reviewer_family');
@@ -357,8 +370,11 @@ const SPREAD_STRIDE = 104_729; // not-policy: a prime above any slot total (≤ 
 /** The PR's own reviewer by weight: weights reduced by gcd, PR number mod the reduced total, policy order terra → claude-acp → gemini-acp
  *  (a weight-0 reviewer has no slot).
  *  Consecutive PRs alternate exactly at 1:1; the head is never an input, so every re-review of a PR keeps its reviewer. */
-export function mixSlot(pr: number, mix: MixWeights, spread = false): { reviewer: MixReviewer; slot: number; total: number } {
+export function mixSlot(pr: number, mix: MixWeights, spread = false,
+  /** B3a: the slot order = the policy's reviewer order (absent = the mix's own key order — written in policy order) */
+  order: readonly MixReviewer[] = Object.keys(mix)): { reviewer: MixReviewer; slot: number; total: number } {
   if (!Number.isSafeInteger(pr) || pr <= 0) throw new Error(`review-mix: not a PR number: ${pr}`);
+  const MIX_REVIEWERS = order;
   const live = MIX_REVIEWERS.filter((r) => weightOf(mix, r) > 0);
   const g = live.reduce((acc, r) => gcd(acc, weightOf(mix, r)), 0);
   const weights = MIX_REVIEWERS.map((r) => (weightOf(mix, r) > 0 ? weightOf(mix, r) / g : 0));
@@ -470,6 +486,17 @@ export interface ReviewSignals {
   readonly failing?: Readonly<Partial<Record<Reviewer, string>>>;
 }
 
+/** B3a: the shipped policy's reviewer keys (unreadable = none). */
+let reviewerKeysMemo: { at: number; keys: Reviewer[] } | null = null;
+export function liveReviewerKeys(): Reviewer[] {
+  // one reading per REVIEWER_KEYS_TTL_MS (the keys change only with a policy edit · a hot path asks per row)
+  const now = Date.now();
+  // the resource-facts cache window (FACTS_TTL_MS · one «facts are this fresh» bound — no second constant · POLICY-CONSTANTS-RATCHET)
+  const { FACTS_TTL_MS } = require('../resource-facts/facts.js') as typeof import('../resource-facts/facts.js');
+  if (reviewerKeysMemo && now >= reviewerKeysMemo.at && now - reviewerKeysMemo.at < FACTS_TTL_MS) return [...reviewerKeysMemo.keys];
+  try { const keys = reviewersOf(loadReviewMixPolicy()); reviewerKeysMemo = { at: now, keys }; return [...keys]; } catch { return []; }
+}
+
 /** #47149 r1 m1: the model ids a reviewer claims beyond the catalog (review.yaml model_pattern) · unreadable/none = undefined. */
 export function liveReviewerPattern(r: Reviewer): RegExp | undefined {
   try { return loadReviewMixPolicy().reviewers[r].modelPattern; } catch { return undefined; }
@@ -501,10 +528,12 @@ export function reviewFailureStreaks(results: ReadonlyArray<{ readonly reviewer:
   /** REVIEW-NO-HARDCODED-REVIEWERS B2: the model ids a reviewer's ledger rows may carry (an explicit `--model` run records the model, not
    *  the reviewer) — default = the resource-facts routes of its engine (catalog), never a name pattern. */
   modelsOf: (r: Reviewer) => readonly string[] = liveReviewerModels,
-  onSupplyBlock?: (reviewer: Reviewer, cause: SupplyCause, last: number) => void): Partial<Record<Reviewer, string>> {
+  onSupplyBlock?: (reviewer: Reviewer, cause: SupplyCause, last: number) => void,
+  /** B3a: the reviewers to judge (the policy's · default = the shipped policy's keys) */
+  reviewers: readonly Reviewer[] = liveReviewerKeys()): Partial<Record<Reviewer, string>> {
   const out: Partial<Record<Reviewer, string>> = {};
   if (!streak) return out;
-  for (const r of REVIEWERS) {
+  for (const r of reviewers) {
     // REVIEW-REFUSAL-NOT-REVIEWER: a refused PR (delta-base-invalid · waiver-needed) says nothing about the reviewer — neither a
     // failure nor a success; it never enters the streak (12-06 16:2x: terra ⊕ claude-acp out 60 min on refusals alone).
     const models = modelsOf(r);
@@ -537,8 +566,9 @@ export function reviewFailureStreaks(results: ReadonlyArray<{ readonly reviewer:
 type ReviewerRun = Parameters<typeof reviewFailureStreaks>[0][number];
 /** Per reviewer (same names as the streak above) since `since`: `answered` = it completed a review · `overloads` = runs its
  *  provider answered with an overload after its last completed one. A run that failed or was refused is not one: reviewFailureStreaks bounds those. */
-export function reviewerRecordSince(results: readonly ReviewerRun[], since: number, modelsOf: (r: Reviewer) => readonly string[] = liveReviewerModels): Map<Reviewer, { answered: boolean; overloads: number }> {
-  return new Map(REVIEWERS.map(r => {
+export function reviewerRecordSince(results: readonly ReviewerRun[], since: number, modelsOf: (r: Reviewer) => readonly string[] = liveReviewerModels,
+  reviewers: readonly Reviewer[] = liveReviewerKeys()): Map<Reviewer, { answered: boolean; overloads: number }> {
+  return new Map(reviewers.map(r => {
     const models = modelsOf(r), claims = liveReviewerPattern(r);
     const mine = results.filter(x => x.at >= since && x.refused !== true && !x.prSideMissing && (x.reviewer === r || models.includes(x.reviewer) || claims?.test(x.reviewer) === true)).sort((a, b) => a.at - b.at);
     const done = mine.map(x => !x.failed && !x.overload), last = done.lastIndexOf(true);
@@ -588,10 +618,10 @@ export interface ReviewDecision {
 }
 
 export function reviewerFingerprint(d: { reviewer: Reviewer | null; primary: MixReviewer; pr: number; slot: number; total: number; claudeAccount: string | null; authorFamilies?: readonly string[] | null }, policy: ReviewMixPolicy): string {
-  // grok is written only when weighted (the fingerprints of the three-reviewer mixes stay byte-identical).
-  const mix = MIX_REVIEWERS.filter((r) => (r !== 'grok' && r !== 'agy-claude') || weightOf(policy.mix, r) > 0).map((r) => `${r}:${weightOf(policy.mix, r)}`).join('/');
+  // B3a: an omit_at_zero reviewer is written only when weighted (the fingerprints of the older mixes stay byte-identical).
+  const mix = reviewersOf(policy).filter((r) => !policy.reviewers[r].omitAtZero || weightOf(policy.mix, r) > 0).map((r) => `${r}:${weightOf(policy.mix, r)}`).join('/');
   const author = d.authorFamilies === undefined || d.authorFamilies === null || !policy.independence ? '' : ` · author=${d.authorFamilies.length ? d.authorFamilies.join('+') : 'unknown'}`;
-  return `reviewer=${d.reviewer ?? 'none'} · primary=${d.primary} · mix=${mix} · slot=${d.slot}/${d.total} · pr=${d.pr}${d.reviewer === 'claude-acp' && d.claudeAccount ? ` · account=${d.claudeAccount}` : ''}${author}`;
+  return `reviewer=${d.reviewer ?? 'none'} · primary=${d.primary} · mix=${mix} · slot=${d.slot}/${d.total} · pr=${d.pr}${d.reviewer && policy.reviewers[d.reviewer]?.accountPool === 'claude' && d.claudeAccount ? ` · account=${d.claudeAccount}` : ''}${author}`;
 }
 
 const LEVEL_RANK: Readonly<Record<CodexLevel, number>> = { L0: 0, L1: 1, L2: 2, L3: 3 };
@@ -603,7 +633,7 @@ export const weeklyProviderSuffix = (reviewer: string, provider?: string): strin
  *  shared by the decision and the adaptive supply (a blocked reviewer takes 0 of the split). */
 export function signalBlocks(policy: Pick<ReviewMixPolicy, 'blockRules' | 'reviewers'>, signals: ReviewSignals | null): Partial<Record<Reviewer, string>> {
   const why: Partial<Record<Reviewer, string>> = {};
-  if (signals) for (const r of REVIEWERS) {
+  if (signals) for (const r of reviewersOf(policy)) {
     // REVIEW-NO-HARDCODED-REVIEWERS B2: each reviewer's own rules / account pool (its policy row) read the provider facts — no names.
     const rule = policy.blockRules[r];
     if (rule?.weeklyCapPercent !== undefined && !signals.weeklyUsableAt(rule.weeklyCapPercent, rule.weeklyUsageProvider ?? '')) why[r] = `${r} usage at/over cap or unmeasured${weeklyProviderSuffix(r, rule.weeklyUsageProvider)}`;
@@ -611,7 +641,7 @@ export function signalBlocks(policy: Pick<ReviewMixPolicy, 'blockRules' | 'revie
     else if (policy.reviewers[r].accountPool === 'claude' && !signals.claude.account) why[r] = `no Claude account (${signals.claude.looked.map((l) => `${l.account}: ${l.verdict}`).join(' · ') || 'empty pool'})`;
     else if (rule?.usageLimitBlockMin !== undefined && signals.geminiBlocked) why[r] = signals.geminiBlocked;
   }
-  for (const r of REVIEWERS) if (!why[r] && signals?.failing?.[r]) why[r] = signals.failing[r];
+  for (const r of reviewersOf(policy)) if (!why[r] && signals?.failing?.[r]) why[r] = signals.failing[r];
   return why;
 }
 
@@ -622,12 +652,12 @@ export function adaptiveReviewPolicy(input: { readonly policy: ReviewMixPolicy; 
   readonly stopAt: number; readonly paceRows: readonly PaceFact[] | null; readonly now: number }): { policy: ReviewMixPolicy; supply: AdaptiveMix | null } {
   const { policy, signals, now } = input;
   if (!policy.adaptive) return { policy, supply: null };
-  const reviewers = MIX_REVIEWERS.filter((r) => weightOf(policy.mix, r) > 0);
+  const reviewers = reviewersOf(policy).filter((r) => weightOf(policy.mix, r) > 0);
   const verdict = new Map(signals.claude.looked.map((l) => [l.account, l.verdict]));
   const pool = input.claudeAccounts.map((a) => ({ account: a.account, verdict: verdict.get(a.account) ?? (a.loggedIn ? 'no verdict' : 'not logged in — skipped'),
     sevenDay: a.sample?.windows.seven_day ? { used: a.sample.windows.seven_day.used, resetsAt: a.sample.windows.seven_day.resetsAt } : null }));
   const blocked = signalBlocks(policy, signals);
-  const supply = adaptiveReviewMix({ base: policy.mix, policy: policy.adaptive, now,
+  const supply = adaptiveReviewMix({ base: policy.mix, policy: policy.adaptive, now, order: reviewersOf(policy), omitAtZero: (r) => !!policy.reviewers[r]?.omitAtZero,
     supply: reviewSupplyFrom({ config: policy.adaptive, reviewers, paceRows: input.paceRows, claude: { pool, stopAt: input.stopAt }, blocked, now }) });
   return { policy: { ...policy, mix: supply.mix }, supply };
 }
@@ -637,7 +667,8 @@ export function decideReviewer(input: { pr: number; policy: ReviewMixPolicy; sig
    *  undefined = not asked (callers that review their own PR on purpose) · [] = asked, unknown author (the mix as is). */
   authorFamilies?: readonly string[]; stickyReview?: StickyReview }): ReviewDecision {
   const { pr, policy, signals } = input;
-  const { reviewer: slotReviewer, slot, total } = mixSlot(pr, policy.mix, !!policy.adaptive);
+  const REVIEWERS = reviewersOf(policy);
+  const { reviewer: slotReviewer, slot, total } = mixSlot(pr, policy.mix, !!policy.adaptive, REVIEWERS);
   const pin = input.stickyReview?.reviewer;
   const primary = pin ?? slotReviewer;
   // Placement passes null and resolves supply per execution host through the brain door.
@@ -651,7 +682,7 @@ export function decideReviewer(input: { pr: number; policy: ReviewMixPolicy; sig
   }
   for (const r of REVIEWERS) why[r] ??= input.stickyReview?.failing[r];
   // The weighted reviewers (primary first, then the rest in policy order); `when_blocked` only when none of them can run.
-  const weighted: MixReviewer[] = [...new Set([primary, slotReviewer, ...MIX_REVIEWERS])].filter(r => weightOf(policy.mix, r) > 0);
+  const weighted: MixReviewer[] = [...new Set([primary, slotReviewer, ...REVIEWERS])].filter(r => weightOf(policy.mix, r) > 0);
   const order: Reviewer[] = weighted.filter((r) => !why[r]);
   if (order.length === 0) order.push(...policy.whenBlocked.filter((r) => !why[r]));
   // Usable fallbacks not already in the order (a later caller — overload, a failed run — may still move to them).
@@ -664,10 +695,11 @@ export function decideReviewer(input: { pr: number; policy: ReviewMixPolicy; sig
     // REVIEW-AGY-CLAUDE (#47076 r1/r1b m1 · OP 결정 12-17): an optional reviewer at weight 0 is left out of the output in EVERY mode
     // (fixed or adaptive) — the old line and fingerprint stay byte-identical; its block/skip reason goes to `diagnostics` (and the
     // adaptive basis row in review-mix/supply.jsonl), never a new blocked line.
-    if (r === 'agy-claude' && weightOf(policy.mix, r) <= 0) { diagnostics[r] = why[r] ?? 'weight 0'; continue; }
+    const row = policy.reviewers[r];
+    if (row.omitAtZero && !row.fallbackOnly && weightOf(policy.mix, r) <= 0) { diagnostics[r] = why[r] ?? 'weight 0'; continue; }
     if (why[r]) blocked[r] = why[r];
     else if (policy.whenBlocked.includes(r)) continue;
-    else if (r === 'grok') blocked.grok = 'no fallback in policy';
+    else if (row.fallbackOnly) blocked[r] = 'no fallback in policy';
     else if (weightOf(policy.mix, r) <= 0) blocked[r] = 'weight 0';
   }
   const reviewer = order[0] ?? null;
@@ -683,7 +715,7 @@ export function decideReviewer(input: { pr: number; policy: ReviewMixPolicy; sig
   const skips = Object.entries(blocked).map(([r, why]) => `${r} blocked: ${why}`);
   const reassigned = pin && reviewer && reviewer !== pin
     ? ` · reviewer-reassigned: ${pin}→${reviewer} · ${weightOf(policy.mix, pin) === 0 ? 'weight 0' : why[pin]}` : '';
-  const line = `[review-mix] #${pr} slot ${slot}/${total} → primary ${primary} → ${reviewer ?? 'none (waiver path)'}${reviewer === 'claude-acp' ? ` (account ${claudeAccount}${signals?.claude.unmeasured ? ', unmeasured' : ''})` : ''}${skips.length ? ` · ${skips.join(' · ')}` : ''}${reassigned}`;
+  const line = `[review-mix] #${pr} slot ${slot}/${total} → primary ${primary} → ${reviewer ?? 'none (waiver path)'}${reviewer && policy.reviewers[reviewer]?.accountPool === 'claude' ? ` (account ${claudeAccount}${signals?.claude.unmeasured ? ', unmeasured' : ''})` : ''}${skips.length ? ` · ${skips.join(' · ')}` : ''}${reassigned}`;
   return { ...base, order, fallback, blocked, env, fingerprint, line, ...(Object.keys(diagnostics).length ? { diagnostics } : {}) };
 }
 

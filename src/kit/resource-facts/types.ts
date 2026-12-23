@@ -34,6 +34,8 @@ export interface HostFact {
   readonly priority: number;
   readonly ncpu: number | null;
   readonly diskFreeMb?: number | null;
+  /** HOST-ROOM-HEALS: HEAL sends these kinds of new work elsewhere until `until` (src/guardian/host-room.ts). */
+  readonly roomHold?: { readonly stage: string; readonly stops: readonly string[]; readonly until: string; readonly why: string };
   /** The guardian's last 1-min load for the host (world registry meta.load1) and when it measured it (meta.factsAt) · absent = unmeasured. */
   readonly load1?: number | null;
   /** BUSY-CORES-NOT-LOAD: the cores in use at the same reading (Linux) · absent = unmeasured. */

@@ -44,7 +44,7 @@ test('SPOT-RECLAIM-TIME-REPRO records delayed reclaim stamping 16:30 and blockin
           offerCheckAt: '2026-12-08T16:48:00.000Z',
           hold: 'mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z',
           usableMarkets: ['on-demand'],
-          skippedCount: 5,
+          skippedCount: 9,
         },
       }]);
     }

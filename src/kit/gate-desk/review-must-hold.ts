@@ -40,12 +40,15 @@ export function reviewMustOpen(pr: number, head: string, root: string) {
   }
   const rounds = row.reviewRounds as { owner?: unknown; round?: unknown } | undefined;
   const owner = rounds?.owner;
-  const to = typeof owner === 'string' && owner.trim() ? owner.trim() : notify.fallbackTo;
+  const writer = typeof owner === 'string' && owner.trim() ? owner.trim() : notify.fallbackTo;
+  // Only a hand reads a mail about its own PR and works on it. Every other name got 479 of these in one day and none became a repair.
+  const repair = notify.repairTo && !writer.startsWith('HAND-') ? notify.repairTo : null;
+  const to = repair ?? writer;
   // A reviewer can overwrite the same head's result file. Scope delivery to this review and recipient.
-  const delivery = createHash('sha256').update(JSON.stringify([
+  const delivery = repair ? `${to}-${new Date().toISOString().slice(0, 10)}` : createHash('sha256').update(JSON.stringify([
     latest.file, latest.at, rounds?.round, verdict, to,
   ])).digest('hex');
-  return { row, pr, head, verdict, must, from: notify.from,
+  return { row, pr, head, verdict, must, from: notify.from, day: repair !== null,
     to, delivery,
     reason: `review-must-open: PR #${pr} head ${head} review ${verdict} must ${must}` };
 }
@@ -56,6 +59,8 @@ export function enforceReviewHold(store: DeskStore, input: {
   kind: string; by: string; params: Readonly<Record<string, string>>;
 }, key: string): void {
   if (input.kind !== 'pregate-light') return;
+  // A landed PR's receipt measures its tests; whether its review is clear is asked where the cell is signed (LANDED-RECEIPT-NO-REVIEW-HOLD).
+  if (input.params.merged === 'true') return;
   const root = dirname(store.root);
   const review = reviewMustOpen(Number(input.params.pr), input.params.head!, root);
   if (!review) return;
@@ -72,7 +77,7 @@ export function enforceReviewHold(store: DeskStore, input: {
     throw new ReviewRefusal(hold.reason, core.length ? core : [hold.reason]);
   }
   const dir = join(store.root, 'review-must-open');
-  const sent = join(dir, `${key}-${hold.delivery}`);
+  const sent = join(dir, `${hold.day ? `pr-${hold.pr}` : key}-${hold.delivery}`);
   let handoff = 'already-sent';
   if (!existsSync(sent)) {
     try {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50832-3": {
+      "expect": "green",
+      "reason": "The driver gates the checkout and exact head of the child's PR among multiple checkouts.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

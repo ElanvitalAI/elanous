@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OP-CEO-TICK-TIMEOUT-1218-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "An externally recovered null-rc revival does not fail a later successful revival in the real CEO tick."
+    }
+  }
+}

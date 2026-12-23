@@ -30,11 +30,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       let clock = new Date('2026-11-25T09:05:00Z');
       let recovered = false;
       let retryRecovered = false;
+      const WATCH = 'director-catch-watch', HEAL = 'heal-agent';
       const retryGoal = join(seat, 'retry-goal');
       const cards: Array<{ owner: string; body: string }> = [];
       const filed: Array<{ graphId: string; owner: string; cause: string }> = [];
       const deps: TriggerTickDeps = { now: () => clock, vars: { seatState: seat, stateRoot: state },
         runGraph: async (decl, _input, runId) => {
+          if (decl.graphId === WATCH || decl.graphId === HEAL) return { status: 'failed', runId, error: 'one case ended the watch' };
           if (decl.graphId === retryGraphId) {
             if (!retryRecovered) return { status: 'failed', runId, error: 'synthetic failure' };
             writeFileSync(retryGoal, 'done'); utimesSync(retryGoal, clock, clock);
@@ -97,7 +99,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       clock = new Date('2026-11-27T02:06:00Z'); await tickTriggers(db, deps);
       const retryCards = cards.filter(card => card.body.includes(`[trigger-health] ${retryGraphId}`)).length;
       const retryProbe = { retryOpened, requeued, retryFires: retryFires.map(row => [row.window, row.status]), retryKpi: retryKpi.byOwner, retryCards };
+      // WATCH-DEAD-IS-REPAIRED-NOW: the loop that frees other loops gets its repair cell with the second exception, not two hours later.
+      registerTrigger(db, { ...declaration, graphId: WATCH, owner: 'GUARDIAN', cron: '3,6 6 * * *' });
+      const watchFiled = (id = WATCH) => filed.filter(e => e.graphId === id).length;
+      clock = new Date('2026-11-27T06:03:00Z'); await tickTriggers(db, deps); await tickTriggers(db, deps);
+      const watchOnce = watchFiled();
+      clock = new Date('2026-11-27T06:06:00Z'); await tickTriggers(db, deps); await tickTriggers(db, deps);
+      const watchTwice = watchFiled();
+      // One exception that stays open six hours is told, not repaired at once; the second exception after that notice is.
+      registerTrigger(db, { ...declaration, graphId: HEAL, owner: 'GUARDIAN', cron: '3 0,7 * * *' });
+      clock = new Date('2026-11-28T00:03:00Z'); await tickTriggers(db, deps);
+      clock = new Date('2026-11-28T06:30:00Z'); await tickTriggers(db, deps); await tickTriggers(db, deps);
+      const healTold = cards.filter(card => card.body.includes(`[trigger-health] ${HEAL}`)).length, healOnce = watchFiled(HEAL);
+      clock = new Date('2026-11-28T07:03:00Z'); await tickTriggers(db, deps); await tickTriggers(db, deps);
+      const healTwice = watchFiled(HEAL);
       const checks = {
+        watchRepairedNow: watchOnce === 0 && watchTwice === 1 && healTold > 0 && healOnce === 0 && healTwice === 1,
         owner: open.byOwner['SCENE-OWNER'] === 1,
         count: open.exceptions === 1 && open.oldestMinutes === 30 && open.medianCloseMinutes === null,
         recipients: healthCards.map(card => card.owner).join(',') === 'SCENE-OWNER,RUN-DOCTOR,OP',
@@ -118,7 +135,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           && JSON.stringify(kpiAfterNormal.byOwner) === JSON.stringify(kpiBeforeNormal.byOwner),
       };
       ctx.recorder.event('trigger-health-owner', { checks, open, closed, cards, retryProbe });
-      return Object.values(checks).every(Boolean) ? { ok: true } : { ok: false, diff: JSON.stringify({ checks, retryProbe }) };
+      return Object.values(checks).every(Boolean) ? { ok: true } : { ok: false, diff: JSON.stringify({ checks, watch: [watchOnce, watchTwice, healTold, healOnce, healTwice], retryProbe }) };
     } finally { db.close(); resetElanousConfigDir(); }
   },
 }];

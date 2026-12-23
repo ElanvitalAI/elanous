@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/SYSTEM-CHECK-READS-PUBLIC-COPY": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A new import of a file the public copy leaves out is RED, main's own is not, a removed gate is RED and an unmeasured one is no answer."
+    },
+    "land/ONE-BROKEN-FILE-STOPS-NO-CHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A new import of a file the public copy leaves out is RED, main's own is not, a removed gate is RED and an unmeasured one is no answer."
+    }
+  }
+}

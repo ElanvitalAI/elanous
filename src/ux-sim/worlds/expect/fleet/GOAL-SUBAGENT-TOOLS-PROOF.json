@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-SUBAGENT-TOOLS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS",
+      "reason": "L0 and L1 hold the reading tools, L2a its file tools as well, L2b the whole command line set and an open shell. No level holds a tool that starts a body, needs a person, spends money or publishes. RED before: L0 held none, L1 four."
+    },
+    "fleet/GOAL-SUBAGENT-TOOLS-PROOF-SHELL": {
+      "expect": "green",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS",
+      "reason": "A real 300-second command goes on in the shell the body opened, is followed with a poll, and ends with the body. A shell of a neighbour in the same process is neither listed nor ended."
+    }
+  }
+}

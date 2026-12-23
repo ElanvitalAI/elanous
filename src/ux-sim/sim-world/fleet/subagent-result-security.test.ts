@@ -9,7 +9,8 @@ const inRoot = async (run: (root: string) => Promise<void>) => {
   const root = mkdtempSync(join(tmpdir(), 'result-security-'));
   try { await run(root); } finally { rmSync(root, { recursive: true, force: true }); }
 };
-const cases: ResultCase[] = ['allowed', 'shell-edit', 'renamed-away', 'untracked-file', 'own-push', 'hook-skipped', 'newer-main', 'newer-main-relative', 'newer-main-edited', 'policy-unreadable', 'hq-ship'];
+const cases: ResultCase[] = ['allowed', 'shell-edit', 'renamed-away', 'untracked-file', 'own-push', 'hook-skipped', 'newer-main', 'newer-main-relative', 'newer-main-edited',
+  'older-main', 'older-main-edited', 'older-main-merge-only', 'older-main-ref-moved', 'older-main-grafted', 'older-main-shallowed', 'older-main-no-fork', 'policy-unreadable', 'hq-ship'];
 for (const kind of cases) test(`subagent result: ${kind}`, () => inRoot(async root => {
   expect(await subagentResultScene(root, kind)).toMatchObject({ ok: true });
 }), 60_000);

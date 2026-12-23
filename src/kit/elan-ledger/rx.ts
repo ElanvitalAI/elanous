@@ -13,7 +13,7 @@ import { holds, parsePredicate, parseProbe, verifyIsMachine, type KpiRead, type 
 // carded (SUPER-COORDINATOR-COVERS-SUBS · OP 12-18): the super covered the row and could not close it — its first-class card carries it
 // now. Closed for the sweep (never handed to COS a second time — one escalation, not two) · the card's outcome is joined to the row
 // later (`resolution` · resolveCardedRx) without reopening it.
-export type RxStatus = 'open' | 'assigned' | 'handoff' | 'done' | 'verified' | 'failed' | 'escalated' | 'carded';
+export type RxStatus = 'open' | 'assigned' | 'handoff' | 'done' | 'verified' | 'failed' | 'escalated' | 'carded' | 'withdrawn';
 const OPEN: ReadonlySet<RxStatus> = new Set(['open', 'assigned', 'handoff', 'done']);
 export interface RxRow {
   readonly kind: 'rx'; readonly id: string; readonly elan: string; readonly kpi: string; readonly symptom: string;
@@ -31,6 +31,8 @@ export interface RxRow {
   readonly why?: string;
   /** RX-VERIFY-MACHINE-PROBE r1: the row is the writer's own act read back (actor = elan allowed) — the mark stays on the row for audit */
   readonly actReceipt?: true;
+  /** A spent body lease asks the organ sweep to continue the succession after recording failure. */
+  readonly successionOnFailure?: true;
 }
 export type RxInput = Omit<RxRow, 'kind' | 'status' | 'step' | 'at' | 'succession'> & { readonly succession?: readonly string[] };
 
@@ -69,9 +71,11 @@ export function normalizeRx(raw: unknown): RxRow | null {
     kind: 'rx', id, elan: resolveOrganAlias(s(raw.elan) || s(raw.issued_by) || s(raw.organ) || '?'), kpi: s(raw.kpi) || pred?.kpi || s(raw.metric) || '?',
     symptom: s(raw.symptom) || s(raw.cause_key) || s(raw.unit) || s(raw.finding) || '?', actor, door: s(raw.door) || s(raw.action) || '?',
     due: new Date(due).toISOString(), verify: s(raw.verify), succession: Array.isArray(raw.succession) ? raw.succession.map(String).map(resolveOrganAlias) : deputy ? [resolveOrganAlias(deputy), 'OP'] : [],
-    step: typeof raw.step === 'number' ? raw.step : 0, status: rxStatusOf(st), at: s(raw.at) || new Date(due).toISOString(),
+    // 12-23: 25 rows were taken back before the status existed. They were never tried, so they are not failures.
+    step: typeof raw.step === 'number' ? raw.step : 0, status: st === 'failed' && s(raw.why).startsWith('withdrawn:') ? 'withdrawn' : rxStatusOf(st), at: s(raw.at) || new Date(due).toISOString(),
     ...(raw.no_act_door ? { no_act_door: s(raw.no_act_door) } : {}),
     ...(raw.why ? { why: s(raw.why) } : {}),
+    ...(raw.successionOnFailure === true ? { successionOnFailure: true as const } : {}),
     ...(raw.actReceipt === true ? { actReceipt: true as const } : {}),
   };
 }
@@ -125,13 +129,15 @@ export interface RxStep { readonly id: string; readonly from: RxStatus; readonly
 export function sweepRx(list: readonly RxRow[], now: Date, read: KpiRead, p: ElanLedgerPolicy, probe?: ProbeRead): RxStep[] {
   const at = now.toISOString(); const out: RxStep[] = [];
   for (const r of list) {
-    if (!OPEN.has(r.status)) continue;
+    const spentLease = r.status === 'failed' && r.successionOnFailure === true;
+    if (!OPEN.has(r.status) && !spentLease) continue;
+    const { successionOnFailure: _consumed, ...base } = r;
     const pred = parsePredicate(r.verify);
     const pr = pred ? null : parseProbe(r.verify);
     // B2: the due-time re-read is the machine's — a probe the sweep can read decides verified/failed like a KPI predicate
     const ok = pred ? holds(pred, read) : pr && probe ? probe(pr) : null;
-    if (ok === true) { out.push({ id: r.id, from: r.status, to: 'verified', row: { ...r, status: 'verified', at, why: `verify holds: ${r.verify}` } }); continue; }
-    if (now.getTime() <= Date.parse(r.due)) continue;
+    if (!spentLease && ok === true) { out.push({ id: r.id, from: r.status, to: 'verified', row: { ...base, status: 'verified', at, why: `verify holds: ${r.verify}` } }); continue; }
+    if (!spentLease && now.getTime() <= Date.parse(r.due)) continue;
     // a legacy row written without a chain still climbs the policy tail (OP · DIRECTOR) — never «spent» on an empty chain
     // noReader addresses are skipped in place — the chain and the step index keep their positions (a legacy [DIRECTOR, OP] at step 1
     // still hands to OP), so a skipped address never shifts the next owner
@@ -139,10 +145,10 @@ export function sweepRx(list: readonly RxRow[], now: Date, read: KpiRead, p: Ela
     const chain = r.succession.length ? r.succession : p.rx.successionTail.filter(a => a !== r.actor);
     let at_ = r.step; while (at_ < chain.length && noReader.has(chain[at_]!.toUpperCase())) at_ += 1;
     const next = chain[at_];
-    const why = `due ${r.due} passed · ${ok === null ? (pred ? `${pred.kpi} unmeasured` : pr ? `probe ${pr.kind} unmeasured` : 'verify is text only') : `verify false: ${r.verify}`} · ${r.actor} missed`;
+    const why = spentLease ? `${r.why ?? 'body leases spent'} · succession requested` : `due ${r.due} passed · ${ok === null ? (pred ? `${pred.kpi} unmeasured` : pr ? `probe ${pr.kind} unmeasured` : 'verify is text only') : `verify false: ${r.verify}`} · ${r.actor} missed`;
     out.push(next
-      ? { id: r.id, from: r.status, to: 'handoff', row: { ...r, actor: next, succession: chain, step: at_ + 1, status: 'handoff', due: new Date(now.getTime() + p.rx.handoffDueMin * MIN_MS).toISOString(), at, why } }
-      : { id: r.id, from: r.status, to: 'escalated', row: { ...r, status: 'escalated', at, why: `${why} · succession spent` } });
+      ? { id: r.id, from: r.status, to: 'handoff', row: { ...base, actor: next, succession: chain, step: at_ + 1, status: 'handoff', due: new Date(now.getTime() + p.rx.handoffDueMin * MIN_MS).toISOString(), at, why } }
+      : { id: r.id, from: r.status, to: 'escalated', row: { ...base, status: 'escalated', at, why: `${why} · succession spent` } });
   }
   return out;
 }
@@ -160,10 +166,10 @@ export function sweepRxFile(path: string, now: Date, read: KpiRead, p: ElanLedge
     const ob = require('../owner-body/index.js') as typeof import('../owner-body/index.js');
     const addr = (a: string) => a.trim().replace(/^role:/iu, '').split('/')[0]!.toUpperCase();
     for (const x of steps) {
-      const raw = latest.get(x.row.id)?.raw ?? {};
+      const { successionOnFailure: _consumed, ...rawBase } = latest.get(x.row.id)?.raw ?? {};
       const prevActor = latest.get(x.row.id)?.row.actor ?? x.row.actor;
-      const body = x.to === 'handoff' ? ob.resolvedBodyField(ob.resolvedTo(addr(prevActor), addr(x.row.actor), 'succession', [addr(prevActor), addr(x.row.actor)], x.row.why ?? null)) : resolvedFieldsOf(raw);
-      appendLine(path, { ...raw, ...x.row, ...body });
+      const body = x.to === 'handoff' ? ob.resolvedBodyField(ob.resolvedTo(addr(prevActor), addr(x.row.actor), 'succession', [addr(prevActor), addr(x.row.actor)], x.row.why ?? null)) : resolvedFieldsOf(rawBase);
+      appendLine(path, { ...rawBase, ...x.row, ...body });
     }
     return steps;
   }, { breakDeadHolder: true });
@@ -177,7 +183,7 @@ export interface TriageInput {
   readonly actor: string; readonly door: string; readonly due: string; readonly verify: string;
   readonly succession?: readonly string[]; readonly treg?: TregClass;
 }
-export interface OutcomeInput { readonly rx: string; readonly by: string; readonly outcome: 'done' | 'no-effect' | 'blocked' | 'refused'; readonly why?: string }
+export interface OutcomeInput { readonly rx: string; readonly by: string; readonly outcome: 'done' | 'no-effect' | 'blocked' | 'refused'; readonly why?: string; readonly successionOnFailure?: true; readonly seen?: { readonly actor: string; readonly step?: number; readonly startedAt?: string } }
 export interface LedgerRunResult { readonly prescriptions: RxRow[]; readonly outcomes: RxRow[]; readonly steps: RxStep[] }
 /** One triage → one open prescription on the real ledger file. A seat/tab address or a missing field is refused. */
 export function triage(stateRoot: string, family: string, vars: Readonly<Record<string, string>>, row: TriageInput, now: Date, p: ElanLedgerPolicy = loadElanLedgerPolicy(),
@@ -231,13 +237,35 @@ export function closeRx(stateRoot: string, family: string, vars: Readonly<Record
     const prev = latestRx(path).get(outcome.rx);
     if (!prev) throw new Error(`Rx ${outcome.rx}: no open prescription`);
     const open = prev.row;
+    // A late report from the previous owner cannot complete a successor's work.
+    if (open.status === 'handoff' && organId(outcome.by) !== organId(open.actor)) return open;
+    if (outcome.seen) {
+      const sameActor = open.actor.toUpperCase() === resolveOrganAlias(outcome.seen.actor).toUpperCase();
+      const sameStep = outcome.seen.step !== undefined
+        ? open.step === outcome.seen.step
+        : outcome.seen.startedAt !== undefined
+          ? Date.parse(open.at) <= Date.parse(outcome.seen.startedAt)
+          : open.step === 0;
+      if (!sameActor || !sameStep) return open;
+    }
     const status = outcome.outcome === 'done' ? 'done' : 'failed';
     if (!OPEN.has(open.status) || open.status === status) return open;
-    const closed: RxRow = { ...open, status, at: now.toISOString(), why: `${outcome.by}: ${outcome.outcome}${outcome.why ? ` · ${outcome.why}` : ''}` };
+    const { successionOnFailure: _prevFlag, ...openBase } = open;
+    const { successionOnFailure: _rawFlag, ...rawBase } = prev.raw;
+    const closed: RxRow = { ...openBase, status, ...(status === 'failed' && outcome.successionOnFailure ? { successionOnFailure: true as const } : {}), at: now.toISOString(), why: `${outcome.by}: ${outcome.outcome}${outcome.why ? ` · ${outcome.why}` : ''}` };
     // Keep legacy fields and the assigned body on the same append-only history.
-    appendLine(path, { ...prev.raw, ...closed });
+    appendLine(path, { ...rawBase, ...closed });
     return closed;
   }, { breakDeadHolder: true });
+}
+/** The writer takes open orders back: not done and not failed. Rows that are closed, or done and waiting for their check, stay as they are. Returns the ids taken back. */
+export function withdrawRx(stateRoot: string, family: string, vars: Readonly<Record<string, string>>, match: (r: RxRow) => boolean, by: string, why: string, now: Date, p: ElanLedgerPolicy = loadElanLedgerPolicy()): string[] {
+  const path = rxPath(stateRoot, family, vars, p);
+  mkdirSync(dirname(path), { recursive: true });
+  return withFileLockSync(`${path}.lock`, () => [...latestRx(path).values()].filter(x => OPEN.has(x.row.status) && x.row.status !== 'done' && match(x.row)).map(({ row, raw }) => {
+    appendLine(path, { ...raw, ...row, status: 'withdrawn', at: now.toISOString(), why: `withdrawn: ${by}: ${why}` });
+    return row.id;
+  }), { breakDeadHolder: true });
 }
 /** SUPER-COORDINATOR-COVERS-SUBS: the super's card took the row — «carded» = an OPEN matter the super did everything it could for and
  *  handed to a person / OP by its card: only the sweep's re-hand-off stops (never «resolved» · no resolution until the card's outcome is

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-12DFF1B892B0-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The actual seal test type-checks, the original inline forgery reproduces TS2353, and the seal path rejects forged records."
+    }
+  }
+}

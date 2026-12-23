@@ -1,5 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { cancel, launchKey, submit, TERMINAL, type DeskStore, type Job, type JobKinds } from './index.js';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { cancel, CHEAP_TIMED_OUT, launchKey, submit, TERMINAL, type DeskStore, type Job, type JobKinds } from './index.js';
 import type { ExecOutcome, PregateRatchet } from './live.js';
 import type { CheckResult } from '../../land-graph/train/body.js';
 import { carryReceipt } from '../receipt-carry/index.js';
@@ -63,12 +64,27 @@ export function headCompareVerdict(store: DeskStore, pr: number, head: string, m
   return jobs.length > 0 ? 'unmeasured' : 'none';
 }
 
+const timedOut = (j: Job): boolean => j.status === 'failed' && !!j.result?.why?.startsWith(CHEAP_TIMED_OUT);
+/** CHECKS-LEAVE-A-SLOW-SERVER: where a new check of this head should not go first: a server its last checks ran out of time on, and a server where at
+ *  least half of the newest six checks did (three at least). On 12-23 one server let 19 of its 25 checks run out of time, and #49524, alone in its
+ *  train, went back to it twice. A preference: the desk uses such a server when no other has room. `newest` = ended jobs, newest first. */
+export function slowHosts(newest: readonly Job[], own: readonly Job[], now: number, withinMs = 3 * 3_600_000): string[] {
+  const seen = new Map<string, boolean[]>();
+  for (const j of newest) {
+    if (!j.host || !j.endedAt || (j.status !== 'done' && !timedOut(j)) || now - Date.parse(j.endedAt) > withinMs) continue;
+    const last = seen.get(j.host) ?? []; seen.set(j.host, last);
+    if (last.length < 6) last.push(timedOut(j));
+  }
+  const slow = [...seen].filter(([, last]) => { const late = last.filter(Boolean).length; return late >= 3 && late * 2 >= last.length; }).map(([host]) => host);
+  return [...new Set([...slow, ...own.filter(timedOut).flatMap(j => j.host ? [j.host] : [])])].sort();
+}
+
 // Keep main in the execution key. Only validated evidence can cross a main boundary.
 export function cheapChecks(store: DeskStore, kinds: JobKinds, main: string,
-  cars: readonly Car[], now: number, carry?: Pick<Parameters<typeof carryReceipt>[0], 'repo' | 'stateRoot'> & { maxAgeMs: number }): CheckResult {
+  cars: readonly Car[], now: number, carry?: Pick<Parameters<typeof carryReceipt>[0], 'repo' | 'stateRoot'> & { maxAgeMs: number; /** a GREEN younger than this carries over a ratchet main gained: the caller measures the ratchets itself */ newRatchetMs?: number }): CheckResult {
   const prior = carry ? store.list('cheap-check-').filter(j => j.kind === 'cheap-check')
     .sort((a, b) => b.queuedAt.localeCompare(a.queuedAt)) : [];
-  const carriedFrom: Record<number, string> = {};
+  const carriedFrom: Record<number, string> = {}, overRatchet: number[] = [];
   const jobs = cars.map(car => {
     const { pr, head } = car;
     const params = { pr: String(pr), head, main, protocol: 'preland-importers-v1' };
@@ -82,6 +98,8 @@ export function cheapChecks(store: DeskStore, kinds: JobKinds, main: string,
       const d = carryReceipt({ repo: carry!.repo, stateRoot: carry!.stateRoot, pr, oldHead: head, newHead: head, kind: 'cheap-check',
         mainRange: { from: green.params.main!, to: main } });
       again = d.verdict === 'rerun' ? d.evidence.tests : undefined;
+      // 12-23 #51113: GREEN, then eight minutes at the desk for one new ratchet that takes three seconds, and main had moved again.
+      if (again?.length === 0 && d.evidence.newRatchets?.length && carry!.newRatchetMs !== undefined && now - Date.parse(green.endedAt ?? '') <= carry!.newRatchetMs) { if (!overRatchet.includes(pr)) overRatchet.push(pr); return true; }
       return d.verdict === 'carry';
     };
     // GREEN-CARRY-BEFORE-PENDING (12-22): the job key holds main, so each main move queued a fresh check and a queued one returned
@@ -99,8 +117,9 @@ export function cheapChecks(store: DeskStore, kinds: JobKinds, main: string,
       return measured;
     }
     if (pending) return pending;
+    // A check that ran out of time answers for its own main only: on a newer main the PR is measured again, once.
     const old = matches.find(j => j.key === car.cheapJob) ?? matches.find(j => j.params.main === main) ?? matches[0];
-    if (old && old.key === car.cheapJob && (old.status !== 'done' || (old.result?.rc === 1 && valid(old)))) return old;
+    if (old && old.key === car.cheapJob && !(timedOut(old) && old.params.main !== main) && (old.status !== 'done' || (old.result?.rc === 1 && valid(old)))) return old;
     if (carry && !matches.some(j => j.params.main === main) && old?.params.main && old.params.main !== main && old.status === 'done'
       && now - Date.parse(old.endedAt ?? '') <= carry.maxAgeMs
       && old.result?.rc === 0 && valid(old) && old !== measured && carries(old)) {
@@ -108,6 +127,8 @@ export function cheapChecks(store: DeskStore, kinds: JobKinds, main: string,
       return old;
     }
     if (again) ask.params = { ...params, only: ['ratchets', ...again].join(' ') };
+    const slow = slowHosts(prior, matches, now).join(',');
+    if (slow) ask.params = { ...ask.params, avoid_hosts: slow, avoid_reason: CHEAP_TIMED_OUT };
     const { job } = submit(store, kinds, ask, now);
     if (job.status !== 'done' || (job.params.head === head && job.params.pr === params.pr && job.params.main === main && valid(job))) return job;
     return submit(store, kinds, { ...ask, params: { ...ask.params, regate: 'receipt-' + job.attempt } }, now).job;
@@ -121,8 +142,38 @@ export function cheapChecks(store: DeskStore, kinds: JobKinds, main: string,
   }
   const failed = jobs.find(j => j.status !== 'done' || j.result?.rc !== 0);
   return failed ? { verdict: 'unmeasured', infra: true, detail: failed.key + ' ' + failed.status }
-    : { verdict: 'green', detail: jobs.map(j => j.key).join(' '), carriedFrom };
+    : { verdict: 'green', detail: jobs.map(j => j.key).join(' '), carriedFrom, ...(overRatchet.length ? { overRatchet } : {}) };
 }
+
+/** How many of the tests a PR reaches this run measured. `cut` = the far ones were left to the checks after landing. */
+export type CheapSelection = { tests: number; of: number; cut: boolean; /** tests whose group was still running when the check's time for them ended */ late?: string[] };
+const selectionOf = (v: any): CheapSelection | null => v && typeof v.cut === 'boolean' && Number.isInteger(v.tests) && Number.isInteger(v.of)
+  ? { tests: v.tests, of: v.of, cut: v.cut, ...(Array.isArray(v.late) && v.late.length && v.late.every((p: unknown) => typeof p === 'string') ? { late: v.late as string[] } : {}) } : null;
+
+/** PRs whose far tests were not run before landing, for the wide check after it. One row per PR head. */
+export type WideCheckDue = { pr: number; head: string; main: string; tests: number; of: number; at: string; late?: string[] };
+const wideCheckPath = (stateRoot: string) => join(stateRoot, 'gate-desk', 'wide-check-due.jsonl');
+export function wideCheckDue(stateRoot: string): WideCheckDue[] {
+  const path = wideCheckPath(stateRoot), rows = new Map<string, WideCheckDue>();
+  if (existsSync(path)) for (const line of readFileSync(path, 'utf8').split('\n').filter(Boolean)) {
+    try { const row = JSON.parse(line) as WideCheckDue; rows.set(`${row.pr} ${row.head}`, row); } catch { /* a torn last line */ }
+  }
+  return [...rows.values()];
+}
+export function noteWideCheck(store: DeskStore, stateRoot: string, job: Pick<Job, 'params'>, receipt: Record<string, unknown> | undefined, now: number): void {
+  const s = selectionOf(receipt?.selection);
+  if (!s?.cut) return;
+  const row: WideCheckDue = { pr: Number(job.params.pr), head: job.params.head!, main: job.params.main!, tests: s.tests, of: s.of, at: new Date(now).toISOString(), ...(s.late ? { late: s.late } : {}) };
+  store.withLock('wide-check-due', () => {
+    if (wideCheckDue(stateRoot).some(r => r.pr === row.pr && r.head === row.head)) return;
+    mkdirSync(dirname(wideCheckPath(stateRoot)), { recursive: true });
+    appendFileSync(wideCheckPath(stateRoot), JSON.stringify(row) + '\n');
+  });
+}
+
+/** The same tests would run out of time again on another host, so this is not an infra outcome the desk repeats. */
+export const cheapUnmeasured = (reason: string): ExecOutcome => ({ rc: null, failed: true,
+  why: reason === 'remote-run-timeout' ? `${CHEAP_TIMED_OUT} · not repeated with the same tests` : 'infra cheap-check ' + reason });
 
 export function cheapResult(job: Job, rc: number, stdout: string, stderr = ''): ExecOutcome {
   const invalid = { rc: null, failed: true, why: 'infra invalid cheap-check receipt', outTail: stderr };
@@ -131,20 +182,40 @@ export function cheapResult(job: Job, rc: number, stdout: string, stderr = ''): 
     if (row.head !== job.params.head || row.main !== job.params.main || !Array.isArray(row.failures)
       || !row.failures.every((s: unknown) => typeof s === 'string' && s)
       || rc !== Number(row.failures.length > 0)) return invalid;
-    return { rc, outTail: row.failures.join('\n'), receipt: { head: row.head, main: row.main, failures: row.failures, verdict: rc ? 'RED' : 'GREEN' } };
+    return { rc, outTail: row.failures.join('\n'), receipt: { head: row.head, main: row.main, failures: row.failures, verdict: rc ? 'RED' : 'GREEN',
+      ...(selectionOf(row.selection) ? { selection: selectionOf(row.selection) } : {}) } };
   } catch { return invalid; }
 }
 
 // Executed inside gate-remote's disposable checkout. Keep policy outside the candidate tree.
 export function cheapScript({ head, main, only }: Job['params'], policy: PregateRatchet, probe = false) {
   return 'const {head,main,only,policy,probe}=' + JSON.stringify({ head, main, only: only?.split(' ').slice(1), policy, probe }) + ';\n' + String.raw`
-const {existsSync, readFileSync, writeSync} = require('node:fs');
-const {dirname, relative, resolve} = require('node:path');
-let workItem = '';
+const {existsSync, readFileSync, rmSync, writeSync} = require('node:fs');
+const {tmpdir} = require('node:os');
+const {dirname, join, relative, resolve} = require('node:path');
+const began = Date.now();
+let workItem = '', selection;
 const run = argv => {
   const r = Bun.spawnSync(argv, {env: {...process.env, NO_COLOR:'1', ELANOUS_GATE_BASE_SHA:main, ...(workItem ? {ELANOUS_REVIEW_WORK_ITEM:workItem} : {})}});
   if (r.signalCode || r.exitedDueToTimeout) throw Error('interrupted measurement');
   return {rc:r.exitCode, out:r.stdout.toString(), err:r.stderr.toString()};
+};
+// The same, ended after ms: then null, and nothing it started stays behind. A test of a terminal starts whole programs.
+const runFor = async (argv, ms) => {
+  const p = Bun.spawn(argv, {env: {...process.env, NO_COLOR:'1', ELANOUS_GATE_BASE_SHA:main, ...(workItem ? {ELANOUS_REVIEW_WORK_ITEM:workItem} : {})}, stdout:'pipe', stderr:'pipe'});
+  const out = new Response(p.stdout).text(), err = new Response(p.stderr).text();
+  let timer;
+  const late = await Promise.race([p.exited.then(() => false), new Promise(done => { timer = setTimeout(() => done(true), ms); })]);
+  clearTimeout(timer);
+  if (late) {
+    const rows = run(['ps','-axo','pid=,ppid=']).out.trim().split('\n').map(l => l.trim().split(/\s+/).map(Number)), tree = [p.pid];
+    for (let i = 0; i < tree.length; i++) for (const [pid, parent] of rows) if (parent === tree[i]) tree.push(pid);
+    for (const pid of tree) try { process.kill(pid, 'SIGKILL'); } catch {}
+    await p.exited;
+    return null;
+  }
+  if (p.signalCode) throw Error('interrupted measurement');
+  return {rc:p.exitCode, out:await out, err:await err};
 };
 const git = (...args) => {
   const r = run(['git', ...args]);
@@ -152,7 +223,7 @@ const git = (...args) => {
   return r.out.trim();
 };
 function report(failures) {
-  writeSync(1, JSON.stringify({head,main,failures}) + '\n');
+  writeSync(1, JSON.stringify({head,main,failures,selection}) + '\n');
   process.exit(Number(failures.length > 0));
 }
 if (probe) report([]);
@@ -175,13 +246,22 @@ for (const path of changed) {
   if (sibling !== path && existsSync(sibling)) tests.add(sibling);
 }
 // Reverse import closure includes cross-folder tests, re-exports and literal dynamic imports.
-// A parse/read fault is an unmeasured job, never a GREEN receipt.
+// A read fault is an unmeasured job, never a GREEN receipt.
 const tracked = git('ls-files','-z').split('\0').filter(Boolean);
 const trackedSet = new Set(tracked.concat(changed));
 const reverse = new Map();
 for (const path of tracked.filter(p => /\.[cm]?[jt]sx?$/.test(p) && existsSync(p))) {
   const loader = /x$/.test(path) ? 'tsx' : 'ts';
-  for (const imp of new Bun.Transpiler({loader}).scanImports(readFileSync(path, 'utf8').replace(/^#![^\n]*(?:\n|$)/, ''))) {
+  const text = readFileSync(path, 'utf8').replace(/^#![^\n]*(?:\n|$)/, '');
+  let imports;
+  try { imports = new Bun.Transpiler({loader}).scanImports(text); }
+  catch (error) {
+    // ONE-BROKEN-FILE-STOPS-NO-CHECK: 12-23 one file main could not parse left every PR without an answer for two hours. The PR that brings it is
+    // RED; for any other PR it has no readable imports.
+    if (changed.includes(path)) report([path + ' does not parse']);
+    continue;
+  }
+  for (const imp of imports) {
     let target;
     try { target = relative(process.cwd(), Bun.resolveSync(imp.path, dirname(resolve(path)))); }
     catch (error) {
@@ -199,11 +279,18 @@ for (const path of tracked.filter(p => /\.[cm]?[jt]sx?$/.test(p) && existsSync(p
   }
 }
 if (only) { tests.clear(); for (const p of only) tests.add(p); }
-const affected = new Set(changed), pending = only ? [] : [...changed];
-while (pending.length) for (const reader of reverse.get(pending.pop()) || []) {
-  if (!affected.has(reader)) { affected.add(reader); pending.push(reader); }
+// Nearest first: a file half the repository imports reaches thousands of tests, which no run finishes. The time budget below ends the list.
+const affected = new Set(changed), reached = new Set(tests), nearest = [];
+let layer = only ? [] : [...changed];
+while (layer.length) {
+  const next = [];
+  for (const path of layer) for (const reader of reverse.get(path) || []) if (!affected.has(reader)) { affected.add(reader); next.push(reader); }
+  const found = next.filter(p => /\.(test|spec)\.[cm]?[jt]sx?$/.test(p) && !reached.has(p));
+  for (const p of found) reached.add(p);
+  nearest.push(...found);
+  layer = next;
 }
-if (!only) for (const path of affected) if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(path)) tests.add(path);
+if (!only) selection = {tests: tests.size + nearest.length, of: reached.size, cut: false};
 for (const pattern of policy.tests) {
   const matches = [...new Bun.Glob(pattern).scanSync('.')];
   // The list can be newer than this pinned main: only a ratchet the candidate removed is RED. receipt-carry re-checks once main has it.
@@ -212,39 +299,92 @@ for (const pattern of policy.tests) {
 }
 // Ratchets inspect committed diffs as well as files. Materialize only in this clone.
 git('-c','user.name=gate','-c','user.email=gate@invalid','commit','--allow-empty','-qm','cheap-check');
-function measure() {
-  const files = [...tests].filter(p => existsSync(p)).map(p => './'+p);
+/** The failures of these files, or null when ms ended first. */
+async function measure(paths, ms) {
+  const files = paths.filter(p => existsSync(p)).map(p => './'+p);
   const failed = [];
   if (files.length) {
-    const r = run(['bun','test','--timeout',String(policy.perTestTimeoutSec * 1000),...files]);
+    // The console mixes the tests' own output with bun's: a test that prints a «(fail)» line or runs bun itself was counted as a failure
+    // of this run, and the whole check read as unmeasured. bun's report file holds this run's results only.
+    const reportFile = join(tmpdir(), 'cheap-check-' + crypto.randomUUID() + '.xml');
+    let r, xml = '';
+    try {
+      const argv = ['bun','test','--timeout',String(policy.perTestTimeoutSec * 1000),'--reporter=junit','--reporter-outfile='+reportFile,...files];
+      r = ms === undefined ? run(argv) : await runFor(argv, ms);
+      if (!r) return null;
+      if (existsSync(reportFile)) xml = readFileSync(reportFile, 'utf8');
+    } finally { rmSync(reportFile, {force:true}); }
     const log = r.err + '\n' + r.out;
-    let file = '';
-    for (const line of log.split('\n')) {
-      // On a long run bun prints every failure again under this header. Counted twice, a real RED read as an unmeasured (infra) run.
-      if (/^\d+ tests? failed:$/.test(line)) break;
-      if (/\.(test|spec)\.[cm]?[jt]sx?:$/.test(line)) file = line.slice(0,-1);
-      if (line.startsWith('(fail) ')) failed.push(file + ' > ' + line.slice(7).replace(/ \[[\d.]+m?s\]$/, ''));
-    }
-    if (r.rc !== Number(failed.length > 0) || !log.includes('\nRan ') ||
-        /\d+ errors?\s*$/m.test(log.replace(/^\s*0 errors?\s*$/gm,'')) ||
-        Number(log.match(/^\s*(\d+) fail\s*$/m)?.[1]) !== failed.length)
+    const text = s => s.replace(/&(?:#(\d+)|(amp|lt|gt|quot|apos));/g, (_, n, e) => n ? String.fromCodePoint(Number(n)) : {amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"}[e]);
+    const attr = (tag, name) => text(tag.match(new RegExp('(?:^|\\s)' + name + '="([^"]*)"'))?.[1] ?? '');
+    const loaded = new Set([...xml.matchAll(/<testsuite\s([^>]*)>/g)].map(m => attr(m[1], 'file')));
+    // Bun 1.5 gives an error outside any test a row of its own, 1.4 gives it none: both must read the same here.
+    const cases = [...xml.matchAll(/<testcase\s([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g)], outside = m => attr(m[1], 'name') === '(unhandled error)' && !attr(m[1], 'line');
+    const ran = new Set(cases.filter(m => !outside(m)).map(m => attr(m[1], 'file'))), stray = cases.filter(outside).map(m => attr(m[1], 'file'));
+    for (const file of stray) ran.has(file) ? failed.push(file + ' > error outside any test') : loaded.delete(file);
+    const strayed = failed.length;
+    for (const [, tag, body = ''] of cases.filter(m => !outside(m)))
+      if (/<(?:failure|error)\b/.test(body)) // bun writes the describe names inner first
+        failed.push([attr(tag, 'file'), ...attr(tag, 'classname').split(' > ').reverse(), attr(tag, 'name')].filter(Boolean).join(' > '));
+    const counted = Number(xml.match(/<testsuites\s[^>]*?\bfailures="(\d+)"/)?.[1]);
+    // A file that does not load has no row in the report; it is a failure of that file, on both sides of the comparison.
+    // bun closes its error stream with one block: «N pass» after an empty line, then every count up to «Ran». A test's own lines stay above it.
+    const summary = r.err.slice(0, Math.max(0, r.err.lastIndexOf('\nRan '))).match(/(?:^|\n) *\d+ pass((?:\n[^\n]+)*)$/);
+    const errors = /^ *[1-9]\d* errors?$/m.test(summary?.[1] ?? '');
+    const unloaded = errors ? files.map(p => p.slice(2)).filter(p => !loaded.has(p)) : [];
+    if (counted !== failed.length - strayed + stray.length || !summary || errors && !unloaded.length && !strayed || r.rc !== Number(failed.length + unloaded.length > 0))
       throw Error('incomplete test measurement: rc ' + r.rc + ', ' + failed.length + ' failures read, tail: ' + log.trim().split('\n').slice(-6).join(' | ').slice(-400));
+    failed.push(...unloaded.map(p => p + ' > did not load'));
   }
+  return failed;
+}
+function isolation() {
   const iso = run(['bun','scripts/ci-isolation-hardcode-gate.ts']);
   const violations = [...iso.err.matchAll(/^  (.+: \d+ → \d+ )\(\+/gm)].map(m => 'isolation ' + m[1]);
   if (iso.rc !== Number(violations.length > 0) || !(iso.err+iso.out).includes('[isolation-gate] ' + (iso.rc?'FAIL':'PASS')))
     throw Error('incomplete isolation measurement');
-  return failed.concat(violations);
+  return violations;
 }
-const candidate = measure();
-if (!candidate.length) report([]);
+// SYSTEM-CHECK-READS-PUBLIC-COPY: a published file that imports one the public copy leaves out breaks the release build. The hand line and the
+// light pregate asked this and this check did not, so it said GREEN for #51065 (12-23). The gate itself compares with main, so what it names is new.
+function publicImports() {
+  const gate = 'scripts/ci-public-export-import-gate.ts';
+  if (!existsSync(gate) || !readFileSync(gate, 'utf8').includes('--new-since'))
+    return run(['git','grep','-q','-e','--new-since',main,'--',gate]).rc ? [] : [gate + ' lost its --new-since check'];
+  const r = run(['bun',gate,'--new-since',main]);
+  const added = [...r.err.matchAll(/^Public tree import check: new (.+)$/gm)].map(m => 'public-import ' + m[1]);
+  if (r.rc !== Number(added.length > 0)) throw Error('incomplete public import measurement: ' + (r.err + r.out).slice(-400));
+  return added;
+}
+const published = publicImports();
+// CHEAP-CHECK-ENDS-IN-TIME: the fixed rules and the PR's own tests always run. The tests that import a changed file follow, nearest first,
+// in small groups, and no new group starts after the policy's budget: what ran is a measured answer, the rest is written down as cut.
+// 12-24: groups of terminal tests take minutes, and one that began just before the budget ended had no end. Then every file with a failure runs
+// again on main. #53200 passed the desk's limit twice that way and answered nothing. So the time a failure needs on main is set aside as it
+// appears, and a group still running at affectedEndSec less that time is stopped and its files are named. They are not measured: never passed.
+const fixed = [...tests].filter(p => existsSync(p)), began1 = Date.now();
+const failedTests = await measure(fixed);
+let onMain = (Date.now() - began1) * new Set(failedTests.map(f => f.split(' > ')[0])).size / Math.max(1, fixed.length);
+const spent = () => Date.now() - began + onMain;
+const queue = nearest.filter(p => !tests.has(p)), late = [];
+while (queue.length && !(spent() > (policy.affectedBudgetSec ?? Infinity) * 1000)) {
+  const group = queue.splice(0, 8), t0 = Date.now();
+  const failed = await measure(group, policy.affectedEndSec === undefined ? undefined : Math.max(1, policy.affectedEndSec * 1000 - spent()));
+  if (!failed) { late.push(...group); continue; }
+  failedTests.push(...failed);
+  if (failed.length) onMain += Date.now() - t0;
+}
+if (queue.length || late.length) selection = {tests: selection.tests - queue.length - late.length, of: selection.of, cut: true, ...(late.length ? {late} : {})};
+const candidate = failedTests.concat(isolation());
+if (!candidate.length) report(published);
 git('checkout','-q','--detach',main);
-const baseline = measure();
-report(candidate.filter(name => {
+// Only the files with a failure are run again on main: a failure that main has too is not the PR's.
+const baseline = (await measure([...new Set(failedTests.map(f => f.slice(0, f.indexOf(' > '))))])).concat(isolation());
+report(published.concat(candidate.filter(name => {
   const i = baseline.indexOf(name);
   if (i < 0) return true;
   baseline.splice(i,1);
   return false;
-}));
+})));
 `;
 }

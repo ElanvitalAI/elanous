@@ -226,6 +226,8 @@ export interface AgentSpawnOpts {
   exactToolCatalog?: boolean;
   /** Refuse before tool-name repair, without failing the agent turn. */
   refuseToolCall?: (name: string) => string | undefined;
+  /** Optional handler invoked when the model requests a tool absent from the advertised catalog (e.g. L0 refusal). */
+  onUnlistedTool?: (name: string, args: Record<string, unknown>) => Promise<unknown>;
   /** When set, prepended (with a blank line) to definition.systemPrompt
    *  so multiple agents sharing a parent context hit the same cache
    *  prefix. Typical use: the dashboard/plugin's pre-rendered system

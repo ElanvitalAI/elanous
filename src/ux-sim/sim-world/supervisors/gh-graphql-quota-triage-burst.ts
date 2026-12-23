@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { ghGovernorPolicyPath, parseGhGovernorPolicy, readLedgerWindow, governGhRun } from '../../../kit/gh-governor/index.js';
 import { readOpenPrSnapshot } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
+import { overlapAndLand } from './gh-quota-bulk-readers.js';
 
 const start = Date.UTC(2026, 11, 19, 23, 58);
 const caller = 'pr-triage';
@@ -51,7 +52,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Three refreshes per caller, two snapshot fallbacks across restarts, rolling recovery',
   async run(ctx) {
     const result = burst(join(ctx.universeRoot, 'quota-' + ctx.seed));
-    return JSON.stringify(result) === JSON.stringify(expected) ? { ok: true }
-      : simWorldFailure(JSON.stringify(result), 'caller budget or shared snapshot fallback failed');
+    if (JSON.stringify(result.attempts.slice(3)) !== JSON.stringify([[0, 'stale', 3], [0, 'stale', 3]])
+      || JSON.stringify(result.refused) !== JSON.stringify(['pr-triage', 'pr-triage'])) {
+      return simWorldFailure(JSON.stringify(result), 'E1: over-budget caller was not refused with snapshot fallback');
+    }
+    if (JSON.stringify(result) !== JSON.stringify(expected))
+      return simWorldFailure(JSON.stringify(result), 'caller budget or shared snapshot fallback failed');
+    const readers = await overlapAndLand(join(ctx.universeRoot, 'bulk-' + ctx.seed));
+    if (JSON.stringify(readers.overlap) !== '[731]' || JSON.stringify(readers.land) !== '[731]'
+      || !readers.triage.acts?.some((a: { pr: number }) => a.pr === 731)
+      || !readers.steward.some((r: { act: string; why: string }) => r.act === 'run' && r.why.startsWith('1 open PRs planned'))
+      || readers.calls.filter(c => c.startsWith('pr list ')).length !== 1
+      || readers.calls.filter(c => c.startsWith('api graphql')).length > 1
+      || readers.calls.some(c => c.startsWith('api graphql') && !c.includes('mergeStateStatus'))) {
+      return simWorldFailure(JSON.stringify(readers), 'overlap and land did not share the open PR snapshot');
+    }
+    return { ok: true };
   },
 }];

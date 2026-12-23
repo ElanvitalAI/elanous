@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-READS-LOCAL-GIT": {
+      "expect": "green",
+      "greenSince": "REVIEW-READS-LOCAL-GIT",
+      "reason": "The reviewer is shown the files of the reviewed commit from local git; a commit that is not here, or a git that names another commit, sends every file to GitHub."
+    }
+  }
+}

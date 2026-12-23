@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SYSTEM-LANDS-NAMED-KINDS": {
+      "expect": "green",
+      "greenSince": "2026-12-22 SYSTEM-LANDS-NAMED-KINDS",
+      "reason": "At share 100 with the shipped list nothing lands and each head is recorded once as waiting for a person. After docs, tests and source are named, those land and the rest still wait: a PR that removes a test line, a policy change, a file of no kind, and a head whose files cannot be read."
+    }
+  }
+}

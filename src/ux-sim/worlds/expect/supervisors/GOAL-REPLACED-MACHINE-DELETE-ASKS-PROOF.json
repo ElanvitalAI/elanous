@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REPLACED-MACHINE-DELETE-ASKS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 REPLACED-MACHINE-DELETE-ASKS",
+      "reason": "By default the lifecycle trigger grows a full disk and nothing else: it buys no replacement, deletes no replaced machine and cleans nothing, and asks a person once instead. A fixed machine that stands idle is asked about too."
+    }
+  }
+}

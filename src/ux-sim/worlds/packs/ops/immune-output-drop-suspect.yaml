@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: IMMUNE-OUTPUT-DROP-SUSPECT
+    module: src/ux-sim/sim-world/ops/immune-output-drop-suspect.ts

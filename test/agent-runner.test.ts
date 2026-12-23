@@ -356,7 +356,7 @@ describe('collectAgentText', () => {
       prompt: 'x',
       provider,
     });
-    expect(collectAgentText(events)).rejects.toThrow(/nope/);
+    await expect(collectAgentText(events)).rejects.toThrow(/nope/);
   });
 });
 

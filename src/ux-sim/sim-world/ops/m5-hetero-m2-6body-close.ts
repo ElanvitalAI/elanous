@@ -2,6 +2,8 @@
 // Drives the REAL scripts/body-parity.ts (verifyBody, parity), body-handler (createBodyHandler, capGuardedMissionDoor,
 // graphSubagentDoor), hetero-body contract, and graphs/work/body-parity.yaml against fake host devices in ctx.universeRoot.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+const machineId = (host: string) => createHash('md5').update(host).digest('hex');
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { bodies, parity, verifyBody } from '../../../../scripts/body-parity.js';
@@ -79,7 +81,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         },
       });
 
-      const exhaustedGrok = await verifyBody(root, 'grok', { handler, host: remoteOrder[1] });
+      const exhaustedGrok = await verifyBody(root, 'grok', { handler, host: remoteOrder[1], machineId: machineId(remoteOrder[1]) });
       assert.equal(exhaustedGrok.status, 'failed', 'exhausted quota must prevent grok verification');
       grokQuota = 'usable';
 
@@ -94,7 +96,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       };
       const ids: string[] = [];
       for (const body of EXPECTED_BODIES) {
-        const run = await verifyBody(root, body, { handler, host: hostForBody[body]! });
+        const run = await verifyBody(root, body, { handler, host: hostForBody[body]!, machineId: machineId(hostForBody[body]!) });
         if (run.status !== 'done') {
           return simWorldFailure(`Body ${body} failed verification`, `status=${run.status}`);
         }
@@ -102,7 +104,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       }
 
       assert.deepEqual([...calls].sort(), [...EXPECTED_BODIES]);
-      const check = (runs: string[]) => parity(root, runs, { coordinator: COORDINATOR_HOST });
+      const check = (runs: string[]) => parity(root, runs, { coordinator: COORDINATOR_HOST, machineId: machineId(COORDINATOR_HOST) });
       const report = check(ids);
       assert.equal(report.ok, true);
       assert.deepEqual(report.missing, []);
@@ -122,13 +124,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       }
 
       // 4c. Single remote host fails parity.
-      const grokOnFirstRemote = await verifyBody(root, 'grok', { handler, host: remoteOrder[0] });
+      const grokOnFirstRemote = await verifyBody(root, 'grok', { handler, host: remoteOrder[0], machineId: machineId(remoteOrder[0]) });
       const without = (name: string) => report.rows.filter((r) => r.body !== name).map((r) => r.runId);
       assert.equal(check([...without('grok'), grokOnFirstRemote.runId]).ok, false);
 
       // 4d. Child harness running only on coordinator fails parity (even with 2 remote hosts on other bodies).
-      const localChild = await verifyBody(root, 'child-harness', { handler, host: COORDINATOR_HOST });
-      const agyOnSecondRemote = await verifyBody(root, 'agy', { handler, host: remoteOrder[1] });
+      const localChild = await verifyBody(root, 'child-harness', { handler, host: COORDINATOR_HOST, machineId: machineId(COORDINATOR_HOST) });
+      const agyOnSecondRemote = await verifyBody(root, 'agy', { handler, host: remoteOrder[1], machineId: machineId(remoteOrder[1]) });
       assert.equal(check([...without('child-harness').filter((id) => {
         const r = report.rows.find((row) => row.runId === id);
         return r?.body !== 'agy';

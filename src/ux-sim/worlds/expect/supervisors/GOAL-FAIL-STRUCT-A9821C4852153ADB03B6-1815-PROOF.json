@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-A9821C4852153ADB03B6-1815-PROOF": {
+      "expect": "green",
+      "reason": "A roomy shared root clears the disk gap. Repeated sweeps keep one incident until measured recovery.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

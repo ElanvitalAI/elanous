@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-DESKTOP-SCENARIO-SUITE-NEXT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Runs the desktop scenario suite once per UTC day, records dated regression rows, and automatically populates failure cells for non-passing flows."
+    }
+  }
+}

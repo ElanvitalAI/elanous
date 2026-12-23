@@ -47,6 +47,7 @@ import { parse } from 'yaml';
 import type { InProcessHandler, InProcessHandlerResult } from '../graph-runner/in-process-registry.js';
 import type { GoalContract } from '../kit/goal-contract/index.js';
 import type { PrInfo } from './land-graph.js';
+import { withOpsValuesText } from '../kit/ops-values/reader.js';
 import { repairCellContract } from './repair-cell.js';
 import { recordLaunchOutcome, verifyRepairLaunch, failedLaunch } from './repair-launch-verification.js';
 import { ROUND_FREE, readRepairAttempt, type RepairAttempt } from './repair-attempt.js';
@@ -159,8 +160,10 @@ export function parseRepairOwnerPolicy(raw: string): RepairOwnerPolicy {
   };
 }
 
-export function loadRepairOwnerPolicy(path = process.env.ELANOUS_REVIEW_REJECT_OWNER_POLICY ?? REVIEW_REJECT_OWNER_POLICY_FILE): RepairOwnerPolicy {
-  return parseRepairOwnerPolicy(readFileSync(path, 'utf8'));
+/** `stateRoot` = the state root whose operating values apply on top of the file (per_tick_max) · absent = the file alone. */
+export function loadRepairOwnerPolicy(path = process.env.ELANOUS_REVIEW_REJECT_OWNER_POLICY ?? REVIEW_REJECT_OWNER_POLICY_FILE, stateRoot?: string): RepairOwnerPolicy {
+  const text = readFileSync(path, 'utf8');
+  return parseRepairOwnerPolicy(stateRoot ? withOpsValuesText('review-reject-repair-owner.yaml', text, { stateRoot }) : text);
 }
 
 // ── facts ⊕ decision (pure) ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -495,7 +498,7 @@ export function repairOwnerHandlers(input: {
       const ports = input.ports;
       if (!ports) return ok({ act: 0, why: 'no repair-owner ports' });
       let policy: RepairOwnerPolicy;
-      try { policy = ports.policy ? ports.policy() : loadRepairOwnerPolicy(); } catch (e) { return ok({ act: 0, why: `policy unreadable: ${String(e).slice(0, 200)}` }); }
+      try { policy = ports.policy ? ports.policy() : loadRepairOwnerPolicy(undefined, input.stateRoot); } catch (e) { return ok({ act: 0, why: `policy unreadable: ${String(e).slice(0, 200)}` }); }
       const now = input.now();
       const gateOpen = !policy.launch.gateCell || (() => { try { return ports.cellStatus(policy.launch.gateCell!) === 'green'; } catch { return false; } })();
       // ④: every finished launch → one attempt row (⊕ its re-review once the new head is reviewed) before this run decides
@@ -760,7 +763,8 @@ export function repairKpi(rows: readonly RepairLedgerRow[], sinceIso?: string): 
   // Count PRs, not launches: require a PASS receipt for this exact pushed head.
   const receiptKey = (r: { batch: string; pr: number; newHead: string | null }) => JSON.stringify([r.batch, r.pr, r.newHead]);
   const headVerdicts = new Map(rows.filter((r): r is RepairRereviewRow => r.kind === 'rereview').map(r => [receiptKey(r), r.verdict]));
-  const repairedPrs = new Set(pushed.filter(a => a.newHead && a.newHead !== a.head &&
+  const sameHead = (a: string, b: string) => a === b || (/^[0-9a-f]{7,40}$/u.test(a) && /^[0-9a-f]{7,40}$/u.test(b) && (a.startsWith(b) || b.startsWith(a)));
+  const repairedPrs = new Set(pushed.filter(a => a.newHead && !sameHead(a.newHead, a.head) &&
     headVerdicts.get(receiptKey(a)) === 'PASS').map(a => a.pr)).size;
   const pass = pushed.filter(r => verdicts.get(r.batch) === 'PASS').length;
   const fail = pushed.filter(r => verdicts.get(r.batch) === 'FAIL').length;

@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { asideBackend, claudeTrustChoice, submitSeparately, agyBackend, buildMissionWorktreeProvenance, buildScreenLogPayload, checkEvidence, claudeBackend, codexBackend, collectTscDiagnostics, createMissionControlBrain, createMissionSearch, createMissionVerifyDone, grokBackend, recordMissionWorktreeProvenance, runAgentMission, runTsc, setAgentMissionTimingForTest, SCREEN_LOG_TAIL_MAX_LINE_LENGTH, SCREEN_LOG_TAIL_MAX_LINES, type EvidenceMode } from './driver.js';
+import { asideBackend, claudeTrustChoice, submitSeparately, agyBackend, buildMissionWorktreeProvenance, buildScreenLogPayload, checkEvidence, claudeBackend, codexBackend, collectTscDiagnostics, createMissionControlBrain, createMissionSearch, createMissionVerifyDone, grokBackend, recordMissionWorktreeProvenance, runAgentMission as runRealAgentMission, runTsc, setAgentMissionTimingForTest, SCREEN_LOG_TAIL_MAX_LINE_LENGTH, SCREEN_LOG_TAIL_MAX_LINES, type EvidenceMode } from './driver.js';
 import { emitPtyEvent } from '../pty-shell/registry.js';
 import type { PtyHandle } from '../pty-shell/registry.js';
 import { createWorktree, gateWorktreeReuse } from '../git-fs/worktree.js';
@@ -21,6 +21,12 @@ import { listCoordEvents } from '../context-bus/coord-events.js';
 import { openSurfaceEventsDb } from '../domains/surface-events.js';
 import { generateIndexKeyPair, signIndex, type MarketplaceIndex } from '../market/signed-index.js';
 import { OFFICIAL_INDEX_KEYS } from '../market/official-keys.js';
+
+// These tests simulate the child process; they must not depend on the host's account policy.
+const runAgentMission: typeof runRealAgentMission = (spec, deps = {}) => runRealAgentMission(spec, {
+  codexHomePorts: { accounts: () => [], pace: () => ({}), hasLogin: () => false, home: () => tmpdir() },
+  ...deps,
+});
 
 const observation = {
   screen: 'agent screen',

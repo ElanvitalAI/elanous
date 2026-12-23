@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: IMMUNE-FAILURE-OPEN-OVER-4H-KPI
+    module: src/ux-sim/sim-world/ops/immune-failure-open-over-4h-kpi.ts

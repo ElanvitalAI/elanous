@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48302-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-48302",
+      "reason": "A hand may pull even when the workspace ladder grants coordinator authority."
+    }
+  }
+}

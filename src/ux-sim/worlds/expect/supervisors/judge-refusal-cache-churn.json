@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-REFUSAL-CACHE-CHURN": {
+      "expect": "green",
+      "reason": "Unchanged refused cells carry across build updates; changed evidence, contract, or review re-judges.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/MAIN-RED-WAVE-658": {
+      "expect": "green",
+      "reason": "Cache OFF: persisted selfRun failure holds on restart, retries once on a new build before the long door expires, and reports the failed run.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

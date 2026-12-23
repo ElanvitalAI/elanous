@@ -16,7 +16,7 @@ const start = Date.parse('2026-12-20T02:39:00Z');
 const week = 7 * 24 * 60;
 const at = (minutes: number) => new Date(start + minutes * MIN_MS);
 
-for (const [age, legacy] of [[week, false], [30, false], [week, true]] as const) {
+for (const [age, legacy] of [[week, false], [120, false], [105, false], [30, false], [week, true]] as const) {
   test(`host overload after ${age}m with ${legacy ? 'no TTL' : 'shipped TTL'}`, async () => {
     const stateRoot = mkdtempSync(join(tmpdir(), 'overload-'));
     try {
@@ -34,7 +34,7 @@ for (const [age, legacy] of [[week, false], [30, false], [week, true]] as const)
           from: 1, to: 0, clamp: [0, 1], reason: 'overload', verify_at: since, revert_if: 'test.queue > 4' };
         appendKnob(file, [row, { ...row, id: knob + ':freeze', status: 'frozen' }]);
       }
-      const expired = age === week && !legacy;
+      const expired = age >= 120 && !legacy;
       expect(frozenKnobLines(stateRoot, 'GUARDIAN', at(0), policy)).toEqual(names.map(name =>
         `frozen knobs: ${name} since ${since} (${age}m) · ttl ${legacy ? 'none' : '120m'}${expired ? ' · expired — next change re-tests' : ''}`));
       if (expired) {

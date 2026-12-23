@@ -9,5 +9,9 @@ scenarios:
     module: src/ux-sim/sim-world/supervisors/mission-push-scope.ts
   - id: MISSION-PUSH-SCOPE-OTHER-BRANCH
     module: src/ux-sim/sim-world/supervisors/mission-push-scope.ts
+  - id: MISSION-PUSH-SCOPE-CARRIED
+    module: src/ux-sim/sim-world/supervisors/mission-push-scope.ts
+  - id: MISSION-PUSH-SCOPE-CARRIED-CODEX-ONLY
+    module: src/ux-sim/sim-world/supervisors/mission-push-scope.ts
   - id: MISSION-PUSH-SCOPE-COUNT
     module: src/ux-sim/sim-world/supervisors/mission-push-scope.ts

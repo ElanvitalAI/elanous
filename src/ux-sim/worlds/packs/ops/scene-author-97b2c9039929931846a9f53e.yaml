@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SCENE-AUTHOR-97B2C9039929931846A9F53E
+    module: src/ux-sim/sim-world/supervisors/GOAL-CLEAR-FU-49212-PROOF.ts

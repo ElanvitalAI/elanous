@@ -32,6 +32,8 @@ pane:
 agent:
   # The initial agent page or person-shared tab grants its origin. Additional exact origins only.
   navigation_origins: []
+  # Uploads may only read these local locations; the project is the desktop working directory.
+  upload_roots: [project, outputs, downloads]
   # V8 throwOnSideEffect remains mandatory. Downloads and executable actions require handoff.
   allow_readonly_evaluate: true
   # The loopback bridge between the daemon's desktop_browser_* tools and this app.
@@ -114,7 +116,7 @@ spaces:
     bubble_length: 56
     max_bubble_width: 45vw
     dwell_ms: 1200
-    preview_ms: 160
+    preview_ms: 600
     marker_size_px: 20
     paused_radius_px: 4
     bubble_padding_px: 4
@@ -141,6 +143,7 @@ handoff:
   # Sign-in popups (window.open with a size, or a provider URL) open as a real child window of this size so OAuth keeps window.opener.
   popup_width_px: 520
   popup_height_px: 680
+  auth_prompt_height_px: 330 # 출처: HTTP sign-in form with the warning and the retry line
 # BROWSER-SECRET-INJECT (0.4.5) — saved site sign-ins from the `eln secret` vault, filled by the app (the agent never sees them).
 credentials:
   # Exact HTTPS grants, one per {url, operation: fill|capture, name, selector}.
@@ -351,3 +354,21 @@ credential_recipe:
   handoff_wait_ms: 300000
   poll_ms: 1000
   max_steps: 32
+
+# BROWSER-LOGIN-SESSION-KEEPALIVE — a site the person said yes to, open in a tab, is read once shortly before its login cookie ends.
+session_keepalive:
+  check_every_ms: 60000
+  renew_before_ms: 300000
+  timeout_ms: 10000
+  max_unattended_ms: 28800000
+  cookie_name_parts: [sess, sid, auth, token, login]
+  sites_file: browser-stay-signed-in.json
+  visits_kept: 20
+  # Bank, payment and other money sites are never kept signed in. The names without a telling word are listed one by one.
+  never_host_parts: [bank, pay, card, wallet, loan, credit, securities, invest, invoice, billing, insurance, crypto, coin, trade, trading, broker, finance]
+  never_hosts: [chase.com, wellsfargo.com, citi.com, capitalone.com, americanexpress.com, discover.com, hsbc.com, barclays.co.uk, lloydsbank.com, natwest.com,
+    santander.com, bbva.com, ing.com, ubs.com, anz.com, anz.com.au, nab.com.au, westpac.com.au, revolut.com, monzo.com, n26.com, wise.com, stripe.com, squareup.com,
+    venmo.com, klarna.com, affirm.com, adyen.com, plaid.com, fidelity.com, schwab.com, vanguard.com, robinhood.com, etrade.com, binance.com, kraken.com,
+    kbstar.com, shinhan.com, kebhana.com, hanafn.com, nonghyup.com, ibk.co.kr, kdb.co.kr, toss.im, kiwoom.com, miraeasset.com, samsungpop.com, upbit.com, bithumb.com,
+    inicis.com, danal.co.kr, kcp.co.kr]
+  never_path_parts: [/checkout, /payment, /billing, /banking]

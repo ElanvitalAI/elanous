@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+fixture:
+  graph_id: release-loop
+  node_id: desktop-build
+scenarios:
+  - { id: RELEASE-SIGNING-KEYCHAIN-FAIL-CLOSED-PROOF, module: src/ux-sim/sim-world/supervisors/release-signing-keychain-auto-unlock-proof.ts }

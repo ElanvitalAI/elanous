@@ -11,8 +11,8 @@ import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome
 
 const NOW = new Date('2026-12-16T11:08:08Z');
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
-const OWNERS = { ready: 'BRD', claim: 'DSP', fleet: 'FLEET-LEAD', impl: 'RUN-DOCTOR', pr: null, inventory: 'PR-LEAD', review: 'REVIEW-LOOP', pregate: 'GATE-DESK',
-  judge: 'JUDGE-BUTLER', land: 'TRAIN-MANAGER', rail: 'TC', capacity: 'GUARDIAN' } as const;   // COUNCIL-STAGES-FLEET-RAIL-CAPACITY (12-21)
+const OWNERS = { ready: 'BRD', claim: 'DSP', fleet: 'FLEET-LEAD', impl: 'RUN-DOCTOR', pr: null, inventory: 'RUN-DOCTOR', review: 'REVIEW-LOOP', pregate: 'GATE-DESK',
+  judge: 'REVIEW-LOOP', land: 'TRAIN-MANAGER', rail: 'RELEASE-ROCKET', capacity: 'TC' } as const;   // LEAD-CONSOLIDATE-9 (12-21)
 
 function mulberry(seed: number) { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 function shuffle<T>(xs: T[], rnd: () => number): T[] { const a = [...xs]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j]!, a[i]!]; } return a; }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LANDED-PR-LEAVES-THE-OPEN-LIST": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Landing or closing a known PR removes only that PR from the shared open list so the rest stays cached without calling GitHub; full invalidation and unreadable/failed paths fall back or surface errors."
+    }
+  }
+}

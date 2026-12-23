@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CLEAR-WORLDS-3923547A33C4
+    module: src/ux-sim/sim-world/ops/clear-worlds-3923547a33c4.ts

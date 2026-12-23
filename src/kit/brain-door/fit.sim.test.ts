@@ -67,3 +67,17 @@ test('asked for speed: a fast family first, whatever its pace · a role without 
 test('the shipped chain: every implement route has a family the policy can read', () => {
   expect(policy.roles.implement!.order!.map(id => [id, !!catalogCandidate(policy, id)?.family]).filter(([, ok]) => !ok)).toEqual([]);
 });
+
+test('runs without a result: the same body and the same week only · the reason names the count and what runs now', () => {
+  const lost = (route: string, n: number, at = NOW - H): BrainFact[] => runs('agy', 0, n, 'implement', { route, at: new Date(at).toISOString() });
+  const at = (events: BrainFact[], out: number, body = 'capsule') => {
+    const r = brainFor({ role: 'implement', host: 'h', candidates: [AGY, GPT], needs: { work: 'implement', body }, inBody: { agy: out }, nowMs: NOW, admit: () => null }, facts({}, foldBrainFacts(events)), policy);
+    return r.ok ? [r.id, r.skipped.find(x => x.id === 'agy-r')?.why ?? ''] : [r.refused];
+  };
+  const free = at([], 3)[0];
+  expect(free).toBe('agy-r');
+  expect(at(lost('agy-r', 5), 0)[0]).toBe('agy-r');
+  expect(at(lost('agy-r', 5), 1)).toEqual(['gpt-r', 'its last 5 capsule runs gave no result: one goal at a time until one does, and 1 is running']);
+  expect(at(lost('agy-r', 5), 1, 'mission')[0]).toBe('agy-r');
+  expect(at(lost('agy-r', 5, NOW - 8 * 24 * H), 1)[0]).toBe('agy-r');
+});

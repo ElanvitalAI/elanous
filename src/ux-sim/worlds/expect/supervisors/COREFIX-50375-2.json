@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50375-2": {
+      "expect": "green",
+      "reason": "Fresh placeable repair-only demand creates workers within the proof limit even when ledger repairs is 0.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

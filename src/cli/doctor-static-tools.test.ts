@@ -118,7 +118,7 @@ describe('codex needs its code-mode host', () => {
     expect(installed).toEqual(['codex', 'codex-code-mode-host']);
   });
   test('a codex binary missing its host is re-installed as a set', () => {
-    expect(staticToolsNeeded({ platform: 'linux', distro: 'debian', rgOnPath: true, codexOnPath: true, codexCodeModeHost: false })).toEqual(['codex']);
+    expect(staticToolsNeeded({ platform: 'linux', distro: 'debian', rgOnPath: true, codexOnPath: true, codexCodeModeHost: false, codexVersion: STATIC_TOOLS.codex.version })).toEqual(['codex']);
   });
   test('smokeCheck runs the injected host probe rather than assuming it works', () => {
     const calls: string[][] = [];
@@ -187,7 +187,23 @@ describe('an old gh is replaced by the pinned static gh', () => {
     expect(staticToolsNeeded({ platform: 'linux', distro: 'debian', ghOnPath: true, ghVersion: '2.45.0' })).toEqual(['gh']);
     expect(staticToolsNeeded({ platform: 'linux', distro: 'debian', ghOnPath: false })).toEqual(['gh']);
     expect(staticToolsNeeded({ platform: 'linux', distro: 'debian', ghOnPath: true, ghVersion: '2.89.0' })).toEqual([]);
-    expect(staticToolsNeeded({ platform: 'linux', distro: 'debian', ghOnPath: true, ghVersion: '2.45.0', codexOnPath: true, codexCodeModeHost: false })).toEqual(['codex', 'gh']);
+    expect(staticToolsNeeded({ platform: 'linux', distro: 'debian', ghOnPath: true, ghVersion: '2.45.0', codexOnPath: true, codexCodeModeHost: false, codexVersion: STATIC_TOOLS.codex.version })).toEqual(['codex', 'gh']);
     expect(staticToolsNeeded({ platform: 'darwin', distro: 'darwin', ghOnPath: true, ghVersion: '2.45.0' })).toEqual([]);
+  });
+});
+
+describe('Codex on PATH is not shadowed by an older repair', () => {
+  test('only a known version at or below the pinned static build can be reinstalled', () => {
+    const base = { platform: 'linux' as const, codexOnPath: true, codexCodeModeHost: false };
+    expect(staticToolsNeeded({ ...base, codexVersion: STATIC_TOOLS.codex.version })).toContain('codex');
+    for (const version of [null, '', 'unknown', 'bad', '999.0.0']) {
+      expect(staticToolsNeeded({ ...base, codexVersion: version })).not.toContain('codex');
+    }
+  });
+  test('doctor distinguishes an old version from an unreadable version', () => {
+    const base = { platform: 'linux' as const, rgOnPath: true, codexOnPath: true, nodeOnPath: true, codexCodeModeHost: true };
+    const item = (version: string | null) => checkReadiness({ ...base, codexVersion: version }).items.find(row => row.id === 'harness-tools');
+    expect(item('0.0.0')?.status).toBe('manual');
+    for (const version of [null, '', 'unknown', 'broken']) expect(item(version)?.status).toBe('unknown');
   });
 });

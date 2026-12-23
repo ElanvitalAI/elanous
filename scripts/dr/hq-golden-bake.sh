@@ -19,6 +19,8 @@ POLICY=${GOLDEN_POLICY:-$T/../../graphs/policies/guardian-daily-golden.yaml}
 pol(){ [ -f "$POLICY" ] && awk -v k="$1" '$1==k":"{print $2; exit}' "$POLICY"; }
 PROJECT=${DR_GCP_PROJECT:-pearlplaygroud}; ZONE=${DR_GCP_ZONE:-asia-northeast3-a}; REGION=${ZONE%-*}
 FAMILY=${DR_GOLDEN_FAMILY:-elanous-hq-golden}; KEEP=${DR_GOLDEN_KEEP:-$(pol golden_keep_last_n)}; KEEP=${KEEP:-3}; BMT=${DR_BUILDER_MACHINE:-n2-standard-8}
+# The spots share the SSD quota with the builder (12-23: 9,640 of 10,000 GB): pd-standard is outside it.
+BDT=${DR_BUILDER_DISK_TYPE:-pd-balanced}
 SA=${DR_GCP_SA:-elanous-ops-automation@pearlplaygroud.iam.gserviceaccount.com}
 REPO=${DR_HQ_REPO:-$(facts_path DEFAULT_HQ_REPO_SEGMENTS)}; HQD=$(basename "$(dirname "$REPO")")
 # G4 12-13: DR tools ride inside the image (same path under the HQ dir) so scene ② runs unattended on the cloud HQ VM.
@@ -29,6 +31,8 @@ GNODE=$(cd "$T/../.." && bun -e "const {parse}=await import('yaml'); const fs=aw
 # codex homes = the HQ llm-accounts overlay's `homes:` (+ the default ~/.codex) — names only, as empty 0700 dirs in the image (auth at boot).
 GCODEX=$(cd "$T/../.." && bun -e "const {parse}=await import('yaml'); const fs=await import('node:fs'); const {join}=await import('node:path'); const os=await import('node:os'); const p=join(process.env.ELANOUS_STATE_DIR||join(os.homedir(),'.elanous'),'resource-facts','llm-accounts.yaml'); const h=new Set(['.codex']); try { const d=parse(fs.readFileSync(p,'utf8'))||{}; for (const prov of Object.values(d.providers||{})) for (const a of Object.values((prov&&prov.accounts)||{})) for (const x of ((a&&a.homes)||[])) if (typeof x==='string'&&x.startsWith('~/.codex')) h.add(x.slice(2)); } catch {} console.log([...h].sort().join(' '))" 2>/dev/null) || GCODEX=.codex
 GMIRROR=$(cd "$T/../.." && bun -e "const m=await import('./src/self-implement/gate-remote.ts'); console.log(m.GATE_REMOTE_DEFAULTS.mirror)" 2>/dev/null) || GMIRROR=''
+# FIXED-VM-GOLDEN-ELS-SERVER: ssh Host lines are the registry's role:hq names. Unreadable = no Host lines (the prep script writes none).
+GSSH=$(cd "$T/../.." && bun -e "const {hostsByTag}=await import('./src/kit/resource-facts/route.ts'); console.log(hostsByTag('role:hq').join(' '))" 2>/dev/null) || GSSH=''
 DRLIST='dr-promote.sh dr-restore.sh cred-restore.sh cred-smoke.sh hq-cloud-services.sh edge-retarget.sh roster-reconcile.sh cred-enum.py'
 G(){ gcloud ${DR_GCP_ACCOUNT:+--account=$DR_GCP_ACCOUNT} ${IMP} --project="$PROJECT" "$@" 2> >(grep -v -E 'service account impersonation|NumPy|increasing_the_tcp' >&2); }
 : "${DR_GCP_ACCOUNT:=user-email}"
@@ -62,7 +66,8 @@ fail(){ say "❌ $1"; row "-" "-" "${2:-n/a}" "skip" "FAIL $1"; printf '{"outcom
 
 # ① 자격
 G compute images list --filter="family=$FAMILY" --format='value(name)' --limit 1 >/dev/null 2>&1 || { say "❌ gcloud 자격 실패($PROJECT) — census-blind"; row - - n/a skip "FAIL credential($PROJECT)"; printf '{"outcome":"fail","error":"credential %s"}\n' "$PROJECT"; exit 3; }
-SRCIMG=$(G compute images describe-from-family $FAMILY --format='value(name)' 2>/dev/null) || fail "family $FAMILY 비어 있음"
+SRCFAM=${DR_GOLDEN_SOURCE_FAMILY:-$FAMILY}   # a new family begins from an existing one
+SRCIMG=$(G compute images describe-from-family $SRCFAM --format='value(name)' 2>/dev/null) || fail "family $SRCFAM 비어 있음"
 [ -n "$GNODE" ] || fail "정책 golden_roles[hq].node(version·platform·sha256) 를 못 읽음 — $POLICY"
 [ -n "$GMIRROR" ] || fail "gate-remote 기본 mirror 경로를 못 읽음"
 read -r GNODE_V GNODE_P GNODE_SHA GNODE_APT <<<"$GNODE"
@@ -97,7 +102,7 @@ if [ $APPLY = 1 ]; then
   tar -C $W/dr-tools -cf $W/dr-tools.tar . || fail "DR 도구 tar 실패"
 fi
 # ③ 빌더
-run G compute instances create $B --zone $ZONE --machine-type $BMT --image $SRCIMG --boot-disk-type pd-balanced \
+run G compute instances create $B --zone $ZONE --machine-type $BMT --image $SRCIMG --boot-disk-type $BDT \
   --service-account $SA --scopes cloud-platform --labels role=hq-golden-builder,owner=guardian,cell=dr-golden-image --metadata enable-oslogin=FALSE --quiet >/dev/null || fail "빌더 생성"
 [ $APPLY = 1 ] && { waitssh $B || fail "빌더 ssh"; }
 # ④ guest build and standby service units
@@ -107,14 +112,15 @@ EXPECTED_UNITS="units $UNIT_COUNT/$UNIT_COUNT"
 UNITS_JSON=null
 UNIT_COMMAND="sudo -u ${GOLDEN_USER:-user} -H bash -c 'export PATH=\$HOME/.bun/bin:\$HOME/.local/bin:\$PATH; eln hq standby-units --install'"
 if [ $APPLY = 1 ]; then
-  G compute scp $W/src.tar.zst $W/dr-tools.tar $T/golden-build-guest.sh $T/golden-sanitize-live.sh $T/golden-secret-scan.sh $T/hq-cloud-startup.sh $B:/tmp/ --zone $ZONE --tunnel-through-iap --quiet >/dev/null 2>&1 || fail "scp src"
+  G compute scp $W/src.tar.zst $W/dr-tools.tar $T/golden-build-guest.sh $T/golden-els-hand-prep.sh $T/golden-sanitize-live.sh $T/golden-secret-scan.sh $T/hq-cloud-startup.sh $B:/tmp/ --zone $ZONE --tunnel-through-iap --quiet >/dev/null 2>&1 || fail "scp src"
   G compute scp $W/repo.bundle $B:/tmp/ --zone $ZONE --tunnel-through-iap --quiet >/dev/null 2>&1 || fail "scp repo bundle"
-  out=$(stage_ssh "$B" guest "sudo GOLDEN_HQ_DIR=$HQD GOLDEN_DR_TOOLS='$DRLIST' GOLDEN_NODE_VERSION=$GNODE_V GOLDEN_NODE_PLATFORM=$GNODE_P GOLDEN_NODE_SHA256=$GNODE_SHA GOLDEN_APT='$GNODE_APT' GOLDEN_GATE_MIRROR='$GMIRROR' bash /tmp/golden-build-guest.sh $SHA"); grc=$?; echo "$out" | sed 's/^/  /'
+  out=$(stage_ssh "$B" guest "sudo GOLDEN_HQ_DIR=$HQD GOLDEN_DR_TOOLS='$DRLIST' GOLDEN_NODE_VERSION=$GNODE_V GOLDEN_NODE_PLATFORM=$GNODE_P GOLDEN_NODE_SHA256=$GNODE_SHA GOLDEN_APT='$GNODE_APT' GOLDEN_GATE_MIRROR='$GMIRROR' GOLDEN_SSH_HOSTS='$GSSH' bash /tmp/golden-build-guest.sh $SHA"); grc=$?; echo "$out" | sed 's/^/  /'
   [ "$grc" = 255 ] && fail "ssh-unreachable (guest)"
   # a failed required guest step (checkout · install · nexus build · self-update) must not bake: an older install with the same sha is not proof
   [ $grc = 0 ] || fail "guest build rc=$grc"
   echo "$out" | grep -q '^BUILD-FAIL' && fail "guest build: $(echo "$out" | awk '/^BUILD-FAIL/{print $2; exit}')"
   echo "$out" | grep -q '^BUILD-OK' || fail "guest build: no BUILD-OK"
+  echo "$out" | grep -q 'STEP els-hand-prep ' || fail "guest build: els hand prep missing"
   ELNV=$(echo "$out" | awk '/^ELN /{print $2}')
   echo "$out" | grep -q "^NODE $GNODE_V\$" || fail "guest node ≠ $GNODE_V(정책) — $(echo "$out" | awk '/^NODE /{print $2; exit}')"
   echo "$out" | grep '^ELN ' | grep -q "${SHA:0:12}" || fail "설치본이 ${SHA:0:12} 아님"
@@ -172,7 +178,7 @@ BOOTR=skip
 if [ $BOOT = 1 ] && [ $APPLY = 1 ]; then
   bt0=$(date +%s)
   bootrc=1
-  if G compute instances create $BT --zone $ZONE --machine-type "$BMT" --image $CANDIDATE --boot-disk-type pd-balanced --labels role=hq-golden-boottest,owner=guardian,cell=dr-golden-image --metadata enable-oslogin=FALSE --quiet >/dev/null && waitssh $BT; then
+  if G compute instances create $BT --zone $ZONE --machine-type "$BMT" --image $CANDIDATE --boot-disk-type $BDT --labels role=hq-golden-boottest,owner=guardian,cell=dr-golden-image --metadata enable-oslogin=FALSE --quiet >/dev/null && waitssh $BT; then
     bootout=$(stage_ssh "$BT" boot "sudo -u $GU"' -H bash -lc "export PATH=\$HOME/.bun/bin:\$HOME/.local/bin:\$PATH; eln --version"'); bootrc=$?
     if [ "$bootrc" = 0 ] && echo "$bootout" | grep -q "${SHA:0:12}"; then boot_g4 "$BT" && verify_worker; bootrc=$?; elif [ "$bootrc" = 0 ]; then bootrc=1; fi
   fi

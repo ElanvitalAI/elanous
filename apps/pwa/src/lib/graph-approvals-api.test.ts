@@ -34,5 +34,5 @@ test('server error codes map to single user-facing sentences', async () => {
   expect(graphApprovalErrorText(new GraphApprovalsApiError(400, 'bad_request'))).toContain('결정 내용');
   expect(graphApprovalErrorText(new TypeError('network'))).toContain('서버에 연결하지 못했습니다');
   const api = createGraphApprovalsApi({ fetchImpl: (async () => new Response('{"error":"already-decided"}', { status: 409 })) as unknown as typeof fetch });
-  expect(api.decide('release-loop', 'run', 'approved')).rejects.toBeInstanceOf(GraphApprovalsApiError);
+  await expect(api.decide('release-loop', 'run', 'approved')).rejects.toBeInstanceOf(GraphApprovalsApiError);
 });

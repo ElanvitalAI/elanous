@@ -49,6 +49,47 @@
       "greenSince": "2026-11-27 #40389 (never back to the sender · live bug #191271)",
       "reason": "OP → dormant RES lands at GUARDIAN (not OP) · GUARDIAN → RES goes to the OP digest · OP → REL stays at REL; no row has sender = recipient"
     },
+    "supervisors/GOAL-RELEASE-NEXT-VERSION-NO-RUN-ALERT-QUIET-PROOF": {
+      "expect": "green",
+      "reason": "Published successor waits for the policy cut; overdue missing schedule alerts once across ticks and days.",
+      "row": {
+        "outcomes": [
+          "info",
+          "info",
+          "red"
+        ],
+        "alerts": [
+          0,
+          1,
+          1
+        ],
+        "run": false
+      }
+    },
+    "supervisors/GOAL-RELEASE-NEXT-VERSION-NO-RUN-ALERT-QUIET-PROOF-MISSING": {
+      "expect": "green",
+      "reason": "L2: missing schedule without publication evidence fails closed; concurrent ticks share one durable incident claim.",
+      "row": {
+        "outcomes": [
+          "red",
+          "red"
+        ],
+        "alerts": 1,
+        "run": false
+      }
+    },
+    "supervisors/GOAL-RELEASE-NEXT-VERSION-NO-RUN-ALERT-QUIET-PROOF-UNREADABLE": {
+      "expect": "green",
+      "reason": "L2: unreadable schedule fails closed even after publish and repeated ticks send one alert.",
+      "row": {
+        "outcomes": [
+          "red",
+          "red"
+        ],
+        "alerts": 1,
+        "run": false
+      }
+    },
     "supervisors/GOAL-CHILD-HARNESS-CHECKPOINT-RESUME-PROOF/kill": {
       "expect": "green",
       "reason": "SIGKILL at node 3 of 5 resumes at 3; durable patch, summary and receipt"

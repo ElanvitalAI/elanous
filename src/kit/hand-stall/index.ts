@@ -113,6 +113,8 @@ export interface HandView {
   /** The listing's activity word (working · idle · blocked · exited · unknown). */
   readonly activity?: string;
   readonly lastOutputAtMs?: number;
+  readonly personKeyAt?: number;
+  readonly viewerCount?: number;
   readonly zombieSince?: number;
   readonly quarantined?: boolean;
   readonly poolZombie?: boolean;
@@ -128,6 +130,15 @@ export interface HandView {
   readonly approval?: ApprovalRequest;
   /** Ready work for this hand: true · false · undefined = not known. */
   readonly hasWork?: boolean;
+  /** Hand TUI process pid, session, ps etime, and last seat-control-relaunch timestamp (ms). */
+  readonly pid?: number;
+  readonly sessionId?: string;
+  readonly etime?: string;
+  readonly etimeMs?: number;
+  readonly relaunchAtMs?: number;
+  /** Turn-held signal when a pending stop/migrate boundary is blocked by a queue or internal wake. */
+  readonly turnHeldSource?: string;
+  readonly turnHeldSinceMs?: number;
 }
 
 export interface HandStall {

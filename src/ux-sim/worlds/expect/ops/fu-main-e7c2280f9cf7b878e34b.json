@@ -2,9 +2,9 @@
   "schema": 1,
   "entries": {
     "ops/FU-MAIN-E7C2280F9CF7B878E34B": {
-      "expect": "green",
-      "reason": "FU-MAIN-E7C2280F9CF7B878E34B: RECOVERY intake — green result raises nothing, MAIN_FAIL is reported once, a re-placed ticket keeps its pinned id.",
-      "greenSince": "2026-12-22"
+      "expect": "red",
+      "reason": "The synthetic fixture does not establish the original ticket's test identity, main result, or re-placement ID; HQ evidence is required.",
+      "redReason": "original ticket evidence missing"
     }
   }
 }

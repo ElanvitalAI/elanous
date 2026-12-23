@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: JUDGE-FACTS-GRAPHQL-BATCH, module: src/ux-sim/sim-world/supervisors/JUDGE-FACTS-GRAPHQL-BATCH.ts }
+fixtures:
+  prs: [101, 102, 103]

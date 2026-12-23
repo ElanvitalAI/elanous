@@ -3,14 +3,19 @@ import { startVerifyTests, type VerifyTestWorkspacePort } from './verify-test-wo
 import { resourceFacts } from '../resource-facts/facts.js';
 import { isSpotFact } from '../resource-facts/spot-fact.js';
 import { randomUUID } from 'node:crypto';
+import { debug } from '../../debug/log.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { recordWorking } from './captain-working.js';
 import { guardianCaptainRemote, liveCaptainRoom, type CaptainHostFilter } from './captain-readiness.js';
 import { answeredProvider } from './union-relay.js';
 import { validateCodeDeliverable, type CodeGit } from '../../worker/code-deliverable.js';
 import { gitAt } from '../../git-fs/smart-run.js';
 import type { LiveOrganDeps, LiveElanEnd } from './live.js';
 import { contractFromDocument } from '../goal-contract/index.js';
+import type { FleetConductorPolicy } from '../fleet-conductor/index.js';
 import { elanGoalContract } from '../fleet-conductor/external-goal.js';
-import { placeRemoteBatch, type BatchRemoteDispatch, type BatchRemoteRoom } from '../../worker/fleet-batch.js';
+import { pickMemberHost } from './union-placement.js';
+import { type BatchRemoteDispatch, type BatchRemoteRoom } from '../../worker/fleet-batch.js';
 
 export interface CaptainCodePorts {
   readonly verifyWorkspace?: VerifyTestWorkspacePort;
@@ -19,7 +24,13 @@ export interface CaptainCodePorts {
   room(): BatchRemoteRoom;
   remote: BatchRemoteDispatch;
   localHost: string;
+  /** Told the bodies per server each time one is placed or ends. */
+  working?(bodies: ReadonlyMap<string, number>): void;
   git?: CodeGit;
+  /** Take the member's branch from the server it worked on and put it on the remote. `why` = it did not get there; `unreached` = HQ could not read the server. */
+  harvest?(host: string, branch: string, head: string, id: string): { why: string; unreached: boolean } | null;
+  /** Take what a member committed before it ended without a slice, and put it on the remote. null = nothing the next body may start from. */
+  left?(host: string, branch: string, id: string, base: string): string | null;
   sleep(ms: number): Promise<void>;
 }
 
@@ -34,13 +45,16 @@ export function captainCodeStart(local: LiveOrganDeps['start'], p: CaptainCodePo
     if (req.units.length !== 1) return { refused: 'A CODE slot must contain exactly one unit', permanent: true };
     try { source ??= p.source(); } catch (e) { return { refused: String(e), permanent: true }; }
     const room = p.room();
-    const byHost = Object.fromEntries(Object.entries(room.slots).filter(([h, n]) => !lost.has(h) && !req.units[0]?.avoidHosts?.includes(h) && n > (active.get(h) ?? 0))
-      .map(([h, n]) => [h, { idle: n - (active.get(h) ?? 0), working: active.get(h) ?? 0 }]));
-    const placement = placeRemoteBatch(p.localHost, p.localHost, byHost);
+    const placement = pickMemberHost(room.slots, active, req.units[0], p.localHost, lost);
     if (placement.mode !== 'placed') return { refused: `${placement.reason} · ${room.skipped.join(' · ')}`, busy: true };
     const host = placement.host;
-    active.set(host, (active.get(host) ?? 0) + 1);
-    const release = () => active.set(host, active.get(host)! - 1);
+    const count = (by: number) => {
+      active.set(host, (active.get(host) ?? 0) + by);
+      // The note is for those who close idle servers. It never stops the work.
+      try { p.working?.(active); } catch (e) { debug.log('union', 'working-record-failed', { host, error: String(e) }); }
+    };
+    count(1);
+    const release = () => count(-1);
     const controller = new AbortController();
     try {
       if (!await p.remote.ready(host, controller.signal)) {
@@ -53,11 +67,13 @@ export function captainCodeStart(local: LiveOrganDeps['start'], p: CaptainCodePo
     const unit = req.units[0]!;
     const base = unit.base ?? source.base;
     const contract = contractFromDocument(req.goal);
+    const doneWhen = unit.doneWhen?.join('; ') || req.goal;
     const done = (async (): Promise<LiveElanEnd> => {
       try {
-        const result = await p.remote.run(host, { id, goal: req.goal, base, branch, verb: unit.verb, deliverable: unit.deliverable,
-          contract: 'value' in contract ? contract.value : elanGoalContract(req.units[0]!.id, req.units[0]!.doneWhen?.join('; ') || req.goal),
-          ...(unit.body ? { body: unit.body } : {}), ...(unit.timeoutMin ? { timeoutMin: unit.timeoutMin } : {}), brain: req.brain.model, files: req.units[0]!.files, indivisible: true }, controller.signal).catch(() => ({ state: 'lost' as const, detail: 'Remote transport failed' }));
+        const result = await p.remote.run(host, { id, goal: req.goal, base, ...(unit.start ? { start: unit.start } : {}), branch, verb: unit.verb, deliverable: unit.deliverable,
+          contract: 'value' in contract ? contract.value : elanGoalContract(unit.id, doneWhen, {
+            edge: `The change of unit ${unit.id} is taken out again: ${doneWhen}`, event: `The captain reads what unit ${unit.id} made on ${branch}: ${doneWhen}` }),
+          ...(unit.body ? { body: unit.body } : {}), ...(unit.timeoutMin ? { timeoutMin: unit.timeoutMin } : {}), ...(unit.expectedRamMb !== undefined ? { expectedRamMb: unit.expectedRamMb } : {}), ...(unit.isolationTags ? { isolationTags: unit.isolationTags } : {}), brain: req.brain.model, files: req.units[0]!.files, indivisible: true }, controller.signal).catch(() => ({ state: 'lost' as const, detail: 'Remote transport failed' }));
         if (result.state === 'lost') {
           lost.add(host);
           // Do not reclaim until the existing remote watchdog has fenced the old attempt.
@@ -73,6 +89,10 @@ export function captainCodeStart(local: LiveOrganDeps['start'], p: CaptainCodePo
                 !result.envelope.selectedBrain && 'brain receipt (selectedBrain)'].filter(Boolean);
               throw new Error(`Missing remote CODE prerequisites: ${missing.join(', ')}`);
             }
+            const made = result.envelope.code;
+            // Only the branch this member was given is taken, at the head its receipt names. A server HQ could not read gets no other member; one whose slice HQ's own push refused does.
+            const stranded = made?.branch === branch ? p.harvest?.(host, branch, made.head, id) : null;
+            if (stranded) { if (stranded.unreached) lost.add(host); throw new Error(`the finished slice did not reach HQ from ${host}: ${stranded.why}`); }
             const code = validateCodeDeliverable(result.envelope.code, base, p.git);
             if (code.branch !== branch) throw new Error('CODE branch does not match the assigned member branch');
           }
@@ -92,7 +112,32 @@ export function captainCodeStart(local: LiveOrganDeps['start'], p: CaptainCodePo
           reason: refused ?? result.envelope.summary, artifacts: [] };
       } finally { release(); }
     })();
-    return { elan: id, host, branch, base, done, stop: reason => controller.abort(reason) };
+    // A body that died wrote no answer, so nobody had asked its server for the branch. A server HQ lost is not asked again.
+    const made = (): string | null => lost.has(host) ? null : p.left?.(host, branch, id, base) ?? null;
+    return { elan: id, host, branch, base, made, done, stop: reason => controller.abort(reason) };
+  };
+}
+
+/** The fleet's own way to take a branch from a server, without the pull request: the union opens one for all its slices. */
+export async function sliceToHq(cwd: string, policy?: FleetConductorPolicy): Promise<NonNullable<CaptainCodePorts['harvest']>> {
+  const { liveShipToHq, loadFleetConductorPolicy } = await import('../fleet-conductor/graph-nodes.js');
+  const conductor = policy ?? loadFleetConductorPolicy();
+  return (host, branch, head, id) => {
+    const ship = liveShipToHq({ host, branch, expectedHead: head, goalId: id, title: '', body: '', branchOnly: true }, conductor, cwd);
+    return ship.ok ? null : { why: ship.detail, unreached: !!ship.unreached };
+  };
+}
+
+/** The same way for a slice nobody finished. Its body never came to the check of its result, so HQ makes that check before the branch goes up. */
+export async function sliceLeft(cwd: string, policy?: FleetConductorPolicy): Promise<NonNullable<CaptainCodePorts['left']>> {
+  const { liveShipToHq, loadFleetConductorPolicy } = await import('../fleet-conductor/graph-nodes.js');
+  const { securityResultRefusal } = await import('../../worker/capsule-security-result.js');
+  const conductor = policy ?? loadFleetConductorPolicy();
+  return (host, branch, id, base) => {
+    const ship = liveShipToHq({ host, branch, goalId: id, title: '', body: '', branchOnly: true,
+      refuses: head => head === base ? 'nothing was committed' : securityResultRefusal(cwd, base, head, { commitOnly: true }) }, conductor, cwd);
+    if (!ship.ok) debug.log('union', 'nothing-to-go-on-from', { host, branch, why: ship.detail });
+    return ship.ok ? ship.head : null;
   };
 }
 
@@ -123,6 +168,7 @@ export async function liveCaptainCodeStart(local: LiveOrganDeps['start'], cwd: s
     return { ...view, slots: Object.fromEntries(Object.entries(view.slots).filter(([h]) => spots.has(h))) };
   };
   return captainCodeStart(local, {
+    working: recordWorking(effectiveInstanceRoot(), runId),
     localHost: host, sleep: ms => Bun.sleep(ms), git: args => git(...args),
     code(template) {
       const lint = lintAgentDir(elanTemplateDir(template), {});
@@ -135,6 +181,8 @@ export async function liveCaptainCodeStart(local: LiveOrganDeps['start'], cwd: s
         { repo: cwd, harvestAtHq: true, bodyKinds: kinds, implementBase: base, runId }), { runId, originHost: host });
       return { branch, base };
     },
+    harvest: await sliceToHq(cwd),
+    left: await sliceLeft(cwd),
     room,
     remote: { get leaseMs() { return transport().leaseMs; },
       ready: (...a) => guardianCaptainRemote(transport(), room).ready(...a),

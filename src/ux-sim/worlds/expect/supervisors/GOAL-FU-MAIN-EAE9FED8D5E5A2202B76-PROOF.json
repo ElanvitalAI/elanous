@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-EAE9FED8D5E5A2202B76-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-EAE9FED8D5E5A2202B76",
+      "reason": "src/self-implement/capsule-child-codex-resolve.test.ts passes on main after PR #51742 updated expectations for CAPSULE-LIVE-BRAIN-PARITY and CHILD-HARNESS-BRAIN-ANY and stripped host ELANOUS_PAID_FALLBACK; and FU-MAIN-EAE9FED8D5E5A2202B76 is re-placed after its first capsule aborted and harvested with PR #51742 open."
+    }
+  }
+}

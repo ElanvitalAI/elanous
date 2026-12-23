@@ -10,11 +10,16 @@
 //    work — no push, no gh. A done end names it with one line (`CAPSULE_SHIP <goal> branch=<b> head=<sha>`); the HQ conductor fetches
 //    that branch over ssh, pushes it and opens the draft PR with HQ's own gh (graphs/policies/fleet-conductor.yaml `ship`).
 // 세 얼굴: 관측 = the CAPSULE_SHIP line on the envelope ⊕ the local branch · 판단 근거 = commits after the base ⊕ `git status` ⊕ the end
-//          state · 수복과 인계 = a non-done end keeps its branch named as CAPSULE_KEPT (never shipped by HQ) · a git failure is named
+//          state · 수복과 인계 = a non-done end keeps its branch named as CAPSULE_KEPT (never shipped by HQ; a repair whose own tests
+//          stayed red is shipped as on any other host, marked red) · a git failure is named
 //          on the end and the worktree stays for autopsy.
 import { existsSync, readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
+import { ownCommits } from './capsule-salvage-push.js';
 import type { ChildHarnessContinueResult } from './child-harness-continue.js';
+
+/** What a shipment says when the branch holds nothing that main lacks. Callers match it: no later try ships such a branch. */
+export const NOTHING_TO_SHIP = 'nothing to ship';
 
 export interface ShipToHqPolicy {
   /** the env name ⊕ value the conductor launches a preemptible capsule with */
@@ -56,6 +61,8 @@ export interface ShipLocalResult {
   readonly noChange?: { readonly goal: string; readonly base: string };
   readonly branch: string | null;
   readonly head: string | null;
+  /** A repair HQ ships although its own tests stayed red. */
+  readonly red?: boolean;
   /** One line for the end (CAPSULE_SHIP on a done end · CAPSULE_KEPT otherwise · or why nothing was kept). */
   readonly line: string;
 }
@@ -68,13 +75,15 @@ export function shipLocal(input: {
   readonly baseSha: string;
   readonly end: ChildHarnessContinueResult;
   readonly policy: ShipToHqPolicy;
-  readonly repair?: { pr: number; mark: { trailer: string; value: string } };
+  /** `red`: the repair ended at a stage the repair policy still pushes (push_on_terminal) — it is shipped, and its commit says so. */
+  readonly repair?: { pr: number; mark: { trailer: string; value: string }; red?: boolean };
   readonly beforeShip?: (head: string) => void;
   /** Overlay handoff: an already-written commit in the shared object store. */
   readonly commit?: string;
   readonly git: (args: readonly string[]) => string;
 }): ShipLocalResult {
   const { git } = input;
+  const ready = input.end.state === 'done' || input.repair?.red === true;
   const firstLine = input.goal.trim().split('\n')[0]!.slice(0, 80);
   try {
     if (!input.commit && git(['status', '--porcelain']).trim()) {
@@ -83,23 +92,23 @@ export function shipLocal(input: {
         '-m', `capsule ${input.id}: ${firstLine}`, '-m', `The capsule ended ${input.end.state} on a preemptible host; the parent committed its work for HQ to ship (SPOT-SHIP-VIA-HQ).`,
         '-m', 'Co-authored-by: fleet-batch <fleet-batch@elanous.local>']);
     }
-    const ahead = git(['rev-list', '--count', `${input.baseSha}..${input.commit ?? 'HEAD'}`]).trim();
-    if (ahead === '0') return { branch: null, head: null, line: 'nothing to ship', noChange: { goal: input.goalId, base: input.baseSha } };
+    const ahead = ownCommits(git, input.baseSha, input.commit);
+    if (ahead === '0') return { branch: null, head: null, line: NOTHING_TO_SHIP, noChange: { goal: input.goalId, base: input.baseSha } };
     if (!/^[1-9]\d*$/.test(ahead)) throw new Error('Invalid commit count from git');
     if (input.commit) git(['merge-base', '--is-ancestor', input.baseSha, input.commit]);
     if (input.commit && input.repair) throw Error('Overlay repair requires the repair adapter');
-    if (input.repair && input.end.state === 'done') {
-      const { pr, mark } = input.repair;
+    if (input.repair && ready) {
+      const { pr, mark, red } = input.repair;
       git(['merge-base', '--is-ancestor', input.baseSha, 'HEAD']);
       git(['-c', 'user.name=elanous-capsule', '-c', 'user.email=capsule@elanous.invalid', 'commit', '-q', '--allow-empty',
-        '-m', `repair #${pr}: auto-repair push mark\n\n${mark.trailer}: ${mark.value}\nRepair-Of: ${input.baseSha}`]);
+        '-m', `repair #${pr}: auto-repair push mark${red ? ' (tests red)' : ''}\n\n${mark.trailer}: ${mark.value}\nRepair-Of: ${input.baseSha}`]);
     }
     const branch = `${input.policy.branchPrefix}${input.id}`;
     const head = input.commit ?? git(['rev-parse', 'HEAD']).trim();
-    if (input.end.state === 'done') input.beforeShip?.(head);
+    if (ready) input.beforeShip?.(head);
     git(['update-ref', `refs/heads/${branch}`, head]);
-    const done = input.end.state === 'done';
-    return { branch, head, line: `${done ? 'CAPSULE_SHIP' : 'CAPSULE_KEPT'} ${input.goalId} branch=${branch} head=${input.repair ? `${head} original=${input.baseSha}` : head}` };
+    return { branch, head, ...(input.repair?.red ? { red: true } : {}),
+      line: `${ready ? 'CAPSULE_SHIP' : 'CAPSULE_KEPT'} ${input.goalId} branch=${branch} head=${input.repair ? `${head} original=${input.baseSha}${input.repair.red ? ' tests=red' : ''}` : head}` };
   } catch (error) {
     return { branch: null, head: null, line: `ship-to-hq failed: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 200)}` };
   }
@@ -109,8 +118,9 @@ export function shipLocal(input: {
  *  kept branch in its reason · nothing / a failure only adds its line. */
 export function endAfterShip(end: ChildHarnessContinueResult, s: ShipLocalResult): ChildHarnessContinueResult {
   if (s.noChange) return { ...end, reply: `${end.reply}\nCAPSULE_NO_CHANGE ${s.noChange.goal} base=${s.noChange.base}` };
-  if (s.line === 'nothing to ship') return end;
+  if (s.line === NOTHING_TO_SHIP) return end;
   if (!s.branch) return { ...end, reason: `${end.reason} · ${s.line}` };
   if (end.state === 'done') return { ...end, reply: `${end.reply}\n${s.line}` };
+  if (s.red) return { ...end, state: 'done', reason: `red repair kept for HQ (run: ${end.reason})`, reply: `${end.reply}\n${s.line}` };
   return { ...end, reason: `${end.reason} · ${s.line}` };
 }

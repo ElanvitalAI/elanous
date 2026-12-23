@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { BUILTIN_MAIL_ADDRESSES_FILE, readMailAddressBook } from '../../../kit/mail-door/addresses.js';
+import { organId } from '../../../loop-agent/organ-id.js';
 import { readFleetReading } from '../../../kit/fleet-audit/index.js';
 import { fileAgentMemory } from '../../../loop-agent/memory.js';
 import { pendingOwnMail } from '../../../loop-agent/own-inbox.js';
@@ -23,7 +23,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     const { card } = readGraphBody(graph);
     const env = { stateRoot, card };
     const store = new MsgStore(join(stateRoot, 'msg', 'messages.db'), {
-      now: () => now, addressBook: readMailAddressBook([BUILTIN_MAIL_ADDRESSES_FILE]),
+      now: () => now, addressBook: null, // no mail-door forward: ALIAS-OWNER-WAKE (671b62ea95) sends door mail for AUD to its owner; this scene is the audit tick's own inbox
     });
     const refires: string[] = [];
     const body = createFleetAuditBody(env, {
@@ -38,12 +38,12 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     const ports = { memory: fileAgentMemory(stateRoot, card.id, card.supervisor), post: () => null, beat: () => {} };
     try {
       // The judge asks AUD to check the worker. A separate decision remains in the judge inbox.
-      const audit = store.post({ from: 'JUDGE-BUTLER', to: 'loop:supervisor-auditor', kind: 'request',
+      const audit = store.post({ from: 'JUDGE-BUTLER', to: 'AUD', kind: 'request',
         body: 'Audit the synthetic worker.', refs: ['agent:sim-worker'] });
       const judge = store.post({ from: 'SIM-REQUESTER', to: 'JUDGE-BUTLER', kind: 'decision', body: 'Sign off the synthetic cell.' });
       const first = await graphBodyTick(graph, { stateRoot, body, ports, now });
       const second = await graphBodyTick(graph, { stateRoot, body, ports, now: nextTick });
-      const replies = store.list('JUDGE-BUTLER').filter(mail => mail.replyTo === audit.id);
+      const replies = store.list(organId('JUDGE-BUTLER')).filter(mail => mail.replyTo === audit.id);
       const receipts = store.listReceipts({ messageId: audit.id })
         .filter(receipt => receipt.state === 'delivered' || receipt.state === 'seen')
         .map(receipt => [receipt.recipient, receipt.state]);
@@ -52,7 +52,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
         receipts,
         replies: replies.map(mail => [mail.from, mail.body]),
         auditInboxCount: store.list('AUD', 0, 100, { includeAcked: true }).length,
-        judgePending: pendingOwnMail(store, 'JUDGE-BUTLER', nextTick.getTime()).map(mail => mail.id),
+        judgePending: pendingOwnMail(store, organId('JUDGE-BUTLER'), nextTick.getTime()).map(mail => mail.id),
         refires,
         ticks: [first.report.error ?? null, second.report.error ?? null],
       };

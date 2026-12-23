@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ASK-THE-DOCTOR
+    module: src/ux-sim/sim-world/supervisors/ask-the-doctor.ts
+  - id: ASK-THE-DOCTOR-FROM-A-SPOT
+    module: src/ux-sim/sim-world/supervisors/ask-the-doctor-from-a-spot.ts

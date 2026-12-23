@@ -16,6 +16,16 @@ import type { SimWorldScenario } from '../types.js';
 export const depsCases = ['reuse', 'new-lockfile', 'broken-lockfile'] as const;
 type Case = typeof depsCases[number];
 
+export function hostDepsPreserved(repo: string, alias: string, bunVersion = Bun.version): boolean {
+  const [major = 0, minor = 0] = bunVersion.split('.').map(n => Number.parseInt(n, 10));
+  const bun15Plus = major > 1 || (major === 1 && minor >= 5);
+  // Bun 1.5 removes the folder of a dependency that was renamed; 1.4 left it.
+  const required = bun15Plus || alias === 'dep' ? [alias] : ['dep', alias];
+  const fileOf = (d: string) => join(repo, 'node_modules', d, 'index.js');
+  return required.every(d => existsSync(fileOf(d)))
+    && [...new Set(['dep', alias])].map(fileOf).filter(existsSync).every(f => readFileSync(f, 'utf8') === 'original');
+}
+
 export async function capsuleDepsScene(root: string, name: Case) {
   const previous = getTestStateRoot(); setTestStateRoot(join(root, 'state'));
   const storeRoot = join(root, 'dependency-store');
@@ -63,7 +73,7 @@ export async function capsuleDepsScene(root: string, name: Case) {
     const shared = seen.filter(s => s.linked); const expected = name === 'reuse' ? 2 : 1; // the first folder of a new lockfile installs its own copy
     return { ok: seen.length === 2 && seen.every(s => s.pwa) && shared.length === expected && new Set(shared.map(s => s.target)).size === 1
       && shared.every(s => s.target.startsWith(realpathSync(storeRoot)) && s.write === 'EACCES') && seen.every(s => s.content === 'original')
-      && existsSync(join(shared[0]!.target, alias, 'index.js')) && readFileSync(join(repo, 'node_modules', 'dep', 'index.js'), 'utf8') === 'original', seen, summaries };
+      && existsSync(join(shared[0]!.target, alias, 'index.js')) && hostDepsPreserved(repo, alias), seen, summaries };
   } finally {
     store.close(); setTestStateRoot(previous ?? null);
     if (savedStore === undefined) delete process.env.ELANOUS_WORKTREE_DEPS_DIR; else process.env.ELANOUS_WORKTREE_DEPS_DIR = savedStore;

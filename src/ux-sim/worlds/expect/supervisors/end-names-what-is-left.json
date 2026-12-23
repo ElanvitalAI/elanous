@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/END-NAMES-WHAT-IS-LEFT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "An unproven condition remains on its cell and is handed on once"
+    }
+  }
+}

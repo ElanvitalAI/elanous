@@ -3,3 +3,5 @@ world: ops
 scenarios:
   - id: GATE-DESK-TICK-TIMEOUT-STALL
     module: src/ux-sim/sim-world/ops/gate-desk-tick-timeout-stall.ts
+  - id: SLOW-TICK-STARTS-NEXT
+    module: src/ux-sim/sim-world/ops/gate-desk-tick-timeout-stall.ts

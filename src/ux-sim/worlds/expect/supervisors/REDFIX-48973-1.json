@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REDFIX-48973-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23 REDFIX-48973",
+      "reason": "OS network-zero sandbox brings up loopback so 127.0.0.1 bridge scenes succeed."
+    }
+  }
+}

@@ -146,10 +146,10 @@ export function renderMemberHomePage(input: MemberHomePageInput): string {
         : !hasHandle
           ? `<a class="primary" data-member-handle-step href="${href(input.handleStepUrl)}">핸들 정하기</a>`
           : webChatUrl
-            ? `<a class="primary" data-member-webchat-entry href="${href(webChatUrl)}">웹채팅 시작</a>`
+            ? `<p class="webchat-intro">내 엘라누스와 대화를 시작해 보세요.</p><a class="primary" data-member-webchat-entry href="${href(webChatUrl)}">웹채팅 시작</a><p id="webchat-progress" class="webchat-progress" data-member-webchat-progress role="status" aria-live="polite" hidden>웹채팅으로 연결하고 있어요. 잠시만 기다려 주세요.</p>`
             : input.appName && !input.appName.unknown && !input.appName.slug
               ? '<a class="primary" data-member-app-step href="#app-name">웹채팅 준비 · 앱 이름 정하기</a>'
-              : `<p class="hint" data-member-webchat-soon>내 주소: ${html(myElanous?.handleAddress ?? "")} (곧 열림)</p><a class="quiet" href="${href(input.connection.recheckUrl)}">웹채팅 상태 다시 확인하기</a>`;
+              : `<div class="webchat-soon"><strong>웹채팅을 준비하고 있어요</strong><p>아직 이 주소에서 웹채팅을 열 수 없어요. 잠시 후 상태를 다시 확인해 주세요.</p><p class="hint" data-member-webchat-soon>내 주소: ${html(myElanous?.handleAddress ?? "")} (곧 열림)</p></div><a class="quiet" href="${href(input.connection.recheckUrl)}">웹채팅 상태 다시 확인하기</a>`;
   const status =
     linked === true
       ? "이 계정에 기기를 연결했어요"
@@ -365,16 +365,21 @@ async function copy(id){
   catch{if(active)out.textContent='복사할 수 없어요. 내용을 길게 눌러 복사해 주세요.'}
 }
 document.addEventListener('click',function(event){
+  const entry=event.target.closest('.webchat-intro + a');
+  if(active&&entry&&!event.defaultPrevented&&event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){
+    const progress=document.getElementById('webchat-progress');
+    if(progress)progress.hidden=false;
+  }
   const target=event.target.closest('button[data-copy]');
   if(active&&target)void copy(target.dataset.copy);
   const approve=event.target.closest('button[data-connect-approve]');
   if(active&&approve&&!approve.disabled&&connectFeedback)void approveConnect(approve);
 });
 window.addEventListener('pagehide',function(){active=false;clearTelegramCode();telegramIssue.disabled=false});
-window.addEventListener('pageshow',function(){active=true});
+window.addEventListener('pageshow',function(){active=true;const progress=document.getElementById('webchat-progress');if(progress)progress.hidden=true});
 })();</script></body></html>`;
   return page.replace(
     "</style></head>",
-    ".field strong{display:block;margin-top:3px}.signed{min-width:0;max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#referral-url{max-width:100%;overflow-wrap:anywhere;word-break:break-word}</style></head>",
+    ".webchat-intro{margin:-12px 0 18px;color:#526971}.webchat-progress{margin-top:14px;color:#075f52;font-weight:600}.webchat-soon{margin:0 0 20px;padding:16px;border:1px solid #b9d8cc;border-radius:12px;background:#fff}.webchat-soon p{margin-top:6px;color:#526971;overflow-wrap:anywhere}.field strong{display:block;margin-top:3px}.signed{min-width:0;max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#referral-url{max-width:100%;overflow-wrap:anywhere;word-break:break-word}</style></head>",
   );
 }

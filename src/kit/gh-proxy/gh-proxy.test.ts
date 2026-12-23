@@ -1,7 +1,7 @@
 // GH-PROXY-LAYER kit — policy · cacheable / scope rules · real-gh resolution · the transparent door over a fake gh · mirror setup
 // refusals. Expected values are literals (exit codes · call logs · keys), never re-derived from the kit.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { classifyGhCall, parseGhGovernorPolicy, ghGovernorPolicyPath, type GovernorDeps } from '../gh-governor/index.js';
@@ -110,6 +110,83 @@ describe('real gh resolution', () => {
     expect(resolveRealGh({ PATH: `${shimDir}:${bin}` })).toBe(join(bin, 'gh'));
     expect(resolveRealGh({ PATH: `${shimDir}:${bin}`, ELN_GH_REAL: join(shimDir, 'gh') })).toBe(join(bin, 'gh'));
     expect(resolveRealGh({ PATH: shimDir })).toBeNull();
+  });
+});
+
+describe('a wrapper that calls the shim again', () => {
+  // GH-SHIM-LOOP: PATH holds a personal `gh` wrapper that hands over to the shim. One that hides the shim's path is taken for the real gh.
+  const world = (wrapperLine: (shim: string) => string) => {
+    const root = tmp();
+    const shim = join(REPO, 'bin', 'gh-shim', 'gh');
+    const wrap = join(root, 'wrap'); mkdirSync(wrap);
+    const count = join(root, 'count');
+    writeFileSync(join(wrap, 'gh'), `#!/bin/sh\necho x >> '${count}'\n${wrapperLine(shim)}\n`); chmodSync(join(wrap, 'gh'), 0o755);
+    const eln = join(root, 'eln'); // the governed door: it runs the gh it was told is real
+    writeFileSync(eln, '#!/bin/sh\nshift\nELN_GH_DOOR=1 "$ELN_GH_REAL" "$@"\n'); chmodSync(eln, 0o755);
+    const gh = fakeGh(root);
+    const run = (env: Record<string, string>) => {
+      const p = Bun.spawnSync([shim, 'pr', 'list'], { env: { PATH: `${wrap}:${gh.bin}:/usr/bin:/bin`, SHIM: shim, ...env }, timeout: 20_000 });
+      return { rc: p.exitCode, err: p.stderr.toString(), calls: existsSync(count) ? readFileSync(count, 'utf8').trim().split('\n').length : 0, real: gh.calls() };
+    };
+    return { run, eln, wrap };
+  };
+  test('it is stopped at the first repeat, and the line names the wrapper', () => {
+    const w = world(() => 'exec "$SHIM" "$@"');
+    const r = w.run({ ELN_GH_ELN: w.eln });
+    expect(r.rc).toBe(70);
+    expect(r.calls).toBe(2); // the door's call, then the shim's own hand-over that shows the loop
+    expect(r.err).toContain(`'${join(w.wrap, 'gh')}' was called as the real gh and called this shim again`);
+  });
+  test('the same without eln, and through a child instead of exec', () => {
+    const plain = world(() => 'exec "$SHIM" "$@"').run({ ELN_GH_ELN: '/nonexistent' });
+    expect([plain.rc, plain.calls]).toEqual([70, 1]);
+    const child = world(() => '"$SHIM" "$@"').run({ ELN_GH_ELN: '/nonexistent' });
+    expect(child.rc).toBe(70);
+    expect(child.calls).toBeLessThanOrEqual(8);
+  });
+  test('a wrapper that names the shim is passed over, even when it clears the environment', () => {
+    const environments: Record<string, string>[] = [{ ELN_GH_ELN: '/nonexistent' }, { ELN_GH_DOOR: '1' }];
+    for (const env of environments) {
+      const r = world(shim => `exec env -i PATH="$PATH" '${shim}' "$@"`).run(env);
+      expect([r.rc, r.calls, r.real]).toEqual([9, 0, ['pr list']]); // 9 = the fake real gh's own answer
+    }
+  });
+  test('a real gh that turns into another gh call in the same process still works', () => {
+    const root = tmp(); const { bin, calls } = fakeGh(root); const shim = join(REPO, 'bin', 'gh-shim', 'gh');
+    const real = join(root, 'real'); mkdirSync(real);
+    writeFileSync(join(real, 'gh'), `#!/bin/sh\n[ "$1" = ext ] || exec '${bin}/gh' "$@"\nexec "$SHIM" pr view 7\n`); chmodSync(join(real, 'gh'), 0o755);
+    const p = Bun.spawnSync([shim, 'ext'], { env: { PATH: `${real}:/usr/bin:/bin`, SHIM: shim, ELN_GH_DOOR: '1' } });
+    expect([p.exitCode, p.stdout.toString(), calls()]).toEqual([0, 'view 7\n', ['pr view 7']]);
+  });
+  test('the same arguments under another PATH are another call, and a comment that names the shim is no wrapper', () => {
+    const root = tmp(); const { bin, calls } = fakeGh(root); const shim = join(REPO, 'bin', 'gh-shim', 'gh');
+    const real = join(root, 'real'); mkdirSync(real);
+    writeFileSync(join(real, 'gh'), `#!/bin/sh\n# installed beside bin/gh-shim/gh\necho real >> '${join(root, 'seen')}'\nPATH='${bin}:/usr/bin:/bin'; export PATH; exec "$SHIM" "$@"\n`); chmodSync(join(real, 'gh'), 0o755);
+    const p = Bun.spawnSync([shim, 'pr', 'view', '7'], { env: { PATH: `${real}:/usr/bin:/bin`, SHIM: shim, ELN_GH_DOOR: '1' } });
+    expect([p.exitCode, p.stdout.toString(), calls()]).toEqual([0, 'view 7\n', ['pr view 7']]);
+    expect(readFileSync(join(root, 'seen'), 'utf8')).toBe('real\n');
+  });
+  test('an ordinary call to a real gh that is a program starts no helper process', () => {
+    const root = tmp(), shim = join(REPO, 'bin', 'gh-shim', 'gh'), used = join(root, 'used');
+    const tools = join(root, 'tools'), real = join(root, 'real'); mkdirSync(tools); mkdirSync(real);
+    // Stand-ins for all the shim could call: each writes its name and does the work.
+    for (const t of ['head', 'grep', 'tr', 'cksum', 'dirname']) { writeFileSync(join(tools, t), `#!/bin/sh\necho ${t} >> '${used}'\nPATH=/usr/bin:/bin exec ${t} "$@"\n`); chmodSync(join(tools, t), 0o755); }
+    symlinkSync(process.execPath, join(real, 'gh'));   // any program that is no script
+    const run = (env: Record<string, string>) => {
+      const p = Bun.spawnSync([shim, '--version'], { env: { PATH: `${tools}:${join(REPO, 'bin', 'gh-shim')}:${real}:/usr/bin:/bin`, LANG: 'en_US.UTF-8', ...env } });
+      return [p.exitCode, p.stdout.toString(), p.stderr.toString()];
+    };
+    expect(run({ ELN_GH_DOOR: '1' })).toEqual([0, `${Bun.version}\n`, '']);
+    expect(run({ ELN_GH_ELN: '/nonexistent' })).toEqual([0, `${Bun.version}\n`, '']);
+    // Only the shim that also lies on PATH is a script, and it is known by its place.
+    expect(existsSync(used) ? readFileSync(used, 'utf8') : '').toBe('');
+  });
+  test('a real gh whose extension calls gh once more still works', () => {
+    const root = tmp(); const { bin, calls } = fakeGh(root); const shim = join(REPO, 'bin', 'gh-shim', 'gh');
+    const real = join(root, 'real'); mkdirSync(real);
+    writeFileSync(join(real, 'gh'), `#!/bin/sh\nif [ "$1" = ext ]; then PATH='${bin}:/usr/bin:/bin'; unset ELN_GH_REAL; "$SHIM" pr view 7; else exec '${bin}/gh' "$@"; fi\n`); chmodSync(join(real, 'gh'), 0o755);
+    const p = Bun.spawnSync([shim, 'ext'], { env: { PATH: `${real}:/usr/bin:/bin`, SHIM: shim, ELN_GH_DOOR: '1' } });
+    expect([p.exitCode, p.stdout.toString(), calls()]).toEqual([0, 'view 7\n', ['pr view 7']]);
   });
 });
 

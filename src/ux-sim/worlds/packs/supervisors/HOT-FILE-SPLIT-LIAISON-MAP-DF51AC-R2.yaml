@@ -5,7 +5,7 @@ scenarios:
     module: src/ux-sim/sim-world/supervisors/HOT-FILE-SPLIT-LIAISON-MAP-DF51AC-R2.ts
 fixture:
   stage: 판정-대기
-  owner: JUDGE-BUTLER
+  owner: REVIEW-LOOP
   measure: judgeWaitMin
   boardKey: lands
   boardOwner: TRAIN-MANAGER

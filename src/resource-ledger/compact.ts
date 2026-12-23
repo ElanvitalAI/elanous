@@ -49,7 +49,7 @@ const ALLOC_ROWS = new Set(['alloc.reserve', 'alloc.grant', 'alloc.queue', 'allo
 const CLOSES = new Set(['alloc.release', 'alloc.reclaim']);
 
 /** Unknown, malformed and unlisted rows stay. Keep only indexes and fold state while scanning the prefix. */
-export function planCompaction(lines: readonly (string | Buffer)[], cutMs: number, policy?: CompactPolicy) {
+export function planCompaction(lines: readonly (string | Buffer)[], cutMs: number, policy?: CompactPolicy, keep?: ReadonlySet<string>) {
   const moved = lines.map(() => false);
   const replacements = new Map<number, Buffer>();
   const alloc = new Map<string, number[]>();
@@ -154,26 +154,44 @@ export function planCompaction(lines: readonly (string | Buffer)[], cutMs: numbe
   }
   for (const { index } of latest.values()) moved[index] = false;
   for (const suffix of failures.values()) for (const i of suffix) moved[i] = false;
-  let retired = 0;
+  const retired: string[] = [];
   for (const [id, group] of actors) {
     if (protectedIds.has(id)) continue;
     const actor = world.m.get(id)!;
-    const retire = policy?.retireKinds.includes(actor.kind) && !actor.present
+    const retire = policy?.retireKinds.includes(actor.kind) && !keep?.has(id) && !actor.present
       && (actor.scope || actor.declaredState === 'off') && old('world-actor', lastTouch.get(id)!)
       && judgeActor(actor, new Date(now)).state === 'off';
     if (!retire && group.length === 1) continue;
     for (const i of group) moved[i] = true;
-    if (retire) { retired++; continue; }
+    if (retire) { retired.push(id); continue; }
     const last = JSON.parse(lines[group.at(-1)!]!.toString()) as WorldActorEvent;
     replacements.set(group[0]!, Buffer.from(JSON.stringify(actorCheckpoint(actor, last.by)) + '\n'));
   }
   return { moved, ids, replacements, retired };
 }
 
+/** The actors these appended rows speak about · null = a row cannot be read, so it may speak about any of them. */
+function actorsNamed(tail: Buffer): Set<string> | null {
+  const ids = new Set<string>();
+  const { lines, end } = lineSlices(tail);
+  if (end !== tail.length) return null;
+  for (const line of lines) {
+    let e: WorldActorEvent | WorldSweepEvent;
+    try { e = JSON.parse(line.toString()); } catch { return null; }
+    if (!e || typeof e !== 'object') return null;
+    if (e.event === 'world-actor') { if (typeof e.actor?.id !== 'string') return null; ids.add(e.actor.id); }
+    else if (e.event === 'world-sweep') {
+      if (!validWorldLedgerEvent(e)) return null;
+      for (const id of [...e.appeared, ...e.gone, ...Object.keys(e.beats)]) ids.add(id);
+    }
+  }
+  return ids;
+}
+
 export interface CompactReport {
   readonly at: string; readonly outcome: 'compacted' | 'skipped' | 'nothing' | 'error';
   readonly why?: string; readonly beforeBytes?: number; readonly afterBytes?: number; readonly movedRows?: number; readonly allocations?: number;
-  readonly retired?: number; readonly checkpoints?: number; readonly tailBytes?: number; readonly segment?: string; readonly archive?: string; readonly prunedSegments?: number;
+  readonly retired?: number; /** Actors a row named meanwhile: they stay until the next run. */ readonly retireDeferred?: number; readonly checkpoints?: number; readonly tailBytes?: number; readonly segment?: string; readonly archive?: string; readonly prunedSegments?: number;
 }
 
 function readFrom(path: string, offset: number): Buffer {
@@ -200,48 +218,61 @@ export function compactResourceLedger(path: string, policy: CompactPolicy, now =
   if (beforeBytes < policy.minBytes) return { at, outcome: 'skipped', why: `${beforeBytes} B < min_bytes ${policy.minBytes}`, beforeBytes };
   const all = readFileSync(path);
   const { lines, end } = lineSlices(all);                   // a half-written last line stays for the tail
-  const plan = planCompaction(lines, now.getTime() - policy.retainClosedAllocHours * HOUR, policy);
-  const movedRows = plan.moved.filter(Boolean).length;
+  const cutMs = now.getTime() - policy.retainClosedAllocHours * HOUR;
+  let plan = planCompaction(lines, cutMs, policy);
+  let movedRows = plan.moved.filter(Boolean).length;
   if (!movedRows) return { at, outcome: 'nothing', beforeBytes, movedRows: 0, allocations: 0 };
   const archiveDir = join(dirname(path), 'archive'); mkdirSync(archiveDir, { recursive: true });
   const segment = join(archiveDir, `events-${at.replace(/[-:]/g, '').slice(0, 15)}-${randomUUID()}.jsonl`);
   const archive = segment + '.gz';
   const pending = archive + '.tmp';
   const tmp = `${path}.compact-${randomUUID()}.tmp`;
-  let tailBytes = 0;
+  let tailBytes = 0, deferred = 0;
   try {
     // Compress the original prefix outside the writer lock. The plain moved-row
     // segment remains the compatibility surface for selective replay.
     writeFileSync(pending, gzipSync(all.subarray(0, end)), { flag: 'wx', flush: true });
-    // the archive first (a unique segment): the moved rows exist there before the live file stops holding them
-    writeFileSync(segment, Buffer.concat(lines.filter((_, i) => plan.moved[i])), { flag: 'wx' });
-    const kept: Buffer[] = [];
-    lines.forEach((line, i) => {
-      const checkpoint = plan.replacements.get(i);
-      if (checkpoint) kept.push(checkpoint);
-      else if (!plan.moved[i]) kept.push(line);
-    });
-    writeFileSync(tmp, Buffer.concat(kept));
-    seam.beforeLock?.();
+    // World rows arrive all the time. One that names an actor being retired may revive it from its old fields, so that actor stays and
+    // everything else is still compacted. The second pass keeps those; a third retires nobody and cannot meet this again.
+    const keep = new Set<string>();
     let done: string | null = 'ledger lock refused';
-    withResourceLedgerLock(path, () => {
-      // the file must be the one we read, only grown: another compaction (or anything that replaced it) since our read = no rename
-      const cur = statSync(path);
-      if (cur.ino !== st.ino || cur.dev !== st.dev || cur.size < end) { done = 'the ledger was replaced since the read — the next run compacts'; return; }
-      const tail = readFrom(path, end); tailBytes = tail.length;
-      if (tailBytes !== cur.size - end) { done = 'short ledger tail read — retry'; return; }
-      // A concurrent discovery may revive an off actor using its old fields. Retry against the full prefix.
-      if (plan.retired && tail.length && (tail.includes('world-actor') || tail.includes('world-sweep') || tail.at(-1) !== 0x0a)) {
-        done = 'world changed during retirement — retry'; return;
-      }
-      if (tail.length) {
-        // Concatenated gzip members decompress to the exact prefix + locked tail.
-        appendFileSync(pending, gzipSync(tail), { flush: true });
-        appendFileSync(tmp, tail);
-      }
-      renameSync(pending, archive);
-      renameSync(tmp, path); done = null;
-    });
+    for (let pass = 0, again = true; again; pass++) {
+      again = false;
+      // the archive first (a unique segment): the moved rows exist there before the live file stops holding them
+      writeFileSync(segment, Buffer.concat(lines.filter((_, i) => plan.moved[i])));
+      const kept: Buffer[] = [];
+      lines.forEach((line, i) => {
+        const checkpoint = plan.replacements.get(i);
+        if (checkpoint) kept.push(checkpoint);
+        else if (!plan.moved[i]) kept.push(line);
+      });
+      writeFileSync(tmp, Buffer.concat(kept));
+      seam.beforeLock?.();
+      withResourceLedgerLock(path, () => {
+        // the file must be the one we read, only grown: another compaction (or anything that replaced it) since our read = no rename
+        const cur = statSync(path);
+        if (cur.ino !== st.ino || cur.dev !== st.dev || cur.size < end) { done = 'the ledger was replaced since the read — the next run compacts'; return; }
+        const tail = readFrom(path, end); tailBytes = tail.length;
+        if (tailBytes !== cur.size - end) { done = 'short ledger tail read — retry'; return; }
+        if (plan.retired.length) {
+          const named = actorsNamed(tail);
+          const revived = named ? plan.retired.filter(id => named.has(id)) : plan.retired;
+          if (revived.length) { for (const id of pass ? plan.retired : revived) keep.add(id); again = true; return; }
+        }
+        if (tail.length) {
+          // Concatenated gzip members decompress to the exact prefix + locked tail.
+          appendFileSync(pending, gzipSync(tail), { flush: true });
+          appendFileSync(tmp, tail);
+        }
+        renameSync(pending, archive);
+        renameSync(tmp, path); done = null;
+      });
+      if (!again) break;
+      deferred = keep.size;
+      plan = planCompaction(lines, cutMs, policy, keep);
+      movedRows = plan.moved.filter(Boolean).length;
+      if (!movedRows) { for (const f of [pending, tmp, segment]) rmSync(f, { force: true }); return { at, outcome: 'nothing', beforeBytes, movedRows: 0, allocations: 0, retireDeferred: deferred }; }
+    }
     if (done) throw new Error(done);
   } catch (e) {
     rmSync(pending, { force: true });
@@ -249,7 +280,7 @@ export function compactResourceLedger(path: string, policy: CompactPolicy, now =
     return { at, outcome: 'error', why: (e instanceof Error ? e.message : String(e)).slice(0, 200), beforeBytes };
   }
   // Historical patches and allocation evidence have no expiry.
-  return { at, outcome: 'compacted', beforeBytes, afterBytes: statSync(path).size, movedRows, allocations: plan.ids, retired: plan.retired, checkpoints: plan.replacements.size, tailBytes, segment, archive, prunedSegments: 0 };
+  return { at, outcome: 'compacted', beforeBytes, afterBytes: statSync(path).size, movedRows, allocations: plan.ids, retired: plan.retired.length, ...(deferred ? { retireDeferred: deferred } : {}), checkpoints: plan.replacements.size, tailBytes, segment, archive, prunedSegments: 0 };
 }
 
 /** The node's stdout line and report files: a run that compacted / found nothing / was skipped is `ok` and touches the goal file

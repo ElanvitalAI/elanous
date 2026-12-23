@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-7D43B2BBC5B81B8B8A60-1345": {
+      "expect": "green",
+      "reason": "A host down with a frozen downSince never re-counts Host transport failure: the down-transition fence keeps one row at count 1, while the pre-fence intake replayed on the same 265 ticks re-counts to 265.",
+      "greenSince": "2026-12-22 FAIL-STRUCT-7D43B2BBC5B81B8B8A60-1345"
+    }
+  }
+}

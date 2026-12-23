@@ -14,7 +14,7 @@ test('three seeds: code without a focused test is RED no-focused-stage; a siblin
     const expectRow = JSON.parse(readFileSync(join(import.meta.dir, '../../worlds/expect/land/autopsy-land-no-focused-stage.json'), 'utf8')) as { entries: Record<string, { expect: string }> };
     expect(pack).toContain('id: AUTOPSY-LAND-NO-FOCUSED-STAGE');
     expect(expectRow.entries['land/AUTOPSY-LAND-NO-FOCUSED-STAGE']?.expect).toBe('green');
-    expect(simWorldScenarios.map((s) => s.id)).toEqual(['AUTOPSY-LAND-NO-FOCUSED-STAGE']);
+    expect(simWorldScenarios.map((s) => s.id)).toEqual(['AUTOPSY-LAND-NO-FOCUSED-STAGE', 'SCENE-PR-FINDS-ITS-PACK']);
     for (const seed of [1, 2, 3]) {
       const events: string[] = [];
       const universeRoot = join(root, `seed-${seed}`);
@@ -25,3 +25,5 @@ test('three seeds: code without a focused test is RED no-focused-stage; a siblin
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 120000);
+
+test('a PR of scenes finds the pack that names its file', async () => { expect(await simWorldScenarios[1]!.run({} as SimWorldScenarioContext)).toEqual({ ok: true }); }, 120000);

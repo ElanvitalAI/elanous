@@ -1,7 +1,15 @@
 // ACP 최종심판 순수 부분 테스트 — buildJudgePrompt(tool 지침 이식·#5181) + parseJudge.
-import { describe, test, expect } from 'bun:test';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, test, expect, spyOn } from 'bun:test';
+import { _resetAcpAgentManagerForTests } from '../acp/agent-manager.js';
+import { CodexAppServerAgent } from '../acp/codex-app-server-agent.js';
+import { effectiveCodexAccountName } from '../oauth/codex-account-override.js';
+import type { BrainChoice } from '../kit/brain-door/index.js';
 import { buildJudgePrompt, judgeWithAcp, parseJudge, type AcpJudgeInput } from './acp-judge.js';
-import { DEFAULT_REVIEW_BACKEND } from '../agent-substrate/acp-reviewer.js';
+import { makeAcpReviewLLM } from '../agent-substrate/acp-reviewer.js';
+import { saveTokens } from '../oauth/store.js';
 import { debug } from '../debug/log.js';
 
 const base: AcpJudgeInput = { diff: 'diff --git a b', context: '리뷰 지적 반영', gatePassed: true, cwd: '/r' };
@@ -14,9 +22,8 @@ const base: AcpJudgeInput = { diff: 'diff --git a b', context: '리뷰 지적 �
 describe('심판 기본 백엔드', () => {
   test('리뷰어와 같은 상수를 쓴다 — 두 경로가 갈리지 않는다', async () => {
     const src = await Bun.file(new URL('./acp-judge.ts', import.meta.url)).text();
-    expect(src).toContain('input.backend ?? DEFAULT_REVIEW_BACKEND');
+    expect(src).toContain('defaultJudge(input.door)');
     expect(src).not.toContain("input.backend ?? 'claude'");
-    expect(DEFAULT_REVIEW_BACKEND).toBe('codex');
   });
 });
 
@@ -61,6 +68,53 @@ describe('judgeWithAcp', () => {
       (debug as any).log = originalLog;
     }
   });
+});
+
+// The judge shares one agent manager with everything else in the process, and a codex child keeps the login it was started with.
+describe('the judge runs on the account it was chosen with', () => {
+  const started: string[] = [];
+  const start = spyOn(CodexAppServerAgent.prototype, 'start');
+  const session = spyOn(CodexAppServerAgent.prototype, 'newSession');
+  afterAll(() => { start.mockRestore(); session.mockRestore(); _resetAcpAgentManagerForTests(); });
+  test('one question to the door · a second account gets a child of its own · the same account reuses it', async () => {
+    _resetAcpAgentManagerForTests();
+    start.mockImplementation(async () => { started.push(effectiveCodexAccountName({}) ?? ''); });
+    session.mockImplementation(async () => { throw new Error('stop here'); });
+    const ranked = ['team', 'third', 'team']; let asked = 0;
+    const door = { ask: () => ({ ok: true, provider: 'codex', account: ranked[asked++] }) as BrainChoice };
+    for (const _ of ranked) expect((await judgeWithAcp({ ...base, door })).reason).toContain('stop here');
+    expect(asked).toBe(3);
+    expect(started).toEqual(['team', 'third']);
+  });
+});
+
+// The whole road to the child: door → account → the environment a real `codex` process is started with. The CLI is a script that writes it down.
+describe('the codex process itself starts on the login of the chosen account', () => {
+  const NAMES = ['PATH', 'ELANOUS_STATE_DIR', 'CODEX_HOME', 'ELANOUS_CODEX_ACCOUNT', 'ELANOUS_CODEX_ACCOUNT_HOME', 'ELANOUS_CODEX_BIN'] as const;
+  const saved = Object.fromEntries(NAMES.map((n) => [n, process.env[n]]));
+  const root = mkdtempSync(join(tmpdir(), 'judge-account-')); const log = join(root, 'started');
+  afterAll(() => {
+    for (const n of NAMES) { if (saved[n] === undefined) delete process.env[n]; else process.env[n] = saved[n]; }
+    _resetAcpAgentManagerForTests(); rmSync(root, { recursive: true, force: true });
+  });
+  test.skipIf(process.platform === 'win32')('judge and reviewer, team and third: CODEX_HOME of the child is that account\'s home', async () => {
+    _resetAcpAgentManagerForTests();
+    for (const n of NAMES.slice(2)) delete process.env[n];
+    process.env.ELANOUS_STATE_DIR = join(root, 'state'); process.env.PATH = `${join(root, 'bin')}:${process.env.PATH}`;
+    mkdirSync(join(root, 'bin')); writeFileSync(join(root, 'bin', 'codex'), `#!/bin/sh\n[ "$1" = app-server ] && echo "$CODEX_HOME" >> '${log}'\nexit 1\n`, { mode: 0o755 });
+    for (const a of ['team', 'third']) {
+      mkdirSync(join(root, a));
+      saveTokens(`openai-codex:${a}`, { accessToken: 'synthetic', refreshToken: 'synthetic', expiresAt: Date.now() + 3_600_000 }, { codexHome: join(root, a) });
+    }
+    const door = (account: string) => ({ ask: () => ({ ok: true, provider: 'codex', account }) as BrainChoice });
+    const homes = () => [...new Set(readFileSync(log, 'utf8').trim().split('\n'))];
+    for (const account of ['team', 'third']) {
+      writeFileSync(log, ''); await expect(judgeWithAcp({ ...base, cwd: root, door: door(account) })).rejects.toThrow('codex app-server exited');
+      expect(homes()).toEqual([join(root, account)]);
+      writeFileSync(log, ''); await expect(makeAcpReviewLLM({ cwd: root, door: door(account) })('review')).rejects.toThrow();
+      expect(homes()).toEqual([join(root, account)]);
+    }
+  }, 30_000);
 });
 
 describe('buildJudgePrompt', () => {
@@ -119,4 +173,9 @@ describe('parseJudge', () => {
   test('알 수 없는 verdict → ambiguous', () => {
     expect(parseJudge('{"verdict":"maybe","asks":[],"reason":""}').verdict).toBe('ambiguous');
   });
+});
+
+test('no brain left for the judge → a verdict that parks, with the reason, and no agent is started', async () => {
+  const r = await judgeWithAcp({ diff: 'd', context: '', gatePassed: true, cwd: '.', door: { ask: () => ({ ok: false, refused: 'codex at cap · claude at cap' }) as never } });
+  expect(r).toMatchObject({ verdict: 'ambiguous', asks: [], reason: 'no-review-brain: no review brain: codex at cap · claude at cap' });
 });

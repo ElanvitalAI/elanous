@@ -17,7 +17,7 @@ export function registerPhaseCommands(program: Command): void {
   };
   const fail = (e: unknown, code = 1): void => { console.error(`phase: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = code; };
 
-  ph.command('set <phase>').description('Open a phase (one desired row) · a budget over a human cap → refusal row + card, phase NOT set')
+  ph.command('set <phase>').description('Open a phase or set STANDING hourly targets · a budget over a human cap → refusal row + card, phase NOT set')
     .option('--land <n>', 'lands per hour').option('--green <n>', 'greens per hour')
     .option('--budget-or <usd>', 'OpenRouter USD/day').option('--budget-vm <krw>', 'VM KRW/month').option('--budget-hands <usd>', 'hand pool USD/day')
     .option('--shorten', 'Interactive decider only. Shorten the active phase with --until and --why')
@@ -33,7 +33,17 @@ export function registerPhaseCommands(program: Command): void {
         const budgets: Record<string, number> = {};
         for (const [key, v] of [['or_usd_day', n(o.budgetOr, 'budget-or')], ['vm_krw_month', n(o.budgetVm, 'budget-vm')], ['hands_usd_day', n(o.budgetHands, 'budget-hands')]] as const) if (v !== undefined) budgets[key] = v;
         if (o.shorten && (untilMs === null || !o.why.trim())) throw new Error('--shorten requires --until and --why');
-        const r = k.decideSet({ phase: phase.toUpperCase(), land: n(o.land, 'land'), green: n(o.green, 'green'), budgets, untilMs, by: o.by.toUpperCase(), why: o.why }, policy, l.standingTargets(), l.liveCaps(policy), now, l.liveDeciderTargets(root)); // PHASE-TARGET-CARRY
+        const req = { phase: phase.toUpperCase(), land: n(o.land, 'land'), green: n(o.green, 'green'), budgets, untilMs, by: o.by.toUpperCase(), why: o.why };
+        if (req.phase === 'STANDING') {
+          if (o.shorten) throw new Error('--shorten does not apply to STANDING');
+          const row = k.decideStanding(req, policy, k.ledgerStanding(l.readRows(root), policy) ?? l.standingTargets(), now);
+          l.appendRow(root, row);
+          const line = `Standing targets · lands ${row.targets.landsPerHour}/h · greens ${row.targets.greensPerHour}/h · no expiry`;
+          console.log(o.json ? JSON.stringify({ ok: true, row, line }) : line);
+          return;
+        }
+        const r = l.liveSet(root, req, now);
+
         if (!r.ok) {
           if (r.row) { l.appendRow(root, r.row); console.error(l.raiseCard(root, `op-phase-refusal:${r.row.id}`, 'OP', 'GUARDIAN', `[수호자 · 국면 예산 거부] ${phase.toUpperCase()} — ${r.error} · 사람 한도 밖 → 대표 결정 (요청 by ${o.by.toUpperCase()} «${o.why.slice(0, 200)}»)`, now)); }
           if (o.json) console.log(JSON.stringify({ ok: false, error: r.error, row: r.row }));
@@ -54,6 +64,35 @@ export function registerPhaseCommands(program: Command): void {
         const defs = l.liveAgentDefs(policy);
         const rep = k.showReport(rows, defs.subs, defs.bases, active, l.measuredOf(l.verdictsNow(root, now, policy)), policy, now);
         console.log(o.json ? JSON.stringify({ ...rep, errors: defs.errors }) : `${k.renderShow(rep, now)}${defs.errors.length ? `\n⚠ phase 블록 오류: ${defs.errors.join(' · ')}` : ''}`);
+      } catch (e) { fail(e); }
+    });
+
+  const goal = ph.command('goal').description('ORGAN-GOAL-BRIEF — the one goal every organ reads (one row in this ledger · it always expires)');
+  const many = (v: string, all: string[]): string[] => [...all, v];
+  goal.command('set').description('Write the goal (CEO or DIRECTOR only · replaces the one before)')
+    .requiredOption('--release <v>', '0.4.24').requiredOption('--main <text>', 'the main goal in one line').requiredOption('--why <text>', 'why the CEO wants it')
+    .requiredOption('--quote <text>', 'the CEO words it comes from').requiredOption('--by <seat>', 'CEO | DIRECTOR').requiredOption('--until <t>', '22:00 · 24h · ISO')
+    .option('--done <text>', 'a done-when line (repeat)', many, []).option('--keep <text>', 'what must not be sacrificed (repeat)', many, [])
+    .option('--priority <text>', "today's order, first = most important (repeat)", many, []).option('--dry-run', 'check and print, write nothing')
+    .action(async (o: { release: string; main: string; why: string; quote: string; by: string; until: string; done: string[]; keep: string[]; priority: string[]; dryRun?: boolean }) => {
+      try {
+        const { k, l, root } = await ctx(); const now = new Date();
+        const g = await import('../kit/op-phase/goal-brief.js'); const gl = await import('../kit/op-phase/goal-live.js');
+        const r = g.decideGoal({ release: o.release, main: o.main, why: o.why, quote: o.quote, by: o.by.toUpperCase(), untilMs: k.parseUntil(o.until, now),
+          doneWhen: o.done, keep: o.keep, priorities: o.priority }, gl.liveGoalPolicy(), now, k.rowId('goal', now.toISOString()));
+        if ('error' in r) { fail(r.error, 2); return; }
+        if (!o.dryRun) l.appendRow(root, r.row);
+        console.log(`${g.goalBriefText({ goal: r.row })}\n${o.dryRun ? '(--dry-run · 쓰지 않음)' : r.row.id}`);
+      } catch (e) { fail(e, 2); }
+    });
+  goal.command('show').description('the goal in force · --for = one organ: the goal ⊕ its duty').option('--for <actor>').option('--json')
+    .action(async (o: { for?: string; json?: boolean }) => {
+      try {
+        const { root } = await ctx(); const now = new Date();
+        const gl = await import('../kit/op-phase/goal-live.js');
+        const duty = o.for ? gl.liveDuty(o.for) : null;
+        if (o.for && !duty) { fail(`${o.for} 의 agent.yaml 이 없다`, 2); return; }
+        console.log(o.json ? JSON.stringify({ ...gl.liveGoal(root, now.getTime()), ...(duty ? { duty } : {}) }) : [gl.liveGoalBrief(root, now), duty].filter(Boolean).join('\n\n'));
       } catch (e) { fail(e); }
     });
 

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REAL-DEVICE-DONE-NEEDS-DEVICE-RECEIPT
+    module: src/ux-sim/sim-world/supervisors/REAL-DEVICE-DONE-NEEDS-DEVICE-RECEIPT.ts

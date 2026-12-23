@@ -27,6 +27,8 @@ export interface ArgVariantAbRequest {
   readonly root: string; readonly targetGraphPath: string; readonly edits: readonly ArgNodeAdjustment[];
   readonly trials: readonly number[]; readonly policyPath?: string; readonly supervisorId?: string;
   readonly targetRunId?: string; readonly gateEventId?: string;
+  /** Effective run-local graph before apply; candidate edits use the same validated transformer. */
+  readonly baselineGraph?: GraphTemplateSpec;
   readonly createTrialHandlers: (ctx: { readonly side: 'a' | 'b'; readonly seed: number; readonly signal: AbortSignal }) =>
     { readonly handlers: Record<string, InProcessHandler>; readonly readThroughput: () => number };
 }
@@ -75,10 +77,10 @@ export function compareArgVariantRuns(
     throughputAfter, throughputRatio, tieBand: policy.tieBand, minThroughputRatio: policy.minThroughputRatio };
   if (bNewFailures.length > 0) return { comparison, verdict: 'b-regressed', promote: false, rationale: 'Candidate variant B failed a trial that baseline A passed' };
   if (passB < passA) return { comparison, verdict: 'b-regressed', promote: false, rationale: 'Candidate variant B completed fewer trials than baseline A' };
+  if (throughputRatio !== null && throughputRatio < 1 - policy.tieBand) return { comparison, verdict: 'b-regressed', promote: false, rationale: 'Candidate variant B throughput regressed beyond the tie band' };
   if (passB > passA) return { comparison, verdict: 'b-better', promote: true, rationale: 'Candidate variant B completed more trials than baseline A' };
   if (throughputBefore === 0 && throughputAfter === 0) return { comparison, verdict: 'tie', promote: false, rationale: 'Both variants recorded zero throughput' };
   if (throughputBefore === 0 && throughputAfter > 0) return { comparison, verdict: 'b-better', promote: true, rationale: 'Candidate variant B produced positive throughput over zero baseline' };
-  if (throughputRatio! < 1 - policy.tieBand) return { comparison, verdict: 'b-regressed', promote: false, rationale: 'Candidate variant B throughput regressed beyond the tie band' };
   if (throughputRatio! >= policy.minThroughputRatio && throughputRatio! > 1 + policy.tieBand)
     return { comparison, verdict: 'b-better', promote: true, rationale: 'Candidate variant B improved throughput beyond the policy threshold' };
   return { comparison, verdict: 'tie', promote: false, rationale: 'Candidate variant B throughput stayed within the tie band' };
@@ -89,7 +91,7 @@ function materializeCandidateYaml(sourceYaml: string, adjusted: GraphTemplateSpe
   const byId = new Map((Array.isArray(doc.nodes) ? (doc.nodes as Record<string, unknown>[]) : []).map(n => [String(n.node_id ?? ''), n]));
   const cloneSources = new Map(edits.map(e => [e.nodeId, e.sourceNodeId]));
   return stringifyYaml({
-    ...doc,
+    ...doc, entry_node: adjusted.entryNode,
     nodes: adjusted.nodes.map(n => ({ ...(byId.get(n.nodeId) ?? byId.get(cloneSources.get(n.nodeId) ?? '') ?? {}), node_id: n.nodeId, kind: n.kind, recipe: n.recipe, max_visits: n.maxVisits })),
     edges: adjusted.edges.map(e => ({ from: e.from, ...(e.to !== undefined ? { to: e.to } : { on: e.on, ...(e.map ? { map: e.map } : {}),
       ...(e.branches ? { branches: e.branches, join: e.join, ...(e.warningBranches ? { warning_branches: e.warningBranches } : {}) } : {}) }), ...(e.fallback ? { fallback: e.fallback } : {}) })),
@@ -102,10 +104,10 @@ async function runOneTrial(graphPath: string, side: 'a' | 'b', seed: number, tri
   let timedOut = false, timer: ReturnType<typeof setTimeout> | undefined;
   const trial = createTrialHandlers({ side, seed, signal: controller.signal });
   try {
-    const state = await Promise.race([
-      runGraph(graphPath, { deps: { root: trialRoot, inProcessHandlers: trial.handlers }, quiet: true, signal: controller.signal }),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => { timedOut = true; controller.abort(); reject(new Error('ARG variant A/B trial timeout')); }, timeoutMs); }),
-    ]);
+    // Abort at the deadline, but retain ownership until the runner and its handler settle.
+    // In-process handlers cannot be forcibly stopped; rollback must never race their cleanup.
+    timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+    const state = await runGraph(graphPath, { deps: { root: trialRoot, inProcessHandlers: trial.handlers }, quiet: true, signal: controller.signal });
     if (timedOut || controller.signal.aborted) return { seed, ok: false, status: 'timeout', throughput: 0, path: state.path, error: 'ARG variant A/B trial timeout' };
     return { seed, ok: state.status === 'done', status: state.status, throughput: trial.readThroughput(), path: state.path };
   } catch (error) {
@@ -145,7 +147,7 @@ export async function runArgVariantAb(request: ArgVariantAbRequest): Promise<{ r
   if (request.edits.length === 0 || request.edits.length > argAdjustmentPolicy().maxAddedNodes)
     return record([], [], emptyComparison, 'invalid', false, 'ARG variant A/B edits empty or over node budget');
   let adjusted: GraphTemplateSpec;
-  try { adjusted = withArgNodeAdjustments(parsed.template, request.edits); }
+  try { adjusted = withArgNodeAdjustments(request.baselineGraph ?? parsed.template, request.edits); }
   catch (error) { return record([], [], emptyComparison, 'invalid', false, error instanceof Error ? error.message : String(error)); }
   const runDir = join(abRoot, abId), candidateDir = join(runDir, 'candidate'), candidatePath = join(candidateDir, 'graph.yaml');
   mkdirSync(candidateDir, { recursive: true });
@@ -153,9 +155,17 @@ export async function runArgVariantAb(request: ArgVariantAbRequest): Promise<{ r
   const siblingRecipes = join(dirname(request.targetGraphPath), 'recipes.yaml');
   if (existsSync(siblingRecipes)) copyFileSync(siblingRecipes, join(candidateDir, 'recipes.yaml'));
   else writeFileSync(join(candidateDir, 'recipes.yaml'), '{}\n');
+  let baselinePath = request.targetGraphPath;
+  if (request.baselineGraph) {
+    const baselineDir = join(runDir, 'baseline');
+    mkdirSync(baselineDir, { recursive: true });
+    baselinePath = join(baselineDir, 'graph.yaml');
+    writeFileSync(baselinePath, materializeCandidateYaml(sourceYaml, request.baselineGraph, []));
+    copyFileSync(join(candidateDir, 'recipes.yaml'), join(baselineDir, 'recipes.yaml'));
+  }
   const baseline: ArgVariantTrialResult[] = [], candidate: ArgVariantTrialResult[] = [];
   for (const seed of request.trials) {
-    baseline.push(await runOneTrial(request.targetGraphPath, 'a', seed, join(runDir, `trial-${seed}`, 'a'), policy.trialTimeoutMs, request.createTrialHandlers));
+    baseline.push(await runOneTrial(baselinePath, 'a', seed, join(runDir, `trial-${seed}`, 'a'), policy.trialTimeoutMs, request.createTrialHandlers));
     candidate.push(await runOneTrial(candidatePath, 'b', seed, join(runDir, `trial-${seed}`, 'b'), policy.trialTimeoutMs, request.createTrialHandlers));
   }
   const { comparison, verdict, promote, rationale } = compareArgVariantRuns(baseline, candidate, policy);

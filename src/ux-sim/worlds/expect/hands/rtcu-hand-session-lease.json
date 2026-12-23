@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/RTCU-HAND-SESSION-LEASE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-HAND-SESSION-LEASE",
+      "reason": "Main already enforces single-session screen control lease in createNativeComputerUseHost; concurrent grab refuses 1 while 1 succeeds."
+    }
+  }
+}

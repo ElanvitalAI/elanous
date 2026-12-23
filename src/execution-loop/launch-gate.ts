@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { debug } from '../debug/log.js';
@@ -427,12 +427,19 @@ export type LaunchRequestConsumption =
   | { readonly status: 'refused'; readonly requestId: string; readonly receiptId: string | null; readonly receiptAt: string | null; readonly reason: string }
   | { readonly status: 'unavailable'; readonly requestId: string; readonly reason: string };
 
+export type LaunchRequestClaim =
+  | { readonly status: 'claimed' | 'forced'; release(): void }
+  | { readonly status: 'refused'; readonly reason: string }
+  | { readonly status: 'unavailable'; readonly reason: string };
+
 /** 발사 요청의 단일 문 — 원장 append · 단일 소비 · 실패 기록 · 원장 조회. */
 export interface LaunchRequestDoor {
   /** 요청 한 건을 원장에 append 하고 그 requestId 를 돌려준다(중복 재요청도 매번 append 된다). */
   requestId(ask: string, context?: { readonly seat?: string; readonly cell?: string; readonly originalRef?: string; readonly retryGroup?: string; readonly reason?: string }): string;
   /** requestId 단위 단일 소비 — 영수증은 최초 1회만 발급된다(두 번째는 기존 영수증과 사유로 거절). */
   consume(requestId: string, opts?: { readonly force?: boolean; readonly inheritedReceipt?: string; /** TA(자식 발사) 입구면 true — PREFLIGHT 영수증을 요구한다. */ readonly ta?: boolean; /** 이 발사의 카드/칸/commit — 영수증 target 과 대조한다. */ readonly target?: LaunchTarget }): LaunchRequestConsumption;
+  /** 소비 전 동시 발사만 막는 선점 — 수락 후 `consume`, 거절 시 `release` 해 재전송을 열어 둔다. */
+  claim?(requestId: string, opts?: { readonly force?: boolean; readonly ta?: boolean; readonly target?: LaunchTarget }): LaunchRequestClaim;
   /** 발사 실패 사유를 원장에 append 한다(관측 — 발사를 막지 않는다). */
   fail(requestId: string, reason: string): void;
   /** 원장 조회 — 중복 거절·실패·재시도 사유를 읽는다(인자를 주면 그 requestId 의 행만). */
@@ -626,6 +633,74 @@ export function openLaunchRequestDoor(deps: LaunchRequestDoorDeps = {}): LaunchR
     return { status: 'refused', requestId: id, receiptId: existing.receiptId, receiptAt: existing.at, reason };
   };
 
+  const claim = (id: string, opts: { readonly force?: boolean; readonly ta?: boolean; readonly target?: LaunchTarget } = {}): LaunchRequestClaim => {
+    if (!LAUNCH_REQUEST_ID_PATTERN.test(id)) {
+      return { status: 'unavailable', reason: `requestId 가 원장 키로 쓸 수 없다: ${JSON.stringify(id)}` };
+    }
+    const at = now().toISOString();
+    const admission = decideLaunchAdmission({ ta: opts.ta === true, now: now(), skipReceipt: false, ...(opts.target ? { target: opts.target } : {}) }, deps.admission);
+    if (!admission.allowed) {
+      appendRow({ event: 'refused-admission', requestId: id, at, ...(source ? { source } : {}), reason: admission.reason });
+      return { status: 'refused', reason: admission.reason };
+    }
+    const existing = readReceipt(id);
+    const receiptPath = join(receiptsDir, `${id}.json`);
+    let hasReceiptFile = existing !== null;
+    if (!hasReceiptFile) {
+      try { lstatSync(receiptPath); hasReceiptFile = true; } catch { /* not present */ }
+    }
+    if (hasReceiptFile) {
+      if (existing === null) {
+        const reason = `requestId ${id} 의 소비 영수증이 이미 있지만 읽지 못했다 — 중복 발사 거절`;
+        appendRow({ event: 'refused-duplicate', requestId: id, at, ...(source ? { source } : {}), reason });
+        return { status: 'refused', reason };
+      }
+      if (opts.force === true) {
+        const reason = `requestId ${id} 는 영수증 ${existing.receiptId} (${existing.at}) 로 이미 소비됐다 — force 로 다시 띄운다`;
+        appendRow({ event: 'forced-duplicate', requestId: id, at, ...(source ? { source } : {}), receiptId: existing.receiptId, reason });
+        return { status: 'forced', release: () => {} };
+      }
+      const reason = `requestId ${id} 는 영수증 ${existing.receiptId} (${existing.at}) 로 이미 소비됐다 — 중복 발사 거절`;
+      appendRow({ event: 'refused-duplicate', requestId: id, at, ...(source ? { source } : {}), receiptId: existing.receiptId, reason });
+      return { status: 'refused', reason };
+    }
+    const inflightPath = join(receiptsDir, `${id}.inflight`);
+    const tryLock = (): LaunchRequestClaim => {
+      assertLedgerPathPolicy(receiptsDir);
+      mkdirSync(receiptsDir, { recursive: true, mode: 0o700 });
+      assertLedgerPathPolicy(receiptsDir);
+      const fd = openSync(inflightPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      try {
+        if (!fstatSync(fd).isFile()) throw new Error(`선점 잠금이 일반 파일이 아니다: ${id}`);
+        writeSync(fd, JSON.stringify({ pid: process.pid, at }));
+      } finally { closeSync(fd); }
+      return { status: 'claimed', release: () => { try { unlinkSync(inflightPath); } catch { /* already gone */ } } };
+    };
+    try {
+      return tryLock();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') {
+        const reason = error instanceof Error ? error.message : String(error);
+        observe('request-receipt-unavailable', { requestId: id, reason });
+        appendRow({ event: 'door-unavailable', requestId: id, at, ...(source ? { source } : {}), reason });
+        return { status: 'unavailable', reason: `선점 잠금을 만들지 못했다 — 발사를 막지 않는다: ${reason}` };
+      }
+      try {
+        const holder = JSON.parse(readFileSync(inflightPath, 'utf8')) as { pid?: number };
+        if (typeof holder.pid === 'number' && holder.pid > 0) {
+          try { process.kill(holder.pid, 0); } catch (killErr) {
+            if ((killErr as NodeJS.ErrnoException)?.code === 'ESRCH') {
+              try { unlinkSync(inflightPath); return tryLock(); } catch { /* lost race or unreadable */ }
+            }
+          }
+        }
+      } catch { /* unreadable inflight lock — treat as active */ }
+      const reason = `requestId ${id} 는 이미 발사 중이다 — 중복 발사 거절`;
+      appendRow({ event: 'refused-duplicate', requestId: id, at, ...(source ? { source } : {}), reason });
+      return { status: 'refused', reason };
+    }
+  };
+
   const fail = (id: string, reason: string): void => {
     appendRow({ event: 'launch-failed', requestId: id, at: now().toISOString(),
       ...(source ? { source } : {}), reason: reason.trim() || '사유 없음' });
@@ -659,5 +734,5 @@ export function openLaunchRequestDoor(deps: LaunchRequestDoorDeps = {}): LaunchR
     return result;
   };
 
-  return { requestId, consume, fail, rows };
+  return { requestId, consume, claim, fail, rows };
 }

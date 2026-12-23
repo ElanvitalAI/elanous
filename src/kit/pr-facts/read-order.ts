@@ -50,11 +50,14 @@ export function locallyMissing(stateRoot: string, d: Pick<CollectorDeps, 'landed
 
 /** The judge's `enqueueFacts` port: the PRs its tick found unread go first, in the order above, then the served rows whose refresh is due. */
 export function orderedFactsRead(d: { readonly cells: readonly CellIn[]; readonly pending: Set<number>; readonly due: Set<number>; readonly stateRoot: string;
-  readonly sources: Parameters<typeof locallyMissing>[1]; readonly batch: () => LocalFactsDeps }) {
-  return (prs: ReadonlySet<number>): void => {
+  readonly sources: Parameters<typeof locallyMissing>[1]; readonly batch: () => LocalFactsDeps;
+  /** Hands the ordered list to a reader outside the tick (facts-reader.ts) · absent = read here. */
+  readonly handOff?: (jobs: readonly number[]) => unknown }) {
+  return (prs: ReadonlySet<number>): unknown => {
     const unread = factsReadOrder(d.cells, new Set([...d.pending, ...prs]), locallyMissing(d.stateRoot, d.sources));
     const jobs = [...unread, ...[...d.due].filter(pr => !d.pending.has(pr) && !prs.has(pr))];
-    if (jobs.length) collectLocalFacts(d.batch(), jobs);
     d.pending.clear(); d.due.clear();
+    if (d.handOff) return d.handOff(jobs); // also with nothing to read: it returns what the last reader reported
+    if (jobs.length) collectLocalFacts(d.batch(), jobs);
   };
 }

@@ -1,7 +1,11 @@
-import { GOVERNOR_EXIT } from '../kit/gh-governor/index.js';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { GOVERNOR_EXIT, graphqlOwnLimit } from '../kit/gh-governor/index.js';
+import { loadInterRoundPolicy } from '../kit/review-loop/inter-round.js';
 
 type Gh = (args: string[], timeoutMs: number) => { status: number | null; stdout: string; stderr: string };
 interface RestPull {
+  number?: number;
   title?: string; body?: string | null; state?: string; merged?: boolean; merge_commit_sha?: string | null; html_url?: string;
   head?: { sha?: string; ref?: string; repo?: { name?: string; full_name?: string; owner?: { login?: string } } | null };
   base?: { sha?: string; ref?: string; repo?: { full_name?: string } };
@@ -9,7 +13,7 @@ interface RestPull {
 
 /** `gh pr view --json` names answered by one REST pull object. A name that is not here is never guessed. */
 const FROM_REST: Record<string, (p: RestPull) => unknown> = {
-  title: p => p.title, body: p => p.body ?? '', url: p => p.html_url,
+  number: p => p.number, title: p => p.title, body: p => p.body ?? '', url: p => p.html_url,
   state: p => p.merged ? 'MERGED' : p.state?.toUpperCase(),
   mergeCommit: p => p.merged && p.merge_commit_sha ? { oid: p.merge_commit_sha } : null,
   headRefOid: p => p.head?.sha, headRefName: p => p.head?.ref,
@@ -28,12 +32,13 @@ export const budgetRefusal = (gh: Gh): string | undefined => refusals.get(gh);
  *  the GraphQL budget that all agents of the pane share. The governor's refusal is answered by one REST read of the same PR; each call
  *  reads again, so a head that moves between two reads is still seen. When REST fails for another reason (502, 404), that failure is the
  *  answer; only a refusal of both reads is a spent budget. */
-export function prViewOverRest(gh: Gh, log: (event: string, data: Record<string, unknown>) => void): Gh {
-  const read: Gh = (args, timeoutMs) => {
+export function prViewOverRest(gh: Gh, log: (event: string, data: Record<string, unknown>) => void, once?: PrViewOnce): Gh {
+  const ask: Gh = (args, timeoutMs) => {
     const first = gh(args, timeoutMs);
     const [noun, verb, pr, flag, list] = args;
     refusals.delete(read);
-    if (first.status !== GOVERNOR_EXIT || noun !== 'pr' || verb !== 'view' || args.length !== 5 || flag !== '--json' || !/^\d+$/.test(pr ?? '')) return first;
+    // GitHub's refusal of GraphQL itself says as little about REST as our own (12-23 10:03: a review on every server died on the first refused call).
+    if ((first.status !== GOVERNOR_EXIT && !(first.status !== 0 && graphqlOwnLimit(first.stderr.trim()))) || noun !== 'pr' || verb !== 'view' || args.length !== 5 || flag !== '--json' || !/^\d+$/.test(pr ?? '')) return first;
     refusals.set(read, first.stderr.trim());
     const fields = (list ?? '').split(',');
     if (!fields.every(name => Object.hasOwn(FROM_REST, name))) return first;
@@ -41,10 +46,51 @@ export function prViewOverRest(gh: Gh, log: (event: string, data: Record<string,
     let pull: RestPull | undefined;
     try { if (rest.status === 0) pull = JSON.parse(rest.stdout) as RestPull; } catch { /* an unreadable answer is no answer */ }
     log('review.pr-view-rest', { pr, fields, ok: !!pull });
-    if (rest.status === GOVERNOR_EXIT) return first;
+    // GitHub's hourly REST limit, met before our governor knows of it, is a spent budget too (12-23 13:54: a server has no pause of its own).
+    if (rest.status === GOVERNOR_EXIT || (rest.status !== 0 && /API rate limit (?:already )?exceeded/i.test(rest.stderr))) return first;
     refusals.delete(read);
     return pull ? { status: 0, stdout: JSON.stringify(Object.fromEntries(fields.map(name => [name, FROM_REST[name]!(pull!)]))), stderr: '' }
       : { status: rest.status || 1, stdout: '', stderr: rest.stderr.trim() || `pull ${pr} over REST: no readable answer` };
   };
+  const read: Gh = once ? onePrView(ask, once, log) : (args, timeoutMs) => ask(args, timeoutMs);
   return read;
+}
+
+/** `pr view` fields that one question brings home: everything REST can answer too. */
+export const PR_VIEW_FIELDS: readonly string[] = Object.keys(FROM_REST);
+export interface PrViewOnce {
+  /** What the machine that sent this review already read about the PR; undefined = nothing usable. */
+  readonly handed?: (pr: string) => Record<string, unknown> | undefined;
+}
+
+/** REVIEW-PR-FACTS-ONCE (12-23 13:54 KST: every review on a server died as «PR head could not be read»): one review asked GitHub about the
+ *  same PR five times with five field lists, and all machines share one hourly allowance. The first question asks for every field and the
+ *  others read that answer. A question for the head goes to GitHub again, so a push during the review is still seen. Only the first one may be
+ *  answered by what the sending machine read a moment ago: the caller holds that head against the live branch, and a difference asks again. */
+function onePrView(ask: Gh, once: PrViewOnce, log: (event: string, data: Record<string, unknown>) => void): Gh {
+  const known = new Map<string, Record<string, unknown>>();
+  return (args, timeoutMs) => {
+    const [noun, verb, pr = '', flag, list = ''] = args, fields = list.split(',');
+    if (noun !== 'pr' || verb !== 'view' || args.length !== 5 || flag !== '--json' || !/^\d+$/.test(pr) || !fields.every(f => PR_VIEW_FIELDS.includes(f))) return ask(args, timeoutMs);
+    const say = (view: Record<string, unknown>) => ({ status: 0, stderr: '', stdout: JSON.stringify(Object.fromEntries(fields.map(f => [f, view[f]]))) });
+    const had = known.get(pr);
+    if (had && !fields.includes('headRefOid')) return say(had);
+    const handed = had ? undefined : once.handed?.(pr);
+    if (handed) { log('review.pr-view-handed', { pr }); known.set(pr, handed); return say(handed); }
+    const r = ask(['pr', 'view', pr, '--json', PR_VIEW_FIELDS.join(',')], timeoutMs);
+    if (r.status !== 0) return r;
+    try { const view = JSON.parse(r.stdout) as Record<string, unknown>; known.set(pr, view); return say(view); } catch { return r; }
+  };
+}
+
+/** The file one machine hands to another with a review: `<outbox>/pr-view/<pr>.json`. */
+export const prViewFile = (outbox: string, pr: string | number): string => join(outbox, 'pr-view', `${pr}.json`);
+export function handedPrView(outbox: string | null, now: () => number = Date.now): NonNullable<PrViewOnce['handed']> {
+  return pr => {
+    if (!outbox) return undefined;
+    try {
+      const { at, view } = JSON.parse(readFileSync(prViewFile(outbox, pr), 'utf8')) as { at: number; view: Record<string, unknown> };
+      return Math.abs(now() - at) <= loadInterRoundPolicy(process.env.ELANOUS_REVIEW_INTER_ROUND_POLICY || undefined).handedViewMaxAgeMs && typeof view?.headRefOid === 'string' ? view : undefined;
+    } catch { return undefined; }
+  };
 }

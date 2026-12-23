@@ -1,7 +1,7 @@
 // SCENE GUARDIAN-SCALE-CANDIDATES-LEDGER-1209 (P0 · owner GUARDIAN · co GATE-DESK/TC) — the 12-09 22:58 KST shape, LLM 0 · no ssh:
 //   S1 judge lane fair share: pregate 20 queued ⊕ pr-facts 140 queued on one 10-slot shared pool → pr-facts launches ≥ 4 a pass
 //      (was 1: pregate priority 2 took every slot past pr-facts' min_share 1 · queue 135–140 · running 0–1).
-//   S2 repeated refusal: «빈 후보 호스트 없음» 3× inside 30 min → one incident key per lane per KST day (owner GUARDIAN) · 2× → none ·
+//   S2 repeated refusal: «빈 후보 호스트 없음» 2× inside 30 min → one incident key per lane per KST day (owner GUARDIAN) · 1× → none ·
 //      refusals older than the window → none (21:39–23:0x nobody escalated).
 //   S3 the fact collector the spot fleet's budget pace reads (vm-roster) runs in the reflex lane — never behind hq_max again
 //      (21:12–23:03 every window «hq_max − supervisor reserve reached» → snapshot stale → «budget pace unknown» on every spot launch).
@@ -44,12 +44,13 @@ const at = (min: number) => Date.UTC(2026, 11, 9, 13, 0) + min * 60_000;
 
 test('S2 repeated refusal → one incident key to GUARDIAN · below the count or outside the window → none', () => {
   const p = parseRefusalIncidentPolicy(packText);
-  expect(p).toEqual({ count: 3, windowMin: 30 });
+  expect(p).toEqual({ count: 2, windowMin: 30 });
   const three = [resp(0, 'test-run', 'refused'), resp(10, 'test-run', 'refused'), resp(20, 'test-run', 'refused'), resp(20, 'pregate', 'refused')];
-  expect(refusalStreaks(three, at(21), p!).map((s) => `${s.key} ${s.refused}`)).toEqual(['gate-desk-scale-refused:test-run:2026-12-09 3']);
-  expect(refusalStreaks(three.slice(1), at(21), p!)).toEqual([]);                       // 2 refusals = not yet
+  expect(refusalStreaks(three, at(21), p!).map((s) => `${s.key} ${s.refused}`)).toEqual(['gate-desk-scale-refused:lane:test-run:2026-12-09 3']);
+  expect(refusalStreaks(three.slice(1), at(21), p!).map(s => s.refused)).toEqual([2]); // #46944: two refusals trigger.
+  expect(refusalStreaks(three.slice(2), at(21), p!)).toEqual([]);                       // One refusal per lane is below the policy threshold.
   expect(refusalStreaks(three, at(45), p!)).toEqual([]);                                // the window moved past the first two
-  expect(refusalStreaks([...three, resp(25, 'test-run', 'approved')], at(26), p!)).toHaveLength(1); // an approval does not erase the run
+  expect(refusalStreaks([...three, resp(25, 'test-run', 'approved')], at(26), p!)).toEqual([]); // #46944: approval ends a consecutive refusal streak
   expect(refusalStreaks(three, at(21), p!)[0]!.whys).toEqual(['빈 후보 호스트 없음 · 목적별 유료 호스트 4 · 카탈로그·보류 검사 통과 0']);
 });
 

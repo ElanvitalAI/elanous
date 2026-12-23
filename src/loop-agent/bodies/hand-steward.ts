@@ -1,5 +1,7 @@
 import type { OwnerRelease } from '../../kit/work-pull/stale-owners.js';
 import { tickHasTime, tickRead } from '../../kit/tick-clock/index.js';
+import type { SeatRow } from '../../kit/fleet-conductor/seat-wait.js';
+import { DOCTOR, withAct, type FlowStep } from '../../kit/flow-step/index.js';
 import { cardLabel, postedMsgRef } from '../posted-ref.js';
 // DSP 몸 — 파일명은 PLUGIN-FIRST 래칫 기준선 때문에 유지 · FU PLUGIN-FIRST-RENAME
 // dsp (행정관 · L0 OP) — LOOP-AGENT v2 body (SUPERVISOR-REVIVE-1127 «행정관·보드»).
@@ -28,7 +30,7 @@ import { cardLabel, postedMsgRef } from '../posted-ref.js';
 //          a hint the hand has not taken in claim_after_hint_min → claim-for: the steward claims that cell FOR the hand through
 //          the same `eln work next` door (writer/owner lease · work-pull writer.lease_min) and wakes it once — never a second
 //          hint. Undo = unclaim (compare-and-set back) · the lease also lapses by itself. A HOLD over the cell → no claim.
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { queueAgeMinutes } from '../../kit/stage-slots/index.js';
 import { RECIPE_DOOR_LINE } from '../../kit/recipe-book/index.js';
@@ -128,6 +130,10 @@ export interface DspDeps {
   wakeClaimed?(seat: string, cell: string, mailId: number): Promise<string> | string;
   /** Undo of claimFor: compare-and-set the cell's writer / owner `seat` → none (false = it is no longer the hand's). */
   unclaim?(cell: string, seat: string): boolean;
+  /** SEAT-ASSIGN-ALERTS-TO-ASSIGNER: overdue SEAT-ASSIGN rows (from COS 미회신 alert or overdue assign mail) for DSP to release and reassign. */
+  readOverdueAssigns?(now: Date): Array<{ readonly cell: string; readonly seat: string; readonly msgId?: number; readonly alertId?: number }>;
+  /** SEAT-ASSIGN-ALERTS-TO-ASSIGNER: mark a COS 미회신 alert as handled once its overdue assignments are processed. */
+  ackOverdueAssign?(alertId: number): void;
   /** SEAT-AREA-GUARD (graphs/policies/seat-roles.yaml · kit/seat-area seatTakesCell): may this hand be handed this cell?
    *  Absent = every pair fits (pre-policy). */
   seatFit?(seat: string, cell: Cell): { ok: true; rule: string; area?: boolean } | { ok: false; reason: string };
@@ -146,6 +152,12 @@ export interface DspDeps {
   staleOwners?(now: Date, version: string, census: WorkerCensus, marks: Record<string, string>, asking: ReadonlySet<string>): OwnerRelease[];
   /** The KPI file of working_hands_ratio (agent.yaml kpis · from working-hands.json). Absent = not written. */
   writeWorkingHands?(row: { at: string; version: string; rosterReady: number | null; kpi: { working_hands_ratio: number | null }; facet: WorkingHandsKpi; line: string }): void;
+  /** SEATS-AND-GOALS-MEET: the fleet's waiting goals and free seats against the last look (kit/fleet-conductor/seat-wait). null = no fleet ledger. */
+  lookAtSeats?(now: Date): { readonly row: SeatRow; readonly steps: readonly FlowStep[] } | null;
+  /** The KPI file of seat_and_goal_min, with the steps already taken. */
+  writeSeats?(row: SeatRow): void;
+  /** Take the step: the named goals are placed first, or one repair opens for the hold. The conductor launches. */
+  stepForSeats?(step: FlowStep, now: Date): void;
   /** The KPI file of blocked_hands (agent.yaml kpis · from blocked-hands.json). Absent = not written. */
   writeStuck?(row: { at: string; kpi: { blocked_hands: number; unobserved: number }; line: string }): void;
   /** HANDS-ACTIVE-POOL-WIRE: `hands.yaml active_pool` policy reader (absent = pre-policy, all hands eligible). */
@@ -276,8 +288,11 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
   let lastExcluded = new Map<string, string>();
   let lastStale: Array<{ cell: Cell; hand: Hand; ageMin: number }> = [];
   let lastNoStart: Array<{ cell: string; seat: string; ageMin: number }> = [];
+  let lastOverdueAssigns: Array<{ cell: string; seat: string; msgId?: number; alertId?: number }> = [];
+  let unclaimedOverdue = new Set<(typeof lastOverdueAssigns)[number]>();
   let lastHold: RecoveryHold | null = null;
   let lastStuck: StuckRead | null = null;
+  let lastSeats: { readonly row: SeatRow; readonly steps: readonly FlowStep[] } | null = null;
   let absent: OwnerRelease[] = [];
   let lastRelease: Array<UnhealthyLease & { readonly decision: ElanDecision }> = [];
   let lastStalled: string[] = [];
@@ -333,10 +348,9 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
     }
   };
   const heldWhy = (c: Cell): string | null => recoveryCovers(lastHold, c.id, c.openPrs ?? []);
-  const stuckOf = async (now: Date, afterMin: number | null, facts: string[]): Promise<{ key: string; owner: string; detail: string; refs: string[] }[]> => {
-    if (!deps.readStuck) return [];
-    let read: StuckRead | null = null;
-    try { read = await tickRead(Infinity, () => deps.readStuck!(now)); } catch { read = null; }
+  const stuckOf = async (asked: Promise<StuckRead | null> | null, now: Date, afterMin: number | null, facts: string[]): Promise<{ key: string; owner: string; detail: string; refs: string[] }[]> => {
+    if (!asked) return [];
+    const read = await asked;
     lastStuck = read;
     if (!read) { facts.push('막힌 손을 읽지 못함 — blocked_hands 모름'); return []; }
     facts.push(read.line);
@@ -369,14 +383,28 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
         if (!deps.readAskingSeats || askingMin === null || !(askingMin > 0)) return new Set<string>();
         try { return deps.readAskingSeats(ctx.now, askingMin) ?? new Set<string>(); } catch { return new Set<string>(); }
       })();
-      const hands = answerAskingHands(await tickRead(Infinity, () => deps.readHands(ctx.now)), askingSeats);
+      const facts: string[] = [];
+      // Before the hands: reading them takes a minute, and a tick that is cut off there must still leave this look.
+      lastSeats = null;
+      try {
+        lastSeats = deps.lookAtSeats?.(ctx.now) ?? null;
+        if (lastSeats) {
+          const { row, steps } = lastSeats, waits = Object.entries(row.held ?? {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([c, n]) => `${c} ${n}`).join(' · ');
+          facts.push(`함대 빈자리 ${row.free ?? '못 잼'} · 기다리는 골 ${row.waiting} · 함께 있던 시간 ${row.kpi.seat_and_goal_min ?? '못 잼'}분${waits ? ` · 오래 막은 까닭 ${waits}` : ''}${steps.map(s => ` → ${s.code}: ${s.way}`).join('')}`);
+          if (ctx.level === 'live') deps.writeSeats?.(row);
+        }
+      } catch (e) { facts.push(`함대 자리를 읽지 못함 — ${String(e).slice(0, 100)}`); }
+      // Asked side by side. A late one is answered by its last value (an assignment reads its hand again before it acts).
+      const stuckAsked = deps.readStuck
+        ? (ctx.ask ? ctx.ask('stuck-hands', () => deps.readStuck!(ctx.now)).then(a => a.value) : tickRead(Infinity, () => deps.readStuck!(ctx.now)).catch(() => null))
+        : null;
+      const hands = answerAskingHands(ctx.ask ? (await ctx.ask('hands', () => deps.readHands(ctx.now))).value : await tickRead(Infinity, () => deps.readHands(ctx.now)), askingSeats);
       const board = deps.readCells();
       const hints = deps.readHints(ctx.now) ?? {};
       const activePool = deps.readActivePool ? (() => { try { return deps.readActivePool!(); } catch { return null; } })() : null;
       lastHands = hands ?? []; lastCells = board?.cells ?? []; lastHints = hints; lastVersion = board?.version ?? '';
-      lastEligible = []; lastExcluded = new Map(); lastStale = []; lastNoStart = [];
+      lastEligible = []; lastExcluded = new Map(); lastStale = []; lastNoStart = []; lastOverdueAssigns = []; unclaimedOverdue = new Set();
       lastHold = deps.readRecovery ? (() => { try { return deps.readRecovery!(ctx.now); } catch { return null; } })() : null;
-      const facts: string[] = [];
       if (askingSeats.size) facts.push(`일 달라는 손 ${askingSeats.size}(${[...askingSeats].sort().join('·')}) — 최근 eln work next 빈손 · 화면 판독보다 우선(멈춤 아님)`);
       lastStuck = null; lastRelease = []; lastStalled = []; reapCandidates = []; lastRecover = []; lastStopped = [];
       if (!hands) facts.push('손 풀(hand pool) 을 읽지 못함 — KPI 모름');
@@ -410,6 +438,15 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       lastStale = !deps.claimFor ? [] : staleHints(hints, ctx.state.acted, idle, board.cells, nowMs, pn('claim_after_hint_min')).filter(x => !heldWhy(x.cell));
       if (lastHold) { const n = board.cells.filter(c => isReady(c, closed) && heldWhy(c)).length; facts.push(`수습 국면 — 원인 ${lastHold.cause}(주인 ${lastHold.owner}) 의 준비 칸 ${n} 배정 중지`); }
       lastNoStart = !deps.claimFor ? [] : claimedWithoutTurn(ctx.state.acted, hands, nowMs, pn('claim_start_min'), pn('claim_hold_min'));
+      try {
+        const rawOverdue = deps.readOverdueAssigns?.(ctx.now) ?? [];
+        const boardMap = new Map(board.cells.map(c => [c.id, c]));
+        lastOverdueAssigns = rawOverdue.filter(r => {
+          const c = boardMap.get(r.cell);
+          return c && c.status === 'yellow' && (c.owner ?? '').split('/')[0]!.toUpperCase() === r.seat.toUpperCase();
+        });
+      } catch { lastOverdueAssigns = []; }
+      if (lastOverdueAssigns.length) facts.push(`배정 미회신 ${lastOverdueAssigns.length}건(${lastOverdueAssigns.map(x => `${x.cell}@${x.seat}`).join('·')}) → 풀고 재배정`);
       const idleFree = idle.filter(h => !hintedSeats.has(h.seat.toUpperCase()));
       const ready = board.cells.filter(c => isReady(c, closed));
       const readyFree = ready.filter(c => !hints[c.id]);
@@ -484,7 +521,7 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       // STUCK-HAND-DETECTION ⓐ — a hand waiting on someone is not «idle with no ready cell = met»: count it apart (KPI
       // blocked_hands · target 0) · past blocked_hands_incident_min → one incident per awaited owner (the ledger raises its card)
       // · a fuel-exhausted provider on a hand screen → the guardian's incident fuel-exhausted:<host>:<provider>.
-      const stuckIncidents = await stuckOf(ctx.now, ctx.state ? (() => { try { return pn('blocked_hands_incident_min'); } catch { return null; } })() : null, facts);
+      const stuckIncidents = await stuckOf(stuckAsked, ctx.now, ctx.state ? (() => { try { return pn('blocked_hands_incident_min'); } catch { return null; } })() : null, facts);
       const claimAges = [...lastStale.map(x => x.ageMin), ...lastNoStart.map(x => x.ageMin), ...lastRelease.map(x => x.ageMin)];
       threadCounters.claim.lagMin = claimAges.length ? Math.round(Math.max(0, ...claimAges) * 10) / 10 : 0;
       const threadBacklogIncidents: Array<{ key: string; owner: string; detail: string; severity?: string; refs?: readonly string[] }> = [];
@@ -563,8 +600,8 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
         if (!seat || unhealthySeats.has(seat) || isExcludedStalledSeat(seat) || stoppedMap.has(seat)) return;
         const known = handBySeat.get(seat);
         const noPane = Boolean(opts?.noPane || known?.state === 'no-pane');
-        // The hand pool can miss a cell whose board owner is this seat; with no pane left, the board is the only place that says so.
-        const resolvedCell = cell ?? known?.cell ?? (noPane ? heldCellOf(seat) : null);
+        // The hand pool can miss a cell whose board owner is this seat (whether or not a pane remains).
+        const resolvedCell = cell ?? known?.cell ?? heldCellOf(seat);
         // DSP-ACTS-ON-REAL-HANDS: a seat without a pane is a hand only while it holds a cell. An empty one is a registry row, whichever
         // reading named it: 12-22, 23 of 28 acts went to eight of them (mail nobody reads · wake skipped), the same ready cells every tick.
         if (noPane && !resolvedCell) return;
@@ -664,6 +701,7 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       return tickHasTime() && !marks[decisionCursor] ? obs : { ...obs, partial: true };
     },
     plan(): PlannedAction[] {
+      const seats = (lastSeats?.steps ?? []).map(step => ({ action: 'seat-goals', target: `wait:${step.code}`, why: `빈자리 ${lastSeats!.row.free} · ${step.count}골이 ${step.oldestMin}분까지 기다림 (${step.why.slice(0, 100)})` }));
       // an untaken hint → claim it for the hand (never a second hint); the other idle hands get their first hint
       const sick = lastRelease.map(u => ({ action: 'release-unhealthy-lease', target: target(u.item, u.seat), why: `${u.seat} ${u.state} ${Math.round(u.ageMin)}분 — 임대 풀고 건강한 손에 (${u.decision.path})` }));
       const closedForStalled = new Set(lastCells.filter(c => c.status === 'green' || c.status === 'done').map(c => c.id));
@@ -682,11 +720,12 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
           return { action: 'recover-stopped-hand', target: target(item, s.seat), why: `${s.why} — 멈춤·막힘 손 직접 복구·회수` };
         });
       const release = lastNoStart.map(({ cell, seat, ageMin }) => ({ action: 'unclaim', target: target(cell, seat), why: `${seat} 가 대신 잡은 ${cell} 를 ${Math.round(ageMin)}분 시작 안 함 — 풀어서 다음 손` }));
+      const overdue = lastOverdueAssigns.map(({ cell, seat }) => ({ action: 'unclaim', target: target(cell, seat), why: `${seat} 가 배정 우편에 기한 내 회신 없음 — 풀고 다른 손에 재배정` }));
       const claim = lastStale.map(({ cell, hand, ageMin }) => ({ action: 'claim-for', target: target(cell.id, hand.seat), why: `${hand.seat} 가 ${cell.id} 힌트를 ${Math.round(ageMin)}분 안 잡음 — 대신 잡고 깨움` }));
       const fit = deps.seatFit ? (seat: string, cell: Cell) => deps.seatFit!(seat, cell) : undefined;
       const cells = lastHold ? lastCells.filter(c => !heldWhy(c)) : lastCells; // OP-PHASE RECOVERY: the cause's cells wait
       const expired = absent.map(r => ({ action: 'unclaim', target: target(r.cell, r.seat), why: 'owner-dead-lease' }));
-      return [...expired, ...sick, ...requeue, ...recover, ...recoverStopped, ...release, ...claim, ...pairsFitting(lastEligible, cells, lastHints, fit).map(({ hand, cell }) => {
+      return [...seats, ...expired, ...sick, ...requeue, ...recover, ...recoverStopped, ...overdue, ...release, ...claim, ...pairsFitting(lastEligible, cells, lastHints, fit).map(({ hand, cell }) => {
         const f = fit?.(hand.seat, cell);
         return { action: 'assign', target: target(cell.id, hand.seat),
           why: `${hand.seat} idle · ${cell.id} ${cell.priority ?? '-'} 준비(${cell.coordinatorHeld ? `조율자 ${cell.owner} 보유` : '주인 없음'} · 선행 닫힘)${f?.ok ? ` · area match: ${f.rule}` : ''}` };
@@ -703,10 +742,6 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       return { key: 'hands-short', detail: `[${card.address} → ${card.supervisor}] 일꾼 부족 — 준비 ${backlog} 칸 · 쉬는 손 0 — 손 증원·깨움 요청 (빈 손은 칸을 묻지 않는다: 대기는 여전히 수요)` };
     },
     async onTickEnd(ctx) {
-      if (ctx.level === 'live') {
-        const { tickClaimFreeze } = await import('../../kit/work-pull/claim-freeze-release.js');
-        await tickClaimFreeze(env.stateRoot, ctx.now, (key, body) => deps.post(key, ctx.card.supervisor, body));
-      }
       // Keep cleanup off the dispatch budget and out of read-only observations. The mail key survives restarts.
       const pending = new Set(reapCandidates);
       for (const id of handedOff) if (!pending.has(id)) handedOff.delete(id);
@@ -823,13 +858,57 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       },
       unclaim: {
         describe: 'claim-for 의 되돌림 — 그 손이 아직 그 칸의 writer/주인이면 비운다(compare-and-set · 이미 진행 중이면 안 건드림)',
-        async run(t): Promise<ActionResult> {
+        async run(t, ctx): Promise<ActionResult> {
           const p = parseTarget(t);
           if (!p) return { ok: false, line: `${t}: 대상은 <칸>@<손>` };
           const stale = absent.find(r => r.cell === p.cell && r.seat === p.seat);
           if (stale) return runThreaded('claim', t, () => stale.release()
             ? { ok: true, line: `${t} released (owner-dead-lease)`, ref: `cell:${p.cell}`, undo: `claim-for ${t}` }
             : { ok: false, line: `${t} changed before release` });
+          const overdue = lastOverdueAssigns.find(r => r.cell === p.cell && r.seat === p.seat);
+          if (overdue) {
+            return runThreaded('claim', t, async (): Promise<ActionResult> => {
+              if (overdue.msgId !== undefined) {
+                const current = deps.readCells()?.cells.find(c => c.id === p.cell);
+                const stillOverdue = deps.readOverdueAssigns?.(ctx.now).some(r => r.msgId === overdue.msgId && r.cell === p.cell && r.seat.toUpperCase() === p.seat);
+                if (!current || current.status !== 'yellow' || (current.owner ?? '').split('/')[0]!.toUpperCase() !== p.seat || !stillOverdue)
+                  return { ok: false, line: `${p.cell}: 배정 또는 회신이 바뀜 — 회수하지 않음` };
+              }
+              if (!deps.unclaim?.(p.cell, p.seat)) return { ok: false, line: `${p.cell}: 이제 ${p.seat} 의 칸이 아니다(이미 바뀜)` };
+              const touchedAlerts = new Set<number>();
+              for (const r of lastOverdueAssigns) {
+                if (r.cell === p.cell && r.seat === p.seat) {
+                  unclaimedOverdue.add(r);
+                  if (r.alertId !== undefined) touchedAlerts.add(r.alertId);
+                }
+              }
+              for (const alertId of touchedAlerts) {
+                if (!lastOverdueAssigns.some(r => r.alertId === alertId && !unclaimedOverdue.has(r))) {
+                  try { deps.ackOverdueAssign?.(alertId); } catch { /* fail-open */ }
+                }
+              }
+              const hinted = new Set(Object.values(lastHints).map(h => h.seat.toUpperCase()));
+              const cell = lastCells.find(c => c.id === p.cell);
+              const next = lastEligible.filter(h => h.seat.toUpperCase() !== p.seat && !hinted.has(h.seat.toUpperCase()) && !tickTouched.has(h.seat.toUpperCase())
+                && !recheck(h.seat.toUpperCase(), ctx.now)
+                && (!cell || !deps.seatFit || deps.seatFit(h.seat, cell).ok))
+                .sort((a, b) => (a.since ?? Number.MAX_SAFE_INTEGER) - (b.since ?? Number.MAX_SAFE_INTEGER))[0];
+              if (!next) return { ok: true, line: `${p.cell} 배정 미회신 풀림(${p.seat}) · 지금 쉬는 손 없음 — 다음 틱 배정`, ref: `cell:${p.cell}`, undo: `claim-for ${t}` };
+              tickTouched.add(next.seat.toUpperCase());
+              const lease = await withHandActionLease(env.stateRoot, next.seat, ctx.now, async (): Promise<ActionResult> => {
+                const blocked = recheck(next.seat.toUpperCase(), ctx.now);
+                if (blocked) return { ok: true, line: `${p.cell} 배정 미회신 풀림(${p.seat}) · ${next.seat} 가려짐(${blocked}) — 다음 틱 배정`, ref: `cell:${p.cell}`, undo: `claim-for ${t}` };
+                deps.hint(p.cell, next.seat, ctx.card.address, ctx.now);
+                if (cell) deps.modelFor(next.seat, cell, ctx.now);
+                const id = deps.post(`dsp-retarget:${p.cell}:${next.seat}`, next.seat, `[${ctx.card.address} · 미회신 재배정] ${p.cell} — ${p.seat} 가 기한 내 회신 없어 풀고 너에게 건다. 지금 시작: eln work next · ${RECIPE_DOOR_LINE}`);
+                const woke = typeof id === 'number' ? await deps.wake(next.seat, p.cell, id) : noWake(id);
+                return { ok: true, line: `${p.cell} ${p.seat}(미회신) → ${next.seat} 재배정 · 우편 #${id ?? '-'} · ${woke}`, ref: `cell:${p.cell}`, undo: `claim-for ${t}`,
+                  ...(typeof id === 'number' ? { readback: mailSeenReadback(next.seat, id) } : {}) };
+              });
+              return lease.acquired ? lease.value
+                : { ok: true, line: `${p.cell} 배정 미회신 풀림(${p.seat}) · ${next.seat} ${lease.reason} — 다음 틱 배정`, ref: `cell:${p.cell}`, undo: `claim-for ${t}` };
+            });
+          }
           return runThreaded('claim', t, () =>
             deps.unclaim?.(p.cell, p.seat) ? { ok: true, line: `${p.cell} 를 ${p.seat} 에게서 비움`, ref: `cell:${p.cell}`, undo: `claim-for ${t}` }
               : { ok: false, line: `${p.cell}: 이제 ${p.seat} 의 칸이 아니다(이미 바뀜)` });
@@ -953,6 +1032,18 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
           if (h && h.seat.toUpperCase() !== p.seat) return { ok: false, line: `${p.cell}: 힌트 주인은 ${h.seat}` };
           if (!deps.unhint(p.cell)) return { ok: false, line: `${p.cell}: 힌트 없음(이미 잡았거나 만료)` };
           return { ok: true, line: `${p.cell} 힌트 거둠(${p.seat})`, ref: `cell:${p.cell}`, undo: `assign ${t}` };
+        },
+      },
+      'seat-goals': {
+        describe: '함대 자리가 비었는데 골이 20분 넘게 기다리면 까닭마다 한 걸음씩 푼다: 서버 쪽이면 오래 기다린 골을 맨 앞에, 아니면 그 까닭의 수리 하나, 수리 두 번 뒤에도 남으면 RUN-DOCTOR 에게 · 되돌림: 앞자리는 놓이면 저절로 끝난다',
+        cooldownMin: () => pn('seat_settle_min'),   // a step is judged first
+        async run(t, ctx): Promise<ActionResult> {
+          const seen = lastSeats, step = seen?.steps.find(s => t === `wait:${s.code}`);
+          if (!seen || !step || !deps.stepForSeats) return { ok: false, line: `${t}: 이번 틱에 본 까닭이 아니다` };
+          deps.stepForSeats(step, ctx.now);
+          lastSeats = { ...seen, row: { ...seen.row, ...withAct(seen.row, step) } };   // the next step of this tick adds to it
+          deps.writeSeats?.(lastSeats.row);
+          return { ok: true, line: step.way === 'first' ? `${step.code}: ${step.ids.length}골을 맨 앞에 (${step.ids.join(' ')})` : `${step.code}: ${step.way === DOCTOR ? '수리 두 번으로 풀리지 않아 RUN-DOCTOR 에게' : '수리 하나'} (${step.count}골이 막힘)`, ref: `wait:${step.code}`, undo: 'observe-only' };
         },
       },
       'spawn-hand': {
@@ -1116,6 +1207,41 @@ export function liveDeps(stateRoot: string, card?: AgentCard, io: { readonly wor
           .filter(h => !quarantined.has(h.seat.toUpperCase()));
       } catch { return null; }
     },
+    lookAtSeats(now) {
+      const { agentHome } = require('../memory.js') as typeof import('../memory.js');
+      const { lookAtSeats, SEATS_FILE } = require('../../kit/fleet-conductor/seat-wait.js') as typeof import('../../kit/fleet-conductor/seat-wait.js');
+      const { waitingGoals } = require('../../kit/fleet-conductor/goal-queue.js') as typeof import('../../kit/fleet-conductor/goal-queue.js');
+      const { readRunTable } = require('../../kit/run-table/index.js') as typeof import('../../kit/run-table/index.js');
+      const page = readRunTable(stateRoot, now), fleet = page.parts.fleet!;
+      if (fleet.at === null || fleet.late) return null;   // the page RUN-DOCTOR reads too (ONE-PAGE-OF-RUNS)
+      const min = (key: string) => pn(key) * 60_000;   // not-policy: minutes to milliseconds
+      const p = { lateMs: min('seat_late_min'), windowMs: min('seat_window_min'), gapMs: min('seat_gap_min'), restMs: min('seat_rest_min'), settleMs: min('seat_settle_min'), idsMax: pn('seat_first_max'), repairsMax: pn('seat_repairs_max') };
+      const file = join(agentHome(stateRoot, AGENT_ID), SEATS_FILE), queued = waitingGoals(agentHome(stateRoot, 'fleet-conductor'));
+      let last: SeatRow | null = null;
+      try { last = JSON.parse(readFileSync(file, 'utf8')) as SeatRow; } catch { /* the first look */ }
+      // A goal with a write on its way keeps that write: the queue applies only the newest one.
+      return lookAtSeats(page.waits.filter(g => !queued.has(g.id)), page.parts.seats!.late ? null : page.seats, last, p, now);
+    },
+    writeSeats(row) {
+      const { agentHome } = require('../memory.js') as typeof import('../memory.js');
+      const { SEATS_FILE } = require('../../kit/fleet-conductor/seat-wait.js') as typeof import('../../kit/fleet-conductor/seat-wait.js');
+      const home = agentHome(stateRoot, AGENT_ID), file = join(home, SEATS_FILE);
+      mkdirSync(home, { recursive: true });
+      writeFileSync(`${file}.tmp`, `${JSON.stringify(row)}\n`);
+      renameSync(`${file}.tmp`, file);
+    },
+    stepForSeats(step, now) {
+      const { agentHome } = require('../memory.js') as typeof import('../memory.js');
+      if (step.way === 'first') {
+        const { queueGoalWrite } = require('../../kit/fleet-conductor/goal-queue.js') as typeof import('../../kit/fleet-conductor/goal-queue.js');
+        for (const id of step.ids) queueGoalWrite(agentHome(stateRoot, 'fleet-conductor'), { op: 'first', at: now.toISOString(), id });
+        return;
+      }
+      const { recordFailure } = require('../../kit/failure-inbox/index.js') as typeof import('../../kit/failure-inbox/index.js');
+      const twice = step.way === DOCTOR;   // another key: the repair that did not help is not opened a third time
+      recordFailure(twice ? `Two repairs did not end this hold of fleet goals: ${step.code}` : `Fleet seats are free while goals wait: ${step.code}`, { kind: 'loop', by: twice ? 'RUN-DOCTOR' : 'DSP', ref: `fleet-wait:${step.code}${twice ? ':after-two-repairs' : ''}`, signature: `${step.code}${twice ? ':after-two-repairs' : ''}`,
+        evidence: `${twice ? `Two repairs for fleet-wait:${step.code} were opened and the hold stayed. Read what they changed and why it did not help, then name and fix the real cause. ` : ''}${step.count} goals held, the oldest for ${step.oldestMin} minutes: ${step.why}. Hold owner and door: graphs/policies/fleet-conductor.yaml hold_owners.${step.code}` }, stateRoot, now.getTime());
+    },
     writeWorkingHands(row) {
       const { agentHome } = require('../memory.js') as typeof import('../memory.js');
       const { mkdirSync, writeFileSync } = require('node:fs') as typeof import('node:fs');
@@ -1229,6 +1355,42 @@ export function liveDeps(stateRoot: string, card?: AgentCard, io: { readonly wor
       if (item.writer?.seat?.toUpperCase() === seat) return cl.setWriterIf(version, cell, { expectedOwner: item.owner ?? null, expectedWriter: item.writer.seat, to: null, actor: AGENT_ID.toUpperCase(), reason }).outcome === 'swapped';
       if ((item.owner ?? '').split('/')[0]!.toUpperCase() === seat) return cl.swapOwnerIf(version, cell, { expectedOwner: item.owner!, to: null, actor: AGENT_ID.toUpperCase(), reason }).outcome === 'swapped';
       return false;
+    },
+    readOverdueAssigns() {
+      try {
+        const { MsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+        const { defaultMsgStorePath } = require('../../msg/msg-path.js') as typeof import('../../msg/msg-path.js');
+        const store = new MsgStore(defaultMsgStorePath(), { readOnly: true });
+        try {
+          const alerts = store.list(AGENT_ID.toUpperCase(), 0, 50, { includeAcked: false })
+            .filter(m => m.from.toUpperCase() === 'COS' && (m.refs ?? []).includes('cos:unanswered:assign'));
+          const out: Array<{ cell: string; seat: string; msgId?: number; alertId?: number }> = [];
+          for (const a of alerts) {
+            for (const ref of a.refs ?? []) {
+              if (!ref.startsWith('msg:')) continue;
+              const msgId = Number(ref.slice(4));
+              if (!Number.isFinite(msgId)) continue;
+              const orig = store.db.query(`SELECT m.recipient, m.refs_json FROM msg_messages m WHERE m.id = ?
+                AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.reply_to = m.id AND r.sender = m.recipient
+                  AND (r.recipient = m.sender OR instr(COALESCE(r.refs_json, ''), '"forwarded-from:' || m.sender || '"') > 0))`).get(msgId) as { recipient: string; refs_json: string | null } | null;
+              if (!orig) continue;
+              let refs: string[] = [];
+              try { const parsed = JSON.parse(orig.refs_json ?? '[]'); if (Array.isArray(parsed)) refs = parsed.filter((x): x is string => typeof x === 'string'); } catch { refs = []; }
+              const cell = refs.find(r => r.startsWith('cell:'))?.slice(5);
+              if (cell) out.push({ cell, seat: orig.recipient.toUpperCase(), msgId, alertId: a.id });
+            }
+          }
+          return out;
+        } finally { store.close(); }
+      } catch { return []; }
+    },
+    ackOverdueAssign(alertId) {
+      try {
+        const { MsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+        const { defaultMsgStorePath } = require('../../msg/msg-path.js');
+        const store = new MsgStore(defaultMsgStorePath());
+        try { store.ackMessage(AGENT_ID.toUpperCase(), alertId); } finally { store.close(); }
+      } catch { /* fail-open */ }
     },
     post: (key, to, body) => post(key, to, body, 'coord'),
     mailSeen(mailId, seat) {

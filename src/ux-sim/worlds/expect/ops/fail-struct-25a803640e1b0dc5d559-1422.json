@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-25A803640E1B0DC5D559-1422": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Size deferrals remain train queue waits, not refusal incidents."
+    }
+  }
+}

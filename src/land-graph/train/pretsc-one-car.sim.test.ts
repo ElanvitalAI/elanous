@@ -16,6 +16,8 @@ import { sh } from './live.js';
 const source = readFileSync(join(import.meta.dir, '../../../graphs/policies/land-train.yaml'), 'utf8');
 // the shipped policy (stale_action: refresh) with a 1 s pre-tsc cap so the scene runs in real time
 const policy = parseLandTrainPolicy(source.replace(/pretsc_timeout_sec: \d+/, 'pretsc_timeout_sec: 1'));
+// UNMEASURED-DOES-NOT-HOLD: a park for a missing result is the switched-off way now · the shipped way is land/UNMEASURED-DOES-NOT-HOLD-PRE-CHECK-TIMEOUT.
+policy.check.unmeasuredLands = false;
 const cars: Car[] = [44306, 44389, 44322, 44281].map((pr) => ({ pr, head: `h${pr}`, files: [`src/demo/${pr}.ts`], changedLines: 40, priorRefusals: 0, receipt: 'GREEN' }));
 const [stuck, ...rest] = cars.map(c => c.pr) as [number, ...number[]];
 

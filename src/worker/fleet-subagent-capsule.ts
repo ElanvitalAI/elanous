@@ -1,7 +1,7 @@
 import { policiesDir } from '../kit/ops-values/reader.js';
 import { salvagePush, loadSalvagePushPolicy } from './capsule-salvage-push.js';
 import { join } from 'node:path';
-import { mkdirSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { CapsuleView } from './capsule-workspace-view.js';
 import { openWorkspaceStore } from './capsule-workspace-store.js';
 import { securityResultRefusal } from './capsule-security-result.js';
@@ -10,6 +10,8 @@ import { shipLocal, loadShipToHqPolicy, isShipMode } from './capsule-ship-to-hq.
 // Observation: fleet lifecycle/result events. Decision: the body result plus the shared artifact check.
 // Recovery: abort the agent, then use the same salvage/ship/handoff/cleanup sequence as a child harness.
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { createSubagentFleetDriver } from './fleet-subagent.js';
 import { elanWorkdirBody, loadElanWorkdirPolicy, validateElanWorkdirContract, resolveCurrentElanWorkdir } from './workdir-contract.js';
 import { isolationCatalog, isolationLedgerReader, isolationTags, recordCapsuleWorkspace, resolveCapsuleIsolation, validateSubagentWorkspace, type IsolationPorts } from './capsule-isolation.js';
@@ -18,9 +20,12 @@ import { loadWorkerCapabilityPolicy } from './capability-policy.js';
 import { AgentRegistry, collectAgentText } from '../agent/registry.js';
 import { debug } from '../debug/log.js';
 import { redactSecretText } from '../debug/secret-redaction.js';
-import type { AgentSpawnOpts } from '../agent/types.js';
+import type { AgentSpawnOpts, AgentTask } from '../agent/types.js';
 import type { SubagentDelivery } from '../agent/graph-body.js';
 import { agentRegistrySubagentPort } from './fleet-subagent.js';
+import { runGraph } from '../graph-runner/runner.js';
+import { writeVerbUnitReceipt } from './child-work-graph.js';
+import { watchUnitOutput } from '../../scripts/graph-units/verbs/watch.js';
 import {
   createChildHarnessFleetDriver, realChildHarnessHost,
   type CapsuleBodyInput, type ChildHarnessDriverOptions, type ChildHarnessHost,
@@ -28,12 +33,102 @@ import {
 import { attachCapsuleDependencies } from './capsule-dependencies.js';
 import { askedBrain, rideBrain } from './fleet-capsule-brain.js';
 import { liveRelay, RELAY_ENV } from './subagent-relay-live.js';
+import { handoverRecorder } from './handover-note.js';
+import { subagentContextState } from '../agent/context.js';
+import { capsuleTools, endBodyShells } from './capsule-tools.js';
+import { freshCapsuleMain } from './fleet-child-harness-worktree.js';
 import { relaySubagentPort } from './subagent-relay.js';
-import { childHarnessEndLine } from './child-harness-continue.js';
+import { askDoctorHere, onceBeforeBlocked } from './ask-doctor.js';
+import { GAVE_UP } from './open-rows.js';
+import { askBudget, blockedEvidence, FLEET_STEP, folderMark, judgeBlockedClaim, type BlockedVerdict } from './blocked-claim.js';
+import { childHarnessEndLine, loadChildHarnessContinueSettings } from './child-harness-continue.js';
 import type { FleetDriver } from './fleet.js';
 import type { createResidenceHands, RunCapsuleBody } from './residence-hands.js';
 
 export type CapsuleAgentOptions = (body: CapsuleBodyInput) => Omit<AgentSpawnOpts, 'prompt' | 'label'>;
+const WATCH_GRAPH_PATH = fileURLToPath(new URL('../../graphs/units/verbs/watch.yaml', import.meta.url));
+const WATCH_GRAMMAR = /^(?:pr-merged|pregate-receipt|cell-status|seat-idle|file-exists|mail-from):.+$/u;
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+function observedBrain(task: AgentTask | undefined, base: Omit<AgentSpawnOpts, 'prompt' | 'label'>): { provider: string; model: string } | undefined {
+  const provider = base.provider?.name;
+  const model = task?.definition.model ?? base.definition.model ?? base.provider?.defaultModel;
+  return provider && model ? { provider, model } : undefined;
+}
+
+async function runSubagentWatchUnit(input: {
+  readonly runId: string;
+  readonly bodyId: string;
+  readonly stateRoot: string;
+  readonly artifactsDir: string;
+  readonly goal: string;
+  readonly context: Record<string, unknown>;
+  readonly prior: Record<string, unknown>;
+  readonly overReach: number;
+  readonly refusedTools: readonly string[];
+  readonly writeToolCalls: number;
+  readonly brain?: { readonly provider: string; readonly model: string };
+  readonly agentText: string;
+}): Promise<{ ok: boolean; runId: string; receipt: string | null; reason?: string }> {
+  const hasPredicate = input.context.condition !== undefined || input.context.predicate !== undefined
+    || (typeof input.context.watch === 'string' && input.context.watch.trim().length > 0)
+    || WATCH_GRAMMAR.test(input.goal.trim());
+  const graphRun = await runGraph(WATCH_GRAPH_PATH, {
+    runId: input.runId,
+    input: { ask: input.goal, context: input.context, prior: input.prior },
+    quiet: true,
+    routeGraphEvents: false,
+    deps: {
+      root: input.stateRoot,
+      runBash: async (_command, opts) => {
+        const ctxPath = opts.env?.ELANOUS_GRAPH_CONTEXT;
+        const graphCtx = ctxPath ? JSON.parse(readFileSync(ctxPath, 'utf8')) as { input?: Record<string, unknown> } : {};
+        const unitInput = graphCtx.input ?? { ask: input.goal, context: input.context, prior: input.prior };
+        const baseOut = hasPredicate
+          ? await watchUnitOutput(unitInput)
+          : {
+              outcome: 'done' as const,
+              result: { met: true, key: 'subagent-watch', detail: input.agentText.trim() || 'observed' },
+              evidence: { method: 'subagent-l0', observedAt: new Date().toISOString() },
+            };
+        const out = {
+          ...baseOut,
+          evidence: {
+            ...baseOut.evidence,
+            workspaceLevel: 'L0',
+            overReach: input.overReach,
+            refusedTools: input.refusedTools,
+            writeToolCalls: input.writeToolCalls,
+            ...(input.brain ? { brain: input.brain } : {}),
+          },
+        };
+        return { exitCode: 0, stdout: `${JSON.stringify(out)}\n`, stderr: '' };
+      },
+    },
+  });
+  if (graphRun.status !== 'done') {
+    return { ok: false, runId: graphRun.runId, receipt: null, reason: `verb watch ended ${graphRun.path.at(-1) ?? graphRun.status}` };
+  }
+  const receipt = writeVerbUnitReceipt({
+    bodyId: input.bodyId,
+    artifactsDir: input.artifactsDir,
+    stateRoot: input.stateRoot,
+    graphId: graphRun.graphId,
+    graphRunId: graphRun.runId,
+    verb: 'watch',
+    bodyKind: 'subagent',
+  });
+  return receipt
+    ? { ok: true, runId: graphRun.runId, receipt }
+    : { ok: false, runId: graphRun.runId, receipt: null, reason: 'verb watch left no receipt' };
+}
+
+function dirBytes(path: string): number {
+  if (!existsSync(path)) return 0;
+  const s = lstatSync(path);
+  if (!s.isDirectory()) return s.size;
+  return readdirSync(path).reduce((sum, name) => sum + dirBytes(join(path, name)), 0);
+}
 
 export function createSubagentCapsuleFleetDriver(
   registry: AgentRegistry,
@@ -45,25 +140,68 @@ export function createSubagentCapsuleFleetDriver(
   hands?: ReturnType<typeof createResidenceHands>,
 ): FleetDriver {
   const light = new Map<string, FleetDriver>();
+  // A batch passes the same run contract to every body. Cache failures too: an
+  // unreadable main must not fall back to this server's stale checkout.
+  const batchMain = new WeakMap<object, { sha?: string; error?: string }>();
+  const ask = (id: string, text: string) => collectAgentText(registry.resume(id, text).events)
+    .then(reply => ({ ok: true, text: reply }), (error: unknown) => ({ ok: false, text: error instanceof Error ? error.message : String(error) }));
+  type Claimed = Pick<Parameters<CapsuleAgentOptions>[0], 'goal' | 'cwd' | 'workdir' | 'signal'> & { readonly goalId?: string };
+  /** BLOCKED-NEEDS-EVIDENCE: every way a subagent ends goes through this judge. null = its text claims no blocker. */
+  const claimJudge = (body: Claimed) => {
+    const check = blockedEvidence({ goal: body.goal, artifactsDir: body.workdir.body!.artifactsDir, git: args => host.git(body.cwd, args) });
+    const doctor = onceBeforeBlocked(isolation.askDoctor ?? (async () => null), body.goalId);
+    return async (text: string, continued: number, goesOn = true): Promise<BlockedVerdict | null> => {
+      if (childHarnessEndLine(text)?.state !== 'blocked') return null;
+      const own = judgeBlockedClaim({ said: text, continued, check }), claim = goesOn ? await doctor(text, own) : own; // an ended session cannot use an answer
+      debug.log('capsule.workspace', 'blocked-claim', { body: body.workdir.body!.id, accepted: claim.accept, ...(claim.accept ? { kind: claim.kind, evidence: claim.evidence.slice(0, 200) } : {}) });
+      return claim;
+    };
+  };
+  /** The light bodies (L0, L1, L2a) end here. A body that still says blocked is never ok, and says which kind it was or that it gave up. */
+  const settled = async (id: string, first: Promise<{ ok: boolean; text: string }>, body: Claimed, mark: () => string) => {
+    let result = await first;
+    const limits = options.continueSettings ?? loadChildHarnessContinueSettings(join(policiesDir(), 'worker-fleet.yaml'));
+    const judge = claimJudge(body), asks = askBudget(limits.maxContinues, mark, limits.maxTotal);
+    const goesOn = () => result.ok && !body.signal.aborted && registry.canResume(id) && asks.left();
+    let claim = await judge(result.text, 0, goesOn());
+    while (result.ok && claim && !claim.accept && !body.signal.aborted && registry.canResume(id) && asks.take()) {
+      result = await ask(id, claim.next);
+      claim = await judge(result.text, asks.asked, goesOn());
+    }
+    return claim ? { ok: false, text: `${result.text}\n${claim.accept ? `blocked on ${claim.kind}: ${claim.evidence}` : 'gave up with work left'}` } : result;
+  };
   const runBody: RunCapsuleBody = async body => {
     const workspace = body.workdir.workspace!;
+    const started = body.workdir.repo ? host.git(body.cwd, ['rev-parse', '--verify', 'HEAD^{commit}']).trim() : null;
     validateSubagentWorkspace(workspace, () => undefined);
     if (body.workdir.repo && !hands) attachCapsuleDependencies(body.workdir.repo, body.cwd);
-    const ask = (id: string, text: string) => collectAgentText(registry.resume(id, text).events)
-      .then(reply => ({ ok: true, text: reply }), (error: unknown) => ({ ok: false, text: error instanceof Error ? error.message : String(error) }));
     if (body.repair && !registry.canResume(body.repair.sessionId)) return { state: 'blocked', turns: 0, sessionId: body.repair.sessionId, reply: '', reason: 'the session is gone' };
+    // BODY-HANDOVER-NOTE: what this body knows, for the one that goes on when it is cut
+    const record = handoverRecorder(body.workdir.body!.artifactsDir, () => subagentContextState(registry.get(live())?.messages ?? []));
     // One count of asks for the graph's ARG repair and the loop below, so the two never multiply.
-    let asked = 0, checking = !!body.unfinished;
+    let checking = !body.repair;
+    // BLOCKED-NEEDS-EVIDENCE: a blocked line ends the body only with evidence, and asks are counted while nothing changes in the folder.
+    const asks = askBudget(body.continues ?? 0, () => folderMark(body.cwd, args => host.git(body.cwd, args)), body.most), judge = claimJudge(body);
+    let claim = null as BlockedVerdict | null, gaveUp = false;
     const delivery: SubagentDelivery = {
       open: () => checking,
-      gap: text => body.unfinished!(text),
-      take: () => asked < (body.continues ?? 0) && !body.signal.aborted && ++asked > 0,
+      gap: async text => {
+        const missing = await body.unfinished?.(text) ?? null;
+        gaveUp = !!missing?.startsWith(GAVE_UP);
+        // The work is there and only the push or the pull request is named: that is the fleet's own step, so the delivery takes over.
+        claim = body.unfinished && missing === null && FLEET_STEP.test(childHarnessEndLine(text)?.text ?? '') ? null : await judge(text, asks.asked, !body.signal.aborted && asks.left());
+        return missing ?? (claim ? 'the goal is open and your last turn said blocked' : null);
+      },
+      take: () => !gaveUp && !claim?.accept && !body.signal.aborted && asks.take(),
       ask: gap => {
-        debug.log('capsule.workspace', 'body-continued', { body: body.workdir.body!.id, turn: asked + 1, gap: gap.slice(0, 300) });
-        return `The work is not delivered yet: ${gap}\nYour changes are still in ${body.cwd}. Finish what is missing, then end your turn. If you cannot finish it, end with one line: CHILD_HARNESS_END blocked <reason>.`;
+        debug.log('capsule.workspace', 'body-continued', { body: body.workdir.body!.id, turn: asks.asked + 1, gap: gap.slice(0, 300) });
+        return `The work is not delivered yet: ${gap}\nYour changes are still in ${body.cwd}. Finish what is missing, then end your turn.${claim && !claim.accept ? `\n${claim.next}` : ''}`;
       },
     };
-    const optionsOf = (signal: AbortSignal) => isolationCatalog({ ...agentOptions({ ...body, signal }), cwd: body.cwd, delivery }, workspace, body.cwd);
+    const optionsOf = (signal: AbortSignal) => {
+      const o = isolationCatalog({ ...agentOptions({ ...body, signal }), cwd: body.cwd, delivery }, workspace, body.cwd), call = o.dispatchTool;
+      return call ? { ...o, async dispatchTool(name: string, args: Record<string, unknown>, stop?: AbortSignal) { const result = await call(name, args, stop); record(name, args, result); return result; } } : o;
+    };
     const relay = !body.repair && body.workdir.repo && (options.env ?? process.env)[RELAY_ENV] === '1' ? liveRelay({ registry, goal: body.goal, cell: body.workdir.body!.id, workspace: body.cwd,
       base: host.git(body.cwd, ['rev-parse', 'HEAD']).trim(), stateRoot: body.workdir.stateRoot, git: args => host.git(body.cwd, args),
       options: signal => optionsOf(AbortSignal.any([body.signal, signal])) }) : null;
@@ -78,83 +216,120 @@ export function createSubagentCapsuleFleetDriver(
     try {
       let result = await run.done;
       // A model may end its turn before the delivery exists. The same session is asked to finish, as the child harness does.
-      for (let gap = await body.unfinished?.(result.text) ?? null; gap && result.ok && registry.canResume(live()) && delivery.take(); gap = await delivery.gap(result.text))
+      let gap = checking ? await delivery.gap(result.text) : null;
+      while (gap && result.ok && registry.canResume(live()) && delivery.take()) {
         result = await ask(live(), delivery.ask(gap));
-      const turns = 1 + asked;
+        gap = await delivery.gap(result.text);
+      }
+      if (!checking) claim = await judge(result.text, 0, false);
+      const turns = 1 + asks.asked;
       const task = registry.get(live());
       const end = childHarnessEndLine(result.text);
-      const ok = result.ok && end?.state !== 'blocked' && task?.state === 'done' && !body.signal.aborted
+      const ok = result.ok && !gaveUp && end?.state !== 'blocked' && task?.state === 'done' && !body.signal.aborted
         && !result.text.includes('[subagent incomplete');
       const incomplete = result.text.match(/\[subagent incomplete\s*·\s*reason:\s*([^\]\n·]+)/)?.[1]?.trim();
       const cause = body.signal.aborted ? 'fleet stopped it' : task?.error || (!result.ok ? result.text : '') || incomplete;
-      const reason = ok ? 'subagent completed' : end?.state === 'blocked' ? `the body ended blocked: ${end.text}`
+      const reason = ok ? 'subagent completed' : gaveUp && !claim?.accept && end?.state !== 'blocked' ? gap! : end?.state === 'blocked' ? claim?.accept ? `the body is blocked on ${claim.kind}: ${claim.evidence}` : claim && asks.asked ? `the body gave up with work left: ${end.text}` : `the body ended blocked: ${end.text}`
         : `subagent incomplete or aborted${cause ? `: ${cause}` : ''}`;
       return { state: ok ? 'done' : 'blocked', turns, sessionId: live(), ...(task?.answeredBy?.length ? { brains: task.answeredBy } : {}),
-        reply: result.text, reason: redactSecretText(reason).replace(/\s+/g, ' ').trim().slice(0, 300) };
-    } finally { checking = false; body.signal.removeEventListener('abort', abort); }
+        reply: started ? `started-from=${started}\n${result.text}` : result.text, reason: redactSecretText(reason).replace(/\s+/g, ' ').trim().slice(0, 300) };
+    } finally { await endBodyShells(body.cwd); checking = false; body.signal.removeEventListener('abort', abort); }
   };
-  const capsule = hands ? hands(runBody, options.env) : createChildHarnessFleetDriver(host, { ...options, runBody });
+  const capsule = hands ? hands(runBody, options.env) : createChildHarnessFleetDriver(host, { ...(isolation.askDoctor ? { askDoctor: isolation.askDoctor } : {}), ...options, runBody });
   return {
     ...capsule, id: 'subagent',
     async spawn(input, driverPolicy, emit, fleetPolicy, onPid) {
       const params = input.params ?? {};
       let run = params.workdir as import('./workdir-contract.js').ElanWorkdirContract | undefined
         ?? resolveCurrentElanWorkdir({ run: randomUUID(), repo: typeof params.repo === 'string' ? params.repo : null });
+      if (typeof params.base === 'string' && params.base) run = { ...run, base: { ref: params.base, sha: null } };
+      const environment = options.env ?? process.env;
+      const explicitlyBased = (typeof params.base === 'string' && !!params.base) || !!params.repairPr
+        || !!run.base.sha || run.base.ref !== 'HEAD' || !!environment.ELANOUS_UNIVERSE_HEAD_SHA
+        || !!environment.ELANOUS_UNIVERSE_PATCH_HASH;
+      if (run.repo && !explicitlyBased) {
+        const key = params.workdir && typeof params.workdir === 'object' ? params.workdir : run;
+        let main = batchMain.get(key);
+        if (!main) {
+          try { main = { sha: freshCapsuleMain(run.repo, host.git) }; }
+          catch { main = { error: 'subagent-main-unavailable: cannot read or prepare remote main' }; }
+          batchMain.set(key, main);
+        }
+        if (!main.sha) throw Error(main.error);
+        run = { ...run, base: { ref: main.sha, sha: main.sha } };
+      }
       if (params.brainEnv && typeof params.brainEnv === 'object') { const env = { ...run.env }; rideBrain(env, params.brainEnv as Record<string, unknown>); run = { ...run, env }; }
       const read = isolation.read ?? isolationLedgerReader(run.stateRoot);
       let workspace = resolveCapsuleIsolation(isolationTags(params, read), read);
       const levels = ['L0', 'L1', 'L2a', 'L2b', 'L3'] as const;
       const floor = levels.find(l => l === params.isolationLevel);
       if (floor && levels.indexOf(floor) > levels.indexOf(workspace.level)) workspace = { ...workspace, level: floor };
+      const recordRow = isolation.record ?? (r => recordCapsuleWorkspace(run.stateRoot, r));
       const row = { ...workspace, goal: input.goal ?? '', root: null as string | null };
-      (isolation.record ?? (r => recordCapsuleWorkspace(run.stateRoot, r)))(row);
+      recordRow(row);
       emit({ kind: 'state', state: 'working', message: JSON.stringify({ kind: 'capsule-workspace', ...row }) });
       validateSubagentWorkspace(workspace, read);
       // L2b code needs git, tests and the pre-push type check on a checkout, so it keeps the worktree lifecycle below.
       if (workspace.level === 'L2a' && isolation.acquireSnapshot) {
         const repo = run.repo!; const baseSha = host.git(repo, ['rev-parse', run.base.sha ?? run.base.ref]).trim();
-        const snapshot = await isolation.acquireSnapshot(repo, baseSha, run.stateRoot), id = randomUUID();
-        const root = join(run.stateRoot, 'capsule-overlays', id), view = new CapsuleView(snapshot.root, join(root, 'upper'));
-        mkdirSync(root, { recursive: true });
+        const asked = Date.now(), snapshot = await isolation.acquireSnapshot(repo, baseSha, run.stateRoot), id = randomUUID(), snapshotMs = Date.now() - asked;
+        const allowedPaths = Array.isArray(params.allowedPaths) ? params.allowedPaths.map(String) : undefined;
+        const path = join(run.stateRoot, 'capsule-overlays', id);
+        mkdirSync(path, { recursive: true });
+        const root = realpathSync(path), view = new CapsuleView(snapshot.root, join(root, 'upper'), allowedPaths);
         const store = openWorkspaceStore(run.stateRoot);
         store.register(root, repo, 'capsule-ws', baseSha);
         const recordMount = (path?: string, active = true) => store.port.exclusive(() => {
-          const row = store.port.rows().find(r => r.path === root)!;
+          const row = store.port.row!(root)!;
           store.port.put({ ...row, lower: snapshot.root, upper: view.upper, salvageBeforeUnmount: true, mounts: path ? active ? [...new Set([...row.mounts, path])] : row.mounts.filter(m => m !== path) : row.mounts } as typeof row);
         });
         recordMount();
-        const body = { goal: input.goal ?? '', workdir: elanWorkdirBody({ ...run, workspace }, id, { worktree: false }),
+        const body = { goal: input.goal ?? '', ...(typeof params.goalId === 'string' ? { goalId: params.goalId } : {}), workdir: elanWorkdirBody({ ...run, workspace, base: { ref: baseSha, sha: baseSha } }, id, { worktree: false }),
           cwd: snapshot.root, signal: new AbortController().signal, overlay: { view, recordMount } };
         const port = agentRegistrySubagentPort(registry, { ...agentOptions(body), cwd: body.cwd });
         let stopped = false;
         const driver = createSubagentFleetDriver({ ...port, abort(id) { stopped = true; return port.abort(id); }, spawn(args) {
           const task = port.spawn(args);
-          return { ...task, done: task.done.then(async result => {
+          return { ...task, done: settled(task.id, task.done, body, () => String(dirBytes(view.upper))).then(async result => {
             result = { ...result, ok: result.ok && registry.get(task.id)?.state === 'done' && !result.text.includes('[subagent incomplete') };
-            const commit = view.commit(repo, baseSha, body.goal);
-            const refusal = securityResultRefusal(repo, baseSha, commit, { commitOnly: true });
-            if (refusal) throw Error(`${refusal} (commit ${commit})`);
-            const policy = options.shipToHqPolicy ?? loadShipToHqPolicy(join(policiesDir(), 'worker-fleet.yaml'));
-            const end = { state: result.ok && !stopped ? 'done' as const : 'blocked' as const, turns: 1, sessionId: task.id, reply: result.text, reason: 'overlay handoff' };
-            const shipped = shipLocal({ id, goalId: input.cellId ?? id, goal: body.goal, baseSha, commit, policy,
-              end, git: args => host.git(repo, args) });
-            if (!shipped.head) throw Error(shipped.line);
-            let line = shipped.line;
-            if (!stopped && !isShipMode(options.shipToHqPolicy === null ? null : policy, options.env ?? process.env)) {
-              const salvagePolicy = options.salvagePushPolicy === undefined ? loadSalvagePushPolicy(join(policiesDir(), 'worker-fleet.yaml')) : options.salvagePushPolicy;
-              if (!salvagePolicy || !host.openDraftPr) throw Error('Overlay draft handoff unavailable; local commit retained');
-              const pushed = salvagePush({ id, goal: body.goal, baseSha, commit, end, policy: salvagePolicy,
-                ops: { git: args => host.git(repo, args), openDraftPr: pr => host.openDraftPr!(repo, pr) } });
-              if (!pushed.prUrl) throw Error(pushed.line); line = pushed.line;
+            const upperBytes = dirBytes(view.upper);
+            const diskKb = upperBytes > 0 ? Math.max(1, Math.ceil(upperBytes / 1024)) : 0;
+            const { commit, patch } = view.commitWithPatch(repo, baseSha, body.goal);
+            const goalId = input.cellId ?? id;
+            let line = `CAPSULE_NO_CHANGE ${goalId} base=${baseSha}`;
+            let branch: string | null = null;
+            let patchBytes = 0;
+            if (commit) {
+              patchBytes = Buffer.byteLength(patch, 'utf8');
+              writeFileSync(join(root, 'patch.diff'), patch);
+              const refusal = securityResultRefusal(repo, baseSha, commit, { commitOnly: true });
+              if (refusal) throw Error(`${refusal} (commit ${commit})`);
+              const policy = options.shipToHqPolicy ?? loadShipToHqPolicy(join(policiesDir(), 'worker-fleet.yaml'));
+              const end = { state: result.ok && !stopped ? 'done' as const : 'blocked' as const, turns: 1, sessionId: task.id, reply: result.text, reason: 'overlay handoff' };
+              const shipped = shipLocal({ id, goalId, goal: body.goal, baseSha, commit, policy,
+                end, git: args => host.git(repo, args) });
+              if (!shipped.head) throw Error(shipped.line);
+              line = shipped.line; branch = shipped.branch;
+              if (!stopped && !isShipMode(options.shipToHqPolicy === null ? null : policy, options.env ?? process.env)) {
+                const salvagePolicy = options.salvagePushPolicy === undefined ? loadSalvagePushPolicy(join(policiesDir(), 'worker-fleet.yaml')) : options.salvagePushPolicy;
+                if (!salvagePolicy || !host.openDraftPr) throw Error('Overlay draft handoff unavailable; local commit retained');
+                const pushed = salvagePush({ id, goal: body.goal, baseSha, commit, end, policy: salvagePolicy,
+                  ops: { git: args => host.git(repo, args), openDraftPr: pr => host.openDraftPr!(repo, pr) } });
+                if (!pushed.prUrl) throw Error(pushed.line); line = pushed.line; branch = pushed.branch;
+              }
             }
+            const outcome = { kind: 'capsule-workspace-outcome', id, goalId, level: workspace.level, outcome: commit ? 'committed' : 'no-change',
+              commit, branch, diskKb, upperBytes, patchBytes, at: new Date().toISOString(), madeMs: { snapshot: snapshotMs, ...view.madeMs } };
+            appendFileSync(join(run.stateRoot, 'capsule-workspace-outcomes.jsonl'), JSON.stringify(outcome) + '\n');
+            emit({ kind: 'state', state: 'working', message: JSON.stringify(outcome) });
             store.port.exclusive(() => {
-              const row = store.port.rows().find(r => r.path === root)!;
-              store.port.put({ ...row, head: commit } as typeof row);
+              const row = store.port.row!(root)!;
+              if (commit) store.port.put({ ...row, head: commit } as typeof row);
               for (const mount of row.mounts) store.port.unmount(mount);
-              store.port.put({ ...row, head: commit, mounts: [], state: 'harvested', ownerAlive: false, pid: undefined } as typeof row);
+              store.port.put({ ...row, ...(commit ? { head: commit } : {}), mounts: [], state: 'harvested', ownerAlive: false, pid: undefined, upperBytes, diskKb } as typeof row);
             });
             await snapshot.release();
-            return { ok: result.ok, text: `${result.text}\n${line}` };
+            return { ok: result.ok, text: `started-from=${baseSha}\n${result.text}\n${line}` };
           }).finally(() => { store.close(); /* On failure, keep the snapshot lease and upper for GC salvage. */ }) };
         } });
         const spawned = await driver.spawn(input, driverPolicy, emit, fleetPolicy, onPid);
@@ -165,20 +340,55 @@ export function createSubagentCapsuleFleetDriver(
         if (!policy) throw new Error('Subagent capsules require the shared child-harness lifecycle policy');
         return capsule.spawn({ ...input, params: { ...params, workdir: { ...run, workspace } } }, policy, emit, fleetPolicy, onPid);
       }
-      const snapshot = workspace.level === 'L1' ? await (isolation.acquireSnapshot?.(run.repo!, run.base.sha ?? run.base.ref, run.stateRoot)
+      const lightBase = workspace.level === 'L1' ? host.git(run.repo!, ['rev-parse', '--verify', `${run.base.sha ?? run.base.ref}^{commit}`]).trim() : null;
+      const snapshot = workspace.level === 'L1' ? await (isolation.acquireSnapshot?.(run.repo!, lightBase!, run.stateRoot)
         ?? Promise.reject(new Error(JSON.stringify({ code: 'snapshot-port-unavailable', ...workspace })))) : null;
       let released = false;
       const release = async () => { if (!released) { released = true; await snapshot?.release(); } };
       try {
-        const body = { goal: input.goal ?? '', workdir: elanWorkdirBody({ ...run, workspace }, randomUUID(), { worktree: false }),
+        const body = { goal: input.goal ?? '', ...(typeof params.goalId === 'string' ? { goalId: params.goalId } : {}), workdir: elanWorkdirBody({ ...run, workspace }, randomUUID(), { worktree: false }),
           cwd: snapshot?.root ?? '', signal: new AbortController().signal };
         const verdict = validateElanWorkdirContract(body.workdir, { scope: 'mission', policy: loadElanWorkdirPolicy() });
         if (!verdict.ok) throw new Error(JSON.stringify(verdict));
-        const base = isolationCatalog({ ...agentOptions(body), cwd: body.cwd || undefined }, workspace, body.cwd);
+        let overReach = 0;
+        const refusedTools: string[] = [];
+        const writeToolCalls = 0;
+        const base = isolationCatalog({ ...agentOptions(body), cwd: body.cwd || undefined }, workspace, body.cwd, {
+          onRefusal(info) {
+            overReach++;
+            refusedTools.push(info.tool);
+            recordRow({ ...workspace, goal: input.goal ?? '', root: null, kind: 'tool-refused', overReach: true, tool: info.tool, line: info.line });
+            emit({ kind: 'output', stream: 'stderr', text: info.line });
+          },
+        });
         const port = agentRegistrySubagentPort(registry, base);
         const driver = createSubagentFleetDriver({ ...port, spawn(args) {
           const task = port.spawn(args);
-          return { ...task, done: task.done.finally(release) };
+          const done = settled(task.id, task.done, body, () => '').then(async r => {
+            if (!r.ok || params.verb !== 'watch') return r;
+            const watch = await runSubagentWatchUnit({
+              runId: task.id,
+              bodyId: body.workdir.body!.id,
+              stateRoot: run.stateRoot,
+              artifactsDir: body.workdir.body!.artifactsDir,
+              goal: input.goal ?? '',
+              context: isRecord(params.context) ? params.context : {},
+              prior: isRecord(params.prior) ? params.prior : {},
+              overReach,
+              refusedTools: [...refusedTools],
+              writeToolCalls,
+              brain: observedBrain(registry.get(task.id), base),
+              agentText: r.text,
+            });
+            recordRow({ ...workspace, goal: input.goal ?? '', root: null, kind: 'watch',
+              runId: watch.runId, ...(watch.receipt ? { receipt: watch.receipt } : {}), overReach, writeToolCalls });
+            emit({ kind: 'output', stream: 'stdout', text: JSON.stringify({
+              kind: 'watch', verb: 'watch', level: workspace.level, runId: watch.runId,
+              receipt: watch.receipt, overReach, writeToolCalls,
+            }) });
+            return watch.ok ? r : { ok: false, text: watch.reason ?? 'verb watch failed' };
+          }).then(result => lightBase ? { ...result, text: `started-from=${lightBase}\n${result.text}` } : result).finally(release);
+          return { ...task, done };
         } });
         const spawned = await driver.spawn(input, driverPolicy, emit, fleetPolicy, onPid);
         light.set(spawned.ref, driver);
@@ -203,17 +413,28 @@ export async function liveSubagentCapsuleFleetDriver(shared = false): Promise<Fl
 
 /** `env` is one run's own body environment: a residence serves many batches, so it names each run's instead of its own. */
 export async function liveDriver(hands?: ReturnType<typeof createResidenceHands>, registry = new AgentRegistry(), env?: NodeJS.ProcessEnv): Promise<FleetDriver> {
-  return createSubagentCapsuleFleetDriver(registry, await liveCapsuleAgentOptions(), realChildHarnessHost, env ? { env } : {}, { acquireSnapshot: (repo, base, state) => acquireLiveSnapshot(repo, base, 'fleet-subagent', state) }, hands);
+  return createSubagentCapsuleFleetDriver(registry, await liveCapsuleAgentOptions(), realChildHarnessHost, env ? { env } : {}, { askDoctor: askDoctorHere(), acquireSnapshot: (repo, base, state) => acquireLiveSnapshot(repo, base, 'fleet-subagent', state) }, hands);
 }
 
 /** What a live subagent body is given: the CLI's tools for its folder, and the brain its goal asked for. */
 export async function liveCapsuleAgentOptions(): Promise<CapsuleAgentOptions> {
-  const { buildCliAgentTools } = await import('../cli/agent-cli.js');
+  const { buildCliAgentTools, withConfiguredWebSearch } = await import('../cli/agent-cli.js');
+  const { buildSharedAppTools } = await import('../agent/shared-app-tools.js');
   const { reloadUserConfig } = await import('../user-config.js');
+  const { capsuleGitMetadataDirs, capsuleHookDirs } = await import('./capsule-pre-push.js');
   const cfg = reloadUserConfig();
   return body => {
-    const built = body.workdir.workspace?.level.startsWith('L2') ? buildCliAgentTools(cfg, undefined, body.cwd, undefined, body.overlay)
-      : { specs: [], dispatch: async () => ({ code: 'workspace-tool-refused' }) };
+    const capsule = body.workdir.workspace?.level.startsWith('L2')
+      ? {
+          artifactsDir: body.workdir.body?.artifactsDir,
+          scratchDir: body.workdir.body?.scratchDir,
+          hookDirs: capsuleHookDirs(body.cwd),
+          gitMetadataDirs: capsuleGitMetadataDirs(body.cwd),
+        }
+      : undefined;
+    const all = withConfiguredWebSearch(buildCliAgentTools(cfg, undefined, body.cwd || undefined, undefined, undefined, capsule), 'agent');
+    const built = body.workdir.workspace?.level === 'L0' ? buildSharedAppTools(cfg) : capsuleTools(body.workdir.workspace?.level ?? 'L0', body.cwd, all,
+      body.overlay && buildCliAgentTools(cfg, undefined, body.cwd, undefined, body.overlay, capsule));
     const { model, provider } = askedBrain(body.workdir.env);
     return {
       ...(provider ? { provider } : {}),
@@ -221,7 +442,7 @@ export async function liveCapsuleAgentOptions(): Promise<CapsuleAgentOptions> {
       maxTurns: loadWorkerCapabilityPolicy().subagent.defaultMaxTurns,
       definition: { name: 'fleet-subagent', ...(model ? { model } : {}), tools: built.specs.map(t => t.name),
         systemPrompt: `Complete the assigned capsule goal in ${body.cwd}. Write deliverable artifacts to ${body.workdir.body!.artifactsDir}. The fleet owns salvage and handoff.` },
-      tools: built.specs, dispatchTool: (name, args) => built.dispatch(name, args, { signal: body.signal }),
+      tools: [...built.specs], dispatchTool: (name, args) => built.dispatch(name, args, { signal: body.signal }),
     };
   };
 }

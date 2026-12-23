@@ -21,10 +21,17 @@ export function runTaskkill(pid: number, force: boolean): { ok: boolean; missing
 }
 
 /** Sum RSS for a root and all descendants from one host ps snapshot; missing root is unmeasured. */
-export function processTreeRssBytes(root: number, snapshot: string): number | null {
-  const rows = snapshot.split('\n').map((line) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s*$/.exec(line))
+export const processTreeRssBytes = (root: number, snapshot: string): number | null => processTreeRss(root, snapshot)?.bytes ?? null;
+
+const TYPE_CHECK = /(?:^|\/)(?:tsgo|tsc(?:\.js)?|bun-check\.ts)$/;
+/** Whether these first words of a command line start a type check. */
+export const isTypeCheck = (argv: readonly string[]): boolean => argv.slice(0, 3).some(word => TYPE_CHECK.test(word));
+/** The tree's memory, and the part of it type checks hold (`ps` rows that carry a fourth column, the command line). */
+export function processTreeRss(root: number, snapshot: string): { bytes: number; checkBytes: number } | null {
+  const rows = snapshot.split('\n').map((line) => /^\s*(\d+)\s+(\d+)\s+(\d+)(?:\s+(.*))?\s*$/.exec(line))
     .filter((row): row is RegExpExecArray => row !== null)
-    .map((row) => ({ pid: Number(row[1]), parent: Number(row[2]), rss: Number(row[3]) }));
+    .map((row) => ({ pid: Number(row[1]), parent: Number(row[2]), rss: Number(row[3]),
+      check: isTypeCheck((row[4] ?? '').split(/\s+/, 3)) }));
   if (!rows.some((row) => row.pid === root)) return null;
   const included = new Set([root]);
   let previous = 0;
@@ -32,6 +39,8 @@ export function processTreeRssBytes(root: number, snapshot: string): number | nu
     previous = included.size;
     for (const row of rows) if (included.has(row.parent)) included.add(row.pid);
   }
-  const kb = rows.reduce((sum, row) => sum + (included.has(row.pid) ? row.rss : 0), 0);
-  return kb > 0 ? kb * 1024 : null;
+  const checks = new Set(rows.filter((row) => row.check && included.has(row.pid)).map((row) => row.pid));
+  for (let size = -1; size !== checks.size;) { size = checks.size; for (const row of rows) if (checks.has(row.parent)) checks.add(row.pid); }
+  const kb = (of: ReadonlySet<number>) => rows.reduce((sum, row) => sum + (of.has(row.pid) ? row.rss : 0), 0);
+  return kb(included) > 0 ? { bytes: kb(included) * 1024, checkBytes: kb(checks) * 1024 } : null;
 }

@@ -30,7 +30,9 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
     const prPack = (module: string) => write(join(root, `packs/${prWorld}/pr.yaml`), { schema: 1, world: prWorld, scenarios: [{ id: ID, module }] });
     const prShard = (cell: string) => shard(prWorld, ID, cell);
 
-    // ① main alone, nothing changed → no verdict (a main-only collision is never the PR's to fix)
+    // ① main alone (including an untouched main-only collision), nothing changed → no verdict (0 baseline deductions)
+    write(join(root, 'packs/land/main-dup-1.yaml'), { schema: 1, world: 'land', scenarios: [{ id: 'GOAL-MAIN-ONLY-DUP', module: 'src/ux-sim/sim-world/land/m1.ts' }] });
+    write(join(root, 'packs/other-main/main-dup-2.yaml'), { schema: 1, world: 'other-main', scenarios: [{ id: 'GOAL-MAIN-ONLY-DUP', module: 'src/ux-sim/sim-world/other-main/m2.ts' }] });
     if (resolveDupScenes(root, new Set()).length) return fail(`seed ${seed}: an unchanged tree has no verdict`, resolveDupScenes(root, new Set()));
 
     // ② the 12-18 shape: the PR redoes CELL-A with its own module in another pack → supersede (close list)

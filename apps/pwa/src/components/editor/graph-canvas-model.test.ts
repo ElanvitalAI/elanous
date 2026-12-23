@@ -7,6 +7,8 @@ import { CORE_GRAPH_KINDS } from '@/lib/run-graph-yaml-edit';
 import {
   CANVAS_NODE_SIZE,
   addNode,
+  addDesignGenNode,
+  designGenCard,
   applyCanvasRunStep,
   applyCanvasRunSteps,
   autoLayoutToFit,
@@ -50,6 +52,18 @@ function threeNodeLine(): CanvasGraph {
   graph = connect(graph, 'A', 'B');
   return setTerminal(connect(graph, 'B', 'C'), 'C', true);
 }
+
+describe('design generation palette', () => {
+  test('adds the capability even without a provider and keeps the options and media field', () => {
+    expect(designGenCard()).toEqual({ label: 'Design', cost: 'cost not told', connect: 'Connect a design provider' });
+    expect(designGenCard({ installed: true, costWords: '2 credits' })).toEqual({ label: 'Design', cost: '2 credits', connect: null });
+    const { graph, id } = addDesignGenNode(emptyGraph('demo'), { options: { size: 'square' } });
+    expect(graph.nodes[0]).toMatchObject({ id, kind: 'extract', extra: { requires: 'gen-job.generate@1', with: { provider: 'design', options: { size: 'square' }, result: 'mediaRef' } } });
+    const yaml = toYaml(graph);
+    expect(parseYaml(yaml).apiVersion).toBe('elanous.dev/graph/v2');
+    expect(fromYaml(yaml).nodes[0]).toMatchObject({ id, kind: 'extract', extra: { requires: 'gen-job.generate@1', with: { provider: 'design', options: { size: 'square' }, result: 'mediaRef' } } });
+  });
+});
 
 describe('graph canvas model (CGE-EDIT)', () => {
   test('judgment: A→B→C built from an empty canvas validates locally and through the harness loader', () => {

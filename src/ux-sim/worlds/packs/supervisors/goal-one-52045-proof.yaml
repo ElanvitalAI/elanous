@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-ONE-52045-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-one-52045-proof.ts

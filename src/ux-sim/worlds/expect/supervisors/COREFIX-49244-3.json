@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49244-3": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Stopping in consent, confirmation, or an aborting run produces one stopped card and prevents later execution."
+    }
+  }
+}

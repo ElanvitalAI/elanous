@@ -16,6 +16,7 @@ import { spawnTailnetStatus } from '../tailnet-status.js';
 import { createHash } from 'node:crypto';
 import { liveHqMailPolicy } from './hq-mail-policy.js';
 import { hostGateLines } from './host-gate.js';
+import { gridSshWrapperControlLines } from '../../grid/ssh-broker.js';
 import { HQ_FEDERATION_WORDS } from './cli-forward.js';
 import { spawnSync } from 'node:child_process';
 import { remoteEnsureCommand } from '../hand-workspace/index.js';
@@ -258,6 +259,7 @@ export function remoteHandWrapper(
     // keep «else printf '%s' <maker>; fi» verbatim — hq-mail-client wrapperFacts reads the maker from it
     `  resolved=$(if [ -s "$CACHE" ]; then head -1 "$CACHE"; else printf '%s' ${hqSsh}; fi)`,
     '}',
+    ...gridSshWrapperControlLines(),
     ...hostGateLines(),
     ...hqGateLines(opts.gateDomain ?? ''),
     'followed=',
@@ -296,7 +298,7 @@ export function remoteHandWrapper(
     '      if snapshot_hit "$stale_ttl"; then touch "$snapshot.failed"; transport=stale; cat "$snapshot"; exit 0; fi',
     '    fi',
     '    if [ -n "$limited" ] && ! (reserve_cli); then transport=limited; note "HQ CLI fallback rate limited"; exit 255; fi',
-    `    run_ssh() { ssh -o BatchMode=yes -o ConnectTimeout=8 "$hq" "if [ -e \\"\\$HOME/.elanous/hq/WRITE-FREEZE\\" ]; then echo 'HQ write freeze' >&2; exit 75; fi; mkdir -p ${hqSeatsRoot}/$SEAT && cd ${hqSeatsRoot}/$SEAT && ELANOUS_TRACK=$SEAT ELANOUS_REMOTE_HOST=\\$(hostname -s) ~/.local/share/elanous/bin/eln $q"; }`,
+    `    run_ssh() { ssh "\${ssh_mux[@]}" -o BatchMode=yes -o ConnectTimeout=8 "$hq" "if [ -e \\"\\$HOME/.elanous/hq/WRITE-FREEZE\\" ]; then echo 'HQ write freeze' >&2; exit 75; fi; mkdir -p ${hqSeatsRoot}/$SEAT && cd ${hqSeatsRoot}/$SEAT && ELANOUS_TRACK=$SEAT ELANOUS_REMOTE_HOST=\\$(hostname -s) ~/.local/share/elanous/bin/eln $q"; }`,
     '    transport=ssh',
     '    if [ -n "$snapshot" ]; then',
     '      run_ssh > "$snapshot.$$"; rc=$?; cat "$snapshot.$$"',

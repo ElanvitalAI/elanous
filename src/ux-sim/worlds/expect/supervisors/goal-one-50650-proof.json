@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-50650-PROOF": {
+      "expect": "green",
+      "reason": "COREFIX-50650: GCP-PROJECT-BASELINE and GCP-PROJECT-BASELINE-DIVERGENT-WORKTREE are registered in ops pack and pass.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

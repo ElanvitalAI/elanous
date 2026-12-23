@@ -51,6 +51,8 @@ test('an absent or malformed reflog cannot invent a train-ref age', () => {
 
 test('malformed protection source payloads fail closed', () => {
   expect(parseOpenPrRefsJson('[{"headRefName":"feature/login"}]')).toEqual(new Set(['refs/remotes/origin/feature/login']));
+  // 12-23: 1021 open pull requests are a complete list, not a cut one
+  expect(parseOpenPrRefsJson(JSON.stringify(Array.from({ length: 1021 }, (_, i) => ({ headRefName: `work/${i}` }))))?.size).toBe(1021);
   expect(parseOpenPrRefsJson('[{"headRefName":""}]')).toBeNull();
   expect(parseOpenPrRefsJson('[{"headRefName":"bad..name"}]')).toBeNull();
   expect(parseOpenPrRefsJson('[{"headRefName":7}]')).toBeNull();

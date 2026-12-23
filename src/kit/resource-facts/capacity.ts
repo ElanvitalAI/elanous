@@ -25,6 +25,8 @@ export interface CapacityPolicy {
   readonly minFreeCores: number; readonly maxLoadPerCpu: number; readonly maxFactAgeMin: number;
   /** free RAM (GB) below this = busy · 0 = not checked */
   readonly minMemAvailGb?: number;
+  /** A load older than this is measured again before it refuses a host · 0 = never */
+  readonly remeasureAfterMin?: number;
   /** BUSY-CORES-NOT-LOAD: a use reading over a shorter span than this is noise */
   readonly cpuSpanMinSec?: number;
   /** LOCAL-FIRST-PLACEMENT: free cores added to a local (not paid) host's rank · 0 = no bonus */
@@ -43,7 +45,7 @@ export function parseCapacityPolicy(text: string): CapacityPolicy {
     if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`land-checks-remote policy: capacity.${k} must be a non-negative number`);
     return v;
   };
-  return { minFreeCores: n('min_free_cores'), maxLoadPerCpu: n('max_load_per_cpu'), maxFactAgeMin: n('max_fact_age_min'), minMemAvailGb: n('min_mem_avail_gb', true), localBonusCores: n('local_bonus_cores', true), cpuSpanMinSec: n('cpu_span_min_sec', true) };
+  return { minFreeCores: n('min_free_cores'), maxLoadPerCpu: n('max_load_per_cpu'), maxFactAgeMin: n('max_fact_age_min'), remeasureAfterMin: n('remeasure_after_min', true), minMemAvailGb: n('min_mem_avail_gb', true), localBonusCores: n('local_bonus_cores', true), cpuSpanMinSec: n('cpu_span_min_sec', true) };
 }
 /** CAPACITY-OPS-VALUES: the fleet default with the ledger overlay (`eln ops-value set land-checks-remote.yaml#capacity.… `) · the
  *  per-host GUARDIAN knobs (cap-knobs.ts) still win for their host. */
@@ -149,14 +151,14 @@ export function coresUsed(prev: CpuTicks | null, next: CpuTicks | null, ncpu: nu
   return Math.round((1 - idle / total) * ncpu * 100) / 100;   // not-policy: two decimals
 }
 
-/** Pure: what the host row keeps after a probe. No reading clears the old answer. Too short a span has no answer, and keeps the older
- *  reading so the next probe has a full one. */
+/** Pure: what the host row keeps after a probe. No reading clears the old answer. Too short a span keeps the last answer and
+ *  its reading, so the next probe has a full one (12-23: six pulses in one minute left almost no answer to read). */
 export function cpuRow(prev: { cpuUsed?: number | null; cpuTicks?: CpuTicks | null } | null, ticks: CpuTicks | null | undefined, ncpu: number | null, pol: CapacityPolicy | null):
   { cpuUsed: number | null; cpuTicks: CpuTicks | null } | null {
   const old = prev?.cpuTicks ?? null;
   if (!ticks || !pol) return old || prev?.cpuUsed != null ? { cpuUsed: null, cpuTicks: null } : null;
   const sec = old ? (Date.parse(ticks.at) - Date.parse(old.at)) / 1_000 : Infinity;
-  if (old && sec >= 0 && sec < (pol.cpuSpanMinSec ?? 0)) return { cpuUsed: null, cpuTicks: old };
+  if (old && sec >= 0 && sec < (pol.cpuSpanMinSec ?? 0)) return { cpuUsed: prev?.cpuUsed ?? null, cpuTicks: old };
   return { cpuUsed: coresUsed(old, ticks, ncpu, pol), cpuTicks: ticks };
 }
 
@@ -174,7 +176,7 @@ export function validDiskFreeMb(value: unknown): value is number {
 /** Where work writes. Fleet batches may sit on a disk of their own (12-22: a host read 70 GB free on its home disk while the disk under
  *  `fleet-work` was full, so placement chose it and every launch died with ENOSPC). The host has the space of the fuller one.
  *  A folder that is not there is skipped. One that is there and cannot be read makes the whole answer unknown, never the other disk's space. */
-const WORK_DIRS = ['', '/fleet-work'] as const;
+export const WORK_DIRS = ['', '/fleet-work'] as const;
 export function localDiskFreeMb(home = homedir(), free: (path: string) => number = p => { const fs = statfsSync(p); return fs.bavail * fs.bsize / 1024 ** 2; }): number | null {
   const read: number[] = [];
   for (const d of WORK_DIRS) {

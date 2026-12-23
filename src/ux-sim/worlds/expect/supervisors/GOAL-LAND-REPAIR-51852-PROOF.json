@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51852-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-51852-PROOF",
+      "reason": "The real graph preserves all resources and records unknown ownership and ledger states."
+    }
+  }
+}

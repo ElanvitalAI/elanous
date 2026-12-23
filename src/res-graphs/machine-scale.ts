@@ -6,13 +6,20 @@ import type { HostFact, ResourceFacts } from '../kit/resource-facts/types.js';
 import { effectiveTags, loadHostTagSchema } from '../kit/resource-facts/host-tags.js';
 import { executeMachine, type MachineDoors } from './machine-lifecycle.js';
 import { expansionDoors } from './machine-live.js';
-import { hoursLeftInMonth, loadFleet, paceUsd, type SpotDeps, type SpotFacts, type StageSlots } from './spot-workers.js';
+import { hoursLeftInMonth, loadFleet, nodeFacts, paceUsd, type SpotDeps, type SpotFacts, type StageSlots } from './spot-workers.js';
+import { fixedApproved, fixedEvidence } from './fixed-evidence.js';
 import { loadVmAutoscalePolicy } from './vm-autoscale.js';
 
 export interface ScalePorts {
   stateRoot: string;
   world(): Pick<ResourceFacts, 'hosts' | 'retiredHosts'>;
   doors?(name: string, roles: HostFact['roles']): MachineDoors;
+}
+/** Every fixed worker, once: the billed hosts and the open rows of the fleet ledger, for three of nine were `billing:owned` and so not
+ *  «paid» (12-23). Not counted: spots, workers that ended, a cloud HQ on standby. A launch still under way counts. */
+export function fixedMachines(hosts: readonly HostFact[], workers: readonly { host: string; market: string; endedAt?: string }[]): string[] {
+  const rented = hosts.filter(h => h.paid && !h.hq && !h.preemptible && (h.state ?? 'active') === 'active' && !['standby', 'retired'].includes(h.registryHealth ?? ''));
+  return [...new Set([...rented, ...workers.filter(w => w.market === 'on-demand' && !w.endedAt)].map(h => h.host))];
 }
 export function freeName(provider: string, occupied: Set<string>) {
   let n = 1;
@@ -35,15 +42,25 @@ export async function consumeScale(d: SpotDeps) {
   const { slots, facts } = JSON.parse(readFileSync(file, 'utf8')) as { slots: StageSlots; facts: SpotFacts };
   const age = +d.now - Date.parse(facts.at);
   if (!Number.isFinite(age) || age < 0 || age > d.policy.launchWhen.maxFactAgeMin * 60_000) return;
-  // Let pending spot supply satisfy this demand before considering paid fixed capacity.
-  if (loadFleet(d.root).workers.some(w => w.market === 'spot' && ['launching', 'joining', 'onboarding'].includes(w.state))) return;
   const consumed = file + '.consumed';
   if (existsSync(consumed) && Date.parse(readFileSync(consumed, 'utf8')) >= Date.parse(facts.at)) return;
-  await scaleTick(d, d.machineScale, slots, facts);
+  // A durable request is only a wake-up: rebuild demand and spend from the live inputs before provisioning.
+  let refresh: Awaited<ReturnType<typeof nodeFacts>>;
+  try { refresh = await nodeFacts(d, true); }
+  catch { throw Error('Scale-out refused: demand or spend refresh failed'); }
+  if (refresh?.outcome !== 'ok') throw Error('Scale-out refused: demand or spend refresh failed');
+  if (!existsSync(file)) throw Error('Scale-out refused: refreshed request missing');
+  const current = JSON.parse(readFileSync(file, 'utf8')) as { slots: StageSlots; facts: SpotFacts };
+  const currentAge = +d.now - Date.parse(current.facts.at);
+  if (!Number.isFinite(currentAge) || currentAge < 0 || currentAge > d.policy.launchWhen.maxFactAgeMin * 60_000) return;
+  // Let pending spot supply satisfy this demand before considering paid fixed capacity.
+  if (loadFleet(d.root).workers.some(w => w.market === 'spot' && ['launching', 'joining', 'onboarding'].includes(w.state))) return;
+  if (existsSync(consumed) && Date.parse(readFileSync(consumed, 'utf8')) >= Date.parse(current.facts.at)) return;
+  await scaleTick(d, d.machineScale, current.slots, current.facts);
   withFileLockSync(consumed + '.lock', () => {
-    if (existsSync(consumed) && Date.parse(readFileSync(consumed, 'utf8')) >= Date.parse(facts.at)) return;
+    if (existsSync(consumed) && Date.parse(readFileSync(consumed, 'utf8')) >= Date.parse(current.facts.at)) return;
     const tmp = consumed + '.' + process.pid + '.tmp';
-    writeFileSync(tmp, facts.at); renameSync(tmp, consumed);
+    writeFileSync(tmp, current.facts.at); renameSync(tmp, consumed);
   });
 }
 
@@ -57,8 +74,9 @@ export async function scaleTick(d: SpotDeps, ports: ScalePorts, slots: StageSlot
     const age = row?.signalAgeMin ?? 0;
     // The open subset stops at the current slot target. roomAll includes every eligible ready host.
     const room = row?.lane?.roomAll;
+    const local = row?.localRoom;
     const queued = row?.queueDepth ?? 0;
-    const gap = room !== undefined && Number.isSafeInteger(room) && room >= 0 && Number.isSafeInteger(queued) && !row?.localUnknown && row?.blocked !== 'no-signal'
+    const gap = (local === undefined || Number.isSafeInteger(local) && local >= 0 && queued > local) && room !== undefined && Number.isSafeInteger(room) && room >= 0 && Number.isSafeInteger(queued) && !row?.localUnknown && row?.blocked !== 'no-signal'
       && age >= 0 && age <= d.policy.launchWhen.maxFactAgeMin ? queued - room : 0;
     return { role, queued, room, gap };
   }).sort((a, b) => b.gap - a.gap);
@@ -90,12 +108,20 @@ export async function scaleTick(d: SpotDeps, ports: ScalePorts, slots: StageSlot
         const { budget } = loadVmAutoscalePolicy();
         const cooldown = bound('cooldown_min') * 60_000;
         const pace = offer && paceUsd({ ...facts, hoursLeft: hoursLeftInMonth(d.now) }, fleet, offer.maxHourlyUsd);
-        const capped = rows.some(({ role }) => tags.includes('role:' + role)
+        // One line for all fixed machines together (12-21: six were bought in 8 h and none was ever let go). Above it, spots take the work.
+        const fixed = fixedMachines(hosts, fleet.workers).length;
+        const capped = fixed >= bound('max_fixed') || rows.some(({ role }) => tags.includes('role:' + role)
           && hosts.filter(h => h.paid && !h.preemptible && h.roles.includes(role)).length >= bound('max_fixed_' + role.replace('-', '_')));
         if (demand.gap >= bound('demand_threshold')) {
-          if (!offer) denial = 'missing golden offer';
+          const j = fixedEvidence(root, d.now).get(name);
+          const additional = hosts.some(h => h.paid && !h.preemptible && !h.hq)
+            || fleet.workers.some(w => w.fixed && !w.endedAt);
+          if (bound('buy_fixed') !== 1) denial = 'buying a fixed machine is off';
+          else if (!offer) denial = 'missing golden offer';
           else if (capped) denial = 'fixed VM cap';
           else if (pace == null || !Number.isFinite(pace) || pace >= budget.monthlyKrw / budget.krwPerUsd) denial = 'monthly budget';
+          else if (!fixedApproved(j, d.now, additional) || ![demand.role, demand.role === 'gate' ? 'test' : 'land'].includes(j!.workKind))
+            denial = 'Missing current world evidence for fixed capacity';
           else if (state.at && !(d.now.getTime() - Date.parse(state.at) >= cooldown)) reason.hold = 'cooldown';
           else launched = true;
         } else reason.hold = 'below threshold';

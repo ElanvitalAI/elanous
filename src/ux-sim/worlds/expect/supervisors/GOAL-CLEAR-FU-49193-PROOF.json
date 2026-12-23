@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-FU-49193-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 CLEAR-FU-49193",
+      "reason": "Exhausted train check pools refresh once after immediate capacity refusals and measure on the spare gate host."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/MISSION-ASKS-TEST-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-23 MISSION-ASKS-TEST-FIRST",
+      "reason": "A mission whose test is green on main ends with that receipt and asks no brain; a red, missing or unread test starts the body."
+    }
+  }
+}

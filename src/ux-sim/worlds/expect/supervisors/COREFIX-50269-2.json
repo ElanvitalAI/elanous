@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50269-2": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-50269",
+      "reason": "A .verified.json write failure after valid digest check preserves the existing shared dependency store and worktree links."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: PREAPPROVED-HOSTS-FAIL-CLOSED
+    module: src/ux-sim/sim-world/guardian/preapproved-hosts-fail-closed.ts

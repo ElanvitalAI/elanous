@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync, realpathSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { packPwaOutput } from './lib/pack-pwa-output.js';
 
@@ -55,16 +55,25 @@ export function buildRelease(opts: ReleaseOptions): ReleaseResult {
   }
   if (!existsSync(join(root, 'apps/pwa/out/index.html'))) throw new Error('PWA build missing: apps/pwa/out/index.html');
   assertOwnScreen(root);
+  const hadOut = existsSync(out);
   mkdirSync(out, { recursive: true });
-  const packed = spawnSync('bun', ['pm', 'pack', '--destination', out, '--quiet'], {
-    cwd: root, encoding: 'utf8',
-  });
-  if (packed.error) throw packed.error;
-  if (packed.status !== 0) throw new Error(`bun pm pack failed (${packed.status}): ${packed.stderr.trim()}`);
-  const tarballs = readdirSync(out).filter((name) => name.endsWith('.tgz'));
-  if (tarballs.length !== 1) throw new Error(`bun pm pack produced ${tarballs.length} tarballs`);
-  renameSync(join(out, tarballs[0]!), join(out, 'elanous.tgz'));
-  packPwaOutput(root, join(out, 'elanous.tgz'));
+  try {
+    const packed = spawnSync('bun', ['pm', 'pack', '--destination', out, '--quiet'], {
+      cwd: root, encoding: 'utf8',
+    });
+    if (packed.error) throw packed.error;
+    if (packed.status !== 0) throw new Error(`bun pm pack failed (${packed.status}): ${packed.stderr.trim()}`);
+    const tarballs = readdirSync(out).filter((name) => name.endsWith('.tgz'));
+    if (tarballs.length !== 1) throw new Error(`bun pm pack produced ${tarballs.length} tarballs`);
+    renameSync(join(out, tarballs[0]!), join(out, 'elanous.tgz'));
+    // Re-verify after bun pm pack because a prepack hook may have altered apps/pwa/out before it is copied into elanous.tgz.
+    assertOwnScreen(root);
+    packPwaOutput(root, join(out, 'elanous.tgz'));
+  } catch (error) {
+    if (!hadOut) rmSync(out, { recursive: true, force: true });
+    else rmSync(join(out, 'elanous.tgz'), { force: true });
+    throw error;
+  }
   copyFileSync(join(root, 'scripts/install.sh'), join(out, 'install.sh'));
   const pinnedBunVersion = readFileSync(join(root, '.bun-version'), 'utf8').trim();
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(pinnedBunVersion)) throw new Error(`invalid .bun-version: ${pinnedBunVersion}`);

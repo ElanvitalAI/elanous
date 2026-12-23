@@ -13,7 +13,8 @@ import type { PregateRow } from './pregate-ledger.js';
 // C: a push to a branch someone else owns throws away that owner's pregate receipt and review, which are bound to the head, and
 //    it races the owner's own next push.
 // Q: who may push to an open PR's branch?
-// A: only the PR's owner during repair. After harvest, sweepProposals can fast-forward a verified draft under the idle policy.
+// A: only the PR's owner during repair. After harvest, sweepProposals has a draft on main checked and readied; it lands as its own PR and the
+//    owner's PR is closed after it (REPAIR-PROPOSAL-LANDS). An older draft stacked on the owner is fast-forwarded under the idle policy.
 //    The fleet owns only the branches it opened (`own_branch`), or a branch its owner handed over with a
 //    delegate label. For any other PR, the repair merges the PR head into main, pushes to a proposal branch, opens a draft PR against
 //    main and leaves one comment on the original PR. A PR that sits on hq-lane with a receipt at its current head is
@@ -30,8 +31,13 @@ export interface ForeignPrPolicy {
   readonly autoAcceptOwners: readonly string[];
   readonly sweepLimit: number;
   readonly openScanLimit: number;
+  /** FLEET-PR-REGISTERS-ITSELF: PRs of the fleet opened outside a conductor goal and at most this old go on the check queue, so many per tick. */
+  readonly registerMaxAgeH: number;
+  readonly registerPerTick: number;
   /** Branches the fleet itself opened (goal PRs · salvage drafts): the fleet may push to these. */
   readonly ownBranch: RegExp;
+  /** The line a fleet body's PR carries when its branch belongs to a seat. It registers the PR; it gives no right to push. */
+  readonly ownBody: RegExp;
   /** A label the owner puts on a PR to hand its branch to the fleet. */
   readonly delegateLabels: readonly string[];
   /** Capture group 1 = the owner seat named in the PR title. */
@@ -83,7 +89,8 @@ export function parseForeignPrPolicy(raw: unknown): ForeignPrPolicy {
     fileCap: clampOpsNumber('fleet-conductor.yaml#foreign_pr.file_cap', positive('file_cap')),
     idleMin: positive('idle_min'), autoAcceptOwners: owners.map(x => x.trim()),
     sweepLimit: positive('sweep_limit'), openScanLimit: positive('open_scan_limit'),
-    ownBranch: re('own_branch'), delegateLabels: labels.map(x => String(x).trim()), ownerTitle: re('owner_title'),
+    registerMaxAgeH: positive('register_max_age_h'), registerPerTick: positive('register_per_tick'),
+    ownBranch: re('own_branch'), ownBody: new RegExp(str('own_body'), 'mu'), delegateLabels: labels.map(x => String(x).trim()), ownerTitle: re('owner_title'),
     hqLaneQueue: str('hq_lane_queue'), proposalBranch, proposalHand: str('proposal_hand'), goalRewrite, comment: str('comment'),
   };
   // the proposal branch must itself be a branch the fleet owns, or the next repair of that proposal PR would be refused
@@ -122,16 +129,18 @@ export function hqLaneHead(queueText: string, pr: number): string | null {
 }
 
 /** May the fleet push to this PR's branch?
- *  - refuse: the PR is on hq-lane with a receipt at its current head. The owner's receipt is never invalidated (no push, no proposal).
+ *  - push: the conductor archived this exact orphan head, even on hq-lane.
+ *  - refuse: the unadopted PR is on hq-lane with a receipt at its current head. The owner's receipt is never invalidated (no push, no proposal).
  *  - push: the fleet opened the branch (`own_branch`), or the owner delegated it with a label.
  *  - proposal: anything else. The fleet pushes to its own proposal branch and comments on the PR.
  *  A PR that cannot be read is refused: an unknown owner is never pushed to. */
-export function repairPushRight(pr: number, facts: RepairPrFacts | null, laneHead: string | null, p: ForeignPrPolicy): PushRight {
+export function repairPushRight(pr: number, facts: RepairPrFacts | null, laneHead: string | null, p: ForeignPrPolicy, adoptedHead?: string): PushRight {
   if (!facts) return { right: 'refuse', why: `#${pr} could not be read — an unknown owner is never pushed to` };
   if (facts.state !== 'OPEN') return { right: 'refuse', why: `#${pr} is ${facts.state}` };
   const head = facts.head.toLowerCase();
-  if (laneHead && head.startsWith(laneHead)) return { right: 'refuse', why: `#${pr} is on hq-lane with a receipt at its head ${laneHead.slice(0, 12)} — the owner's lane, never pushed` };
   if (!SAFE_BRANCH.test(facts.branch) || facts.branch.startsWith('-') || facts.branch.includes('..')) return { right: 'refuse', why: `#${pr}: unsafe branch name ${JSON.stringify(facts.branch)}` };
+  if (adoptedHead && /^[a-f0-9]{40}$/.test(adoptedHead) && adoptedHead === head) return { right: 'push', why: `#${pr} adopted at ${head}` };
+  if (laneHead && head.startsWith(laneHead)) return { right: 'refuse', why: `#${pr} is on hq-lane with a receipt at its head ${laneHead.slice(0, 12)} — the owner's lane, never pushed` };
   if (p.ownBranch.test(facts.branch)) return { right: 'push', why: `${facts.branch} is a fleet branch` };
   const delegated = facts.labels.find(l => p.delegateLabels.includes(l));
   if (delegated) return { right: 'push', why: `${delegated} on #${pr}` };
@@ -152,10 +161,24 @@ export function proposalComment(p: ForeignPrPolicy, v: { pr: number; proposalPr:
   return fill(p.comment, { pr: String(v.pr), proposal_pr: String(v.proposalPr), proposal: v.proposal, owner: v.owner, head: v.head.slice(0, 12) });
 }
 
+function assertSafeGuardArgs(branch: string, owner: string, proposal: string): void {
+  if (!SAFE_BRANCH.test(branch) || !SAFE_BRANCH.test(proposal) || !/^[A-Za-z0-9._/-]+$/.test(owner)) {
+    throw new Error('pre-push hook: unsafe branch or owner');
+  }
+}
+
+const CLEAN_PATH_LINES = [
+  'self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)',
+  'clean_path=""',
+  'old_ifs=$IFS; IFS=:',
+  'for d in $PATH; do [ "$d" = "$self_dir" ] || clean_path="${clean_path:+$clean_path:}$d"; done',
+  'IFS=$old_ifs',
+];
+
 /** A git pre-push hook that refuses one remote ref: the owner's branch. The mission runs with core.hooksPath set to it, so a push
  *  to that branch fails no matter which command made it (`git push` · `land smart-merge-graph`). */
 export function prePushHook(branch: string, pr: number, owner: string, proposal: string): string {
-  if (!SAFE_BRANCH.test(branch) || !SAFE_BRANCH.test(proposal) || !/^[A-Za-z0-9._/-]+$/.test(owner)) throw new Error('pre-push hook: unsafe branch or owner');
+  assertSafeGuardArgs(branch, owner, proposal);
   return [
     '#!/bin/sh',
     `# FLEET-NO-PUSH-FOREIGN-PR: this mission works on PR #${pr}, which ${owner} owns. Its branch is never pushed from here.`,
@@ -171,9 +194,139 @@ export function prePushHook(branch: string, pr: number, owner: string, proposal:
   ].join('\n');
 }
 
+/** PATH wrapper for `git` that blocks --no-verify, core.hooksPath overrides, and any push targeting the owner's branch. */
+export function gitPushWrapper(branch: string, pr: number, owner: string, proposal: string): string {
+  assertSafeGuardArgs(branch, owner, proposal);
+  const denyMsg = `FLEET-NO-PUSH-FOREIGN-PR: push to ${branch} refused — ${owner} owns PR #${pr}. Push to ${proposal} and open a draft PR on main.`;
+  return [
+    '#!/bin/sh',
+    ...CLEAN_PATH_LINES,
+    'real_git=$(PATH=$clean_path command -v git) || { echo "git not found" >&2; exit 127; }',
+    'cmd=""',
+    'bad_hooks=0',
+    'skip_next=0',
+    'check_kv=0',
+    'for arg in "$@"; do',
+    '  if [ "$skip_next" = 1 ]; then',
+    '    if [ "$check_kv" = 1 ]; then',
+    '      case "$arg" in core.hooksPath=*|core.hookspath=*) bad_hooks=1 ;; esac',
+    '    fi',
+    '    skip_next=0; check_kv=0; continue',
+    '  fi',
+    '  if [ -z "$cmd" ]; then',
+    '    case "$arg" in',
+    '      -c|--config-env) skip_next=1; check_kv=1 ;;',
+    '      -ccore.hooksPath=*|-ccore.hookspath=*|--config-env=core.hooksPath=*|--config-env=core.hookspath=*) bad_hooks=1 ;;',
+    '      -C|--git-dir|--work-tree|--namespace|--super-prefix|--exec-path) skip_next=1 ;;',
+    '      --) break ;;',
+    '      -*) ;;',
+    '      *) cmd=$arg ;;',
+    '    esac',
+    '  fi',
+    'done',
+    'if [ "$cmd" = "push" ]; then',
+    '  if [ "$bad_hooks" = 1 ] || env | grep -qiE "^(GIT_CONFIG_KEY_[0-9]+|GIT_CONFIG_PARAMETERS)=.*core\\.hookspath"; then',
+    `    echo ${JSON.stringify(denyMsg)} >&2; exit 1`,
+    '  fi',
+    '  after_cmd=0',
+    '  has_refspec=0',
+    '  seen_non_opt=0',
+    '  for arg in "$@"; do',
+    '    if [ "$after_cmd" = 0 ]; then',
+    '      [ "$arg" = "push" ] && after_cmd=1',
+    '      continue',
+    '    fi',
+    '    case "$arg" in',
+    '      --no-verify|--no-verify=*)',
+    `        echo ${JSON.stringify(denyMsg)} >&2; exit 1 ;;`,
+    '      -*) continue ;;',
+    '    esac',
+    '    if [ "$seen_non_opt" = 0 ]; then seen_non_opt=1; continue; fi',
+    '    has_refspec=1',
+    '    ref=${arg#+}',
+    '    case "$ref" in *:*) dst=${ref#*:} ;; *) dst=$ref ;; esac',
+    `    if [ "$dst" = '${branch}' ] || [ "$dst" = 'refs/heads/${branch}' ] || [ "$dst" = 'heads/${branch}' ]; then`,
+    `      echo ${JSON.stringify(denyMsg)} >&2; exit 1`,
+    '    fi',
+    '  done',
+    '  if [ "$has_refspec" = 0 ]; then',
+    '    cur=$("$real_git" symbolic-ref -q HEAD 2>/dev/null || true)',
+    `    if [ "$cur" = 'refs/heads/${branch}' ]; then`,
+    `      echo ${JSON.stringify(denyMsg)} >&2; exit 1`,
+    '    fi',
+    '  fi',
+    'fi',
+    'exec "$real_git" "$@"',
+    '',
+  ].join('\n');
+}
+
+/** PATH wrapper for `gh` that blocks `gh api` ref updates against the owner's branch. */
+export function ghApiWrapper(branch: string, pr: number, owner: string): string {
+  assertSafeGuardArgs(branch, owner, 'fleet/proposal');
+  const denyMsg = `FLEET-NO-PUSH-FOREIGN-PR: gh api ref update to ${branch} refused — ${owner} owns PR #${pr}.`;
+  return [
+    '#!/bin/sh',
+    ...CLEAN_PATH_LINES,
+    'real_gh=$(PATH=$clean_path command -v gh || true)',
+    'if [ "$1" = "api" ]; then',
+    '  joined="$*"',
+    '  case "$joined" in',
+    `    *"git/refs/heads/${branch}"*|*"git/ref/heads/${branch}"*|*"branches/${branch}"*|*"refs/heads/${branch}"*|*"updateRef"*|*"deleteRef"*|*"createRef"*)`,
+    `      echo ${JSON.stringify(denyMsg)} >&2; exit 1 ;;`,
+    '  esac',
+    'fi',
+    '[ -n "$real_gh" ] || { echo "gh not found" >&2; exit 127; }',
+    'exec "$real_gh" "$@"',
+    '',
+  ].join('\n');
+}
+
+/** PATH wrapper for `ssh` that inspects `git-receive-pack` streams and aborts before forwarding updates to the owner's branch. */
+export function sshPushWrapper(branch: string, pr: number, owner: string): string {
+  assertSafeGuardArgs(branch, owner, 'fleet/proposal');
+  const denyMsg = `FLEET-NO-PUSH-FOREIGN-PR: raw ssh push to ${branch} refused — ${owner} owns PR #${pr}.`;
+  const bunGuard = [
+    'const { spawn } = require("node:child_process");',
+    'const [realSsh, denyRef, denyMsg, ...args] = process.argv.slice(1);',
+    'if (!realSsh) { console.error("ssh not found"); process.exit(127); }',
+    'const child = spawn(realSsh, args, { stdio: ["pipe", "inherit", "inherit"] });',
+    'const needle = Buffer.from(denyRef);',
+    'let rawTail = Buffer.alloc(0);',
+    'process.stdin.on("data", (chunk) => {',
+    '  const buf = Buffer.concat([rawTail, chunk]);',
+    '  if (buf.includes(needle)) {',
+    '    console.error(denyMsg);',
+    '    child.kill("SIGKILL");',
+    '    process.exit(1);',
+    '  }',
+    '  rawTail = buf.subarray(Math.max(0, buf.length - needle.length));',
+    '  child.stdin.write(chunk);',
+    '});',
+    'process.stdin.on("end", () => child.stdin.end());',
+    'child.on("exit", (code, sig) => process.exit(sig ? 1 : (code ?? 1)));',
+  ].join(' ');
+  return [
+    '#!/bin/sh',
+    ...CLEAN_PATH_LINES,
+    'real_ssh=$(PATH=$clean_path command -v ssh || true)',
+    'case "$*" in',
+    '  *git-receive-pack*|*"git receive-pack"*)',
+    `    exec bun -e ${JSON.stringify(bunGuard)} "$real_ssh" 'refs/heads/${branch}' ${JSON.stringify(denyMsg)} "$@" ;;`,
+    'esac',
+    '[ -n "$real_ssh" ] || { echo "ssh not found" >&2; exit 127; }',
+    'exec "$real_ssh" "$@"',
+    '',
+  ].join('\n');
+}
+
+export function headMovedComment(v: { pr: number; owner: string; from: string; to: string; cell: string; batch: string }): string {
+  return `@${v.owner} FLEET-NO-PUSH-FOREIGN-PR: #${v.pr} head moved \`${v.from.slice(0, 12)}\` -> \`${v.to.slice(0, 12)}\` during fleet batch \`${v.batch}\` (\`${v.cell}\`). Please verify your PR head and review/signature state.`;
+}
+
 export interface OpenProposal {
   number: number; headRefName: string; baseRefName: string; headRefOid: string;
-  isDraft: boolean; isCrossRepository: boolean; createdAt: string;
+  isDraft: boolean; isCrossRepository: boolean; createdAt: string; body?: string;
 }
 export interface ProposalSweepPorts extends ProposalPorts {
   /** `branch` · `title` · `labels` = FLEET-NO-PUSH-FOREIGN-PR: who owns the PR (a view without them is never pushed to) */
@@ -190,7 +343,10 @@ export interface ProposalPorts {
   proposalSnapshot?(): readonly ProposalPr[] | null;
   endedParents?(ids: readonly number[]): Map<number, EndedParent>;
   retargetProposal?(pr: number, base: string): boolean;
+  /** Write the body of a proposal PR · true = written */
+  describeProposal?(pr: number, body: string): boolean;
   closeProposal?(pr: number): boolean;
+  reopenProposal?(pr: number): boolean;
   proposalGit?(args: string[], expectedParent?: string): { status: number | null; stdout: string; stderr?: string };
   sealedGreen?(pr: number, head: string): boolean;
   ownerBusy?(seat: string, branch: string): boolean | null;
@@ -200,6 +356,13 @@ export interface ProposalPorts {
 export interface ProposalOutcome {
   pr: number; head: string; since?: string; why: string; checkedAt: string;
   proposalHead?: string; refusedRef?: string; recheckHead?: string; pushedFrom?: string; adopted?: boolean; reviewRequested?: boolean; commented?: boolean; closed?: boolean; stale?: boolean; landed?: boolean; ownerClosed?: boolean;
+  /** REPAIR-PROPOSAL-LANDS: a draft on main lands as its own PR; the owner's PR at this head (12 characters) is closed after it. `notice` = the
+   *  comment the owner's PR is owed once it is dealt with. `done` = nothing is left to do. */
+  carries?: string; notice?: string; done?: boolean;
+  /** The draft's body named the PR it continues at the last sweep. The check and the ready read the body again (continuedPr). */
+  described?: boolean;
+  /** Written before the owner's PR is closed: the head and the branch it was closed at. */
+  closing?: { head: string; branch: string };
 }
 export interface ProposalSweep {
   rows: Record<string, ProposalOutcome>;
@@ -214,8 +377,80 @@ interface SweepDeps {
 
 interface SweepLedger {
   proposalSweep?: ProposalSweep;
+  /** FLEET-PR-REGISTERS-ITSELF: the head each PR's review was requested at, until its check row is written. */
+  fleetPrReviews?: Record<string, string>;
   batches: Record<string, { state: string; adopted?: { branch: string; seat: string }; repairHeads?: Record<string, string> }>;
   pregates: Record<string, PregateRow>;
+}
+
+const continuesLine = (owner: number) => `Continues #${owner}.`;
+
+/** REPAIR-PROPOSAL-LANDS: may this PR be checked or leave draft? A draft that continues an owner's PR may, while its body says so now and that PR is open at
+ *  the head the draft was built on. 'moved' = no longer · 'unread' = ask again next tick (the sweep writes a missing line). Any other PR: 'ok'. */
+export function continuedPr(sweep: ProposalSweep | undefined, pr: number, read: (pr: number) => { state: string; head: string; body?: string } | null): 'ok' | 'moved' | 'unread' {
+  const row = sweep?.rows[pr];
+  if (!row?.carries) return 'ok';
+  const owner = read(row.pr);
+  if (!owner) return 'unread';
+  if (owner.state === 'OPEN' && owner.head.startsWith(row.carries)) return row.described && read(pr)?.body?.includes(continuesLine(row.pr)) ? 'ok' : 'unread';
+  row.why = 'owner-moved';
+  return 'moved';
+}
+
+/** What the ends of one new fleet PR say about it. Pure, so that a graph node can take it as it is. */
+export type FleetPrStep = { readonly pr: number; readonly head: string; readonly ready: boolean } | { readonly pr: number; readonly skip: string };
+export function fleetPrStep(pr: { readonly number: number; readonly state: string; readonly isDraft: boolean; readonly head: string; readonly body?: string }, held: string | null): FleetPrStep {
+  if (pr.state !== 'OPEN') return { pr: pr.number, skip: 'closed' };
+  // A body that ended without «done» left this: a person or a repair goes on with it, nobody reviews it yet.
+  const ended = /^Capsule \S+ ended (\w+);/u.exec(pr.body ?? '')?.[1];
+  if (ended && ended !== 'done') return { pr: pr.number, skip: `unfinished: the body ended ${ended}` };
+  if (held) return { pr: pr.number, skip: `held: ${held}` };
+  return { pr: pr.number, head: pr.head, ready: pr.isDraft };
+}
+
+/** FLEET-PR-REGISTERS-ITSELF — a PR of a fleet body has a check only when a goal of the conductor made it. The bodies of any other batch opened
+ *  drafts that nobody checked, reviewed or readied (12-23: 16 PRs, none landed). Such a PR now leaves draft, gets its review request and its
+ *  check in the tick that first sees it. What fails is tried again next tick: the row on the check queue is written last. */
+export function registerFleetPrs(d: SweepDeps & { ports: { held?(pr: number, view: { title?: string; labels?: readonly string[] }): string | null; prReady?(pr: number): boolean } },
+  ledger: SweepLedger & { goals: Record<string, { pr?: number | null }> }, save: () => void, log: (row: Rec) => void): FleetPrStep[] {
+  const { ports, now } = d, p = d.policy.foreignPr;
+  let list: readonly ProposalPr[] | null;
+  try { list = ports.proposalSnapshot?.() ?? null; } catch { list = null; }
+  if (!list) return [];   // sweepProposals names an unread list
+  const known = new Set(Object.values(ledger.goals).map(g => g.pr));
+  const proposal = p.proposalBranch.split('{')[0]!;
+  const fresh = list.filter(x => x.state === 'OPEN' && x.isCrossRepository === false && x.baseRefName === d.policy.ship.base && (p.ownBranch.test(x.headRefName ?? '') || p.ownBody.test(x.body ?? ''))
+    && !x.headRefName!.startsWith(proposal) && !(x.changedFiles !== undefined && x.changedFiles > p.fileCap) && !ledger.pregates[x.number] && !known.has(x.number)
+    && now.getTime() - Date.parse(x.createdAt ?? '') <= p.registerMaxAgeH * 3_600_000);
+  const steps: FleetPrStep[] = [];
+  for (const item of fresh.sort((a, b) => a.number - b.number)) {
+    if (steps.filter(s => !('skip' in s)).length >= p.registerPerTick) break;
+    const view = ports.prView(item.number);
+    if (!view) { steps.push({ pr: item.number, skip: 'unread' }); log({ kind: 'fleet-pr-registered', pr: item.number, skip: 'unread' }); continue; }
+    // The list can be minutes old: only what the PR is now decides. Another branch or base, or too many files, is not ours to touch.
+    const ours = (v: typeof view) => v.base === d.policy.ship.base && v.branch === item.headRefName && v.changedFiles! <= p.fileCap;
+    let held: string | null;
+    try { held = ports.held?.(item.number, view) ?? null; } catch { held = 'hold state unreadable'; }
+    // How many files it changes is not known: this tick leaves it alone and says so.
+    let step = view.changedFiles === undefined ? { pr: item.number, skip: 'file count unread' } as FleetPrStep : ours(view) ? fleetPrStep({ ...view, number: item.number }, held) : { pr: item.number, skip: 'changed since the list' } as FleetPrStep;
+    if (!('skip' in step)) {
+      // Each step is written down when it is done, so a later failure repeats only what is left.
+      const asked = (ledger.fleetPrReviews ??= {});
+      if (asked[step.pr] !== step.head && ports.deltaReview?.(step.pr, step.head) === true) { asked[step.pr] = step.head; save(); }
+      const last = asked[step.pr] === step.head ? ports.prView(step.pr) : null;
+      if (asked[step.pr] !== step.head) step = { pr: step.pr, skip: 'review not requested' };
+      else if (!last || last.state !== 'OPEN' || last.head !== step.head || !ours(last)) step = { pr: step.pr, skip: !last ? 'unread' : last.changedFiles === undefined ? 'file count unread' : 'moved' };
+      else if (last.isDraft && ports.prReady?.(step.pr) !== true) step = { pr: step.pr, skip: 'not readied' };
+      else {
+        ledger.pregates[step.pr] = { pr: step.pr, cell: null, world: null, version: null, state: 'queued', tried: [], requeues: 0, head: null, at: now.toISOString() };
+        delete asked[step.pr];
+        save();
+      }
+    }
+    steps.push(step);
+    log({ kind: 'fleet-pr-registered', ...step, waitedMin: Math.round((now.getTime() - Date.parse(item.createdAt!)) / 60_000) });
+  }
+  return steps;
 }
 
 /** Discover pre-upgrade drafts too. Persist successful pushes before any fallible follow-up.
@@ -261,11 +496,12 @@ export function sweepProposals(d: SweepDeps, ledger: SweepLedger, save: () => vo
     if (row.why === 'pushing') pending.add(Number(id));
     if (row.why === 'moved-during-adopt' && !row.reviewRequested) pending.add(Number(id));
     if (row.adopted && ((!row.landed && !row.ownerClosed) || !row.reviewRequested)) pending.add(Number(id));
+    if (row.carries && !row.done && !byId.has(Number(id))) pending.add(Number(id));   // it left the open list: landed or closed
   }
   const queue = [...pending].sort((a, b) => (rows[a]?.checkedAt ?? '').localeCompare(rows[b]?.checkedAt ?? ''));
   const page = queue.slice(0, Math.min(p.sweepLimit, p.openScanLimit));
   const parentOf = (id: number) => Number(pattern.exec(open.get(id)?.headRefName ?? '')?.groups?.pr ?? rows[id]?.pr);
-  const missing = [...new Set(page.map(parentOf).filter(n => Number.isSafeInteger(n) && n > 0 && !byId.has(n)))];
+  const missing = [...new Set([...page.map(parentOf), ...page.filter(id => rows[id]?.carries)].filter(n => Number.isSafeInteger(n) && n > 0 && !byId.has(n)))];
   let ended: Map<number, EndedParent> | undefined;
   try { if (missing.length) ended = ports.endedParents?.(missing); }
   catch { log({ kind: 'proposal-parents-unread' }); }
@@ -341,6 +577,53 @@ export function sweepProposals(d: SweepDeps, ledger: SweepLedger, save: () => vo
         finish();
         continue;
       }
+      if (!item && row.carries && !row.done) {
+        const end = ended?.get(id);
+        if (!end) continue;   // unread: ask again next tick
+        if (end.state === 'MERGED') {
+          row.landed = true;
+          const moved = `#${id} landed a repair of this PR at ${row.carries}. This PR has other commits, so it stays open.`;
+          // `notice` = the owner's PR is dealt with and only the comment on it is left. A comment that fails is written again next tick.
+          if (row.notice === undefined && !row.closing) {
+            if (terminal) { note('landed-owner-ended'); row.done = true; continue; }
+            // The list above can be minutes old. Both heads are read again here: the one that landed and the one the owner is at now.
+            const landed = ports.prView(id), now = ports.prView(pr);
+            if (!landed || now?.state !== 'OPEN' || now.isCrossRepository !== false || !now.branch) { note('landed-owner-unread'); continue; }
+            const git = ports.proposalGit;
+            const held = now.head.startsWith(row.carries);
+            const whole = held && git?.(['fetch', '-q', '--no-tags', '--no-write-fetch-head', d.policy.ship.remote, now.head, landed.head]).status === 0
+              ? git(['merge-base', '--is-ancestor', now.head, landed.head]).status : null;
+            if (whole === 0) {
+              row.closing = { head: now.head, branch: now.branch };
+              save();   // before the close: a process that stops here finds its own close next tick
+              if (ports.closeProposal?.(pr) !== true) { delete row.closing; note('landed-owner-close-failed'); continue; }
+            } else if (whole === 1 || !held) row.notice = moved;
+            else { note('landed-owner-unread'); continue; }
+          }
+          if (row.notice === undefined && row.closing) {
+            // GitHub cannot close «only at this head». So the branch is read after the close, and a push that came in between opens the PR again.
+            const ref = `refs/heads/${row.closing.branch}`;
+            const state = ports.prView(pr)?.state, tip = ports.proposalGit?.(['ls-remote', '--refs', d.policy.ship.remote, ref]);
+            if (!state || tip?.status !== 0) { note('landed-owner-unread'); continue; }
+            if (state !== 'CLOSED') { delete row.closing; note('landed-owner-close-failed'); continue; }   // the close never happened: judge again
+            const at = tip.stdout.trim().split('\t')[0];   // empty = the owner deleted the branch
+            if (at && at !== row.closing.head) {
+              if (ports.reopenProposal?.(pr) !== true) { note('landed-owner-reopen-failed'); continue; }
+              row.notice = moved;
+            } else {
+              row.ownerClosed = true;
+              row.notice = `#${id} continued this PR and landed, so this one is closed. Reopen it if something is missing.`;
+            }
+          }
+          save();
+          if (row.notice === undefined) continue;
+          row.commented = ports.prComment?.(pr, row.notice) === true;
+          note(!row.commented ? 'landed-comment-failed' : row.ownerClosed ? 'landed-owner-closed' : 'landed-owner-moved');
+          if (!row.commented) continue;
+        } else note('carry-closed');
+        row.done = true;
+        continue;
+      }
       if (!item || !groups) continue;
       row.head = item.headRefOid;
       delete row.proposalHead;
@@ -365,6 +648,29 @@ export function sweepProposals(d: SweepDeps, ledger: SweepLedger, save: () => vo
       if (owner.state !== 'OPEN' || owner.branch !== branch || owner.isCrossRepository !== false ||
           !SAFE_BRANCH.test(branch) || branch.startsWith('-') || branch.includes('..') || !/^[a-f0-9]{40}$/.test(owner.head)) {
         note('owner-unverified'); continue;
+      }
+      // REPAIR-PROPOSAL-LANDS: a draft on main already holds the owner's whole change on top of main, so it lands as its own PR. Before,
+      // nothing asked for its check and it waited for an owner to take it (12-23: 400 drafts, 15 taken). The pregate row readies it on GREEN.
+      if (item.baseRefName === d.policy.ship.base) {
+        row.carries = groups.base!;   // first of all: the check and the ready ask about the owner's head by this mark (continuedPr)
+        if (!owner.head.startsWith(groups.base!)) { note('owner-moved'); continue; }
+        if (item.body === undefined) { note('body-unread'); continue; }
+        const line = continuesLine(pr);
+        if (!item.body.includes(line)) {
+          row.described = false;   // also when it was there before: somebody took the line out
+          if (ports.describeProposal?.(id, `${line}\n\n${item.body}`) !== true) { note('body-not-written'); continue; }
+        }
+        const checking = ledger.pregates[id];
+        // A check that ended at another head says nothing about this one. A live one follows the head by itself. One that was finished before
+        // this draft was tied to its PR never readied it, so it runs once more.
+        const stale = checking && !['queued', 'running', 'pass'].includes(checking.state)
+          && ((checking.head && checking.head !== item.headRefOid) || (!row.described && ['handled', 'merged', 'closed'].includes(checking.state)));
+        row.described = true;
+        if (checking && !stale) { note(`check-${checking.state}`); continue; }
+        ledger.pregates[id] = { pr: id, cell: null, world: null, version: null, state: 'queued', tried: [], requeues: 0, head: null, at };
+        note('check-queued');
+        save();
+        continue;
       }
       const seat = p.ownerTitle.exec(owner.title ?? '')?.[1] ?? branch.split('/')[0]!;
       const delegated = p.autoAcceptOwners.includes(seat);

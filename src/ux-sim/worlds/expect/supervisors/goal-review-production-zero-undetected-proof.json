@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-PRODUCTION-ZERO-UNDETECTED-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "After 30 minutes without GREEN receipts or review results, zero waiting breaches and the doctor prescribes pregate supply recovery. Active intake and output keep zero waiting healthy."
+    }
+  }
+}

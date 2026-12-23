@@ -3,6 +3,7 @@ import { Command } from 'commander';
 import { spawnSync } from 'node:child_process';
 import { registerOpsCommands } from './cli/ops-cli.js';
 import { setUserConfigOverlay } from './user-config.js';
+import * as hq from './hq/hq.js';
 import * as podDispatch from './harness/harness-pod-dispatch.js';
 import * as askFleet from './self-dev/harness-ask-fleet.js';
 import { registerPublishCommands } from './cli/publish-cli.js';
@@ -154,8 +155,7 @@ describe('know CLI entry', () => {
 
   test('index registers resource status next to loop without changing their existing commands', () => {
     const names = program.commands.map(command => command.name());
-    // `def` and `land` register between `loop` and `resource` (src/index.ts).
-    expect(names.indexOf('resource')).toBe(names.indexOf('loop') + 3);
+    expect(names.slice(names.indexOf('loop'), names.indexOf('resource') + 1)).toEqual(['loop', 'def', 'land', 'land-graph', 'resource']);
     expect(program.commands.find(command => command.name() === 'resource')?.commands.map(command => command.name())).toEqual(['optimize', 'steward-pregate', 'goal-line', 'status']);
   });
 
@@ -3864,9 +3864,11 @@ describe('self gate explicit remote CLI wiring', () => {
     const remote = await import('./self-implement/gate-remote.js');
     const reservationRoot = mkdtempSync(join(tmpdir(), 'index-gate-reservation-'));
     mkdirSync(join(reservationRoot, 'release', 'gate-host-reservations'), { recursive: true });
+    const host = spyOn(hq, 'hqLocalHostName').mockReturnValue('fixture-worker');
     const placement = spyOn(remote, 'placementRemoteHosts').mockReturnValue(['msb1']);
     const actualDispatch = remote.dispatchHeavyCheck;
-    const dispatch = spyOn(remote, 'dispatchHeavyCheck').mockImplementation((opts) => {
+    const previousExitCode = process.exitCode;
+    const dispatchWithRunner = (opts: Omit<import('./self-implement/gate-remote.js').DispatchOptions, 'runLocal'>) => {
       const runner: import('./self-implement/gate-remote.js').GateRemoteRunner = {
         local(_cmd, args) {
           if (args[0] === 'status') return { rc: 0, stdout: '', stderr: '' };
@@ -3880,7 +3882,8 @@ describe('self gate explicit remote CLI wiring', () => {
         runner, settings: { ...remote.GATE_REMOTE_DEFAULTS, slotWaitSeconds: 0 }, env: {}, load1: 25,
         write: { out: (data) => output.push(String(data)), err: (data) => errors.push(String(data)) },
       });
-    });
+    };
+    const dispatch = spyOn(remote, 'dispatchHeavyCheck').mockImplementation(dispatchWithRunner);
     let localCalls = 0;
     let remoteResult: import('./self-implement/gate-remote.js').SshResult = { rc: 255, stdout: '', stderr: 'ssh unreachable' };
     const output: string[] = [];
@@ -3917,7 +3920,22 @@ describe('self gate explicit remote CLI wiring', () => {
       expect(await invoke([])).toBe(1);
       expect(localCalls).toBe(0);
       expect(errors.join('')).toContain('remote unmeasured on msb1 (stage=reproducibility, rc=unknown) — self gate without --base');
-    } finally { dispatch.mockRestore(); placement.mockRestore(); await rm(reservationRoot, { recursive: true, force: true }); }
+
+      errors.length = 0;
+      remoteResult = { rc: 255, stdout: '', stderr: 'ssh unreachable' };
+      expect(await dispatchWithRunner({
+        tool: 'ci-typecheck-changed', repo: process.cwd(), flags: { local: false },
+        candidates: () => ['msb1'], remoteArgv: ['typecheck'],
+      })).toBe(7);
+      expect(localCalls).toBe(1);
+      expect(errors.join('')).toContain('fallback to local — ssh rc=255');
+    } finally {
+      dispatch.mockRestore();
+      placement.mockRestore();
+      host.mockRestore();
+      process.exitCode = previousExitCode ?? 0;
+      await rm(reservationRoot, { recursive: true, force: true });
+    }
   });
 
   test('dispatch setup exception refuses local execution for an explicit --remote', async () => {

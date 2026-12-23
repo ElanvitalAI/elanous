@@ -33,6 +33,7 @@ const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
 const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
 const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
 const originalCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
 const originalFetch = globalThis.fetch;
 let tree: ReactTestRenderer | undefined;
 
@@ -48,6 +49,8 @@ afterEach(async () => {
   else delete (globalThis as { localStorage?: Storage }).localStorage;
   if (originalCaches) Object.defineProperty(globalThis, 'caches', originalCaches);
   else delete (globalThis as { caches?: CacheStorage }).caches;
+  if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+  else delete (globalThis as { navigator?: Navigator }).navigator;
 });
 
 function storage(failSetKey?: string): Storage {
@@ -70,7 +73,7 @@ function sharedCardAttachmentFixture(): AttachmentMeta {
   return { id: 'shared-card', filename: source.name, size: source.size, mediaType: source.type, downloadUrl: '/v1/attachments/shared-card' };
 }
 
-async function mount(opts: { acp: boolean; prefill?: string; width?: number; capture?: boolean; leading?: boolean; deferred?: boolean; mobileSimple?: boolean; actions?: boolean; search?: string; failStorageKey?: string; sessionStore?: Storage; localDraft?: string; cardOutcome?: 'done' | 'failed'; restoreFailure?: boolean; restorePending?: boolean; bare?: boolean }) {
+async function mount(opts: { acp: boolean; screenHold?: Promise<void>; prefill?: string; width?: number; capture?: boolean; leading?: boolean; deferred?: boolean; mobileSimple?: boolean; actions?: boolean; search?: string; failStorageKey?: string; sessionStore?: Storage; localDraft?: string; cardOutcome?: 'done' | 'failed'; restoreFailure?: boolean; restorePending?: boolean; bare?: boolean; failScreenPrepare?: boolean; screenClosed?: boolean }) {
   const sessionStorage = opts.sessionStore ?? storage(opts.failStorageKey);
   const localStorage = storage();
   if (opts.localDraft !== undefined) localStorage.setItem('elanous.pwa.snapshot.chatInput.singleton', JSON.stringify(opts.localDraft));
@@ -107,6 +110,25 @@ async function mount(opts: { acp: boolean; prefill?: string; width?: number; cap
     send: async (method: string, body: unknown) => {
       requests.push({ method, body });
       if (method === 'elanous/skills/list') return { entries: [{ name: 'omni-crawl', description: '웹 수집' }] };
+      if (method === 'elanous/screen') {
+        const p = body as { action?: string; app?: string };
+        if (p.action === 'prepare') {
+          if (opts.screenHold) await opts.screenHold;
+          if (opts.failScreenPrepare) throw new Error('connection lost');
+          if (p.app === 'EXCEL') return opts.screenClosed ? { ok: false, reason: 'closed', message: 'off' }
+            : { ok: true, approvalId: 'apr-1', planHash: 'hash-1', app: 'EXCEL', window: 'Book1 - Excel', text: null, save: false, cells: { rows: [['Item'], ['3'], ['=SUM(A2:A2)']], added: ['A3'], start: 'A1' } };
+          return { ok: true, approvalId: 'apr-1', planHash: 'hash-1', app: p.app ?? 'Notepad', text: '안녕', save: true };
+        }
+        if (p.action === 'run') return {
+          ok: true,
+          card: {
+            kind: 'output-card', status: 'done', title: 'Type and save in Notepad', app: 'Notepad', result: 'Done in Notepad',
+            ref: { graph: 'g', run: 'r-1', node: 'n' }, buttons: [], irreversible: [],
+            evidence: { mode: 'supervised-hand', steps: 2, frameHashes: [], stopReason: 'done', startedAt: null, endedAt: null },
+            replay: { label: 'Replay', href: '' }, focus: { before: 'Notepad', after: 'Notepad', changed: false },
+          },
+        };
+      }
       return { stopReason: 'end_turn' };
     },
   };
@@ -1028,4 +1050,81 @@ test('BROWSER-PAGE-CONTEXT-CHIP-NEXT: table chip stays local, replaces selection
   await act(async () => { await input.props.onSubmit('No attachment'); });
   expect((streams[1] as { userText: string }).userText).toBe('No attachment');
   expect(uploads).toHaveLength(0);
+});
+
+test('SKYDIVE-APP-ENTRY: typing :screen into ChatLayout renders StartCard and Approve once sends daemon run', async () => {
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Mozilla/5.0 Elanous Electron/31.0.0' } });
+  const { requests } = await mount({ acp: true });
+  const textarea = tree!.root.findByType('textarea');
+  await act(async () => { textarea.props.onChange({ target: { value: ':screen Notepad: type "안녕" and save', style: { height: '' }, scrollHeight: 40 } }); });
+  await act(async () => { textarea.props.onKeyDown({ key: 'Enter', shiftKey: false, nativeEvent: { isComposing: false }, preventDefault: () => {} }); });
+  const screenReqs = () => requests.filter(r => r.method === 'elanous/screen');
+  expect(screenReqs()).toHaveLength(1);
+  expect(screenReqs()[0]!.body).toMatchObject({ action: 'prepare', app: 'Notepad' });
+  const approve = tree!.root.find((node) => node.type === 'button' && node.props['data-elanous-action'] === 'screen-approve');
+  expect(approve.children).toContain('Approve once');
+  await act(async () => { approve.props.onClick(); });
+  expect(screenReqs()).toHaveLength(2);
+  expect(screenReqs()[1]!.body).toMatchObject({ action: 'run', approvalId: 'apr-1', planHash: 'hash-1', app: 'Notepad' });
+  expect(tree!.root.findAll((node) => node.props['data-elanous-screen-running'] === true)).toHaveLength(0);
+});
+
+test('SKYDIVE-EXCEL-BY-WORDS: a plain sentence shows its cells first, and approval sends back exactly that list', async () => {
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Mozilla/5.0 Elanous Electron/31.0.0' } });
+  const { requests } = await mount({ acp: true });
+  const say = '이 표를 엑셀에 채워 줘: Item 3';
+  const textarea = tree!.root.findByType('textarea');
+  await act(async () => { textarea.props.onChange({ target: { value: say, style: { height: '' }, scrollHeight: 40 } }); });
+  await act(async () => { textarea.props.onKeyDown({ key: 'Enter', shiftKey: false, nativeEvent: { isComposing: false }, preventDefault: () => {} }); });
+  const sent = () => requests.filter(r => r.method === 'elanous/screen').map(r => r.body as Record<string, unknown>);
+  expect(sent()).toMatchObject([{ action: 'prepare', app: 'EXCEL', say }]);
+  expect(tree!.root.find(node => node.props['data-elanous-screen-window'] === true).children).toEqual(['Book1 - Excel']);
+  const cells = tree!.root.find(node => node.props['data-elanous-screen-cells'] === true).findAllByType('td');
+  expect(cells.map(cell => [cell.children.join(''), !!cell.props['data-added']])).toEqual([['Item', false], ['3', false], ['=SUM(A2:A2)', true]]);
+  expect((tree!.root.findByType(ChatHistory).props.messages as Array<{ role: string; text: string }>).filter(m => m.role === 'user').map(m => m.text)).toEqual([say]);
+  await act(async () => { tree!.root.find(node => node.type === 'button' && node.props['data-elanous-action'] === 'screen-approve').props.onClick(); });
+  expect(sent()[1]).toMatchObject({ action: 'run', approvalId: 'apr-1', planHash: 'hash-1', app: 'EXCEL', say, rows: [['Item'], ['3'], ['=SUM(A2:A2)']] });
+});
+
+for (const late of [false, true]) test(`SKYDIVE-APP-ENTRY: leaving the conversation drops its ${late ? 'late card' : 'open card'} and starts nothing`, async () => {
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Mozilla/5.0 Elanous Electron/31.0.0' } });
+  let answer = () => {};
+  const { requests, switchSession } = await mount({ acp: true, ...(late ? { screenHold: new Promise<void>(resolve => { answer = resolve; }) } : {}) });
+  const textarea = tree!.root.findByType('textarea');
+  await act(async () => { textarea.props.onChange({ target: { value: '이 표를 엑셀에 채워 줘: Item 3', style: { height: '' }, scrollHeight: 40 } }); });
+  await act(async () => { textarea.props.onKeyDown({ key: 'Enter', shiftKey: false, nativeEvent: { isComposing: false }, preventDefault: () => {} }); });
+  const cards = () => tree!.root.findAll(node => node.props['data-elanous-screen-start-card'] === true);
+  const approve = late ? null : tree!.root.find(node => node.type === 'button' && node.props['data-elanous-action'] === 'screen-approve').props.onClick;
+  expect(cards().length > 0).toBe(!late);
+  await switchSession('session-2');
+  await act(async () => { answer(); approve?.(); await new Promise(resolve => setTimeout(resolve, 5)); });
+  expect(cards()).toHaveLength(0);
+  expect(requests.filter(r => r.method === 'elanous/screen').map(r => (r.body as { action: string }).action)).toEqual(['prepare']);
+  expect((tree!.root.findByType(ChatHistory).props.messages as Array<{ text: string }>).some(m => m.text.includes('Item 3'))).toBe(false);
+});
+
+test('SKYDIVE-EXCEL-BY-WORDS: where screen control is off the same sentence is an ordinary chat message', async () => {
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Mozilla/5.0 Elanous Electron/31.0.0' } });
+  const { requests } = await mount({ acp: true, screenClosed: true });
+  const say = '이 표를 엑셀에 채워 줘: Item 3';
+  const textarea = tree!.root.findByType('textarea');
+  await act(async () => { textarea.props.onChange({ target: { value: say, style: { height: '' }, scrollHeight: 40 } }); });
+  await act(async () => { textarea.props.onKeyDown({ key: 'Enter', shiftKey: false, nativeEvent: { isComposing: false }, preventDefault: () => {} }); });
+  expect(requests.filter(r => r.method === 'elanous/screen')).toHaveLength(1);
+  expect(tree!.root.findAll(node => node.props['data-elanous-screen-start-card'] === true)).toHaveLength(0);
+  expect((tree!.root.findByType(ChatHistory).props.messages as Array<{ role: string; text: string }>).filter(m => m.role === 'user').map(m => m.text)).toEqual([say]);
+});
+
+test('SKYDIVE-APP-ENTRY: connection lost on prepare shows a plain sentence and clears running mark', async () => {
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Mozilla/5.0 Elanous Electron/31.0.0' } });
+  const { requests } = await mount({ acp: true, failScreenPrepare: true });
+  const textarea = tree!.root.findByType('textarea');
+  await act(async () => { textarea.props.onChange({ target: { value: ':screen Notepad: type "안녕"', style: { height: '' }, scrollHeight: 40 } }); });
+  await act(async () => { textarea.props.onKeyDown({ key: 'Enter', shiftKey: false, nativeEvent: { isComposing: false }, preventDefault: () => {} }); });
+  const screenReqs = requests.filter(r => r.method === 'elanous/screen');
+  expect(screenReqs).toHaveLength(1);
+  expect(screenReqs[0]!.body).toMatchObject({ action: 'prepare', app: 'Notepad' });
+  const messages = tree!.root.findByType(ChatHistory).props.messages as Array<{ role: string; text: string }>;
+  expect(messages.some(m => m.role === 'assistant' && m.text === 'Could not reach the desktop app. Please try again.')).toBe(true);
+  expect(tree!.root.findAll((node) => node.props['data-elanous-screen-running'] === true)).toHaveLength(0);
 });

@@ -1,9 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: BOOTH-GEN3D-PHOTO
-    module: src/ux-sim/sim-world/desktop/booth-gen3d-photo.ts
-  - id: BOOTH-GEN3D-PHOTO-EDGES
-    module: src/ux-sim/sim-world/desktop/booth-gen3d-photo.ts
-  - id: BOOTH-GEN3D-PHOTO-EVENT
-    module: src/ux-sim/sim-world/desktop/booth-gen3d-photo.ts

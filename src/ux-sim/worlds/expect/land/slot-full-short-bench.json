@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-SLOT-FULL-SHORT-BENCH-FULL": {
+      "expect": "green",
+      "reason": "12-23 07:09: a host that was only full is asked again after 4 minutes, not after 45.",
+      "greenSince": "2026-12-23 TRAIN-SLOT-FULL-SHORT-BENCH"
+    },
+    "land/TRAIN-SLOT-FULL-SHORT-BENCH-MEMORY": {
+      "expect": "green",
+      "reason": "Too little memory keeps the long wait.",
+      "greenSince": "2026-12-23 TRAIN-SLOT-FULL-SHORT-BENCH"
+    },
+    "land/TRAIN-SLOT-FULL-SHORT-BENCH-UNSAID": {
+      "expect": "green",
+      "reason": "A refusal without a reason keeps the long wait.",
+      "greenSince": "2026-12-23 TRAIN-SLOT-FULL-SHORT-BENCH"
+    },
+    "land/TRAIN-SLOT-FULL-SHORT-BENCH-MEMORY-THEN-FULL": {
+      "expect": "green",
+      "reason": "A full slot said later does not shorten a memory refusal.",
+      "greenSince": "2026-12-23 TRAIN-SLOT-FULL-SHORT-BENCH"
+    },
+    "land/TRAIN-SLOT-FULL-SHORT-BENCH-LEDGER-VALUE": {
+      "expect": "green",
+      "reason": "The minutes come from the ops ledger.",
+      "greenSince": "2026-12-23 TRAIN-SLOT-FULL-SHORT-BENCH"
+    },
+    "land/TRAIN-SLOT-FULL-SHORT-BENCH-HEALTH": {
+      "expect": "green",
+      "reason": "A full slot does not count against the health of the host. No memory does.",
+      "greenSince": "2026-12-23 TRAIN-SLOT-FULL-SHORT-BENCH"
+    },
+    "land/TRAIN-SLOT-FULL-SHORT-BENCH-COLD": {
+      "expect": "green",
+      "reason": "A full slot is not a host that cannot start a check, nor one that failed the same cars twice.",
+      "greenSince": "2026-12-23 TRAIN-SLOT-FULL-SHORT-BENCH"
+    }
+  }
+}

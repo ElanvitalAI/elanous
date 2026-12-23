@@ -120,7 +120,8 @@ export function buildDoctorBundle({ outDir, now = new Date(), doctorOptions = {}
     const archiveFd = openSync(destination, 'wx', 0o600);
     let tarSucceeded = false;
     try {
-      const tar = spawnSync('tar', ['-czf', '-', '-C', work, ...files], { stdio: ['ignore', archiveFd, 'pipe'], timeout: 30_000 });
+      // Windows tar.exe reads a path argument in the ANSI code page: a Korean account folder goes in as the working folder, never as an argument.
+      const tar = spawnSync('tar', ['-czf', '-', ...files], { cwd: work, stdio: ['ignore', archiveFd, 'pipe'], timeout: 30_000 });
       tarSucceeded = !tar.error && tar.status === 0;
     } finally {
       closeSync(archiveFd);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/OFFICE-QA-FARM-DAILY-REPAIR": {
+      "expect": "green",
+      "reason": "Daily and Windows landing port rejections commit sanitized failure receipts; synthetic ports only.",
+      "greenSince": "SC-681"
+    }
+  }
+}

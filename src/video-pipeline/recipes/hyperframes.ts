@@ -6,7 +6,9 @@
  * ⛔ `npx` 를 못 부르면(spawn 실패·signal) «실패»가 아니라 `UNOBSERVED` 다.
  */
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { basename, relative, resolve } from 'node:path';
 import { type RunResult } from './ffmpeg.js';
 import { UNOBSERVED, type Recipe, type RecipeCtx, type RecipeResult } from './types.js';
@@ -28,6 +30,105 @@ interface HyperframesDeps {
     readonly read?: typeof readFileSync;
     readonly write?: typeof writeFileSync;
   };
+}
+
+export interface StoryboardEdl {
+  readonly shots: readonly { readonly kind: 'capture' | 'terminal' | 'generated'; readonly file: string; readonly duration: number; readonly caption: string }[];
+  readonly outputDir: string;
+  readonly width: number;
+  readonly height: number;
+  /** Injectable command port for deterministic offline verification. */
+  readonly run?: CommandRunner;
+}
+
+export interface HyperframesProject extends StoryboardEdl {
+  readonly timeline: readonly (StoryboardEdl['shots'][number] & { readonly start: number })[];
+  readonly duration: number;
+}
+
+export type RenderResult =
+  | { readonly outcome: 'ok'; readonly master: string; readonly subtitles: string }
+  | { readonly outcome: 'blocked' | 'unobserved'; readonly reason: string };
+
+/** Construct a timeline without side effects; all file validation happens before rendering. */
+export function composeStoryboard(edl: StoryboardEdl): HyperframesProject {
+  let duration = 0;
+  const timeline = edl.shots.map((shot) => {
+    const start = duration;
+    duration += shot.duration;
+    return { ...shot, start };
+  });
+  return { ...edl, timeline, duration };
+}
+
+const htmlEscape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+function subtitleTime(seconds: number): string {
+  const ms = Math.round(seconds * 1000);
+  return `${String(Math.floor(ms / 3600000)).padStart(2, '0')}:${String(Math.floor(ms / 60000) % 60).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')},${String(ms % 1000).padStart(3, '0')}`;
+}
+
+/** Stage privately, measure the actual rendered bytes, then publish both outputs together. */
+export async function renderStoryboard(project: HyperframesProject): Promise<RenderResult> {
+  const blocked = (reason: string): RenderResult => ({ outcome: 'blocked', reason });
+  const unobserved = (reason: string): RenderResult => ({ outcome: 'unobserved', reason });
+  if (!project.timeline.length || !Number.isFinite(project.duration) || project.duration <= 0 ||
+      !Number.isInteger(project.width) || project.width <= 0 || !Number.isInteger(project.height) || project.height <= 0 || !project.outputDir)
+    return blocked('Invalid storyboard dimensions or duration');
+  for (const shot of project.timeline) {
+    if (!['capture', 'terminal', 'generated'].includes(shot.kind) || !Number.isFinite(shot.duration) || shot.duration <= 0 ||
+        typeof shot.caption !== 'string' || typeof shot.file !== 'string' || !shot.file)
+      return blocked('Invalid storyboard shot');
+    try { if (!statSync(shot.file).isFile()) return blocked(`Missing shot: ${shot.file}`); }
+    catch { return blocked(`Missing shot: ${shot.file}`); }
+  }
+  const run = project.run ?? ((bin, args, timeout, cwd) => runHyperframes(bin, args, timeout, childEnv(), cwd));
+  let staging: string | undefined;
+  let publishedMaster: string | undefined;
+  try {
+    mkdirSync(project.outputDir, { recursive: true });
+    const master = resolve(project.outputDir, 'master.mp4');
+    const subtitles = resolve(project.outputDir, 'subtitles.srt');
+    if (existsSync(master) || existsSync(subtitles)) return blocked('Output already exists');
+    staging = mkdtempSync(join(resolve(project.outputDir), '.storyboard-'));
+    const clips = project.timeline.map((shot, i) => {
+      const name = `clip-${i}.mp4`;
+      cpSync(shot.file, join(staging!, name));
+      return `<video id="clip-${i}" class="clip" src="${htmlEscape(name)}" playsinline data-source-kind="${shot.kind}" data-start="${shot.start}" data-duration="${shot.duration}" data-track-index="1" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain"></video>`;
+    });
+    const html = `<!doctype html><html><body style="margin:0"><div data-composition-id="root" data-width="${project.width}" data-height="${project.height}" data-duration="${project.duration}">${clips.join('')}</div></body></html>`;
+    writeFileSync(join(staging, 'index.html'), html);
+    const candidate = join(staging, 'candidate.mp4');
+    // Invoke only an installed executable; never fetch a package at render time.
+    const rendered = run('hyperframes', ['render', '-o', candidate], RENDER_MS, staging);
+    if (unspawned(rendered)) return unobserved('HyperFrames renderer is unavailable');
+    if (!rendered.ok || !existsSync(candidate)) return blocked('HyperFrames render failed');
+    const probe = probeWhd(run, candidate, staging);
+    if (!probe) return unobserved('Could not measure output duration');
+    if (probe.w !== project.width || probe.h !== project.height || Math.abs(probe.d - project.duration) > DURATION_TOLERANCE_S)
+      return blocked('Output dimensions or duration failed QC');
+    const black = run('ffmpeg', ['-hide_banner', '-i', candidate, '-vf', 'blackframe=amount=98:threshold=32', '-an', '-f', 'null', '-'], PROBE_MS, staging);
+    if (!black.ok || unspawned(black)) return unobserved('Could not measure black frames');
+    if (/\bframe:\s*\d+\s+pblack:/i.test(black.err + black.out)) return blocked('Black frames failed QC');
+    const loud = run('ffmpeg', ['-hide_banner', '-i', candidate, '-af', 'volumedetect', '-vn', '-f', 'null', '-'], PROBE_MS, staging);
+    if (!loud.ok || unspawned(loud)) return unobserved('Could not measure loudness');
+    const volume = /mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/i.exec(loud.err + loud.out);
+    const peak = /max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/i.exec(loud.err + loud.out);
+    if (!volume || !peak) return unobserved('Could not measure loudness');
+    if (Number(volume[1]) < -40 || Number(peak[1]) > -1) return blocked('Loudness failed QC');
+    const srt = project.timeline.map((shot, i) => `${i + 1}\n${subtitleTime(shot.start)} --> ${subtitleTime(shot.start + shot.duration)}\n${shot.caption.replace(/[\r\n]+/g, ' ')}\n`).join('\n');
+    const stagedSubtitles = join(staging, 'subtitles.srt');
+    writeFileSync(stagedSubtitles, srt);
+    renameSync(candidate, master);
+    publishedMaster = master;
+    renameSync(stagedSubtitles, subtitles);
+    publishedMaster = undefined;
+    return { outcome: 'ok', master, subtitles };
+  } catch {
+    if (publishedMaster) { try { rmSync(publishedMaster); } catch { /* report failure below */ } }
+    return blocked('Could not render or publish storyboard');
+  } finally {
+    if (staging) { try { rmSync(staging, { recursive: true, force: true }); } catch { /* private temporary files only */ } }
+  }
 }
 
 const CHECK_MS = 120_000;

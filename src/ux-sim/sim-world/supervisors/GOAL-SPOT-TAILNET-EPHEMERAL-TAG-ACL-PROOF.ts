@@ -10,7 +10,7 @@ import type { SimWorldScenario } from '../types.js';
 const repo = resolve(import.meta.dir, '../../../..');
 const read = (path: string) => readFileSync(path, 'utf8');
 
-export function spotTailnetProof(root: string) {
+export function spotTailnetProof(root: string, actuator = join(repo, 'scripts/res/spot-actuator.sh')) {
   const home = mkdtempSync(join(root, 'spot-tailnet-'));
   const path = process.env.PATH;
   const file = (name: string) => join(home, name);
@@ -42,7 +42,7 @@ export function spotTailnetProof(root: string) {
       const arg = { ...offerArg(offer, policy), sshKey: file('key'), meshPeers: [] };
       for (const missing of [true, false]) {
         for (const name of ['request', 'cloud', 'boot', 'upload']) rmSync(file(name), { force: true });
-        const result = spawnSync('bash', [join(repo, 'scripts/res/spot-actuator.sh'), 'launch', 'spot-sim-acl', JSON.stringify(arg)], {
+        const result = spawnSync('bash', [actuator, 'launch', 'spot-sim-acl', JSON.stringify(arg)], {
           encoding: 'utf8', env: { NODE_ENV: 'test', HOME: home, TMPDIR: home, ELANOUS_CLOUD_CLI_DIR: home,
             ELANOUS_GCP_KEYLESS_ENV: file('keyless'), MISSING: missing ? 'yes' : 'no', TAILSCALE_SPOT_AUTHKEY: 'stale' },
         });

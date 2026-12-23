@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REVIEW-LOOP-ACT-BODY, module: src/ux-sim/sim-world/supervisors/REVIEW-LOOP-ACT-BODY.ts }

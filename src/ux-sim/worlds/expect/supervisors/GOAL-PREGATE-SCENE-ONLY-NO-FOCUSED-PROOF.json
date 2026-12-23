@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PREGATE-SCENE-ONLY-NO-FOCUSED-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Scene-only changes execute their pack and propagate missing or failing receipts."
+    }
+  }
+}

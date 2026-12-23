@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: COREFIX-50375-1
+    module: src/ux-sim/sim-world/supervisors/COREFIX-50375-1.ts
+    packages: [src/res-graphs, src/kit/host-readiness]

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-CAPSULE-PTY-LIVE-BRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Relay capsule PTY carries its live brain and preserves fake simulation isolation."
+    }
+  }
+}

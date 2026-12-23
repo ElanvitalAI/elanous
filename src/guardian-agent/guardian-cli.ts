@@ -151,10 +151,8 @@ export function registerGuardianCommands(loop: Command): void {
           // LOOP-TAB-PARITY step 2: the pulse is the guardian's only live tick (graphs/triggers/guardian.yaml) — its own mail, ✋ and
           // bus pass ride it (the voice's view is built only when something waits). 11-30: 3 of 85 questions answered — the voice ran
           // only on `guardian tick`, which no trigger calls.
-          const inbox = await guardianOwnInbox().catch(() => null);
-          if (inbox && (inbox.read || inbox.hands.open || inbox.fold.seen)) Object.assign(r, { inbox });
-          Object.assign(r, { cliElapsedMs: Date.now() - t0 }); // GUARDIAN-PULSE-BUDGET: the whole command (census ⊕ body ⊕ brain turns) vs the 600 s node
-          await writeGuardianTick(stateRoot(), new Date().toISOString(), r);
+          await (await import('../kit/tick-clock/report-then-mail.js')).reportThenMail(r, { startedMs: t0, endPolicy: 'pulse_mail_end_sec', policies: (await import('./def.js')).guardianDef().policies,
+            write: report => writeGuardianTick(stateRoot(), new Date().toISOString(), report), mail: () => guardianOwnInbox(undefined, () => d.probes()) });
           console.log(o.json ? JSON.stringify(r) : `guardian pulse ${r.level} · changes ${r.changes.length} · spawned ${r.spawned.join(', ') || '-'} · reaped lines ${r.reaped.length} · route ${r.route ?? '-'}`);
         } finally { d.close(); }
       } catch (e) { console.error(`guardian pulse: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
@@ -283,7 +281,7 @@ export function registerGuardianCommands(loop: Command): void {
     .action(async (id: string) => {
       const { livePulseDeps, runResidentPulse } = await import('./pulse.js');
       const census = id === 'patrol' ? await (await import('../worker/census.js')).liveWorkerCensus().catch(() => null) : null;
-      const d = { ...livePulseDeps(), census: () => census, onlySub: id as import('./subagents.js').SubAgentId };
+      const d = { ...livePulseDeps(new Date(), id as import('./subagents.js').SubAgentId), census: () => census };
       try {
         const r = runResidentPulse(d);
         if (!r.subResult) throw new Error(`sub ${id} gave no result`);

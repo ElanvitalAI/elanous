@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GRAPH-RUN-REASON-SAYS-HOW-OFTEN-PROOF": {
+      "expect": "green",
+      "reason": "Repeated failures are counted in the run reason and edge cases are preserved.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

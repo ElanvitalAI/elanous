@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49381-1": {
+      "expect": "green",
+      "reason": "Launcher transfer failures leave classified red receipts and draft PRs.",
+      "greenSince": "2026-12-23 COREFIX-49381"
+    }
+  }
+}

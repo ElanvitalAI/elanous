@@ -140,7 +140,7 @@ function waitClosed(ws: WebSocket): Promise<CloseEvent> {
   });
 }
 
-function prefixClientId(clientId: number, payload: Uint8Array): Uint8Array {
+function prefixClientId(clientId: number, payload: Uint8Array): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(payload.length + 4);
   new DataView(out.buffer).setUint32(0, clientId, false);
   out.set(payload, 4);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-E3DEB27D518DB83984FB": {
+      "expect": "red",
+      "reason": "The original failure row is missing, so the reported test cannot yet be identified or reproduced.",
+      "redReason": "reproduction incomplete"
+    }
+  }
+}

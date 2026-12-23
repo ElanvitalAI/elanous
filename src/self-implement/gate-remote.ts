@@ -14,6 +14,8 @@ import { SPAWN_SYNC_MAX_BUFFER } from '../util/spawn-sync-output.js';
 import { ensureGateHostReservationDirectory, gateHostReservationRoot, inspectReleaseGateHost, readGateHostResourcesForHost, type GateHostResourceReading } from '../release-loop/gate-host-reservation.js';
 import type { GateRemoteConfig } from '../user-config/types.js';
 import { loadHqGitOffloadPolicy, mirrorSeedScript, parseSeeded, type HqGitOffloadPolicy } from '../kit/hq-git-offload/index.js';
+import { stepWasKilled } from '../kit/gate-desk/index.js';
+import { KNOB, knobOf, liveKnobLookup, type KnobCarrier } from '../kit/resource-facts/cap-knobs.js';
 
 export type GateRemoteTool = 'self-gate' | 'ci-typecheck-changed' | 'public-export-test-run';
 
@@ -62,7 +64,7 @@ export function resolveGateRemoteSettings(config: GateRemoteConfig | undefined, 
     enabled: config?.enabled ?? envEnabled ?? GATE_REMOTE_DEFAULTS.enabled,
     ...(host && isValidGateHost(host) ? { host } : {}),
     loadThreshold: config?.loadThreshold ?? envLoad ?? guardianLoadThreshold(ncpu),
-    hostCap: Math.min(GATE_REMOTE_DEFAULTS.hostCap, Math.max(1, Math.floor(config?.hostCap ?? GATE_REMOTE_DEFAULTS.hostCap))),
+    hostCap: Math.min(MAX_HOST_CAP, Math.max(1, Math.floor(config?.hostCap ?? GATE_REMOTE_DEFAULTS.hostCap))),
     hostCaps: Object.fromEntries(Object.entries(config?.hostCaps ?? {}).filter(([key, value]) =>
       isValidGateHost(key) && Number.isSafeInteger(value) && value >= 1 && value <= MAX_HOST_CAP)),
     mirror: mirrorPattern.test(mirror) && !mirror.split('/').includes('..') ? mirror : GATE_REMOTE_DEFAULTS.mirror,
@@ -70,13 +72,14 @@ export function resolveGateRemoteSettings(config: GateRemoteConfig | undefined, 
   };
 }
 
-/** Explicit and rerouted hosts use their own slot budget; absent entries retain the default cap. */
-export function gateRemoteHostCap(settings: GateRemoteSettings, host: string): number {
+/** Explicit config hostCaps overrides stay first; otherwise read the world ledger `slots` knob, falling back to `settings.hostCap`. */
+export function gateRemoteHostCap(settings: GateRemoteSettings, host: string, lookup: (host: string) => KnobCarrier | undefined = liveKnobLookup()): number {
   const caps = settings.hostCaps;
   const bareHost = host.split('@').at(-1)!;
   const configured = caps && Object.hasOwn(caps, host) ? caps[host]
     : caps && Object.hasOwn(caps, bareHost) ? caps[bareHost] : undefined;
-  return Math.min(MAX_HOST_CAP, Math.max(1, Math.floor(configured ?? settings.hostCap)));
+  const ledger = configured === undefined ? knobOf(lookup(host) ?? (bareHost !== host ? lookup(bareHost) : undefined), KNOB.slots) : null;
+  return Math.min(MAX_HOST_CAP, Math.max(1, Math.floor(configured ?? ledger ?? settings.hostCap)));
 }
 
 /** The token after a bare `--remote` is its host when it is a valid ssh destination that is not an existing path and does
@@ -519,6 +522,8 @@ export function remoteScript(input: { mirror: string; commit: string; fetchShas:
     'umask 077',
     'PATH="$HOME/.bun/bin:/opt/homebrew/bin:$PATH"; export PATH',
     `infra() { echo "${INFRA}$1" >&2; exit 97; }`,
+    // The checkout is about 100,000 files: one process per server deletes, and this run ends without waiting for it.
+    readFileSync(join(import.meta.dir, '../../scripts/land/discard.sh'), 'utf8'),
     // `/tmp` is a 20 GiB tmpfs on WSL. One baseline checkout can exhaust it before any shard starts.
     // Keep the entire child temp tree on the host disk; a low-space host yields infra fallback.
     'TMPDIR=/var/tmp; export TMPDIR',
@@ -530,7 +535,7 @@ export function remoteScript(input: { mirror: string; commit: string; fetchShas:
     'ELANOUS_MODULE_ROOT=$(dirname "$(readlink -f "$(command -v eln)")")/../current/node_modules/elanous; export ELANOUS_MODULE_ROOT',
     'log_cleanup_failure() { ELANOUS_STATE_DIR="$HOME/.elanous" ELANOUS_MODULE_ROOT="$ELANOUS_MODULE_ROOT" bun -e \'const root=process.env.ELANOUS_MODULE_ROOT; const {debug}=await import(`${root}/src/debug/log.ts`); debug.log("git-fs.worktree", "dependency-scratch.cleanup-failed", {target:"gate-remote", reason:"scratch-cleanup-failed"}, {level:"warn"});\' >/dev/null 2>&1 || :; }',
     // `cd -P … && pwd -P`, not `realpath -e`: BSD realpath (macOS gate hosts) has no -e, so the scratch was never removed.
-    'cleanup() { status=$?; trap - EXIT; cd "$HOME" || :; parent=$(cd -P -- /var/tmp 2>/dev/null && pwd -P) || parent=; target=$(cd -P -- "$W" 2>/dev/null && pwd -P) || target=; if [ -n "$parent" ] && [ -n "$target" ] && [ -d "$W" ] && [ ! -L "$W" ] && [ "$(dirname "$target")" = "$parent" ] && [ "$(basename "$target")" = "$(basename "$W")" ]; then find -P "$target" -type d -exec chmod u+rwx {} \\; >/dev/null 2>&1 || :; rm -rf -- "$target" || log_cleanup_failure; else [ -e "$W" ] && log_cleanup_failure || :; fi; exit "$status"; }; trap cleanup EXIT',
+    'cleanup() { status=$?; trap - EXIT; cd "$HOME" || :; parent=$(cd -P -- /var/tmp 2>/dev/null && pwd -P) || parent=; target=$(cd -P -- "$W" 2>/dev/null && pwd -P) || target=; if [ -n "$parent" ] && [ -n "$target" ] && [ -d "$W" ] && [ ! -L "$W" ] && [ "$(dirname "$target")" = "$parent" ] && [ "$(basename "$target")" = "$(basename "$W")" ]; then discard "$target"; [ ! -e "$target" ] || log_cleanup_failure; else [ -e "$W" ] && log_cleanup_failure || :; fi; exit "$status"; }; trap cleanup EXIT',
     'command -v perl >/dev/null 2>&1 && command -v ps >/dev/null 2>&1 || infra supervisor-tool',
     'GATE_REMOTE_SSH_SHELL=$$; export GATE_REMOTE_SSH_SHELL',
     ...payloadLines,
@@ -559,26 +564,55 @@ const SHALLOW_REFUSED = /shallow update not allowed/u;
  *  (refs/elanous/gate/<sha> → <sha>), so «reference already exists» from a concurrent push of the same sha is success once
  *  ls-remote shows every ref naming its own sha; a ref naming another sha stays a failure. A shallow mirror («shallow update
  *  not allowed») is unshallowed once on the host and the push retried exactly once. Returns the push's own result shape. */
-export function pushGateRefs(runner: GateRemoteRunner, p: { repo: string; host: string; mirror: string; pushTarget: string; shas: readonly string[] }): ExecResult {
+type GatePushOperation = { kind: 'local'; args: string[]; cwd: string; env: NodeJS.ProcessEnv } | { kind: 'ssh'; host: string; script: string };
+type GatePushParams = { repo: string; host: string; mirror: string; pushTarget: string; shas: readonly string[] };
+function* gateRefPush(p: { repo: string; host: string; mirror: string; pushTarget: string; shas: readonly string[] }): Generator<GatePushOperation, ExecResult, ExecResult> {
   const refs = p.shas.map((sha) => `${sha}:refs/elanous/gate/${sha}`);
-  const push = (): ExecResult => runner.local('git', ['push', '--quiet', p.pushTarget, ...refs], p.repo, { timeoutMs: PUSH_TIMEOUT_MS, env: GATE_PUSH_ENV() });
-  const alreadyThere = (r: ExecResult): boolean => {
+  const push = (): GatePushOperation => ({ kind: 'local', args: ['push', '--quiet', p.pushTarget, ...refs], cwd: p.repo, env: { ...GATE_PUSH_ENV(), ELANOUS_HQ_GATE_TARGET: p.pushTarget } });
+  const alreadyThere = function* (r: ExecResult): Generator<GatePushOperation, boolean, ExecResult> {
     if (r.rc === 0 || !REF_EXISTS.test(r.stderr)) return false;
-    const ls = runner.local('git', ['ls-remote', p.pushTarget, ...p.shas.map((sha) => `refs/elanous/gate/${sha}`)], p.repo, { timeoutMs: PUSH_TIMEOUT_MS, env: GATE_PUSH_ENV() });
+    const ls = yield { kind: 'local', args: ['ls-remote', p.pushTarget, ...p.shas.map((sha) => `refs/elanous/gate/${sha}`)], cwd: p.repo, env: GATE_PUSH_ENV() };
     if (ls.rc !== 0) return false;
     const have = new Map(ls.stdout.split('\n').map((l) => l.trim().split(/\s+/u)).filter((x) => x.length === 2).map(([sha, ref]) => [ref!, sha!] as const));
     return p.shas.every((sha) => have.get(`refs/elanous/gate/${sha}`) === sha);
   };
-  let r = push();
+  let r = yield push();
   if (r.rc === 0) return r;
-  if (alreadyThere(r)) return { rc: 0, stdout: r.stdout, stderr: '' };
+  if (yield* alreadyThere(r)) return { rc: 0, stdout: r.stdout, stderr: '' };
   if (!SHALLOW_REFUSED.test(r.stderr)) return r;
   const mirror = p.mirror.startsWith('~/') ? `"$HOME"/${quote(p.mirror.slice(2))}` : quote(p.mirror);
-  const deepen = runner.ssh(p.host, `git -C ${mirror} fetch --quiet --unshallow origin || git -C ${mirror} fetch --quiet --depth=2147483647 origin\n`, PUSH_TIMEOUT_MS);
+  const deepen = yield { kind: 'ssh', host: p.host, script: `git -C ${mirror} fetch --quiet --unshallow origin || git -C ${mirror} fetch --quiet --depth=2147483647 origin\n` };
   if (deepen.rc !== 0) return { ...r, stderr: `${r.stderr.trimEnd()}\nunshallow ${p.host}:${p.mirror} failed rc=${deepen.rc}` };
-  r = push();
-  if (r.rc === 0 || alreadyThere(r)) return { rc: 0, stdout: r.stdout, stderr: '' };
+  r = yield push();
+  if (r.rc === 0 || (yield* alreadyThere(r))) return { rc: 0, stdout: r.stdout, stderr: '' };
   return r;
+}
+
+export function pushGateRefs(runner: GateRemoteRunner, p: GatePushParams): ExecResult {
+  const steps = gateRefPush(p);
+  let step = steps.next();
+  while (!step.done) {
+    const op = step.value;
+    const result = op.kind === 'local' ? runner.local('git', op.args, op.cwd, { timeoutMs: PUSH_TIMEOUT_MS, env: op.env })
+      : runner.ssh(op.host, op.script, PUSH_TIMEOUT_MS);
+    step = steps.next({ ...result, stdout: String(result.stdout), stderr: String(result.stderr) });
+  }
+  return step.value;
+}
+
+/** The same gate ref delivery, driven by an asynchronous and deadline-aware transport. */
+export async function pushGateRefsAsync(runner: {
+  local(cmd: string, args: string[], cwd: string, options: { env: NodeJS.ProcessEnv }): Promise<ExecResult>;
+  ssh(host: string, script: string): Promise<SshResult>;
+}, p: GatePushParams): Promise<ExecResult> {
+  const steps = gateRefPush(p);
+  let step = steps.next();
+  while (!step.done) {
+    const op = step.value;
+    const result = op.kind === 'local' ? await runner.local('git', op.args, op.cwd, { env: op.env }) : await runner.ssh(op.host, op.script);
+    step = steps.next({ ...result, stdout: String(result.stdout), stderr: String(result.stderr) });
+  }
+  return step.value;
 }
 
 /** HQ-GIT-FETCH-OFFLOAD ① (대표 12-09 00:3x): the gate host fetches the gate SHAs from the forge into its own mirror and writes
@@ -697,6 +731,7 @@ export function decodeRemoteRun(run: SshResult, commit: string, host: string, ms
   const tail = /^\n__GATE_REMOTE_RC=(\d{1,3})\n$/.exec(stderrBytes.subarray(marker).toString('utf8'));
   const rc = tail ? Number(tail[1]) : NaN;
   if (!(rc >= 0 && rc <= 255)) return { kind: 'infra', stage: 'rc-unparsed', rc: run.rc, stderr: stderrText, reason: 'rc-unparsed' };
+  if (stepWasKilled({ exit: rc })) return { kind: 'infra', stage: 'killed', rc, stderr: stderrText, reason: `remote-killed (exit ${rc})` };
   // The tool's stderr is exactly what came before the marker line.
   return { kind: 'ran', rc, stdout: stdoutBytes, stderr: stderrBytes.subarray(0, marker), commit, host, ms };
 }
@@ -1097,6 +1132,12 @@ export async function dispatchHeavyCheck(opts: DispatchOptions, deps: DispatchDe
   // Parity: the tool's own stdout/stderr/rc pass through unchanged; JSON gains host · remote:true,
   // and the self gate CLI appends a host diagnostic to human-readable stderr.
   debug.log('gate.remote', 'result', { tool: opts.tool, host: outcome.host, commit: outcome.commit, rc: outcome.rc, ms: outcome.ms });
+  if (outcome.rc === 0 && (opts.tool === 'ci-typecheck-changed' || opts.tool === 'self-gate')) {
+    try {
+      const { recordHqRemoteCheckPass } = require('../hq/push-check.js') as typeof import('../hq/push-check.js');
+      recordHqRemoteCheckPass(opts.repo, outcome.commit, opts.tool, outcome.host);
+    } catch { /* recording never fails the remote check */ }
+  }
   // Tool bytes pass through untouched; only a JSON object stdout is re-serialised (to add host · remote:true).
   const text = opts.json ? outcome.stdout.toString('utf8') : undefined;
   const annotated = text !== undefined ? annotateJsonStdout(text, outcome.host) : undefined;

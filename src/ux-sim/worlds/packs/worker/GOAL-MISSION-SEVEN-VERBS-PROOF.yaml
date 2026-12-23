@@ -1,0 +1,4 @@
+schema: 1
+world: worker
+scenarios:
+  - { id: GOAL-MISSION-SEVEN-VERBS-PROOF, module: src/ux-sim/sim-world/worker/GOAL-MISSION-SEVEN-VERBS-PROOF.ts }

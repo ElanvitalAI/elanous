@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-48850-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-48850-PROOF",
+      "reason": "The train resolves #48850 from the fixture repository and retains the same GREEN receipt across a merge lock deadline."
+    }
+  }
+}

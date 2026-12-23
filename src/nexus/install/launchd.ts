@@ -31,10 +31,14 @@ import { PROVIDER_ENV_SPEC, summarizeAuxiliaryAiEnv, type AuxiliaryAiEnvVar } fr
 import { elanousBinDir, elanousHomeDir, elanousStateDir } from '../../instance/cli-bin.js';
 import { stateDirSourceForChild } from '../../agent/identity-env.js';
 import { installedDesktopBundleIds } from './desktop-app.js';
+import { startupBun } from './own-bun.js';
 import { launchdTimeoutArguments } from '../../auth/launchd.js';
 
 export const LAUNCHD_LABEL = 'com.elanous.nexus';
 export const LAUNCHD_DEFAULT_THROTTLE_SECONDS = 10;
+/** Without it macOS treats the daemon and every run it starts as background work. On HQ 12-23 ten busy processes got 24 to 27 of 40 CPU
+ *  seconds that way and 39 with this value, while 41% of the CPU was idle. `launchctl kickstart` keeps the old value: bootout, then bootstrap. */
+export const LAUNCHD_PROCESS_TYPE = 'Interactive';
 
 export interface RenderLaunchdPlistOpts {
   label?: string;
@@ -45,6 +49,8 @@ export interface RenderLaunchdPlistOpts {
   stderrPath: string;
   throttleSeconds?: number;
   env?: Record<string, string>;
+  /** launchd ProcessType. Absent = no key (launchd's background default). */
+  processType?: 'Interactive';
   /**
    * MAC-BACKGROUND-ITEM-ELANOUS-NAME — bundle ids of the Elanous desktop app. macOS 13+ shows the app's name in
    * Login Items and the «can run in the background» notice instead of the executable's signer. Empty/absent → no key.
@@ -64,6 +70,7 @@ export function renderLaunchdPlist(opts: RenderLaunchdPlistOpts): string {
         .map(([k, v]) => `    <key>${escapeXml(k)}</key>\n    <string>${escapeXml(v)}</string>`)
         .join('\n') +
       '\n  </dict>\n';
+  const processType = opts.processType ? `  <key>ProcessType</key>\n  <string>${opts.processType}</string>\n` : '';
   const associated = opts.associatedBundleIds ?? [];
   const associatedBlock = associated.length === 0
     ? ''
@@ -89,7 +96,7 @@ ${args}
   </dict>
   <key>ThrottleInterval</key>
   <integer>${throttle}</integer>
-  <key>WorkingDirectory</key>
+${processType}  <key>WorkingDirectory</key>
   <string>${escapeXml(opts.workingDirectory)}</string>
   <key>StandardOutPath</key>
   <string>${escapeXml(opts.stdoutPath)}</string>
@@ -143,6 +150,13 @@ export interface LaunchdOpts {
   noStart?: boolean;
   runCli?: RunCli;
   writePlist?: (path: string, body: string) => void;
+  readPlist?: (path: string) => string | null;
+  /** Override interactive TTY detection (tests · headless callers). */
+  isInteractive?: boolean;
+  /** Prompt callback when a running service belongs to a different home. Return true to replace, false to keep unchanged. */
+  askReplaceOtherHome?: (conflict: OtherHomeServiceConflict) => Promise<boolean>;
+  /** Optional sink to record why a headless installation stopped. */
+  recordReason?: (reason: string) => void;
 }
 
 export function resolveLaunchdEnvironment(opts: LaunchdOpts = {}): LaunchdEnvironment {
@@ -200,7 +214,7 @@ function defaultCommand(): string[] {
  *    ⇒ 설치본이면 고정 경로 `…/current/node_modules/elanous/…` 로 바꾼다.
  */
 export function nexusRunCommand(
-  execPath: string = process.execPath,
+  execPath: string = startupBun(),
   script: string | undefined = process.argv[1],
   exists: (p: string) => boolean = existsSync,
 ): string[] {
@@ -306,28 +320,238 @@ export function renderAuxiliaryAiEnvNotice(notice: AuxiliaryAiEnvNotice): string
   ];
 }
 
+export interface RunningLaunchdServiceInfo {
+  loaded: boolean;
+  running: boolean;
+  pid?: number;
+  plistPath?: string;
+  home?: string;
+  elanousHome?: string;
+  stateDir?: string;
+  workingDirectory?: string;
+}
+
+export interface OtherHomeServiceConflict {
+  label: string;
+  running: RunningLaunchdServiceInfo;
+  targetHome: string;
+  targetElanousHome?: string;
+  targetStateDir?: string;
+  targetPlistPath: string;
+  mismatches: string[];
+}
+
 export type InstallOutcome =
   | { outcome: 'installed'; plistPath: string; bootstrapped: boolean; env: LaunchdEnvironment; auxiliaryAiEnvNotice?: AuxiliaryAiEnvNotice; keyCache?: KeyCachePersistResult }
+  | { outcome: 'skipped-other-home'; reason: string; headless: boolean; running: RunningLaunchdServiceInfo; targetHome: string; plistPath: string }
   | { outcome: 'not-supported'; reason: string }
   | { outcome: 'error'; reason: string; plistPath?: string };
+
+function normalizeDirPath(p: string): string {
+  const trimmed = p.trim();
+  if (trimmed === '/') return '/';
+  return trimmed.replace(/\/+$/, '');
+}
+
+function unescapeXml(s: string): string {
+  return s
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&gt;/g, '>')
+    .replace(/&lt;/g, '<')
+    .replace(/&amp;/g, '&');
+}
+
+function parsePlistConfig(xml: string): { home?: string; elanousHome?: string; stateDir?: string; workingDirectory?: string } {
+  const out: { home?: string; elanousHome?: string; stateDir?: string; workingDirectory?: string } = {};
+  const wdMatch = /<key>WorkingDirectory<\/key>\s*<string>([^<]*)<\/string>/.exec(xml);
+  if (wdMatch?.[1]) out.workingDirectory = unescapeXml(wdMatch[1]);
+  const envMatch = /<key>EnvironmentVariables<\/key>\s*<dict>([\s\S]*?)<\/dict>/.exec(xml);
+  if (envMatch?.[1]) {
+    const pairRe = /<key>([^<]+)<\/key>\s*<string>([^<]*)<\/string>/g;
+    let m: RegExpExecArray | null;
+    while ((m = pairRe.exec(envMatch[1])) !== null) {
+      const key = unescapeXml(m[1]!);
+      const val = unescapeXml(m[2]!);
+      if (key === 'HOME') out.home = val;
+      else if (key === 'ELANOUS_HOME') out.elanousHome = val;
+      else if (key === 'ELANOUS_STATE_DIR') out.stateDir = val;
+    }
+  }
+  return out;
+}
+
+function parseLaunchctlPrint(stdout: string): RunningLaunchdServiceInfo {
+  const stateMatch = stdout.match(/state\s*=\s*(\S+)/);
+  const pidMatch = stdout.match(/pid\s*=\s*(\d+)/);
+  const pathMatch = stdout.match(/^\s*path\s*=\s*(.+)$/m);
+  const wdMatch = stdout.match(/^\s*working directory\s*=\s*(.+)$/m);
+  const info: RunningLaunchdServiceInfo = {
+    loaded: true,
+    running: stateMatch?.[1] === 'running',
+  };
+  if (pidMatch) info.pid = parseInt(pidMatch[1]!, 10);
+  if (pathMatch?.[1]?.trim()) info.plistPath = pathMatch[1].trim();
+  if (wdMatch?.[1]?.trim()) info.workingDirectory = wdMatch[1].trim();
+
+  const envBlockMatch = stdout.match(/environment\s*=\s*\{([\s\S]*?)\}/);
+  if (envBlockMatch?.[1]) {
+    for (const line of envBlockMatch[1].split('\n')) {
+      const kv = /^\s*([A-Za-z0-9_]+)\s*=>\s*(.+?)\s*$/.exec(line);
+      if (!kv) continue;
+      if (kv[1] === 'HOME') info.home = kv[2]!;
+      else if (kv[1] === 'ELANOUS_HOME') info.elanousHome = kv[2]!;
+      else if (kv[1] === 'ELANOUS_STATE_DIR') info.stateDir = kv[2]!;
+    }
+  }
+  return info;
+}
+
+function defaultReadPlist(path: string): string | null {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+export async function inspectRunningLaunchdService(
+  env: LaunchdEnvironment,
+  opts: Pick<LaunchdOpts, 'runCli' | 'readPlist'> = {},
+): Promise<RunningLaunchdServiceInfo> {
+  const cli = opts.runCli ?? defaultRunCli;
+  const printResult = await cli(['launchctl', 'print', env.serviceTarget]).catch(() => ({
+    exitCode: 1,
+    stdout: '',
+    stderr: '',
+  }));
+  if (printResult.exitCode !== 0) {
+    return { loaded: false, running: false };
+  }
+  const info = parseLaunchctlPrint(printResult.stdout || '');
+  const readPlist = opts.readPlist ?? defaultReadPlist;
+  const configPath = info.plistPath ?? (existsSync(env.plistPath) ? env.plistPath : undefined);
+  if (configPath) {
+    const xml = readPlist(configPath);
+    if (xml) {
+      const parsed = parsePlistConfig(xml);
+      if (parsed.home && !info.home) info.home = parsed.home;
+      if (parsed.elanousHome && !info.elanousHome) info.elanousHome = parsed.elanousHome;
+      if (parsed.stateDir && !info.stateDir) info.stateDir = parsed.stateDir;
+      if (parsed.workingDirectory && !info.workingDirectory) info.workingDirectory = parsed.workingDirectory;
+    }
+  }
+  return info;
+}
+
+export function detectOtherHomeConflict(
+  label: string,
+  running: RunningLaunchdServiceInfo,
+  targetPlistPath: string,
+  targetServiceEnv: Record<string, string>,
+  fallbackHome: string = homedir(),
+): OtherHomeServiceConflict | null {
+  if (!running.loaded) return null;
+  const targetHome = normalizeDirPath(targetServiceEnv.HOME ?? fallbackHome);
+  const targetElanousHome = targetServiceEnv.ELANOUS_HOME ? normalizeDirPath(targetServiceEnv.ELANOUS_HOME) : undefined;
+  const targetStateDir = targetServiceEnv.ELANOUS_STATE_DIR ? normalizeDirPath(targetServiceEnv.ELANOUS_STATE_DIR) : undefined;
+  const normTargetPlist = normalizeDirPath(targetPlistPath);
+
+  const mismatches: string[] = [];
+  if (running.home && normalizeDirPath(running.home) !== targetHome) {
+    mismatches.push(`HOME=${running.home} (current: ${targetHome})`);
+  }
+  if (running.elanousHome && targetElanousHome && normalizeDirPath(running.elanousHome) !== targetElanousHome) {
+    mismatches.push(`ELANOUS_HOME=${running.elanousHome} (current: ${targetElanousHome})`);
+  }
+  if (running.stateDir && targetStateDir && normalizeDirPath(running.stateDir) !== targetStateDir) {
+    mismatches.push(`ELANOUS_STATE_DIR=${running.stateDir} (current: ${targetStateDir})`);
+  }
+  if (running.plistPath && normalizeDirPath(running.plistPath) !== normTargetPlist) {
+    mismatches.push(`plist=${running.plistPath} (current: ${normTargetPlist})`);
+  }
+  if (mismatches.length === 0) return null;
+  return {
+    label,
+    running,
+    targetHome,
+    ...(targetElanousHome ? { targetElanousHome } : {}),
+    ...(targetStateDir ? { targetStateDir } : {}),
+    targetPlistPath: normTargetPlist,
+    mismatches,
+  };
+}
+
+async function defaultAskReplaceOtherHome(conflict: OtherHomeServiceConflict): Promise<boolean> {
+  const { createInterface } = await import('node:readline/promises');
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = await rl.question(
+      `launchd service ${conflict.label} is already running for another home (${conflict.mismatches.join(', ')}). Replace it with ${conflict.targetHome}? [y/N] `,
+    );
+    return /^(?:y|yes)$/i.test(answer.trim());
+  } finally {
+    rl.close();
+  }
+}
 
 export async function installLaunchd(opts: LaunchdOpts = {}): Promise<InstallOutcome> {
   const env = resolveLaunchdEnvironment(opts);
   if (env.platform !== 'darwin') {
     return { outcome: 'not-supported', reason: `launchd install is macOS-only (current: ${env.platform})` };
   }
+  const serviceEnv = opts.env ?? defaultEnv();
+  const running = await inspectRunningLaunchdService(env, opts);
+  const conflict = detectOtherHomeConflict(env.label, running, env.plistPath, serviceEnv);
+  if (conflict) {
+    const interactive = opts.isInteractive ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
+    if (!interactive) {
+      const reason = `launchd service ${env.label} is already running for another home (${conflict.mismatches.join(', ')}); headless installation left it unchanged`;
+      opts.recordReason?.(reason);
+      if (debug.enabled) {
+        debug.log('nexus.install.launchd.other-home-skipped', env.plistPath, { reason, running, targetHome: conflict.targetHome });
+      }
+      return {
+        outcome: 'skipped-other-home',
+        reason,
+        headless: true,
+        running,
+        targetHome: conflict.targetHome,
+        plistPath: env.plistPath,
+      };
+    }
+    const ask = opts.askReplaceOtherHome ?? defaultAskReplaceOtherHome;
+    const proceed = await ask(conflict);
+    if (!proceed) {
+      const reason = `launchd service ${env.label} is already running for another home (${conflict.mismatches.join(', ')}); kept existing service unchanged`;
+      opts.recordReason?.(reason);
+      if (debug.enabled) {
+        debug.log('nexus.install.launchd.other-home-declined', env.plistPath, { reason, running, targetHome: conflict.targetHome });
+      }
+      return {
+        outcome: 'skipped-other-home',
+        reason,
+        headless: false,
+        running,
+        targetHome: conflict.targetHome,
+        plistPath: env.plistPath,
+      };
+    }
+  }
+
   const notice = auxiliaryAiEnvNotice();
   // 명시 env 를 준 호출(시험·특수 설치)은 셸 키를 건드리지 않는다.
   const keyCache = opts.env ? undefined : persistProviderKeysToCache();
 
   const plistBody = renderLaunchdPlist({
     label: env.label,
+    processType: LAUNCHD_PROCESS_TYPE,
     command: env.command,
     workingDirectory: env.workingDirectory,
     stdoutPath: env.stdoutPath,
     stderrPath: env.stderrPath,
     ...(opts.throttleSeconds !== undefined ? { throttleSeconds: opts.throttleSeconds } : {}),
-    env: opts.env ?? defaultEnv(),
+    env: serviceEnv,
     associatedBundleIds: env.associatedBundleIds,
   });
 

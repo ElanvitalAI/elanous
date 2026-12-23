@@ -30,7 +30,17 @@ const bodyHandler = createBodyHandler({ doors: {
   mission: req => liveDoors.mission({ ...req, goal: req.goal + '\n\n' + block }),
 } });
 
-export async function verifyBody(root: string, body: string, simulation?: { handler: InProcessHandler; host: string }) {
+function machineId(): string | null {
+  try {
+    const id = readFileSync('/etc/machine-id', 'utf8').trim().toLowerCase();
+    return validMachineId(id) ? id : null;
+  } catch { return null; }
+}
+
+const validMachineId = (id: unknown): id is string =>
+  typeof id === 'string' && /^[0-9a-f]{32}$/.test(id) && !/^0+$/.test(id);
+
+export async function verifyBody(root: string, body: string, simulation?: { handler: InProcessHandler; host: string; machineId?: string | null }) {
   if (!bodies.includes(body)) throw new Error('Select a body from ' + bodies.join(', '));
   if (!simulation && (testFakeLlmDefaultSelected() || testFakeLlmEnabled())) throw new Error('Live verification requires real providers');
   const workdir = mkdtempSync(join(simulation ? root : tmpdir(), 'verify-body-'));
@@ -52,7 +62,7 @@ export async function verifyBody(root: string, body: string, simulation?: { hand
     quiet: true, input: { body, ask: 'Verify the handoff', context: { workdir, focused_test: file } },
     deps: { root, inProcessHandlers: { 'parity-fixture': fixture, body: async ctx => {
       const result = await (simulation?.handler ?? bodyHandler)(ctx);
-      return { ...result, evidence: { ...result.evidence, host: simulation?.host ?? hostname(), live: !simulation } };
+      return { ...result, evidence: { ...result.evidence, host: simulation?.host ?? hostname(), machineId: simulation ? simulation.machineId : machineId(), live: !simulation } };
     } } },
   });
   return readGraphRun('body-parity', run.runId, root);
@@ -62,9 +72,9 @@ export async function verifyBody(root: string, body: string, simulation?: { hand
 export const hostKey = (host: string) => host.trim().toLowerCase().replace(/\.+$/, '').replace(/\.(local|lan|home)$/, '');
 
 // The coordinator only accepts live evidence. SimKit uses the same checks in its own universe.
-export function parity(root: string, ids: string[], simulation?: { coordinator: string }) {
-  const coordinator = simulation?.coordinator ?? hostname();
-  const rows: { body: string; runId: string; host: string }[] = [];
+export function parity(root: string, ids: string[], simulation?: { coordinator: string; machineId?: string | null }) {
+  const coordinatorId = simulation ? simulation.machineId : machineId();
+  const rows: { body: string; runId: string; host: string; machineId: string | null }[] = [];
   for (const id of new Set(ids)) {
     const run = readGraphRun('body-parity', id, root);
     const node = run.nodes.find(n => n.nodeId === 'verify');
@@ -77,13 +87,14 @@ export function parity(root: string, ids: string[], simulation?: { coordinator: 
         result.body !== input.body || !bodies.includes(result.body) || evidence?.handler !== 'body' ||
         evidence.live !== !simulation || typeof evidence.host !== 'string' || !evidence.host.trim() ||
         evidence.tried?.length !== 1 || evidence.tried[0]?.body !== result.body || evidence.tried[0]?.ended !== 'ok') continue;
-    rows.push({ body: String(result.body), runId: run.runId, host: evidence.host.trim() as string });
+    rows.push({ body: String(result.body), runId: run.runId, host: evidence.host.trim() as string,
+      machineId: validMachineId(evidence.machineId) ? evidence.machineId : null });
   }
   const missing = bodies.filter(b => !rows.some(row => row.body === b));
-  const remote = rows.filter(row => hostKey(row.host) !== hostKey(coordinator));
-  const hosts = [...new Map(remote.map(row => [hostKey(row.host), row.host])).values()];
+  const remote = rows.filter(row => validMachineId(coordinatorId) && row.machineId !== null && row.machineId !== coordinatorId);
+  const hosts = [...new Map(remote.map(row => [row.machineId, row.host])).values()];
   const remoteChild = remote.some(row => contract.doors[row.body] === 'fleet-child-harness');
-  const ok = !missing.length && remoteChild && hosts.length >= 2;
+  const ok = validMachineId(coordinatorId) && rows.every(row => row.machineId !== null) && !missing.length && remoteChild && hosts.length >= 2;
   return { ok, missing, hosts, remoteChild, rows, close: `${bodies.length - missing.length}/${bodies.length} · hosts ${hosts.length}` };
 }
 

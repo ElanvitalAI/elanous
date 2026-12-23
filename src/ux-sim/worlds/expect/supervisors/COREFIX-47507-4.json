@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-47507-4": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-47507",
+      "reason": "Unreadable requirements-python.txt reports extra packages as unknown rather than counting every package as extra, and unused runPythonCommand export is removed."
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-SUBAGENT-VERB-REMEMBER-L0-HAPPY": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Fleet pool port runs the real remember unit into scoped memory without brain workspace or tools; live adapter awaits predecessor."
+    },
+    "elan-organ/GOAL-SUBAGENT-VERB-REMEMBER-L0-WRITE-REQUEST": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Write request yields one over-reach refusal and a completed memory receipt."
+    },
+    "elan-organ/GOAL-SUBAGENT-VERB-REMEMBER-L0-QUOTA": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Quota exhaustion rotates by positive pace, retaining run ID and one memory row."
+    }
+  }
+}

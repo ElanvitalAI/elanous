@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-RUNNING-WORK-COUNTED-ONCE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-RUNNING-WORK-COUNTED-ONCE-PROOF.ts }

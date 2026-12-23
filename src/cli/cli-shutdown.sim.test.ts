@@ -3,11 +3,24 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { simCli } from '../ux-sim/in-process-cli.js';
+import { probeTrainServeShutdown, shutdownFixture } from '../ux-sim/sim-world/supervisors/train-serve-shutdown-watchdog.js';
 
 const STOP_WINDOW_MS = 5_000;
 const START_WINDOW_MS = 30_000;
 const POLL_MS = 25;
 const TEST_TIMEOUT_MS = 36_000;
+
+test.skipIf(process.platform === 'win32')('train serve watchdog also stops Git that ignores TERM', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'train-serve-resistant-'));
+  try {
+    const result = await probeTrainServeShutdown(dir, 'resistant');
+    expect(result.code).toBe(result.expectedCode);
+    expect(result.stderr).toContain('watchdog killed the command group');
+    expect(result.queue).toBe(shutdownFixture.queueLine + '\n');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, shutdownFixture.testTimeoutMs);
 
 function isRunning(pid: number): boolean {
   try {

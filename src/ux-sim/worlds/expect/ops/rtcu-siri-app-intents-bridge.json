@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-SIRI-APP-INTENTS-BRIDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Partial evidence: an unresolved RTCU instruction produces one needs-human card without contacting the screen device; the Siri bridge remains unimplemented."
+    }
+  }
+}

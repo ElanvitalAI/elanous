@@ -7,8 +7,23 @@ import type { Car } from './plan.js';
 export const SHARE_KEY = 'land-train.yaml#system_share_pct';
 export const systemOwns = (pr: number, sharePct: number): boolean => pr % 100 < sharePct;
 
+/** SYSTEM-LANDS-NAMED-KINDS: inside its share the system lands only the kinds of change named in `land-train.yaml#system_lands.named`.
+ *  What is not named waits for a person, so a rule the system does not know yet is never skipped in silence. */
+export interface SystemLands { kinds: [name: string, path: RegExp][]; named: readonly string[]; /** SYSTEM-LANDS-LEFT: how many more PRs the system may land */ left: number;
+  /** FLEET-PRS-LAND-BY-THEMSELVES: the kinds a PR of the fleet may bring besides, and how many of those landings are left (`open` = how many were opened) */ fleet?: { kinds: readonly string[]; open: number; left: number }; }
+/** The kinds of one PR. A file no kind claims is `other`. `less-tests` = a file of kind `tests` lost at least one line. */
+export function kindsOf(files: readonly { path: string; removed: string }[], kinds: SystemLands['kinds']): string[] {
+  const out = new Set<string>();
+  for (const f of files) {
+    const kind = kinds.find(([, path]) => path.test(f.path))?.[0] ?? 'other';
+    out.add(kind);
+    if (kind === 'tests' && f.removed !== '0') out.add('less-tests');
+  }
+  return [...out].sort();
+}
+
 /** The only door from a passing check to a merge. A PR of the hand line gets a `train.shadow-verdict` row and is never landed. */
-export async function landOwned(ports: Pick<TrainPorts, 'land' | 'ledger' | 'systemSharePct' | 'headVerdict'>, ...args: Parameters<TrainPorts['land']>): Promise<Awaited<ReturnType<TrainPorts['land']>> & { shadow?: boolean; unproven?: boolean }> {
+export async function landOwned(ports: Pick<TrainPorts, 'land' | 'ledger' | 'systemSharePct' | 'headVerdict' | 'unnamedKinds' | 'landsLeft'>, ...args: Parameters<TrainPorts['land']>): Promise<Awaited<ReturnType<TrainPorts['land']>> & { shadow?: boolean; unproven?: boolean }> {
   const [car, receipt, , , drill] = args as [Car, LandReceipt, unknown, unknown, unknown];
   // LAND-VERDICT-ROW (#49852 landed on 12-22 while its row was RED: someone listed it as green): the caller's word is not evidence.
   const verdict = !drill && receipt.checks === FAST_CHECKS ? ports.headVerdict?.(car) ?? 'green' : 'green';
@@ -16,11 +31,39 @@ export async function landOwned(ports: Pick<TrainPorts, 'land' | 'ledger' | 'sys
     ports.ledger({ event: 'train.verdict-refused', pr: car.pr, head: car.head, verdict });
     return { landed: false, held: true, unproven: true, detail: `cheap-check row for ${car.head.slice(0, 12)} is ${verdict}` };
   }
-  const share = drill || !ports.systemSharePct ? 100 : ports.systemSharePct();
-  if (systemOwns(car.pr, share)) return ports.land(...args);
-  ports.ledger({ event: 'train.shadow-verdict', pr: car.pr, head: car.head, main: receipt.main, commit: receipt.commit, checks: receipt.checks, verdict: 'green', sharePct: share });
-  return { landed: false, held: true, shadow: true, detail: `${SHADOW_WHY} (system share ${share}%)` };
+  const refuse = (why: string): Awaited<ReturnType<typeof landOwned>> => {
+    if (why.startsWith(UNREAD_WHY)) return { landed: false, held: true, unproven: true, detail: why };
+    const event = why.startsWith(LEFT_WHY) ? { event: 'train.none-left' } : why.startsWith(PERSON_WHY) ? { event: 'train.needs-person', kinds: why.slice(PERSON_WHY.length).split(' ') }
+      : { event: 'train.shadow-verdict', main: receipt.main, commit: receipt.commit, checks: receipt.checks, verdict: 'green', sharePct: Number(/(\d+)%\)$/.exec(why)?.[1]) };
+    ports.ledger({ ...event, pr: car.pr, head: car.head });
+    return { landed: false, held: true, shadow: true, detail: why };
+  };
+  const why = drill ? '' : notOurs(car, ports.systemSharePct?.(car) ?? 100, () => ports.unnamedKinds?.(car) ?? [], () => ports.landsLeft?.(car.pr, car) ?? true);
+  if (why) return refuse(why);
+  const landed = await ports.land(...args);
+  // The values are read again under the merge lock, minutes later. The words of that reading say why the car waits.
+  return judgedWhy(landed.detail) || landed.detail.startsWith(UNREAD_WHY) ? refuse(landed.detail) : landed;
 }
+/** Why the system may not land this PR now ('' = it may). `count` is asked last: under the merge lock it takes the landing · below 0 = the fleet's own count is used up. */
+export function notOurs(car: Pick<Car, 'pr' | 'head'>, sharePct: number, kindsNow: () => string[] | 'unread', count: () => boolean | number): string {
+  if (!systemOwns(car.pr, sharePct)) return `${SHADOW_WHY} (system share ${sharePct}%)`;
+  const kinds = kindsNow();
+  if (kinds === 'unread') return `${UNREAD_WHY}${car.head.slice(0, 12)} cannot be read`;
+  if (kinds.length) return `${PERSON_WHY}${kinds.join(' ')}`;
+  const left = Number(count());
+  return left > 0 ? '' : left < 0 ? FLEET_LEFT_WHY : LEFT_WHY;
+}
+const UNREAD_WHY = 'the changed files of ';
 export const SHADOW_WHY = 'shadow: the hand line lands this PR';
-/** A judged head waits for a new head, or for the share to reach it. It is not measured again on every backoff. */
-export const shadowWakes = (why: string, pr: number, sharePct: number): boolean => why.startsWith(SHADOW_WHY) && systemOwns(pr, sharePct);
+export const PERSON_WHY = 'person: the system may not land ';
+/** The operator opened a counted number of landings and they are used up. */
+export const LEFT_WHY = 'count: no landings are left for the system';
+const FLEET_LEFT_WHY = `${LEFT_WHY} (fleet)`;
+export const FLEET_LEFT_KEY = 'land-train.yaml#system_lands.fleet.left';
+/** The park reason of a head that passed its check and is not the system's to land. */
+export const judgedWhy = (why: string): boolean => why.startsWith(SHADOW_WHY) || why.startsWith(PERSON_WHY) || why.startsWith(LEFT_WHY);
+/** A judged head waits for a new head, for the share to reach it, for its kinds to be named, or for more landings. It is not measured again on every backoff. */
+export const shadowWakes = (why: string, pr: number, sharePct: number, named: readonly string[] = [], left = 0, fleetLeft = 0): boolean =>
+  why === FLEET_LEFT_WHY ? fleetLeft > 0 && sharePct > 0 :
+  why.startsWith(LEFT_WHY) ? left > 0 && systemOwns(pr, sharePct) :
+  why.startsWith(PERSON_WHY) ? why.slice(PERSON_WHY.length).split(' ').every(kind => named.includes(kind)) : why.startsWith(SHADOW_WHY) && systemOwns(pr, sharePct);

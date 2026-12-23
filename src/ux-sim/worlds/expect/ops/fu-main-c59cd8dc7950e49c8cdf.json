@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-C59CD8DC7950E49C8CDF": {
+      "expect": "green",
+      "reason": "The release graph rejects a mismatched adaptive edge and resumes after a failed retried gate without repeating repair.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

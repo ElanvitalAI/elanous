@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-332D5C4357B7E9E429A7-265-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-332D5C4357B7E9E429A7-265",
+      "reason": "Host verdict checks scope train.shard-attempt by main, mode, and non-infra failures, and the fleet conductor re-places the recovery unit after first capsule failure and harvests it with its PR open."
+    }
+  }
+}

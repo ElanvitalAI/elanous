@@ -1,0 +1,26 @@
+# Additional suites for the remote merged checkout. Match both sides of renames.
+- inputs:
+    - graphs/policies/liaison*.yaml
+    - graphs/policies/pipeline.yaml
+    - graphs/loop-agents/**/agent.yaml
+    - graphs/loop-agents/guardian/rnr-lint.test.ts
+    - src/kit/liaison/**
+    - src/org/**
+    - src/ux-sim/sim-world/supervisors/liaison*
+    - src/ux-sim/sim-world/supervisors/rnr*
+  tests:
+    - src/ux-sim/sim-world/supervisors/liaison-map.test.ts
+    - src/ux-sim/sim-world/supervisors/rnr-map.test.ts
+    - src/kit/liaison/liaison.test.ts
+    - src/kit/liaison/rnr.test.ts
+    - graphs/loop-agents/guardian/rnr-lint.test.ts
+- inputs:
+    - graphs/loop-agents/review-loop/**
+    - graphs/policies/review*.yaml
+    - graphs/policies/llm-pack*.yaml
+    - src/kit/review-mix/**
+    - src/kit/resource-facts/llm-pack*
+    - src/loop-agent/**
+    - src/ux-sim/sim-world/supervisors/review-loop*
+  tests:
+    - src/ux-sim/sim-world/supervisors/review-loop.test.ts

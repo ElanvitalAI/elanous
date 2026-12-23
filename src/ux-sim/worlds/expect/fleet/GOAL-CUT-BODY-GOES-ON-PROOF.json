@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-CUT-BODY-GOES-ON-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A body cut off by its tool limit or by its death is followed at once by another brain that starts from its saved files, at most twice; then a repair item names every cut. A checked blocker or a refusal is not handed on.",
+      "redReason": "the half a cut body left is thrown away and its goal starts again from main with the same brain, or waits for a person"
+    }
+  }
+}

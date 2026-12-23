@@ -9,7 +9,8 @@ import { dirname, join } from 'node:path';
 import { readStatusTick } from '../../loop-agent/status-kpi-line.js';
 import { loopAgentIdOf } from '../../loops/msg-wake.js';
 import type { CoverRow } from '../elan-organ/super-cover.js';
-import { commandPaths } from '../reap/worktree-reclaim.js';
+import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
+import { commandPaths, ignoredWork } from '../reap/worktree-reclaim.js';
 import { resolveCardedRx } from '../elan-ledger/index.js';
 import { sendOrder } from '../../msg/order-routes.js';
 import { selfBreachLogPath } from '../elan-organ/lever-pulls.js';
@@ -71,7 +72,7 @@ export function resolveCoverCard(root: string, from: string, caseKey: string, af
 
 export interface DecideResult { readonly rows: readonly DecisionRow[]; readonly digest: { readonly sent: boolean; readonly n: number } | null; readonly deferred: number }
 
-export function runOpDecide(o: { root: string; nowMs: number; heal: HealLike | null; dev?: { readonly detail: string; readonly owner?: string }; door: Door | null; ports: OpDecidePorts; policy?: OpDecidePolicy }): DecideResult {
+export function runOpDecide(o: { root: string; nowMs: number; heal: HealLike | null; dev?: { readonly detail: string; readonly owner?: string }; extraHeals?: readonly { readonly heal: HealLike; readonly dev?: { readonly detail: string; readonly owner?: string } }[]; door: Door | null; ports: OpDecidePorts; policy?: OpDecidePolicy }): DecideResult {
   const p = o.policy ?? o.ports.policy ?? loadOpDecide(undefined, opKnobs(o.root));
   const at = new Date(o.nowMs).toISOString();
   // inbox after the cursor (a byte offset · a row is read once · the rest waits when per_tick_max is spent)
@@ -82,7 +83,10 @@ export function runOpDecide(o: { root: string; nowMs: number; heal: HealLike | n
   const buf = existsSync(inboxPath) ? readFileSync(inboxPath) : Buffer.alloc(0);
   const fresh: { line: string; bytes: number }[] = [];
   for (let s0 = Math.min(cursor, buf.length), nl = buf.indexOf(0x0a, s0); nl !== -1; s0 = nl + 1, nl = buf.indexOf(0x0a, s0)) fresh.push({ line: buf.subarray(s0, nl).toString('utf8'), bytes: nl + 1 - s0 });
-  const allTickDecisions = decisionsFromHeal(o.heal, o.dev, p);
+  const allTickDecisions = [
+    ...decisionsFromHeal(o.heal, o.dev, p),
+    ...(o.extraHeals ?? []).flatMap(x => decisionsFromHeal(x.heal, x.dev, p)),
+  ];
   const tickDecisions = allTickDecisions.slice(0, p.per_tick_max);
   const deferTick = allTickDecisions.slice(p.per_tick_max);
   const rows: DecisionRow[] = [];
@@ -239,6 +243,42 @@ function sweep(d: Decision, p: OpDecidePolicy, o: { nowMs: number; door: Door | 
 }
 
 // ── live readers ──
+export interface BranchPr { readonly state?: string; readonly head?: { readonly sha?: string } }
+/** Is this tree's work over? On main already, or its PR closed (merged or not) at exactly this commit while no PR of the branch is open.
+ *  A commit made after the PR closed, an ignored file that no build writes again, or an unread fact keeps the tree. */
+export function branchSettled(path: string, branch: string, io: { git: (cwd: string, args: readonly string[]) => string | null; prs: (cwd: string, branch: string) => readonly BranchPr[] | null }): boolean | null {
+  const ignored = io.git(path, ['--no-optional-locks', 'status', '--porcelain', '--ignored', '-z']);
+  const work = ignored === null ? null : ignoredWork(path, ignored);
+  if (work === null) return null;
+  if (work.length) return false;
+  if (io.git(path, ['rev-list', '--count', 'refs/remotes/origin/main..HEAD'])?.trim() === '0') return true;
+  const head = io.git(path, ['rev-parse', 'HEAD'])?.trim();
+  const prs = head ? io.prs(path, branch) : null;
+  if (!prs) return null;
+  return !prs.some(p => p.state === 'open') && prs.some(p => p.state === 'closed' && p.head?.sha === head);
+}
+function branchPrs(cwd: string, branch: string, timeout: number, gh?: ReadWorktreesOpts['gh']): BranchPr[] | null {
+  const args = ['api', '--paginate', '--slurp', `repos/{owner}/{repo}/pulls?state=all&head={owner}:${encodeURIComponent(branch)}&per_page=100`];
+  const r = gh ? gh(args, timeout) : (() => { const x = runGhCliWithResult(args, { cwd, timeoutMs: timeout }); return { exitCode: x.exitCode, stdout: x.stdout.toString('utf8') }; })();
+  try {
+    const v: unknown = r.exitCode === 0 ? JSON.parse(r.stdout) : null;
+    if (!Array.isArray(v)) return null;
+    const pages: unknown[][] = v.length === 0 ? [] : v.every(Array.isArray) ? v : v.every(isBranchPr) ? [v] : [];
+    if (v.length > 0 && pages.length === 0) return null;
+    const prs = pages.flat();
+    return prs.every(isBranchPr) ? prs : null;
+  } catch { return null; }
+}
+
+function isBranchPr(value: unknown): value is BranchPr {
+  if (!value || typeof value !== 'object') return false;
+  const pr = value as Record<string, unknown>;
+  if (pr.state !== 'open' && pr.state !== 'closed') return false;
+  const head = pr.head;
+  return !!head && typeof head === 'object' && typeof (head as Record<string, unknown>).sha === 'string';
+}
+const worktreeReadCursors = new Map<string, string>();
+
 export interface ReadWorktreesOpts {
   /** git probes stop once this many ms passed (worktree_sweep.read_budget_sec) */
   readonly budgetMs: number;
@@ -252,12 +292,14 @@ export interface ReadWorktreesOpts {
   /** test seams (default: spawnSync git / one lsof · Date.now) — each gets its timeout: min(20 s, what is left of budgetMs) */
   readonly git?: (cwd: string, args: readonly string[], timeoutMs: number) => string | null;
   readonly cwds?: (timeoutMs: number) => readonly string[] | null;
+  readonly gh?: (args: readonly string[], timeoutMs: number) => { exitCode: number; stdout: string };
+  readonly settled?: (path: string, branch: string) => boolean | null;
   readonly clock?: () => number;
 }
 
 /** the seat's worktrees under <HQ>/seats/<seat>/.claude/wt (hq_overload.worktrees) · read-only git · one lsof for every process cwd.
- *  OP-CEO-TICK-TIMEOUT-1218: bounded — oldest dir first · a recently touched dir is skipped as «recent» without git · probing stops at
- *  the read budget or once `want` candidates are found · whatever was not probed is counted in `skipped` (kept · the next tick reads it). */
+ *  OP-CEO-TICK-TIMEOUT-1218: bounded — starts oldest-first then resumes after the last probed dir · a recently touched dir is skipped as
+ *  «recent» without git · probing stops at the read budget or once `want` candidates are found · unprobed dirs stay kept for later ticks. */
 export function readSeatWorktrees(hqRoot: string, seats: string, sub: string, seat: string, o: ReadWorktreesOpts): { repo: string; list: WorktreeFact[]; skipped: Record<string, number> } | null {
   const repo = join(hqRoot, seats, seat);
   const dir = join(repo, sub);
@@ -285,11 +327,17 @@ export function readSeatWorktrees(hqRoot: string, seats: string, sub: string, se
   const mtime = (f: string) => { try { return statSync(f).mtimeMs; } catch { return null; } };
   const dirs = readdirSync(dir, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => ({ path: join(dir, e.name), m: mtime(join(dir, e.name)) }))
     .sort((a, b) => (a.m ?? Infinity) - (b.m ?? Infinity));
+  const priorPath = worktreeReadCursors.get(dir);
+  const priorIndex = priorPath ? dirs.findIndex(item => item.path === priorPath) : -1;
+  const start = priorIndex < 0 || dirs.length === 0 ? 0 : (priorIndex + 1) % dirs.length;
+  const orderedDirs = [...dirs.slice(start), ...dirs.slice(0, start)];
+  if (!dirs.length) worktreeReadCursors.delete(dir);
   const skipped: Record<string, number> = {};
   const skip = (why: string) => { skipped[why] = (skipped[why] ?? 0) + 1; };
+  const settled = o.settled ?? ((path: string, branch: string) => branchSettled(path, branch, { git, prs: (cwd, b) => { const ms = left(PROBE_MS); return ms > 0 ? branchPrs(cwd, b, ms, o.gh) : null; } }));
   const list: WorktreeFact[] = [];
   let found = 0;
-  for (const { path, m } of dirs) {
+  for (const { path, m } of orderedDirs) {
     if (m !== null && o.nowMs - m < o.unusedMin * 60_000) { skip('recent'); continue; } // not-policy: unit conversion
     if (found >= o.want) { skip('not-probed'); continue; }
     if (clock() - t0 >= o.budgetMs) { skip('read-budget'); continue; }
@@ -298,10 +346,14 @@ export function readSeatWorktrees(hqRoot: string, seats: string, sub: string, se
     const times = [m, gitDir ? mtime(join(gitDir, 'HEAD')) : null, gitDir ? mtime(join(gitDir, 'index')) : null];
     const status = git(path, ['--no-optional-locks', 'status', '--porcelain']);
     const branch = git(path, ['symbolic-ref', '--short', '-q', 'HEAD'])?.trim() || null;
-    const f: WorktreeFact = { path, branch, clean: status === null ? null : status.trim() === '', lastUsedMs: times.some(t => t === null) ? null : Math.max(...(times as number[])),
+    const f0: Omit<WorktreeFact, 'settled'> = { path, branch, clean: status === null ? null : status.trim() === '', lastUsedMs: times.some(t => t === null) ? null : Math.max(...(times as number[])),
       cwdInside: cwds.some(c => c === path || c.startsWith(`${path}/`)), primary: path === repo };
+    // the PR read costs a network call, so only a tree that passes everything else is asked
+    const open = !!f0.branch && f0.clean === true && !f0.cwdInside && !f0.primary && f0.lastUsedMs !== null && o.nowMs - f0.lastUsedMs >= o.unusedMin * 60_000; // not-policy: unit conversion
+    const f: WorktreeFact = { ...f0, settled: open ? settled(path, f0.branch!) : null };
     list.push(f);
-    if (f.branch && f.clean === true && !f.cwdInside && !f.primary && f.lastUsedMs !== null && o.nowMs - f.lastUsedMs >= o.unusedMin * 60_000) found++; // not-policy: unit conversion
+    worktreeReadCursors.set(dir, path);
+    if (f.settled === true) found++;
   }
   return { repo, list, skipped };
 }

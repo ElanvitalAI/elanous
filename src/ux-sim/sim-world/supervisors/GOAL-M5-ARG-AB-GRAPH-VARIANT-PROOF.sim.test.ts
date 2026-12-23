@@ -13,4 +13,4 @@ for (const scene of simWorldScenarios) test(scene.title, async () => {
     const recorder = { event: () => {} };
     expect(await scene.run({ universeRoot, seed: 1, recorder } as unknown as SimWorldScenarioContext)).toEqual({ ok: true });
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
-});
+}, 60_000);

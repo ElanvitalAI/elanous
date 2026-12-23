@@ -122,10 +122,10 @@ describe('CEO-SUBSCRIPTION-WEEKLY-PACING — Guardian fuel & pulse verification'
 
       // 1) Remaining %, resetsAt, pace, and state measured for every subscription account:
       const byId = new Map(weekly.accounts.map((a) => [a.id, a]));
-      expect(byId.get('openai-codex:third')?.remainingPercent).toBe(80);
+      expect(byId.get('openai-codex:third')?.remainingPercent).toBe(75); // to its 95 % line
       expect(byId.get('openai-codex:third')?.state).toBe('cold');
       expect(byId.get('openai-codex:third')?.factor).toBe(1.5);
-      expect(byId.get('openai-codex:team')?.remainingPercent).toBe(50);
+      expect(byId.get('openai-codex:team')?.remainingPercent).toBe(45);
       expect(byId.get('openai-codex:team')?.state).toBe('hot');
       expect(byId.get('openai-codex:team')?.factor).toBe(0.5);
       expect(byId.get('openai-codex:default')?.remainingPercent).toBe(0);

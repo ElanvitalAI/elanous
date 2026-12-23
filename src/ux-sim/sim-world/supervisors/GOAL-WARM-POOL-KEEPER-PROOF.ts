@@ -32,7 +32,8 @@ export async function cutScene(root: string, enabled = true) {
     blocked.runRateUsd = () => Number.MAX_SAFE_INTEGER;
     assert.ok(!(await w.walk('guardian-spot-workers', blocked)).includes('launch'), 'money guard');
     const path = await w.walk('guardian-spot-workers', deps());
-    assert.ok(path.includes('onboard'), path.join('/'));
+    // #52187: join and onboarding run inside the separate prepare graph.
+    assert.deepEqual(path, ['facts', 'guard', 'decide', 'launch', 'report', 'done', 'prepare', 'done']);
     const workers = w.fleet().workers;
     assert.equal(workers.length, 3);
     assert.ok(workers.every(x => x.market === 'spot' && x.state === 'ready'));
@@ -81,7 +82,13 @@ export async function cutScene(root: string, enabled = true) {
     sweep();
     assert.equal((await tick()).retire.length, 2);
     await w.walk('guardian-spot-workers', deps());
-    assert.equal(w.fleet().workers.filter(x => x.state === 'ready').length, 1);
+    // #49548: even a single servable request protects the whole spot supply.
+    assert.equal(w.fleet().workers.filter(x => x.state === 'ready').length, 3);
+    assert.ok(w.events().some(e => e.kind === 'guard-deny' && String(e.deny).includes('Servable demand 1')));
+    input.approved = 0;
+    await tick();
+    await w.walk('guardian-spot-workers', deps());
+    assert.equal(w.fleet().workers.filter(x => x.state === 'ready').length, 0);
   } finally { w.restoreEnv(); }
 }
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

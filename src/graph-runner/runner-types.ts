@@ -9,6 +9,7 @@ import type { GrowthDecisionDeps, GrowthProposer, GrowthRecipeEffect } from './g
 import type { DecisionEntry } from '../decisions/decision-ledger.js';
 import type { EffectRecovery, InProcessHandlerRegistry } from './in-process-registry.js';
 import type { GraphCapabilityProviders } from './capabilities.js';
+import type { HandMark } from './hand-mark.js';
 import type { LoopRelationsRegistryContext } from './loop-relations.js';
 import type { AppBuildArgPlan } from './app-build/arg-repair-adapter.js';
 import type { GraphMemoryIdentity } from './graph-memory.js';
@@ -46,6 +47,12 @@ export interface GraphRunState extends GraphRunAdaptiveState, GraphRunReleaseSta
   s2RunOwnerId?: string;
   startedAt?: string;
   finishedAt?: string;
+  /** Who started a run that no trigger window started: `person` or the name of the part of the system. */
+  startedBy?: string;
+  /** What a person did to this run from outside: a stop, a cancel, a typed resume. */
+  handActs?: string[];
+  /** RUN-WITHOUT-A-HAND: did a person touch this run; written with `finishedAt`. */
+  hand?: HandMark;
   pid?: number;
   pidStartedAt?: string;
   activeNode?: { nodeId: string; pid: number; pidStartedAt: string };
@@ -100,6 +107,8 @@ export interface GraphRunState extends GraphRunAdaptiveState, GraphRunReleaseSta
   pending?: { nodeId: string; message: string; since: string; inputSha256?: string; memoryItemId?: string; memoryTarget?: 'template' | 'global'; approvalNonce?: string; notifiedAt?: string; decision?: 'approved' | 'rejected'; outcome?: string; decidedBy?: string; decidedAt?: string;
     /** Declared HITL options, pinned at pause only when a node declares 3+ (2-option nodes keep the yes/no record unchanged). */
     choices?: Array<{ key: string; exit: string; default?: boolean }>;
+    /** Present only when the approval recipe declares `irreversible: false`. Absent = treat as irreversible. */
+    irreversible?: false;
     /** The option key a person chose among `choices`; absent for yes/no approvals. */
     choice?: string };
   approvalSourceHash?: string;
@@ -270,6 +279,8 @@ export interface GraphRunOptions extends GraphRunReleaseOptions {
     classifyGrowthRecipe?: (node: GraphNodeSpec, resolved: { command?: string; approval?: string }) => GrowthRecipeEffect;
     growthDecision?: GrowthDecisionDeps & { list?: (filters: { status: 'all' }) => DecisionEntry[] };
     inProcessHandlers?: InProcessHandlerRegistry;
+    /** Who starts this run: `person` or the name of the part of the system (RUN-WITHOUT-A-HAND). */
+    startedBy?: string;
     /** Generic provider bindings for the closed `cap:<name>` capability vocabulary. */
     capabilityProviders?: GraphCapabilityProviders;
     /** Executor ports, egress allowlist, and secret resolver for declarative plugin tool nodes. */

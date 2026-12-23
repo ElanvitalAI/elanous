@@ -10,6 +10,7 @@ import { readContextBus } from '../../../op-context-bus/bus.js';
 import { runFedKpiCli } from '../../../fed-state/fed-cli.js';
 import { gather } from '../../../kit/flow-council/node.js';
 import { setElanousConfigDir, getElanousConfigDirOverride, resetElanousConfigDir } from '../../../elanous-config-dir.js';
+import { adviseLeaving } from '../../../worker/spot-park.js';
 import { opsNumber } from '../../../kit/ops-values/reader.js';
 
 test('synthetic ledgers -> federation, guardian, council and owner transitions', async () => {
@@ -55,6 +56,16 @@ test('synthetic ledgers -> federation, guardian, council and owner transitions',
     events('loop-agents/fleet-conductor/events.jsonl',kept);
     expect(mails[0]).toContain(formatJointKpi(k));
     expect(JSON.parse(readFileSync(path('spot-workers/status.json'),'utf8')).fleetSpot).toEqual(k);
+    // Advised spots with nothing to do: up to the limit the number is shown, past it the owner is told.
+    const limit = opsNumber('fleet-spot-kpi.yaml#advised_idle_n',root), many = Array.from({length:limit+1},(_,i)=>({...worker,host:`advised-${i}`}));
+    put('spot-workers/fleet.json',{...fleet,workers:many});
+    const advised = () => { const seen = jointKpi(root,now,res); return [seen.advisedIdle!.length,seen.checks.find(c=>c.key==='fleet-spot-advised-idle')!.active,formatJointKpi(seen).includes(`idle after the cloud's advice: ${seen.advisedIdle!.length}`)]; };
+    for (const w of many.slice(1)) adviseLeaving(root,w.host,at(1),now,now+60000);
+    expect(advised()).toEqual([limit,false,true]);
+    adviseLeaving(root,many[0]!.host,at(1),now,now+60000);
+    expect(advised()).toEqual([limit+1,true,true]);
+    expect(jointKpi(root,now,res).checks.find(c=>c.key==='fleet-spot-advised-idle')!.owner).toBeTruthy();
+    put('spot-workers/fleet.json',fleet);
     const live = {map:{nodes:[],edges:[]},version:null,unmeasured:[]} as unknown as Parameters<typeof gather>[2];
     expect(JSON.parse(gather(root,now,live).agenda).fleetSpot).toEqual(k);
     const output = spyOn(console,'log').mockImplementation(()=>{});

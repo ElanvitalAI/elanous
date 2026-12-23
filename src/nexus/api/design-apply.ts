@@ -4,7 +4,7 @@ import { join, relative, sep } from 'node:path';
 import { createTwoFilesPatch } from 'diff';
 import { parse as parseYaml } from 'yaml';
 
-import { previewDesignApply, type DesignApplyPreview } from '../../../apps/desktop/src/design/apply-to-code.js';
+import { applyToCode, previewDesignApply, rereadDesignLayer, type DesignApplyPreview } from '../../../apps/desktop/src/design/apply-to-code.js';
 import type { DesignBoard } from '../../../apps/desktop/src/design/design-model.js';
 import { debug } from '../../debug/log.js';
 import { contractDocumentBlock } from '../../kit/goal-contract/index.js';
@@ -200,6 +200,14 @@ export async function handleDesignApply(
         return jsonResponse({ ok: true, status: 'rolled-back' });
       } finally { if (fd !== undefined) closeSync(fd); }
     }
+    if (body.action === 'reread' && typeof body.dataEl === 'string'
+      && /^[A-Za-z0-9_.:-]+$/u.test(body.dataEl)
+      && Object.keys(body).every(key => key === 'action' || key === 'dataEl')) {
+      const board = loadBoard();
+      if (!board) return fail(404, 'board-not-found');
+      try { return jsonResponse({ ok: true, status: 'reread', board: rereadDesignLayer(root, board, body.dataEl) }); }
+      catch (error) { return fail(422, error instanceof Error ? error.message : 'CSS could not be read'); }
+    }
     if (body.action === 'preview') {
       if (Object.keys(body).some(key => !['action', 'dataEl', 'properties'].includes(key))
         || typeof body.dataEl !== 'string' || !/^[A-Za-z0-9_.:-]+$/u.test(body.dataEl)
@@ -222,7 +230,7 @@ export async function handleDesignApply(
       return jsonResponse({ ok: true, status: 'ready', id, file, diff });
     }
 
-    if ((body.action !== 'approve' && body.action !== 'reject') || typeof body.id !== 'string'
+    if ((body.action !== 'approve' && body.action !== 'reject' && body.action !== 'apply') || typeof body.id !== 'string'
       || Object.keys(body).some(key => key !== 'action' && key !== 'id')) return fail(400, 'invalid-decision');
     const card = pending.get(body.id);
     if (!card || card.root !== root || card.boardId !== boardId) return fail(409, 'confirmation closed or expired');
@@ -238,6 +246,13 @@ export async function handleDesignApply(
     if (!preview || preview.status !== 'ready' || fingerprint(preview) !== card.fingerprint) {
       pending.delete(body.id);
       return fail(409, 'source or mapping changed; request a new preview');
+    }
+    if (body.action === 'apply') {
+      const result = applyToCode({ project: root, file: preview.file }, [{ selector: preview.selector, properties: card.properties }], preview.before);
+      if (result.status !== 'applied') return fail(result.reason.toLowerCase().includes('conflict') ? 409 : 422, result.reason);
+      pending.delete(body.id);
+      debug.log('design.apply', 'css-applied', { boardId, id: body.id });
+      return jsonResponse({ ok: true, status: 'applied' });
     }
     const goalFile = createGoal(root, body.id, preview);
     if (receipts.size >= maxPending) receipts.delete(receipts.keys().next().value!);

@@ -225,21 +225,21 @@ describe('HAND-WORKTREE-AGE-HYGIENE — the guardian row of one host', () => {
 });
 
 describe('HAND-WT-ORPHAN-REAP (12-19 minim5: 20 orphan trees · ~25 GB kept as git-unreadable at 100 % disk)', () => {
-  test('plan: an orphan past busy and recent goes (orphan-salvage-remove · counts toward the run cap) · a non-orphan git-unreadable tree stays', () => {
+  test('plan: an orphan where git cannot answer stays fail-closed (git-unreadable) alongside a non-orphan git-unreadable tree', () => {
     expect(planHandTrees([
       { path: '/h/A/work/orphan', recent: false, busy: false, dirty: null, orphan: true },
       { path: '/h/A/work/orphan-busy', recent: false, busy: true, dirty: null, orphan: true },
       { path: '/h/A/work/orphan-new', recent: true, busy: false, dirty: null, orphan: true },
       { path: '/h/A/work/nogit', recent: false, busy: false, dirty: null },
     ], P)).toEqual([
-      { path: '/h/A/work/orphan', verdict: 'orphan-salvage-remove' },
+      { path: '/h/A/work/orphan', verdict: 'keep', why: 'git-unreadable' },
       { path: '/h/A/work/orphan-busy', verdict: 'keep', why: 'busy' },
       { path: '/h/A/work/orphan-new', verdict: 'keep', why: 'recent' },
       { path: '/h/A/work/nogit', verdict: 'keep', why: 'git-unreadable' },
     ]);
   });
 
-  test('a real pass under pressure: the gitdir pruned under a tree → orphan → its later edits salvaged as files → removed · a healthy old tree is still removed by git', () => {
+  test('a real pass under pressure: the gitdir pruned under a tree → orphan is kept fail-closed in kept · a healthy old tree is still removed by git', () => {
     const h = handRoot();
     const orphan = h.tree('HAND-07', 'work-next-exclusions');
     writeFileSync(join(orphan, 'edited.ts'), 'export const x = 1;\n');
@@ -251,13 +251,11 @@ describe('HAND-WT-ORPHAN-REAP (12-19 minim5: 20 orphan trees · ~25 GB kept as g
     age(orphan, new Date('2026-12-01T00:00:00Z')); age(healthy, new Date('2026-12-01T00:00:00Z'));
     const r = runHandWtAge({ root: h.root, apply: true, homeDir: tmp('home-') }, deps({ freeMb: [111, 26000] })); // a temp home — pressure mode reclaims home caches
     expect(r.mode).toBe('pressure');
-    expect([...r.removed].sort()).toEqual([healthy, orphan].sort());
-    expect(r.salvaged).toEqual([orphan]);
-    expect(existsSync(orphan)).toBe(false);
-    const sal = join(h.root, '_salvage', '20261205');
-    expect(readdirSync(sal)).toContain('HAND-07__worktrees__work-next-exclusions.orphan');
-    // negative: without orphan detection the same tree would be kept as git-unreadable (the 12-19 deadlock)
-    expect(planHandTrees([{ path: orphan, recent: false, busy: false, dirty: null }], P)[0]).toEqual({ path: orphan, verdict: 'keep', why: 'git-unreadable' });
+    expect(r.removed).toEqual([healthy]);
+    expect(r.salvaged).toEqual([]);
+    expect(r.kept['git-unreadable']).toBe(1);
+    expect(existsSync(orphan)).toBe(true);
+    expect(readFileSync(join(orphan, 'edited.ts'), 'utf8')).toBe('export const x = 1;\n');
   });
 
   test('salvage keeps only edits after the tree was made (node_modules · .git skipped) and refuses past salvage_max_mb', () => {
@@ -307,7 +305,7 @@ describe('HAND-WT-ORPHAN-REAP r1c — real passes', () => {
   };
   const count = (d: string): number => { let n = 0; for (const x of readdirSync(d, { withFileTypes: true })) n += x.isDirectory() ? count(join(d, x.name)) : 1; return n; };
 
-  test('(a) an unreadable folder · (b) an entry lstat cannot read: the real pass keeps the orphan byte-for-byte with the reason · permissions back → the same pass removes it', () => {
+  test('(a) an unreadable folder · (b) an entry lstat cannot read: the real pass keeps the orphan byte-for-byte with git-unreadable · permissions back → still kept fail-closed', () => {
     const h = handRoot();
     const a = orphanIn(h, 'HAND-07', 'locked-dir'); mkdirSync(join(a, 'locked')); writeFileSync(join(a, 'locked', 'work.ts'), 'edit-a\n');
     const b = orphanIn(h, 'HAND-08', 'no-search'); mkdirSync(join(b, 'nox')); writeFileSync(join(b, 'nox', 'work.ts'), 'edit-b\n');
@@ -318,15 +316,16 @@ describe('HAND-WT-ORPHAN-REAP r1c — real passes', () => {
     try {
       const r = runHandWtAge({ root: h.root, apply: true, homeDir: tmp('home-') }, deps({ freeMb: [111, 111] }));
       expect(r.removed).toEqual([]);
-      expect(r.kept['orphan-salvage-unreadable']).toBe(2);
+      expect(r.kept['git-unreadable']).toBe(2);
       expect(existsSync(a) && existsSync(b)).toBe(true);
     } finally { execFileSync('chmod', ['755', join(a, 'locked')]); execFileSync('chmod', ['755', join(b, 'nox')]); }
     expect({ a: count(a), b: count(b) }).toEqual(before);
     expect(readFileSync(join(a, 'locked', 'work.ts'), 'utf8')).toBe('edit-a\n'); expect(readFileSync(join(b, 'nox', 'work.ts'), 'utf8')).toBe('edit-b\n');
-    // contrast: readable again → the same pass salvages and removes both (the refusal alone kept them)
+    // contrast: readable again → still kept fail-closed because git cannot read an orphan
     age(a, new Date('2026-12-01T00:00:00Z')); age(b, new Date('2026-12-01T00:00:00Z'));
     const r2 = runHandWtAge({ root: h.root, apply: true, homeDir: tmp('home-') }, deps({ freeMb: [111, 111] }));
-    expect([...r2.removed].sort()).toEqual([a, b].sort());
+    expect(r2.removed).toEqual([]);
+    expect(r2.kept['git-unreadable']).toBe(2);
   });
 
   test('FLEET-MISSION-CAPSULE: a finished mission capsule (pid gone · clean tree/ worktree) keeps its receipts and goes · dirty tree or live pid stays · an unknown layout is counted', () => {
@@ -358,6 +357,29 @@ describe('HAND-WT-ORPHAN-REAP r1c — real passes', () => {
     expect(r.kept).toMatchObject({ 'fleet-checkout-dirty': 1, busy: 1, 'fleet-layout-unknown': 1, 'fleet-pid-unreadable': 2, 'fleet-tree-unreadable': 1 });
     expect(readdirSync(join(h.root, '_salvage', '20261205'))).toEqual(expect.arrayContaining(['fleet__fc-202612112035-1.receipt.json', 'fleet__fc-202612112035-1.result.md']));
   });
+});
+
+test('real pass preserves tag-only commits and commits behind stale remote-tracking refs', () => {
+  const h = handRoot();
+  const origin = join(tmp('origin-'), 'o.git');
+  git(h.repo, 'clone', '-q', '--bare', h.repo, origin);
+  const parent = join(h.root, 'HAND-01', 'work'); mkdirSync(parent, { recursive: true });
+  const clone = (name: string) => {
+    const t = join(parent, name); git(h.repo, 'clone', '-q', origin, t);
+    git(t, 'config', 'user.email', 't@t'); git(t, 'config', 'user.name', 't'); return t;
+  };
+  const tagged = clone('tag-only');
+  writeFileSync(join(tagged, 'unique'), 'tag only'); git(tagged, 'add', '.'); git(tagged, 'commit', '-qm', 'tag only');
+  git(tagged, 'tag', 'only-copy'); git(tagged, 'reset', '--hard', 'HEAD~1');
+  const stale = clone('stale-remote');
+  git(stale, 'checkout', '-qb', 'lost'); writeFileSync(join(stale, 'unique'), 'stale remote');
+  git(stale, 'add', '.'); git(stale, 'commit', '-qm', 'lost'); git(stale, 'push', '-q', 'origin', 'lost');
+  git(origin, 'update-ref', '-d', 'refs/heads/lost');
+  expect(git(stale, 'rev-parse', 'refs/remotes/origin/lost').trim()).toBe(git(stale, 'rev-parse', 'HEAD').trim());
+  const old = new Date('2026-11-01T00:00:00Z'); age(tagged, old); age(stale, old);
+  const r = runHandWtAge({ root: h.root, apply: true, policy: P }, deps({ freeMb: [900_000] }));
+  expect(r.kept['commits-only-here']).toBe(2);
+  expect(existsSync(tagged)).toBe(true); expect(existsSync(stale)).toBe(true);
 });
 
 test('a folder whose commits or stash exist nowhere else stays, and so does the home page clone, however old', () => {

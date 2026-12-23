@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: SEATS-READ-SANITIZE
-    module: src/ux-sim/sim-world/desktop/seats-read-sanitize.ts

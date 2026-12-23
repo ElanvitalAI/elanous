@@ -1,3 +1,5 @@
+import { watchAutoPaid } from '../kit/resource-facts/auto-paid.js';
+import { watchPolicyReach, type ReachRecord } from '../kit/resource-facts/policy-reach.js';
 import { creditBurnDue, watchCodexCreditBurn, type CreditBurnPorts } from '../kit/resource-facts/codex-credit-burn.js';
 // LLM-PHASE-BY-GUARDIAN — the 연료관's I/O around planFuelPhase (fuel-phase.ts): read pack ⊕ ledger ⊕ usage ⊕ credit balances,
 // write the ONE `llm-state` fact, hold/clear its own floor overrides, raise a CEO money card for a phase no YAML budget
@@ -29,6 +31,8 @@ export interface PhaseCard {
 }
 export interface FuelPhasePorts {
   readonly creditBurn?: CreditBurnPorts;
+  /** HQ-POLICY-REACH — who holds HQ's overrides now, and send them again (its own process). */
+  readonly policyReach?: { readonly record: () => ReachRecord | null; readonly send: () => void };
   readonly now: Date;
   /** The operator's day of `now` (credit budgets are per day). */
   readonly day: string;
@@ -168,6 +172,11 @@ export function runFuelPhase(p: FuelPhasePorts): FuelPhaseResult {
   if (p.creditBurn) plan.state.creditSources = p.creditBurn.sources;
   if (p.creditBurn) {
     watchCodexCreditBurn({ now, previous: prev, current: plan.state, pack: loaded.pack, sent: p.sent, mark: p.mark, active, resets, ledger, ports: p.creditBurn });
+    if (p.creditBurn.autoPaid) watchAutoPaid({ day: p.day, alertUsd: loaded.pack.autoPaidAlertUsd, hosts: p.creditBurn.autoPaid(p.day), sent: p.sent, mark: p.mark, alert: p.creditBurn.alert });
+    if (p.policyReach) {
+      watchPolicyReach({ record: p.policyReach.record(), alertMin: loaded.pack.overrides.reachAlertMin, now, sent: p.sent, mark: p.mark, alert: p.creditBurn.alert });
+      p.policyReach.send();
+    }
     p.mark('codex-credit-burn-sampled', now.toISOString());   // only a pass that had burn ports sampled the burn
   }
   if (plan.changed) { r.recordLlmPolicyEvent(plan.state, ledger); resetLlmDecisionCache(); acts.push('state'); }

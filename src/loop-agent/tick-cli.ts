@@ -52,10 +52,20 @@ export function isSupervisorTickRecord<T extends object>(tick: T): tick is T & {
 
 type InboxPass = typeof import('./own-inbox-pass.js').liveOwnInboxPass;
 
+const TICK_END_MARGIN_SEC = 60; // not-policy: process start ⊕ exit around the tick
+async function tickWallSec(id: string): Promise<number> {
+  const { lintAgentDir } = await import('./v3/agent-yaml.js');
+  const { cardsRoot } = await import('./card.js');
+  const wall = lintAgentDir(join(cardsRoot(), id), { triggersDir: join(cardsRoot(), '..', 'triggers') }).compiled?.policies.tick_wall_budget_sec;
+  return typeof wall === 'number' ? wall : Infinity; // no declared wall = no wait
+}
+
 /** The outside of the tick command — each port has a live default (liveCoordinatorTickPorts). */
 export interface CoordinatorTickPorts {
   readonly stateRoot: string;
   readonly now: Date;
+  /** Optional isolated lever devices for simulation; live ticks use the production devices. */
+  readonly selfBreachLevers?: typeof import('../kit/elan-organ/self-breach-act.js').liveSelfLevers;
   /** graphs/loop-agents/<id>/goal.yaml (null = no v2 card) */
   loadCard(id: string): AgentCard | null;
   /** the agent's live ports (mail · bus · incidents · llm · heartbeat …) */
@@ -72,6 +82,8 @@ export interface CoordinatorTickPorts {
   flushSpeakers(timeoutMs: number): Promise<void>;
   /** the trigger-registry run timeout of this agent (stale tick-lock holder bound) */
   staleSec(id: string): number | undefined;
+  /** Simulation clock and sleep for the pending wake. */
+  tickWaitClock?: { now(): Date; sleep(ms: number): Promise<void>; startedMs: number };
   /** one deduped mail (stale holder card) */
   mail(key: string, m: { from: string; to: string; body: string; refs: string[] }): void;
   print(v: unknown, json: boolean | undefined, text: string): void;
@@ -210,8 +222,7 @@ export async function runCoordinatorTickCli(args: { readonly id: string; readonl
   // RUN-DOCTOR-ACT-ZERO: one tick per agent home, including a v3-only agent. The listed door used to return
   // before the lock, so a second tick ran while the first still held the home (state.json read before write,
   // the same hand lease taken twice). The skip is the same literal the v2 door prints.
-  // The lock is taken before the timeout policy: a held tick must skip in this process, not wait on the
-  // registry walk that derives the stale bound (RUN-DOCTOR-ACT-ZERO-1).
+  // The lock is taken before the timeout policy walk. Judge wakes may reserve one bounded wait; other agents skip.
   const tickLock = await import('../kit/tick-lock/locked-tick.js');
   const home = agentHome(stateRoot, id);
   mkdirSync(home, { recursive: true }); // the CLI's fileAgentMemory made it before · a fresh stateRoot has none
@@ -221,6 +232,8 @@ export async function runCoordinatorTickCli(args: { readonly id: string; readonl
   // loadRunTimeoutPolicy, whose reserve walk reads every agent dir (RUN-DOCTOR-ACT-ZERO-1). The tick body still
   // runs only after the lock is taken.
   const staleSec = p.staleSec(id);
+  // JUDGE-TICK-NO-IDLE-GAP: the wait ends early enough that the whole tick wall still fits into the run's own timeout.
+  const waitSec = staleSec && id === 'judge-butler' ? Math.max(0, staleSec - (await tickWallSec(id)) - TICK_END_MARGIN_SEC) : 0;
   // TC-RX-SUB-READER: a sub-coordinator governed by rx-levers.yaml reads the TC rows addressed to it and pulls its lever before its
   // own body runs (done → TC sweep verifies · no lever / authority → handed to COS → OP) · fail-open (the tick still runs) · every
   // door (v3 compiled · v3 uncompiled · v2 card) prints the same summary (r1 should-3)
@@ -246,13 +259,13 @@ export async function runCoordinatorTickCli(args: { readonly id: string; readonl
   // homeostasis inner re-tick (10:26:11.444Z) started a second tick while the 10:23Z tick was still acting — the second read
   // state.json before the first wrote it (self-check saw no act → false acted-0 → brain turn), and both took the same hand
   // leases («HAND-T8 lease is held»). One tick per agent home, for every agent (train-manager's single-flight, generalised):
-  // a busy tick is skipped, never doubled · runLockedTick writes last-tick.json itself.
+  // a busy tick is skipped or waits in the judge's single pending slot · runLockedTick writes last-tick.json itself.
   // TRAIN-MANAGER-RETRY-WAIT-STALL-1209 (12-09 22:40 KST · train-manager last-tick 12:59Z): a tick past its run timeout held the
   // lock and every trigger run skipped as `ok` for 40 min. A holder older than this agent's run timeout (trigger-registry
   // run_timeout · per_graph `<id>-agent` else default_sec) is stale: the skip fails the run (the registry's retry ⊕ owner card)
   // and GUARDIAN gets ONE card per stuck holder (pid ⊕ start).
   const tick = await tickLock.runLockedTick(home, async () => {
-  try { const rl = await import('../kit/elan-organ/rx-levers-live.js'); rxSummary = rl.subRxAtDoor(stateRoot, id, home); rxLine = rl.rxDoorLine(rxSummary); } catch { /* fail-open */ }
+  try { const rl = await import('../kit/elan-organ/rx-levers-live.js'); rxSummary = rl.subRxAtDoor(stateRoot, id, home, now, undefined, undefined, undefined, p.selfBreachLevers); rxLine = rl.rxDoorLine(rxSummary); } catch { /* fail-open */ }
   if (!card) {
     // JUDGE-BUTLER-V3-LISTED: the shared v3 door — agent.yaml body.entry_node kind → its runner (the bespoke door is an alias)
     const v3 = await listedOf(id, stateRoot);
@@ -273,7 +286,7 @@ export async function runCoordinatorTickCli(args: { readonly id: string; readonl
         fallback: { address: compiled.address, l0: listedL0 }, l0: listedL0, voice: talkVoice }))?.answered ?? 0)) return talkServed();
       const clock = p.listedClock?.() ?? {};
       const startedMs = clock.nowMs ?? Date.now();
-      const listedWall = budget('tick_wall_budget_sec', compiled.policies, { startedMs: now.getTime(), ...(clock.now ? { clock: () => clock.now!().getTime() } : {}) });
+      const listedWall = budget('tick_wall_budget_sec', compiled.policies, { startedMs: tickLock.tickWaitEndedMs() ?? now.getTime(), ...(clock.now ? { clock: () => clock.now!().getTime() } : {}) });
       // ELAN-BRAIN-RESULT-WIRING: one listed tick (lease picks → walk → organ pass → settle) — the scenes run the same function
       const { runListedTick } = await import('./v3/listed-tick.js');
       const { supervisorSeat } = await import('./v3/agent-yaml.js');
@@ -339,7 +352,9 @@ export async function runCoordinatorTickCli(args: { readonly id: string; readonl
       const nodeRunners = p.nodeRunners(stateRoot);
       const { cardsRoot: cr } = await import('./card.js');
       const { supervisorTick } = await import('./v3/supervisor.js');
+      const startedMs = Date.now();
       const { def, report: r } = await withTickBudget(wall, () => supervisorTick(c, body, ports, now, cr(), undefined, nodeRunners));
+      const walkedMs = Date.now();
       if (id === 'dsp' && def.refused) return r;
       // its own mail (address · loop:<id>) like a tab (LOOP-TAB-PARITY · own-inbox-pass.ts — the same pass every loop agent runs):
       // bus read (L0 space ⊕ HQ) → delivered → the voice answers ≤ max (12) bundled replies per tick → seen (= ack) → decision / commitment on the
@@ -356,12 +371,19 @@ export async function runCoordinatorTickCli(args: { readonly id: string; readonl
           voice: (m) => voiceAgent({ card: def.card, body, ports: talkOnlyPorts(ports, m), now, ...(def.policies ? { policies: def.policies } : {}), ...(def.soul ? { soul: def.soul } : {}) }, m) }));
         if (inbox && (inbox.read || inbox.hands.open || inbox.fold.scanned || inbox.busRead)) Object.assign(r, { mailed: inbox.answered, inbox });
       } catch { /* mail is best-effort; the tick already counted */ }
+      const mailedMs = Date.now();
       if (wall.hasTime()) await withTickBudget(wall, async () => p.flushSpeakers(tickTimeoutMs(5_000))); // KPI breach / recovery lines reach loop:<id> ⊕ ws:supervisors before exit
-      return r;
+      // Where the whole tick went: budget.phases names only the steps (12-23: 2 of DSP's 6 minutes had no name).
+      const sec = (from: number, to: number) => Math.round((to - from) / 1000);
+      return Object.assign(r, { wallSec: { before: sec(now.getTime(), startedMs), steps: sec(startedMs, walkedMs), mail: sec(walkedMs, mailedMs), after: sec(mailedMs, Date.now()) } });
     } finally { ports.close(); }
   });
-  }, () => new Date(), {
+  }, p.tickWaitClock?.now ?? (() => new Date()), {
     ...(staleSec ? { staleSec } : {}),
+    ...(waitSec > 0 ? { wait: {
+      deadlineMs: (p.tickWaitClock?.startedMs ?? Date.now() - Math.round(process.uptime() * 1000)) + waitSec * 1000,
+      ...(p.tickWaitClock ? { sleep: p.tickWaitClock.sleep } : {}),
+    } } : {}),
     onStale: (h) => {
       const key = `tick-stale-holder:${id}:${h.pid}:${h.startedAt}`;
       p.mail(key, { from: card?.address ?? card?.supervisor ?? (id === 'judge-butler' ? 'JUD' : 'OP'), to: 'GUARDIAN', refs: [`loop:${id}`, key],

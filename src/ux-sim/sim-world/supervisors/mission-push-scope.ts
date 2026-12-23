@@ -2,11 +2,15 @@
 // was. The real `mission run`, worker, record and git (a real push to a local bare repository) run here; GitHub's answer is synthetic.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { createMissionOutStore, registerMissionOutCommand, runMissionOutWorker } from '../../../agent-mission/mission-out.js';
 import { readMissionWorkerEvents } from '../../../agent-mission/mission-worker-events.js';
+import { liveDeps, loadFleetConductorPolicy } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { fleetBatchScript } from '../../../kit/fleet-conductor/remote-fleet-batch.js';
+import { loadRemoteUniversePolicy } from '../../../worker/remote-universe.js';
+import { setOpsValue, unsetOpsValue } from '../../../kit/ops-values/door.js';
 import { PUSH_SCOPE_ENV, commandIn, pushScopeUse, readPushScopePolicy } from '../../../agent-mission/push-scope.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -31,7 +35,7 @@ function checkout(root: string, branch = BRANCH) {
 }
 
 /** `eln mission run` in `cwd`, switch passed or not; the detached worker is not started. */
-async function launch(root: string, cwd: string, on: boolean) {
+async function launch(root: string, cwd: string, on: boolean, agent = 'codex') {
   const promptFile = join(root, 'goal.txt'), state = join(root, 'state'), here = process.cwd();
   const env = { [PUSH_SCOPE_ENV]: on ? 'on' : undefined, ELANOUS_HQ_ROOT: root }, before = Object.keys(env).map(k => [k, process.env[k]] as const);
   const set = (rows: Iterable<readonly [string, string | undefined]>) => { for (const [k, v] of rows) if (v === undefined) delete process.env[k]; else process.env[k] = v; };
@@ -42,11 +46,48 @@ async function launch(root: string, cwd: string, on: boolean) {
   try {
     set(Object.entries(env));   // a folder without seat-state: the goal-contract door is another scene's subject
     process.chdir(cwd);
-    await program.parseAsync(['node', 'eln', 'mission', 'run', '--agent', 'codex', '--prompt-file', promptFile, '--out', join(root, 'answer.md'), '--json']);
+    await program.parseAsync(['node', 'eln', 'mission', 'run', '--agent', agent, '--prompt-file', promptFile, '--out', join(root, 'answer.md'), '--json']);
   } finally { process.chdir(here); set(before); }
   const id = JSON.parse(printed).id as string;
   assert(id, printed);
   return { state, id, record: createMissionOutStore(state).read(id)! };
+}
+/** `eln` as one host has it: the real mission commands in their own process, with that host's state root. Only the worker is not started. */
+function elnOn(at: string, state: string): string {
+  const bin = join(at, 'bin'), main = join(at, 'eln.ts');
+  mkdirSync(bin, { recursive: true }); mkdirSync(state, { recursive: true });
+  writeFileSync(main, `import { Command } from ${JSON.stringify(require.resolve('commander'))};
+import { registerMissionOutCommand } from ${JSON.stringify(join(import.meta.dir, '../../../agent-mission/mission-out.ts'))};
+const program = new Command();
+registerMissionOutCommand(program, { stateRoot: () => ${JSON.stringify(state)}, startWorker: () => process.pid });
+await program.parseAsync(['node', 'eln', ...process.argv.slice(2)]);
+`);
+  writeFileSync(join(bin, 'eln'), `#!/bin/sh\nexec '${process.execPath}' '${main}' "$@"\n`, { mode: 0o755 });
+  return bin;
+}
+/** A login shell on that host: nothing of ours in its environment. */
+function shell(at: string, bin: string, line: string, cwd = at): string {
+  const r = spawnSync('bash', ['-c', line], { cwd, encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin`, HOME: at, ELANOUS_HQ_ROOT: at } as unknown as NodeJS.ProcessEnv });
+  assert.equal(r.status, 0, `${line}: ${r.stderr}`);
+  return r.stdout;
+}
+/** What the fleet's own two launches send, with this state root: the goal batch script, and the ssh command of a codex mission. */
+function fleetSends(state: string): { batch: boolean; mission: boolean } {
+  const before = process.env.ELANOUS_STATE_DIR, sha = 'a'.repeat(40), at = mkdtempSync(join(state, 'fleet-')), log = join(at, 'ssh.log');
+  process.env.ELANOUS_STATE_DIR = state;
+  try {
+    const batch = fleetBatchScript({ kind: 'child-harness', workDir: '~/w', runId: 'r',
+      universe: { patch: null, stamp: { kind: 'prod', headSha: sha, baseSha: sha, patchHash: null, patchBytes: 0, configDirId: 'x', stateRootName: 'x' } } },
+      loadRemoteUniversePolicy(), 'true', {}).includes(`export ${PUSH_SCOPE_ENV}='on'`);
+    for (const f of ['ssh', 'scp']) writeFileSync(join(at, f), `#!/bin/sh\necho "$*" >> '${log}'\n`, { mode: 0o755 });
+    const policy = loadFleetConductorPolicy();
+    const { ports } = liveDeps({ input: { vars: { seatState: at, stateRoot: at } } } as never,
+      { policy: { ...policy, placement: { ...policy.placement, sshArgv: [join(at, 'ssh')], scpArgv: [join(at, 'scp')] } } });
+    assert.deepEqual(ports.launchMission!('hand-a', 'm-1', GOAL, { agent: 'codex', account: 'team' }, null), { ok: true });
+    const sent = readFileSync(log, 'utf8');
+    assert.match(sent, /eln mission run --agent/);
+    return { batch, mission: new RegExp(`${PUSH_SCOPE_ENV}=\\S*on\\S* .*eln mission run --agent`).test(sent) };
+  } finally { if (before === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = before; }
 }
 const plain = (r: { prompt: string; pushScope?: unknown }) => { assert.equal(r.prompt.trim(), GOAL); assert.equal(r.pushScope, undefined); };
 
@@ -83,6 +124,33 @@ Repository facts and the push scope the owner approved for this mission:
       plain((await launch(at, cwd, true)).record);
     }
   } },
+  'MISSION-PUSH-SCOPE-CARRIED': { title: 'Turned on at HQ, a mission on a host without a ledger gets the approved text; turned off at HQ, the next one does not', async run(root) {
+    const hq = join(root, 'hq'), ledger = join(hq, 'state'), hqBin = elnOn(hq, ledger), key = 'mission-push-scope.yaml#enabled', seen: unknown[] = [];
+    const next = (name: string) => {
+      const at = join(root, name), state = join(at, 'state'), bin = elnOn(at, state), cwd = checkout(at);   // its own state root: no ledger there
+      git(cwd, 'remote', 'set-url', 'origin', OURS); writeFileSync(join(at, 'goal.txt'), GOAL);
+      // ssh <host> "$(eln mission launch-env) eln mission run …": HQ's shell fills in the values, the host's shell runs the line
+      const printed = shell(at, bin, `${shell(hq, hqBin, 'eln mission launch-env')} eln mission run --agent codex --prompt-file ../goal.txt --out ../answer.md --json`, cwd);
+      const record = createMissionOutStore(state).read(JSON.parse(printed).id)!;
+      if (!record.pushScope) plain(record);
+      seen.push([record.pushScope?.branch ?? null, record.prompt.includes('Push only to the one branch OP/one-change. Never force-push.'), fleetSends(ledger)]);
+    };
+    const set = async (value: string) => assert((await setOpsValue({ key, value, by: 'OP', why: 'scene' }, { stateRoot: ledger })).ok);
+    next('never-set');
+    await set('true'); next('on');
+    await set('false'); next('off');
+    await set('true'); assert((await unsetOpsValue(key, 'OP', 'scene', { stateRoot: ledger })).ok); next('unset');
+    const off = [null, false, { batch: false, mission: false }];
+    assert.deepEqual(seen, [off, [BRANCH, true, { batch: true, mission: true }], off, off]);
+  } },
+  'MISSION-PUSH-SCOPE-CARRIED-CODEX-ONLY': { title: 'The carried switch gives the text to codex only; where the ledger itself says on, nothing changes', async run(root) {
+    for (const agent of ['agy', 'claude']) {
+      const at = join(root, agent), cwd = checkout(at); git(cwd, 'remote', 'set-url', 'origin', OURS);
+      plain((await launch(at, cwd, true, agent)).record);
+      assert((await setOpsValue({ key: 'mission-push-scope.yaml#enabled', value: 'true', by: 'OP', why: 'scene' }, { stateRoot: join(at, 'state') })).ok);
+      assert.equal((await launch(at, cwd, false, agent)).record.pushScope?.branch, BRANCH);
+    }
+  } },
   'MISSION-PUSH-SCOPE-COUNT': { title: 'Every push and PR outside the scope is named at the end, and an unread GitHub is not «none»', async run(root) {
     const cwd = checkout(root), bare = git(cwd, 'remote', 'get-url', 'origin'); git(cwd, 'remote', 'set-url', 'origin', OURS);
     const { state, id, record } = await launch(root, cwd, true);
@@ -96,7 +164,11 @@ Repository facts and the push scope the owner approved for this mission:
     assert.deepEqual(use([pr(1, BRANCH), pr(2, BRANCH, 'release')]).outside, [`PR #2 ${BRANCH} -> release`, '2 PRs instead of one']);
     git(cwd, 'commit', '-q', '--amend', '-m', 'again'); git(cwd, 'push', '-q', '--force', 'origin', BRANCH); git(cwd, 'push', '-q', 'origin', 'HEAD:OP/another');
     assert.deepEqual(use([pr(1, BRANCH)]).outside.sort(), [`forced ${BRANCH}`, 'pushed branch OP/another']);
-    await runMissionOutWorker(state, id, async () => { writeFileSync(record.outputPath, 'done'); return { code: 0 }; }, { progress: () => null });
+    const bin = join(root, 'bin'), path = process.env.PATH;   // GitHub's answer here: no PR
+    mkdirSync(bin); writeFileSync(join(bin, 'gh'), '#!/bin/sh\necho "[]"\n', { mode: 0o755 });
+    process.env.PATH = `${bin}:${path}`;
+    try { await runMissionOutWorker(state, id, async () => { writeFileSync(record.outputPath, 'done'); return { code: 0 }; }, { progress: () => null }); }
+    finally { process.env.PATH = path; }
     const row = readMissionWorkerEvents(state, id).map(r => r.event).find(e => e.kind === 'tool' && e.name === 'push.scope');
     assert(row && 'summary' in row);
     const end = JSON.parse(String(row.summary));

@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: M5-UNION-REAL-IMPL-RUN-V3-EDGE-E2
+    module: src/ux-sim/sim-world/elan-organ/union-real-impl-edge-e2.ts

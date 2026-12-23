@@ -19,6 +19,7 @@ import { windowsPowerShellEnv } from '../platform/win-powershell-child.cjs';
 import { userShell, type ShellAdapterDeps } from '../platform/default-shell.js';
 import { PreviewTerminal } from '../preview/terminal.js';
 import { shellChildEnv } from './child-env.js';
+import { withoutBareCodex } from '../oauth/bare-codex-home.js';
 import type { ShellRequest } from './types.js';
 import type { TerminalHost } from './pty-engine.js';
 import { detectShellKind, makeOsc133RcFile } from './osc133-rc.js';
@@ -88,7 +89,7 @@ export function createRunnerHostFactory(opts: RunnerHostFactoryOpts): RunnerHost
       return null;
     }
     const shellArgs: string[] = [...(opts.defaultShellArgs ?? [])];
-    const env = shellChildEnv(process.env, req.env);
+    const env = withoutBareCodex(shellChildEnv(process.env, req.env));
 
     // NT-C1b-5 — inject OSC 133 rc for bash/zsh so PtyCaptureEngine
     // can pin command-end boundaries without prompt heuristics. Other

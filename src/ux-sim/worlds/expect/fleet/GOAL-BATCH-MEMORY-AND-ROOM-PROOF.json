@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF": {
+      "expect": "green",
+      "reason": "12-22: a batch that runs out of memory ends its largest body, queues that goal again and keeps the others. RED before: a batch counted memory only when it placed work.",
+      "greenSince": "2026-12-22 BATCH-MEMORY-STOP-AND-SHORT-ROOM"
+    },
+    "fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF-TWICE": {
+      "expect": "green",
+      "reason": "L2: the second time the goal ends as stopped, with the memory it held in the reason.",
+      "greenSince": "2026-12-22 BATCH-MEMORY-STOP-AND-SHORT-ROOM"
+    },
+    "fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF-OTHERS-MEMORY": {
+      "expect": "green",
+      "reason": "L2: a small body is not ended for memory somebody else holds; unknown sizes end the newest body, which runs again.",
+      "greenSince": "2026-12-22 BATCH-MEMORY-STOP-AND-SHORT-ROOM"
+    },
+    "fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF-LONG-BODIES": {
+      "expect": "green",
+      "reason": "With 240 minutes for a body and four places, two long bodies go on and two end at 90 minutes, so six short goals finish. RED before: they waited 240 minutes.",
+      "greenSince": "2026-12-22 BATCH-MEMORY-STOP-AND-SHORT-ROOM"
+    },
+    "fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF-FREE-PLACES": {
+      "expect": "green",
+      "reason": "L2: while a place is free, no long body is cut.",
+      "greenSince": "2026-12-22 BATCH-MEMORY-STOP-AND-SHORT-ROOM"
+    },
+    "fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF-FREE-THEN-FULL": {
+      "expect": "green",
+      "reason": "A place that was free is taken again after two hours: one of three long bodies ends, two get their four hours. RED before: all three stayed.",
+      "greenSince": "2026-12-23 BATCH-MEMORY-STOP-AND-SHORT-ROOM"
+    },
+    "fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF-LATE-START": {
+      "expect": "green",
+      "reason": "No room at first, four places later: three long bodies share them with one free, so none is cut. RED before: they were cut at 90 minutes.",
+      "greenSince": "2026-12-23 BATCH-MEMORY-STOP-AND-SHORT-ROOM"
+    },
+    "fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF-SAME-FILES": {
+      "expect": "green",
+      "reason": "The first of two goals on one file is ended for memory and runs again before the second starts. RED before: the second went first.",
+      "greenSince": "2026-12-23 BATCH-MEMORY-STOP-AND-SHORT-ROOM"
+    },
+    "fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF-ONE-SIZE-UNKNOWN": {
+      "expect": "green",
+      "reason": "A body of 2000 MB and a newer one of unknown size: the newer one ends. RED before: the known one ended.",
+      "greenSince": "2026-12-23 BATCH-MEMORY-STOP-AND-SHORT-ROOM"
+    },
+    "fleet/GOAL-BATCH-MEMORY-AND-ROOM-PROOF-MEMORY-FILE-GONE": {
+      "expect": "green",
+      "reason": "A running command without a readable smaps_rollup: its body is unknown, so the newest body ends. RED before: it counted as 0 MB and the known body ended.",
+      "greenSince": "2026-12-23 BATCH-MEMORY-STOP-AND-SHORT-ROOM"
+    }
+  }
+}

@@ -26,6 +26,9 @@ import type { HostFact, HostRole, ResourceFacts } from './types.js';
 import { selectFrom, tryHostTagSchema, type HostTagSchema } from './host-tags.js';
 import { capacityRouteOrder, loadCapacityPolicy, validDiskFreeMb, type CapacityPolicy } from './capacity.js';
 import { eligibleKnob, eligibleOverride } from './cap-knobs.js';
+import { barredGateHostSet, movedGateHostSet } from './check-pool.js';
+import { readSpotOnboardFailures, type SpotOnboardFailure } from '../res-organs/world-rows-live.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
 
 export const ROUTE_PURPOSES = ['pregate', 'cheap-check', 'full-gate', 'tsc', 'test-run', 'ta-launch', 'hand-placement', 'review', 'burst'] as const;
 export type RoutePurpose = typeof ROUTE_PURPOSES[number];
@@ -37,6 +40,11 @@ export const isRoutePurpose = (v: unknown): v is RoutePurpose => typeof v === 's
 export const PURPOSE_ROLE: Readonly<Record<RoutePurpose, HostRole>> = {
   'cheap-check': 'hand', pregate: 'gate', 'full-gate': 'gate', tsc: 'gate', 'test-run': 'test', 'ta-launch': 'hand', 'hand-placement': 'hand', review: 'review', burst: 'burst',
 };
+/** CHEAP-CHECK-ON-TEST-HOSTS: a cheap check only runs tests, so a test host serves it too. Asking for `hand` alone kept every spot out from
+ *  12-22 05:47 on: a spot without a brain key never gets that role, and the check needs no brain. */
+const ALSO_SERVES: Partial<Record<RoutePurpose, HostRole>> = { 'cheap-check': 'test' };
+export const servesPurpose = (roles: readonly string[], purpose: RoutePurpose): boolean =>
+  roles.includes(PURPOSE_ROLE[purpose]) || (ALSO_SERVES[purpose] !== undefined && roles.includes(ALSO_SERVES[purpose]));
 /** Purposes that are heavy (never on the HQ host whatever its roles say). */
 const HEAVY: ReadonlySet<RoutePurpose> = new Set(['pregate', 'cheap-check', 'full-gate', 'tsc', 'test-run', 'review', 'burst']);
 
@@ -60,9 +68,13 @@ export function newWorkHold(target: string, facts: ResourceFacts = resourceFacts
 
 /** Purposes gated by the spot boot repository probe. */
 const BOOT_GATED: ReadonlySet<RoutePurpose> = new Set(['pregate', 'cheap-check', 'tsc']);
+/** Hand placement purposes that must honor guardian spot-onboard failure receipts. */
+const ONBOARD_GATED_HAND: ReadonlySet<RoutePurpose> = new Set(['hand-placement', 'ta-launch']);
+
+export const onboardStateRoot = (stateRoot?: string): string => stateRoot ?? (process.env.ELANOUS_STATE_DIR?.trim() || effectiveInstanceRoot());
 
 /** Pure: is this host routable for the purpose, and why not. */
-export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagSchema | null = tryHostTagSchema(), gate = liveReadinessGate(), nowMs = Date.now()): Eligibility {
+export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagSchema | null = tryHostTagSchema(), gate = liveReadinessGate(), nowMs = Date.now(), opts?: { stateRoot?: string; onboardFailures?: ReadonlyMap<string, SpotOnboardFailure> }): Eligibility {
   const role = PURPOSE_ROLE[purpose];
   const no = (why: string): Eligibility => ({ host: f.host, ok: false, why, fact: f });
   if (purpose === 'ta-launch' && f.tags?.includes('role:judge-body')) return no('Judge body has not drained');
@@ -78,16 +90,45 @@ export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagS
   const tag = f.tags ? schema?.purposeTags[purpose] : undefined;
   if (pinned) { /* admitted by the ledger knob */ }
   else if (tag) { if (!f.tags!.includes(tag)) return no(`no tag ${tag}`); }
-  else if (!f.roles.includes(role)) return no(`no role ${role}`);
+  else if (!servesPurpose(f.roles, purpose)) return no(`no role ${role}`);
   const healthBlockReason = healthBlock(f);
   if (healthBlockReason) return no(healthBlockReason);
+  if (f.roomHold?.stops.includes(purpose) && Date.parse(f.roomHold.until) > nowMs) return no(`short of room: ${f.roomHold.why}`);
   if (BOOT_GATED.has(purpose)) { const boot = bootPushBlocks(f); if (boot) return no(boot); }
   // HOST-READINESS-GATE: a host enters a placement lane only after GUARDIAN's readiness probe passed (graphs/policies/host-readiness.yaml)
   // RESOURCE-READINESS-CONTRACT: ⊕ the role checks graphs/policies/resource-readiness.yaml names for this lane (one row · one rule)
   { const why = readinessBlocks(f, purpose, gate.policy, gate.done, gate.contract, nowMs); if (why) return no(why); }
+  if (ONBOARD_GATED_HAND.has(purpose)) {
+    const failures = opts?.onboardFailures ?? readSpotOnboardFailures(onboardStateRoot(opts?.stateRoot));
+    const fail = failures.get(f.host);
+    if (fail) return no(`spot-onboard failed (${fail.line})`);
+  }
   // A paid VM is routed only once OP/RES approved it in the registry or policy — no caller flag bypasses that.
   if (f.paid && !f.paidApproved) return no('paid VM not approved');
   return { host: f.host, ok: true, why: `${pinned ? `ledger ${eligibleKnob(purpose)}=1` : `role ${role}`} · ${f.health} · ${f.source}`, fact: f };
+}
+
+function movedHostsForPurpose(purpose: RoutePurpose, hosts: readonly HostFact[], stateRoot?: string, nowMs?: number): Set<string> {
+  return (purpose === 'pregate' || purpose === 'cheap-check')
+    ? (purpose === 'pregate' ? barredGateHostSet : movedGateHostSet)(hosts, { ...(stateRoot ? { stateRoot } : {}), ...(nowMs !== undefined ? { nowMs } : {}) })
+    : new Set<string>();
+}
+
+function routedEligibility(
+  f: HostFact,
+  purpose: RoutePurpose,
+  moved: ReadonlySet<string>,
+  nowMs?: number,
+  eligOpts?: { stateRoot?: string; onboardFailures?: ReadonlyMap<string, SpotOnboardFailure> },
+): Eligibility {
+  const isMoved = moved.has(f.host.toLowerCase());
+  if (purpose === 'pregate' && isMoved) {
+    return { host: f.host, ok: false, why: 'moved to cheap-check pool', fact: f };
+  }
+  const candidate = purpose === 'cheap-check' && isMoved && !f.roles.includes('hand')
+    ? { ...f, roles: [...f.roles, 'hand' as const] }
+    : f;
+  return eligibility(candidate, purpose, undefined, undefined, nowMs, eligOpts);
 }
 
 /** Routable hosts for a purpose; pregate additionally probes disk. Light purposes in priority order; heavy ones (HOST-CAPACITY-ORDER ·
@@ -97,11 +138,13 @@ export function hostsFor(purpose: RoutePurpose, opts: { exclude?: readonly strin
   const facts = opts.facts ?? resourceFacts({ fresh: purpose === 'tsc' });
   const ex = new Set((opts.exclude ?? []).map(h => h.toLowerCase()));
   const probe = opts.probe ?? routingProbe(purpose);
+  const onboardFailures = ONBOARD_GATED_HAND.has(purpose) ? readSpotOnboardFailures(onboardStateRoot()) : undefined;
+  const moved = movedHostsForPurpose(purpose, facts.hosts, undefined, opts.nowMs);
   const ok = facts.hosts.filter(f => {
     if (ex.has(f.host.toLowerCase())) return false;
-    const row = eligibility(f, purpose);
+    const row = routedEligibility(f, purpose, moved, opts.nowMs, { onboardFailures });
     if (!row.ok) opts.onIneligible?.(row);
-    return row.ok && pregateDiskAllowed(f.host, purpose, probe, f.diskFreeMb);
+    return row.ok && pregateDiskAllowed(f.host, purpose, probe, f, opts.nowMs);
   });
   if (!HEAVY.has(purpose)) return ok.map(f => f.host);
   const pol = opts.capacity !== undefined ? opts.capacity : liveCapacityPolicy();
@@ -153,9 +196,10 @@ export function laneHosts(lane: string, hosts: readonly string[], facts: Resourc
 }
 
 /** Pure: may this host be used for the purpose (e.g. a `--host` the caller was given)? */
-export function hostAllowed(host: string, purpose: RoutePurpose, facts: ResourceFacts = resourceFacts()): Eligibility | null {
+export function hostAllowed(host: string, purpose: RoutePurpose, facts: ResourceFacts = resourceFacts(), nowMs?: number): Eligibility | null {
   const f = findHost(host, facts);
-  return f ? eligibility(f, purpose) : null;
+  if (!f) return null;
+  return routedEligibility(f, purpose, movedHostsForPurpose(purpose, facts.hosts, undefined, nowMs), nowMs);
 }
 
 /** Hosts whose active host slot leases reached their RES capacity (live read · never throws). */
@@ -210,9 +254,10 @@ export function pickHost(purpose: RoutePurpose, opts: PickOptions = {}): PickRes
   const ex = new Set((opts.exclude ?? []).map(h => h.toLowerCase()));
   const skipped: Array<{ host: string; why: string }> = [];
   const cands: HostFact[] = [];
+  const moved = movedHostsForPurpose(purpose, facts.hosts, opts.stateRoot, opts.nowMs);
   for (const f of facts.hosts) {
     if (ex.has(f.host.toLowerCase())) { skipped.push({ host: f.host, why: 'excluded by caller' }); continue; }
-    const e = eligibility(f, purpose);
+    const e = routedEligibility(f, purpose, moved, opts.nowMs, opts.stateRoot ? { stateRoot: opts.stateRoot } : undefined);
     if (e.ok) cands.push(f); else skipped.push({ host: f.host, why: e.why });
   }
   const policy = opts.spreadPolicy ?? liveHostSpreadPolicy();
@@ -281,14 +326,21 @@ function routingProbe(purpose: RoutePurpose): (host: string) => HostProbe {
   return purpose === 'pregate' && hqNetworkDegraded() ? degradedProbe : probeHost;
 }
 
-function pregateDiskAllowed(host: string, purpose: RoutePurpose, probe: (host: string) => HostProbe = probeHost, lastDiskFreeMb?: number | null): boolean {
+/** A saved disk reading younger than the limit. 0 = never: the disk is always measured. */
+export function diskFactYoung(fact: Pick<HostFact, 'factsAt'> | undefined, maxAgeMin: number, nowMs: number): boolean {
+  const ageMin = (nowMs - Date.parse(fact?.factsAt ?? '')) / 60_000; // not-policy: unit conversion
+  return ageMin >= 0 && ageMin < maxAgeMin;
+}
+
+function pregateDiskAllowed(host: string, purpose: RoutePurpose, probe: (host: string) => HostProbe = probeHost, fact?: Pick<HostFact, 'diskFreeMb' | 'factsAt'>, nowMs = Date.now()): boolean {
   if (purpose !== 'pregate') return true;
-  let diskFreeMb = lastDiskFreeMb;
-  try {
+  const policy = liveHostSpreadPolicy();
+  let diskFreeMb = fact?.diskFreeMb;
+  if (!(validDiskFreeMb(diskFreeMb) && diskFactYoung(fact, policy.diskFactMaxAgeMin, nowMs))) try {
     const p = probe(host);
     if (p.reachable && validDiskFreeMb(p.diskFreeMb)) diskFreeMb = p.diskFreeMb;
   } catch { /* keep the previous measurement */ }
-  return validDiskFreeMb(diskFreeMb) && diskFreeMb >= liveHostSpreadPolicy().minDiskFreeMb;
+  return validDiskFreeMb(diskFreeMb) && diskFreeMb >= policy.minDiskFreeMb;
 }
 
 /** Policy and defaults cannot attest that a host is still active during a ledger outage. */
@@ -302,14 +354,13 @@ export function filterRoutable(hosts: readonly string[], purpose: RoutePurpose, 
   return hosts.filter(h => {
     if (retired.has(h.slice(h.lastIndexOf('@') + 1).toLowerCase())) return false;
     const e = hostAllowed(h, purpose, facts);
-    return (e === null || e.ok) && pregateDiskAllowed(h, purpose, probe, e?.fact.diskFreeMb);
+    return (e === null || e.ok) && pregateDiskAllowed(h, purpose, probe, e?.fact);
   });
 }
 
 /** Paid VMs the facts know (approved or not) with the role the purpose needs — for callers that *propose* a cloud start. */
 export function paidHostsFor(purpose: RoutePurpose, facts: ResourceFacts = resourceFacts()): string[] {
-  const role = PURPOSE_ROLE[purpose];
-  return facts.hosts.filter(f => f.paid && f.health !== 'unhealthy' && f.health !== 'reserved' && (f.roles.includes(role) || f.roles.includes('burst'))).map(f => f.host);
+  return facts.hosts.filter(f => f.paid && f.health !== 'unhealthy' && f.health !== 'reserved' && (servesPurpose(f.roles, purpose) || f.roles.includes('burst'))).map(f => f.host);
 }
 
 /** Every non-paid host the facts know (any role) — inventories / dashboards. */

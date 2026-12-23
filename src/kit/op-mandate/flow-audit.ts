@@ -134,7 +134,7 @@ export function flowAudit(o: { readonly facts: FlowFacts; readonly policy: FlowA
   const vOf = (x: (typeof lagging)[number]) => ({ sha: x.m.sha.slice(0, 12), class: x.cls, since_min: Math.floor((nowMs - x.m.atMs) / MIN), subject: x.m.subject.slice(0, 120) });
   for (const x of lagging) if (!posted(prev, `install:${x.m.sha}`, p.install.owner, 0)) order(`install:${x.m.sha}`, p.install.owner, fill(p.install.order, vOf(x)), fill(p.install.done, vOf(x)));
   const uncovered = lagging.filter(x => !acted(prev, p.install.door, null, x.m.atMs));
-  if (uncovered.length) { const v = vOf(uncovered[0]!); acts.push({ door: p.install.door, items: [{ id: uncovered[0]!.m.sha, why: `${v.class} 머지 ${v.sha} 설치 ${v.since_min}분 지연 · 미설치 고승수 ${uncovered.length}` }] }); }
+  if (uncovered.length) { const v = vOf(uncovered[0]!); acts.push({ door: p.install.door, items: [{ id: uncovered[0]!.m.sha, why: `${v.class} 머지 ${v.sha} 미설치` /* no minutes or counts: the same request must read the same */ }] }); }
   return {
     at: new Date(nowMs).toISOString(),
     measures: { lands: f.landsPerHour, target, idle: idle?.length ?? null, idleSeats: idle ?? [], uninstalled: (f.uninstalled ?? []).map(m => m.sha) },

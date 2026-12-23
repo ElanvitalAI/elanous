@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { resetLlmAccountPackCache } from '../kit/resource-facts/llm-accounts.js';
 import { runAgentMission, type AgentMissionDeps } from './driver.js';
 import type { PtyHandle } from '../pty-shell/registry.js';
 import { runAgentMissionDuo } from './duo.js';
@@ -114,7 +115,17 @@ test('duo drives both fake PTYs through the real mission driver and emits distin
   const root = mkdtempSync(join(tmpdir(), 'duo-pty-'));
   const decisions: PtyDecision[] = [];
   const seenBranches: string[] = [];
+  const savedPack = process.env.LLM_ACCOUNT_POLICY_PACK;
+  const savedHome = process.env.HOME;
+  const savedCodexHome = process.env.CODEX_HOME;
   try {
+    const home = join(root, 'home');
+    mkdirSync(join(home, '.codex-new'), { recursive: true });
+    writeFileSync(join(home, '.codex-new', 'auth.json'), '{}');
+    process.env.HOME = home;
+    delete process.env.CODEX_HOME;
+    process.env.LLM_ACCOUNT_POLICY_PACK = join(import.meta.dir, '../../graphs/policies/llm');
+    resetLlmAccountPackCache();
     const runMission = (spec: AgentMissionSpec): Promise<AgentMissionResult> => {
       const worktree = join(root, spec.branch!);
       mkdirSync(join(worktree, 'docs'), { recursive: true });
@@ -161,7 +172,13 @@ test('duo drives both fake PTYs through the real mission driver and emits distin
       expect(stream.indexOf('judge')).toBeGreaterThan(stream.indexOf('read'));
       expect(stream.indexOf('done')).toBeGreaterThan(stream.indexOf('judge'));
     }
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    if (savedPack === undefined) delete process.env.LLM_ACCOUNT_POLICY_PACK; else process.env.LLM_ACCOUNT_POLICY_PACK = savedPack;
+    if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+    if (savedCodexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = savedCodexHome;
+    resetLlmAccountPackCache();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('duo rejects duplicate backends and missing evidence before starting either mission', async () => {

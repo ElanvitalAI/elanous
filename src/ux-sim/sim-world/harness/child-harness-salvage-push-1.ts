@@ -63,7 +63,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }, { afterDone: null, rulesGatePolicy: null, shipToHqPolicy: null, salvagePushPolicy: salvage });
       const runtime = Object.keys(policy.runtimes).find((key) => policy.runtimes[key]?.[1] === 'agent');
       ok(runtime);
-      const { ref } = await driver.spawn({ owner: 'sim', goal: id, budget: JSON.stringify({ turns: seed.replies.length }), params: { repo, runtime } }, policy, () => {});
+      const { ref } = await driver.spawn({ owner: 'sim', goal: id, budget: JSON.stringify({ turns: seed.replies.length }), params: { repo, runtime, base: git(repo, ['rev-parse', 'HEAD']) } }, policy, () => {});
       const cleaned = await driver.cleanup!(ref, policy);
       const end = driver.end(ref)!;
       const tip = git(remote, ['for-each-ref', '--format=%(objectname)', 'refs/heads/' + salvage.branchPrefix + ref]);

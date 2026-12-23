@@ -50,7 +50,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     const table = tick(8);
     const meter = await meterOnce(root, now, { output, observe: (root, now, config, io) => observe(root, now, config, {
-      ...io, env: {}, idle: async () => null, jobKindZeroSuccess: async () => [],
+      ...io, env: { NODE_ENV: 'test' }, idle: async () => null, jobKindZeroSuccess: async () => [],
     }) });
     const { policy, owners } = loadCouncil();
     const doctor = { ok: true, value: { ...meter, metrics: { ...meter.metrics, review_tick_health: 1 } } };

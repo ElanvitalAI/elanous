@@ -3,6 +3,12 @@ world: fleet
 scenarios:
   - id: RELAY-SPARE-KEY-EXPIRED
     module: src/ux-sim/sim-world/fleet/relay-spare-key-expired.ts
+  - id: PROVIDER-LIST-KEY-EXPIRED
+    module: src/ux-sim/sim-world/fleet/relay-spare-key-expired.ts
+  - id: OPEN-CIRCUIT-KEY-EXPIRED
+    module: src/ux-sim/sim-world/fleet/relay-spare-key-expired.ts
+  - id: PAID-SPARE-KEY-EXPIRED
+    module: src/ux-sim/sim-world/fleet/relay-spare-key-expired.ts
   - id: RELAY-SPARE-KEY-ALIVE
     module: src/ux-sim/sim-world/fleet/relay-spare-key-expired.ts
   - id: RELAY-SPARE-KEY-IN-USE
@@ -12,4 +18,10 @@ scenarios:
   - id: RELAY-SPARE-NEEDED
     module: src/ux-sim/sim-world/fleet/relay-spare-key-expired.ts
   - id: CHILD-BRAIN-NEVER-STARTED
+    module: src/ux-sim/sim-world/fleet/relay-spare-key-expired.ts
+  - id: RELAY-BODY-STARTS-KEY-EXPIRED
+    module: src/ux-sim/sim-world/fleet/relay-spare-key-expired.ts
+  - id: RELAY-BODY-STARTS-GLM-KEY-EXPIRED
+    module: src/ux-sim/sim-world/fleet/relay-spare-key-expired.ts
+  - id: PAID-TURN-KEY-EXPIRED
     module: src/ux-sim/sim-world/fleet/relay-spare-key-expired.ts

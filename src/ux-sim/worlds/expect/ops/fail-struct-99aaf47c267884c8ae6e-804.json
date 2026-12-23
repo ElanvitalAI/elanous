@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-99AAF47C267884C8AE6E-804": {
+      "expect": "green",
+      "reason": "FAIL-STRUCT-99AAF47C267884C8AE6E-804: Unchanged open capability gaps stay count=1 across sweeps, close when data_disk is restored, and reopen only on recurrence.",
+      "greenSince": "2026-12-22 FAIL-STRUCT-99AAF47C267884C8AE6E-804"
+    }
+  }
+}

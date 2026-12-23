@@ -21,8 +21,8 @@ const mention = 'Inspected --fake-llm help; no fake provider was used.';
 const oversized = 'transcript output\n'.repeat(200);
 const cases = [
   { id: base, transcript: provider + mention, reason: 'no-diff', stage: 'implement/no-diff' },
-  { id: base + '-TIMEOUT', transcript: provider + mention + '\nprovider deadline exceeded', reason: 'wallclock', stage: 'verify/wall-timeout' },
-  { id: base + '-OVERSIZED', transcript: provider + 'focused tests failed\n' + oversized + mention, reason: 'test-fail', stage: 'verify/focused-red' },
+  { id: base + '-TIMEOUT', transcript: provider + mention + '\nprovider deadline exceeded', timedOut: true, reason: 'wallclock', stage: 'verify/wall-timeout' },
+  { id: base + '-OVERSIZED', transcript: provider + 'focused tests failed\n' + oversized + mention, reason: 'no-diff', stage: 'implement/no-diff' },
 ];
 export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(scene => ({
   id: scene.id, title: `Real provider without a PR: ${scene.reason}`,
@@ -35,7 +35,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(scene =>
       git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture', '--allow-empty');
       const { implement } = defaultSeams({ ptyAvailable: () => true,
         runHeadlessGoalLoopPty: async () => ({ ok: true, reachedCompletion: false, transcript: scene.transcript,
-          toolCalls: 1, timedOut: false, exitReason: 'child-exit', exitCode: 0, ptyId: scene.id }),
+          toolCalls: 1, timedOut: scene.timedOut === true, exitReason: 'child-exit', exitCode: 0, ptyId: scene.id }),
         spawnSync: () => { throw Error('Unexpected fallback'); },
       });
       const result = await runSelfImplement({ feature: 'Repair the fixture', memory: false,

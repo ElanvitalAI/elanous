@@ -20,6 +20,11 @@
       "expect": "green",
       "greenSince": "2026-12-21",
       "reason": "Worker isolation, dirty salvage, serialized writers, conductor dispatch, parent loss, leases, and yield are checked at their real entry points."
+    },
+    "fleet/SUBAGENT-STARTS-AT-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "With an old shared checkout every subagent starts at the newest main; where main cannot be fetched the goal goes to another server without a counted try."
     }
   }
 }

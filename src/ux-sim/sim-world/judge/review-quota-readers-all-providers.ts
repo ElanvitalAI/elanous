@@ -3,7 +3,7 @@ import { dirname } from 'node:path';
 import { livePlacementDeps } from '../../../agent-substrate/review-placement.js';
 import { llmAllocationPaths } from '../../../kit/llm-allocation/index.js';
 import { llmPackView } from '../../../kit/resource-facts/llm-pack.js';
-import { parseReviewMixPolicy, REVIEWERS } from '../../../kit/review-mix/index.js';
+import { parseReviewMixPolicy, reviewersOf } from '../../../kit/review-mix/index.js';
 import { claudeFuelPath, liveGrokQuotaIo, liveReviewDecision } from '../../../kit/review-mix/live.js';
 import { llmUsageCachePath, writeLlmUsageSnapshot } from '../../../statusline/sources/llm-usage.js';
 import type { SimWorldScenario } from '../types.js';
@@ -17,6 +17,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const later = now + 86_400_000;
     const raw = llmPackView('review-mix') as Record<string, unknown>;
     const rules = raw.blocked as Record<string, object>;
+    const REVIEWERS = reviewersOf(parseReviewMixPolicy(raw)); // REVIEW-NO-HARDCODED-REVIEWERS B3a: the policy's reviewer keys (no name list)
     const blocked = Object.fromEntries(REVIEWERS.map(r => [r, { ...rules[r], weekly_cap_percent: 50 }]));
     const policy = parseReviewMixPolicy({ ...raw, blocked: { ...raw.blocked as object, ...blocked } });
     const mix = { ...policy.mix, ...Object.fromEntries(REVIEWERS.map(r => [r, 1])) };

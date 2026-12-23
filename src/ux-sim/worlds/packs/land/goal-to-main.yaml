@@ -11,6 +11,8 @@ scenarios:
     module: src/ux-sim/sim-world/land/goal-to-main.ts
   - id: GOAL-TO-MAIN-WAITS
     module: src/ux-sim/sim-world/land/goal-to-main.ts
+  - id: GOAL-TO-MAIN-UNLAUNCHED
+    module: src/ux-sim/sim-world/land/goal-to-main.ts
   - id: GOAL-TO-MAIN-HEAD-MOVES
     module: src/ux-sim/sim-world/land/goal-to-main.ts
   - id: GOAL-TO-MAIN-SHADOW-RED
@@ -22,4 +24,12 @@ scenarios:
   - id: GOAL-TO-MAIN-FLEET-NO-PR
     module: src/ux-sim/sim-world/land/goal-to-main.ts
   - id: GOAL-TO-MAIN-REPAIR-BUSY
+    module: src/ux-sim/sim-world/land/goal-to-main.ts
+  - id: GOAL-TO-MAIN-WALKS-START
+    module: src/ux-sim/sim-world/land/goal-to-main.ts
+  - id: GOAL-TO-MAIN-FLEET-PR-RUNS
+    module: src/ux-sim/sim-world/land/goal-to-main.ts
+  - id: GOAL-TO-MAIN-TYPES-UNMEASURED
+    module: src/ux-sim/sim-world/land/goal-to-main.ts
+  - id: GOAL-TO-MAIN-ONE-RUN-PER-PR
     module: src/ux-sim/sim-world/land/goal-to-main.ts

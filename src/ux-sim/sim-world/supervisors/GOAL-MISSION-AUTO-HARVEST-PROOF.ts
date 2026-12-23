@@ -35,6 +35,7 @@ import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetEl
 import { addItem, appendEvidenceLine, listChecklist } from '../../../release-loop/checklist.js';
 import { enqueueCanonical } from '../../../land-graph/train/queue.js';
 import { greenReceiptOf, liveMainSubjects, loadFleetConductorPolicy, nodeHarvest, nodePass, nodePregate, readLedger, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
 import { landedPrOf, loadMissionHarvestPolicy, openPrNumberOf, registerSupervisorMission } from '../../../kit/fleet-conductor/mission-harvest.js';
 import { simCellContract } from '../fleet/cell-contract.js';
 import type { SimWorldScenario } from '../types.js';
@@ -184,6 +185,7 @@ export async function harvestScene(root: string, options: { zeroTurnWithoutAuth?
     const deps = (now: number, run: string): ConductorDeps => ({ now: new Date(now), dir, runId: run, policy, ports, missionHarvest: mp, pregateClock: () => 0 });
     const t1 = t0 + 10 * 60_000;
     nodeHarvest(deps(t1, 'sim-mah-1'));
+    await nodeShipRound(deps(t1, 'sim-mah-1'));
     const claimedShips = shipped.filter(s => s.cell === CLAIM).length;
     const ghDownShippedAtT1 = shipped.filter(s => s.cell === GHDOWN).length;
     nodePregate(deps(t1, 'sim-mah-1'));
@@ -210,6 +212,7 @@ export async function harvestScene(root: string, options: { zeroTurnWithoutAuth?
     ghUp = true;
     const t2 = t0 + (mp.claimMin + 1) * 60_000;
     nodeHarvest(deps(t2, 'sim-mah-7'));
+    await nodeShipRound(deps(t2, 'sim-mah-7'));
 
     const l = readLedger({ dir });
     const events = (existsSync(join(dir, 'events.jsonl')) ? readFileSync(join(dir, 'events.jsonl'), 'utf8') : '').split('\n').filter(Boolean).map(x => JSON.parse(x) as { kind?: string; cell?: string; why?: string });
@@ -256,9 +259,9 @@ export async function harvestScene(root: string, options: { zeroTurnWithoutAuth?
         gateHosts: { [String(PR[SHIP])]: 'gate-cool', [String(PR[STACK])]: 'gate-cool', [String(PR[HEADMOVE])]: 'gate-cool' },
         lane: [
           '777001|p0 head=0123456789ab receipt=777001-0123456789ab-gate · release',
-          `950001|p0 head=${'a'.repeat(12)} receipt=950001-${'a'.repeat(12)}-gate-cool · mission-harvest ${SHIP}`,
-          `950002|p1 head=${'b'.repeat(12)} receipt=950002-${'b'.repeat(12)}-gate-cool · mission-harvest ${STACK}`,
-          `950006|p0 head=${'5'.repeat(12)} receipt=950006-${'5'.repeat(12)}-gate-cool · mission-harvest ${HEADMOVE}`,
+          `950001|p0 mission-harvest ${SHIP} · head=${'a'.repeat(12)} receipt=950001-${'a'.repeat(12)}-gate-cool`,
+          `950002|p1 mission-harvest ${STACK} · head=${'b'.repeat(12)} receipt=950002-${'b'.repeat(12)}-gate-cool`,
+          `950006|p0 mission-harvest ${HEADMOVE} · head=${'5'.repeat(12)} receipt=950006-${'5'.repeat(12)}-gate-cool`,
         ],
         evidence: [`mission-harvest: PR #950001 head=${'a'.repeat(12)} receipt=950001-${'a'.repeat(12)}-gate-cool · light pregate GREEN · hq-lane p0`],
         stacked: { afterFirstPass: 'pass' as string | null, readied: true, state: 'handled' as string | null },
@@ -272,7 +275,7 @@ export async function harvestScene(root: string, options: { zeroTurnWithoutAuth?
         ghDown: { shippedAtT1: 0, unread: ['parent PR lookup: gh pr list: answer is not a PR list'] as Array<string | undefined> },
         lateLanded: 950950 as number | null,
         failOther: 'no change: the mission left no commits on its branch' as string | null,
-        headMoved: { laneAfterSecondPass: [`950006|p0 head=${'6'.repeat(12)} receipt=950006-${'6'.repeat(12)}-gate-cool · mission-harvest ${HEADMOVE}`],
+        headMoved: { laneAfterSecondPass: [`950006|p0 mission-harvest ${HEADMOVE} · head=${'6'.repeat(12)} receipt=950006-${'6'.repeat(12)}-gate-cool`],
           evidence: [`mission-harvest: PR #950006 head=${'5'.repeat(12)} receipt=950006-${'5'.repeat(12)}-gate-cool · light pregate GREEN · hq-lane p0`] },
       },
     };

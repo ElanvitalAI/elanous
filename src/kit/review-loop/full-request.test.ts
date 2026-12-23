@@ -12,7 +12,7 @@ import { loadCard } from '../../loop-agent/card.js';
 import { withPolicies } from '../../loop-agent/policy-context.js';
 import type { BodyCtx } from '../../loop-agent/runtime.js';
 import { createReviewLoopBody, type ReviewLoopDeps } from '../../loop-agent/v3/review-loop-kind.js';
-import { loadReviewMixPolicy, REVIEWERS } from '../review-mix/index.js';
+import { loadReviewMixPolicy, reviewersOf } from '../review-mix/index.js';
 import { REVIEW_FULL_BY_ENV, fullByValue, fullRequestOf } from './full-request.js';
 
 import { proactiveGreenWaits } from './index.js';
@@ -79,7 +79,7 @@ test('proactive GREEN candidate without an eligible reviewer creates neither wai
   try {
     const now = new Date('2026-12-18T12:00:00Z');
     const card = loadCard('review-loop');
-    const reviewer = REVIEWERS[0]!;
+    const reviewer = reviewersOf(loadReviewMixPolicy())[0]!;
     const proactiveHead = 'a'.repeat(40);
     const explicitHead = 'b'.repeat(40);
     const deps: ReviewLoopDeps = {
@@ -108,7 +108,8 @@ test('proactive GREEN candidate without an eligible reviewer creates neither wai
     const organChoices = (obs as { elan?: { organChoices?: Array<{ action: string; target?: string }> } }).elan?.organChoices ?? [];
     expect(planned.some(a => a.action === 'waiver-card' && a.target?.startsWith('101@'))).toBe(false);
     expect(organChoices.some(c => c.action === 'waiver-card' && c.target?.startsWith('101@'))).toBe(false);
-    expect(planned.some(a => a.action === 'waiver-card' && a.target?.startsWith('202@'))).toBe(true);
+    expect(planned.some(a => a.action === 'waiver-card' && a.target?.startsWith('202@'))).toBe(false);
+    expect(organChoices.some(c => c.action === 'waiver-card' && c.target?.startsWith('202@'))).toBe(false);
   } finally {
     rmSync(stateRoot, { recursive: true, force: true });
   }

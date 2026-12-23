@@ -1,11 +1,17 @@
 period_min: 3
 digest_min: 30
 stall_min: 15
+# TRAIN-WAKES-WHILE-IT-PICKS (12-23): 106 PRs stood aside for their check in 140 min and none was called back; nobody heard it.
+train_wake_min: 30
 rate_min: 30
 receipt_min: 10
 requests: 3
 checks_min: 15
 unmeasured_pct: 30
+# FAIL-STRUCT-AA5A00AA9F5ADEAFAD4E-256: minimum rows before the unmeasured ratio can fire.
+# One unmeasured car in a quiet window is a self-healing host fact (re-checked on the next
+# pool hosts, LAND-NO-SPIN b) — it must not open an unhealable loop-failure episode.
+unmeasured_min: 2
 batch: 3
 host_min: 30
 eligible: 2
@@ -13,11 +19,19 @@ growth: 30
 periods: 2
 tail_bytes: 8388608
 door_ms: 10000
+# WATCH-MAIL-FAILURE-IS-NOT-A-DEAD-WATCH: how long nothing the watch says may reach anyone before its tick counts as failed.
+mute_min: 60
 lanes: [pregate, full-gate, tsc, test-run]
 open_prs_decrease_per_h: 10
 idle_2h_prs: 0
 new_untriaged_prs: 30
+# PR-TRIAGE-COUNT-FINISHES (12-23): the triage counted for 31 h and sorted nothing, and nobody knew.
+triage_short_runs: 2   # runs in a row that left open PRs unread
+triage_silent_min: 120 # PRs to sort and none sorted for this long
 placed_per_30m: 1
+main_log_unread_reads: 2   # reads in a row the conductor could not read the recent names of main (new cells wait meanwhile)
 outcome_fail_ratio_1h: 0.5
 canary_pass_ratio: 1
 stale_owned_cells: 0
+# 12-23: 5217 windows in 8 h, about 326 every 30 min, while 4 places served 112 loops.
+loop_windows_folded_30m: 100

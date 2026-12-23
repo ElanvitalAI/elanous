@@ -161,6 +161,10 @@ export interface CoreTurnContext {
   originSessionId?: string;
   /** Original human prompt for this turn, forwarded to tool dispatch. */
   userText?: string;
+  /** DIR-ROUTE-PIN-COORD — who opened this turn, as the caller already knows it (the TUI's MessageSource): `human` = a
+   *  person typed it · `machine` = an automatic turn (scheduled · goal-continue · mail notice · agent). Omitted = unknown.
+   *  Only a machine turn has registered cell ids removed before route-pin intent; a person's words are never removed. */
+  turnOrigin?: 'human' | 'machine';
   /** Caller-selected surface. ACP passes its one per-turn verdict through;
    * direct callers can omit it and let core-turn resolve from userText. */
   surfaceProfile?: import('../session-runtime/index.js').SessionSurfaceProfile;

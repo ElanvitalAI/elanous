@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GATE-MIRROR-READY-BEFORE-PICK": {
+      "expect": "green",
+      "greenSince": "2026-12-23 GATE-MIRROR-READY-BEFORE-PICK",
+      "reason": "Cheap-check admission requires measured mirror capability even before canary promotion. Other cell obligations remain open."
+    }
+  }
+}

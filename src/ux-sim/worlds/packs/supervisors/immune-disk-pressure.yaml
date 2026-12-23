@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-IMMUNE-DISK-PRESSURE-ANTIGEN-PROOF
+    module: src/ux-sim/sim-world/supervisors/immune-disk-pressure.ts
+  - id: IMMUNE-DISK-PROBE-LOSS
+    module: src/ux-sim/sim-world/supervisors/immune-disk-pressure.ts
+  - id: IMMUNE-DISK-CONCURRENT
+    module: src/ux-sim/sim-world/supervisors/immune-disk-pressure.ts

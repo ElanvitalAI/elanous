@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-DESKTOP-UPDATE-CHECK-FAILED-OPENS-TERMINAL-REPAIR
+    module: src/ux-sim/sim-world/desktop/WIN-DESKTOP-UPDATE-CHECK-FAILED-OPENS-TERMINAL-REPAIR.ts
+    packages: [apps/desktop]

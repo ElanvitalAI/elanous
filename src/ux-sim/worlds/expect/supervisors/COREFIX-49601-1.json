@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49601-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "URL colons inside an addressed voice command do not strip the request verb; only app qualifiers are stripped before verb matching."
+    }
+  }
+}

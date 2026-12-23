@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-OBSERVE-STALE-SCALE": {
+      "expect": "green",
+      "reason": "Partial: stale listed review scale KPI is unknown with age; fresh KPI retains its value.",
+      "greenSince": "REVIEW-OBSERVE-STALE-SCALE"
+    }
+  }
+}

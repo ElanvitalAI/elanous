@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: unused-read-policy-export, module: src/ux-sim/sim-world/supervisors/S58-003-scenes.ts }
+  - { id: off-home-real-red, module: src/ux-sim/sim-world/supervisors/S58-003-scenes.ts }
+  - { id: rtcu-weave-play-node-wiring, module: src/ux-sim/sim-world/supervisors/S58-003-scenes.ts }
+  - { id: rtcu-weave-play-node-e2e, module: src/ux-sim/sim-world/supervisors/S58-003-scenes.ts }
+  - { id: recipe-step-cap-card, module: src/ux-sim/sim-world/supervisors/S58-003-scenes.ts }
+  - { id: S58-003-SCENES, module: src/ux-sim/sim-world/supervisors/S58-003-scenes.ts }

@@ -70,7 +70,7 @@ doctor:
     stalled_hands: { stage: impl, max: 0, liaison: 손 정지, action: Diagnose and recover stalled implementation runs }
     pregate_waiting: { stage: test, max: 3, liaison: pregate, action: Drain the pregate queue and verify gate progress }
     review_tick_health: { stage: review, max: 0, liaison: 리뷰, action: Recover the review tick and clear backoff }
-    # review_tick_health is 1 when tick age exceeds the review deadline or retry backoff reaches its policy threshold.
+    # review_tick_health is 1 when a late tick blocks waiting reviews or retry backoff reaches its policy threshold.
     # review_held_prs measures load at the land door: distinct PRs the train held/parked or the land graph refused for review in the audit's
     # window, classified by the audit's own class rule (review_hold.audit_class below · op-landing-audit.yaml) — one classifier.
     # Source of 10: 1/5 of the lands target (50/h · throughput-targets.yaml) — a fifth of an hour's landings held by review alone binds

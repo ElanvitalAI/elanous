@@ -85,6 +85,9 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn())
   # train asks for a held head's review in the ONE review ledger (via land-train) — served here inside the same slot cap · a request
   # first asked longer ago than this is no longer served (the train re-reads its holds every backoff; a forgotten head draws nothing).
   train_request_max_age_min: 720
+  # REVIEW-LOOP-SEES-EVERY-OPEN-PR: open PRs nobody asked about, this long after they opened, join the queue behind the GREEN heads.
+  open_unreviewed_after_min: 30
+  open_unreviewed_max: 20     # per tick (0 = off)
   # LOOP-TICK-BUDGET-INCREMENTAL (12-09 death root): identity facts (git) are measured only for waits whose heads changed, inside the
   # tick budget (graphs/policies/loop-tick-budget.yaml) · kept in <home>/identity-memo.json · a head's identity is immutable while its
   # merge-base with main holds — re-measured after this long (an unmeasured head after the miss TTL).
@@ -92,7 +95,7 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn())
   identity_memo_miss_ttl_min: 10
   priority_p0_first: 1
   priority_train_asks_first: 1
-  # The v2 card retains this policy for runtime compatibility. The review body enforces review_tick_actions.
+  # Starts and settles of one tick together (the phase overlay below sets the value in force).
   max_per_tick: 8
   cooldown_min: 1             # targets carry PR@head — the run ledger is the real once-only guard
   escalate_after_min: 60
@@ -121,7 +124,7 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn())
   contract_silence_bus_every_min: 60
   activation_grace_min: 30          # a deploy this process does not run after this long = one repair card
   elan_kpi_max_age_min: &review_capacity_max_age 60          # a KPI file whose `at` is older than this is unobservable (stale), not today's value
-# Total tick actions: GUARDIAN knob review-loop.max_per_tick; absent → stage-slots review ceiling.
+# Total tick actions: GUARDIAN knob review-loop.max_per_tick; absent → max_per_tick of the phase in force, inside this range.
 review_tick_actions: { min: 1, max: 16 }
 # OP-PHASE-LEDGER 구독 (내부 문서 `OP-PHASE` §6): the card's compatibility policy and the detached scale-out ceiling follow the phase
 # (kit/op-phase overlay · scale.max_parallel through loop-agent/v3/scale-dispatch phaseScale · per_host never above it ·

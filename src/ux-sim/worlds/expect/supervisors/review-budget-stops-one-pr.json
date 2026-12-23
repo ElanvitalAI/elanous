@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-BUDGET-STOPS-ONE-PR": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A new head whose review rounds are used up passes once it is on the post-check list, is read once, and is counted until then; the failed head stays blocked."
+    },
+    "supervisors/REVIEW-BUDGET-PROTECTED-WAITS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A PR that touches a protected path or the review rules, or has a security finding, does not pass on a used-up budget; one more review may run."
+    },
+    "supervisors/REVIEW-BUDGET-LIST-OR-WAIT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Without a line on the list no PR passes, and every loop tick shows how many landed heads are unverified."
+    },
+    "supervisors/REVIEW-LANDED-HEAD-ONCE-MORE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Over the round cap, only HQ reads the head that landed once more, whole; the saved result names the reason and a second time is refused."
+    }
+  }
+}

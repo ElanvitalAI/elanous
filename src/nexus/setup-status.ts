@@ -236,6 +236,16 @@ function checkLlm(
       })();
     }
   }
+  if (!passed && provider && provider !== 'none' && provider !== 'auto') {
+    try {
+      const decision = decideProviderForConfigDependency(cfg);
+      if (decision.grantRelay) {
+        passed = true;
+        detailProvider = decision.provider;
+        credential = decision.auth;
+      }
+    } catch { /* unsupported provider stays in setup */ }
+  }
   return {
     id: 'llm',
     label: 'LLM provider',

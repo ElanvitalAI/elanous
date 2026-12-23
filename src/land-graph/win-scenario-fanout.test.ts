@@ -4,9 +4,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fanout, fanoutCard, resolveSentence, sceneRegistry, writeBundle } from './win-scenario-fanout.js';
 import { eligibleWinHosts, runScenario } from './win-scenario-runner.js';
-import { replay } from '../ux-sim/sim-world/desktop/rtcu-real-machine-spike.js';
+import { replay as baseReplay } from '../ux-sim/sim-world/desktop/rtcu-real-machine-spike.js';
 import { Command } from 'commander';
 import { registerWinReceiptCommands } from '../cli/land-graph-cli.js';
+
+// Parallel targets need distinct world identities, not the replay's shared host.
+const replay: typeof baseReplay = (...args) => {
+  const input = baseReplay(...args);
+  return { ...input, hosts: input.hosts.map(host => ({ ...host, host: `${host.host}-${args[1]}` })),
+    transport: (alias, dir) => input.transport(alias.slice(0, -String(args[1]).length - 1), dir) };
+};
 
 // RTCU-FANOUT-ONE-SENTENCE — scene registry door · sentence → scene · parallel targets → one bundle card.
 test('the registry door: every win-scenarios/<name>.yaml is a scene · a sentence picks it by its says: phrase (model 0)', () => {

@@ -131,6 +131,9 @@ export function planUserNotes(root: string, policy: FeedPolicy, versions: Set<st
       errors.push(version + ' skipped: unreadable notes JSON');
     }
   }
+  // UPDATE-GUIDE — 0.4.22 and 0.4.24 went out without one, and the dialog of the app before them had no line of ours under its title.
+  if (latest && !entries.has(latest) && !indexed.has(latest) && !errors.some(line => line.startsWith(latest + ' ')))
+    errors.push(`${latest} has no update text (docs/desktop-notes/${latest}.json): the update dialog of earlier releases stays without it`);
   if (uploads.length && 'error' in live) {
     errors.push(live.error);
     uploads.length = 0;

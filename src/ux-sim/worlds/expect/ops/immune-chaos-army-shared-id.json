@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/IMMUNE-CHAOS-ARMY-SHARED-ID": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Main already enforces shared antigen IDs across chaos-monkeys.yaml and immune.yaml with zero missing IDs; scene verifies metadata validation and drill ledger propagation."
+    }
+  }
+}

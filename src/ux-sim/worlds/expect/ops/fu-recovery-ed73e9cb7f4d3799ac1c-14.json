@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-ED73E9CB7F4D3799AC1C-14": {
+      "expect": "green",
+      "reason": "A targeted wake runs the due CEO tick despite a concurrent full pass and the next sweep confirms recovery.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

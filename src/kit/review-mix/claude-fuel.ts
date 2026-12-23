@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { claudeParticipation, accountHome, fuelSampleFromEvent, reviewAccounts, type ClaudeHandsPolicy, type FuelSample } from '../claude-hands/index.js';
@@ -30,6 +30,38 @@ export function claudeIdentity(home: string, isDefault: boolean): ClaudeIdentity
     if (d.loggedIn !== true || typeof d.email !== 'string' || !d.email.trim() || typeof d.orgId !== 'string' || !d.orgId.trim()) return null;
     return { email: d.email.trim().toLowerCase(), orgId: d.orgId.trim() };
   } catch { return null; }
+}
+
+/** What the CLI's answer depends on: the account its config names, and the credential file. null = the home names no account (ask each time). */
+function loginEvidence(home: string, isDefault: boolean, userHome: string): string | null {
+  try {
+    const o = JSON.parse(readFileSync(join(isDefault ? userHome : home, '.claude.json'), 'utf8')).oauthAccount;
+    if (!o?.accountUuid || !o.organizationUuid) return null;
+    const credentials = statSync(join(home, '.credentials.json'), { throwIfNoEntry: false })?.mtimeMs ?? null;
+    return createHash('sha256').update(JSON.stringify([o.accountUuid, o.organizationUuid, o.emailAddress, credentials])).digest('hex');
+  } catch { return null; }
+}
+/** CLAUDE-IDENTITY-REMEMBERED (12-23): `claude auth status` starts a whole CLI. Every tick that reads the review pool ran it once per
+ *  account (over 2 s of a stage-slots tick). The answer is kept while the home still names the same login, at most `maxAgeMs`.
+ *  Only a full answer is kept; a probe still asks the CLI itself right after it ran (liveClaudeAccounts). */
+export function rememberedIdentity(stateRoot: string, maxAgeMs: number, ask: typeof claudeIdentity = claudeIdentity, now: () => number = Date.now, userHome = homedir()): typeof claudeIdentity {
+  const file = join(stateRoot, 'review-mix', 'claude-identity.json');
+  type Kept = { evidence: string; at: number; identity: ClaudeIdentity };
+  const read = (): Record<string, Kept> => { try { return JSON.parse(readFileSync(file, 'utf8')) ?? {}; } catch { return {}; } };
+  return (home, isDefault) => {
+    const evidence = loginEvidence(home, isDefault, userHome), kept = read()[home];
+    const age = kept ? now() - kept.at : NaN;
+    if (evidence && kept?.evidence === evidence && age >= 0 && age <= maxAgeMs && validIdentity(kept.identity)) return kept.identity;
+    const identity = ask(home, isDefault);
+    // The login may have changed while the CLI answered: an answer is kept only when the home names the same login before and after.
+    if (evidence && identity && loginEvidence(home, isDefault, userHome) === evidence) try {
+      mkdirSync(dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ ...read(), [home]: { evidence, at: now(), identity } satisfies Kept }), { mode: 0o600 });
+      renameSync(tmp, file);
+    } catch { /* not kept: the next tick asks again */ }
+    return identity;
+  };
 }
 const identityKey = (i: ClaudeIdentity): string => JSON.stringify([i.email.trim().toLowerCase(), i.orgId.trim()]);
 const validIdentity = (i: ClaudeIdentity | undefined | null): i is ClaudeIdentity => !!i && typeof i.email === 'string' && !!i.email.trim() && typeof i.orgId === 'string' && !!i.orgId.trim();
@@ -75,6 +107,13 @@ function claimProbe(path: string, account: string, now: number, maxAgeMs: number
 }
 function writeFuel(path: string, d: Record<string, FuelSample>): void {
   try { mkdirSync(dirname(path), { recursive: true }); const tmp = `${path}.${process.pid}.tmp`; writeFileSync(tmp, `${JSON.stringify(d)}\n`); renameSync(tmp, path); } catch { /* fail-open: the next decision re-probes */ }
+}
+
+/** A ban on the account this home is signed in to (kit/brain-door claude-logins loginBan) — reviews keep it too. */
+function liveLoginBan(home: string, isDefault: boolean, now: number): string | null {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { claudeLoginId, loginBan } = require('../brain-door/claude-logins.js') as typeof import('../brain-door/claude-logins.js');
+  return loginBan('claude', claudeLoginId({ home, isDefault }), now);
 }
 
 /** Write this reading's accounts into the shared file, under a lock and onto what is there now (a probe takes seconds; others measure
@@ -136,6 +175,7 @@ export interface ClaudeSignalDeps {
   readonly stateRoot: string;
   readonly probe?: typeof probeClaudeFuel;
   readonly identity?: typeof claudeIdentity;
+  readonly loginBan?: typeof liveLoginBan;
   readonly loggedIn?: (home: string, isDefault: boolean) => boolean;
   /** absent = the live brain door · null = no door (tests that do not exercise it). */
   readonly door?: FuelDoorPort | null;
@@ -171,11 +211,12 @@ export function liveFuelDoor(): FuelDoorPort | null {
 
 /** A memoized decision is valid only for this ordered set of logins. */
 export function reviewLogins(deps: ClaudeSignalDeps, hands: ClaudeHandsPolicy) {
+  const identify = deps.identity ?? rememberedIdentity(deps.stateRoot, hands.fuel.sampleMaxAgeMin * 60_000);
   return reviewAccounts(hands).map(account => {
     const isDefault = account === 'default';
     const home = accountHome(account, hands);
     const loggedIn = (deps.loggedIn ?? homeLoggedIn)(home, isDefault);
-    const identity = loggedIn ? (deps.identity ?? claudeIdentity)(home, isDefault) : null;
+    const identity = loggedIn ? identify(home, isDefault) : null;
     return { account, home, isDefault, loggedIn, identity };
   });
 }
@@ -193,6 +234,7 @@ export function liveClaudeAccounts(deps: ClaudeSignalDeps, policy: ReviewMixPoli
     const key = validIdentity(identity) ? identityKey(identity) : null;
     const duplicateOf = key ? seen.get(key) : undefined;
     if (key && !duplicateOf) seen.set(key, account);
+    const banned = (deps.loginBan ?? liveLoginBan)(home, isDefault, now);
     let sample: IdentifiedFuel | null = cache[account] ?? null;
     if (sample && !matchesLogin(sample, account, identity)) {
       // Only another login makes the sample wrong. A login that could not be read leaves the shared file to the readers that can.
@@ -205,7 +247,7 @@ export function liveClaudeAccounts(deps: ClaudeSignalDeps, policy: ReviewMixPoli
     const probedAt = probes[probeKey];
     const probedRecently = typeof probedAt === 'number' && now >= probedAt && now - probedAt < maxAgeMs;
     let identityLost = loggedIn && !key;
-    if (key && identity && !duplicateOf && (!sample || now - sample.at > maxAgeMs) && !probedRecently && claimProbe(probePath, probeKey, now, maxAgeMs)) {
+    if (key && identity && !duplicateOf && !banned && (!sample || now - sample.at > maxAgeMs) && !probedRecently && claimProbe(probePath, probeKey, now, maxAgeMs)) {
       // the claim is written BEFORE the probe (#43194 review): a concurrent process (another door · the train) sees it and skips
       const fresh = (deps.probe ?? probeClaudeFuel)(account, home, isDefault, policy.claudePool.probeModel, now);
       const after = (deps.identity ?? claudeIdentity)(home, isDefault);
@@ -230,7 +272,7 @@ export function liveClaudeAccounts(deps: ClaudeSignalDeps, policy: ReviewMixPoli
     }
     const { factor, stopped } = claudeParticipation(hands, sample, now);
     const curveHold = stopped ? `seven_day curve ×${Number(factor.toFixed(3))} — skipped` : undefined;
-    return { account, home, loggedIn, sample: duplicateOf ? null : sample, unavailableReason: duplicateOf ? `same account as ${duplicateOf}` : identityLost ? 'account identity unavailable — unmeasured' : curveHold, resetHint: hands.accounts[account]?.resetHint ?? null };
+    return { account, home, loggedIn, sample: duplicateOf ? null : sample, unavailableReason: banned ? banned : duplicateOf ? `same account as ${duplicateOf}` : identityLost ? 'account identity unavailable — unmeasured' : curveHold, resetHint: hands.accounts[account]?.resetHint ?? null };
   });
   if (changed.size) saveFuel(path, before, new Map([...changed].map(a => [a, cache[a] ?? null])));
   return out;

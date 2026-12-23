@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-0F759371CA807C295B79-1127-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FAIL-STRUCT-0F759371CA807C295B79-1127",
+      "reason": "A GREEN car already in the train queue is a wait. The refusal window does not count in-queue, so the same line cannot open another structural failure."
+    }
+  }
+}

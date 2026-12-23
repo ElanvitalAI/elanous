@@ -1,6 +1,0 @@
-schema: 1
-world: browser
-scenarios:
-  - id: BROWSER-FORM-AUTOCOMPLETE-UNDERSTAND
-    module: src/ux-sim/sim-world/browser/form-autocomplete.ts
-    packages: [apps/desktop]

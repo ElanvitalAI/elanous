@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: OFFICE-ROLLOUT-MIXED
+    module: src/ux-sim/sim-world/supervisors/GOAL-OFFICE-ELANOUS-ROLLOUT-PROOF.ts
+  - id: OFFICE-ROLLOUT-SCREEN-MISMATCH
+    module: src/ux-sim/sim-world/supervisors/GOAL-OFFICE-ELANOUS-ROLLOUT-PROOF.ts
+  - id: OFFICE-ROLLOUT-CONCURRENT
+    module: src/ux-sim/sim-world/supervisors/GOAL-OFFICE-ELANOUS-ROLLOUT-PROOF.ts
+  - id: OFFICE-ROLLOUT-RECEIPT-EMPTY
+    module: src/ux-sim/sim-world/supervisors/GOAL-OFFICE-ELANOUS-ROLLOUT-PROOF.ts
+  - id: OFFICE-ROLLOUT-SHIPPED-PORTS
+    module: src/ux-sim/sim-world/supervisors/GOAL-OFFICE-ELANOUS-ROLLOUT-PROOF.ts

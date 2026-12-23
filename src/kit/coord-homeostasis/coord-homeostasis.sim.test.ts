@@ -119,7 +119,7 @@ describe('COORD-PROBE-30M · federation homeostasis scenes', () => {
     expect(rxRows().filter(r => r.state === 'open').map(r => r.finding).sort()).toEqual(['brd:alive', 'dsp:alive']);
     dspTicks = false;   // GUARDIAN restarted dsp's tick (brd untouched)
     const r2 = await cycle(at(40), ports(agents, () => pulse(at(40), [host('hq')])));
-    expect(r2.diagnosis.prescriptions.map(p => `${p.state}:${fk(p.finding)}`).sort()).toEqual(['escalated:brd:alive', 'verified:dsp:alive']);
+    expect(r2.diagnosis.prescriptions.map(p => `${p.state}:${fk(p.finding)}`).sort()).toEqual(['escalated:brd:alive', 'self-healed:dsp:alive']);
     const esc = sent.filter(m => m.key.startsWith('homeostasis:escalate:'));
     expect(esc.length).toBe(1);
     expect(esc[0]!.to).toBe('OP');
@@ -288,7 +288,7 @@ describe('COORD-PROBE-30M · Terra review round 2 (one literal scene each)', () 
     expect(rxRows().filter(x => x.state === 'verified')).toEqual([]);
     expect(Object.keys(r.diagnosis.state.prescriptions)).toContain('account:account:codex-1:keys');
     await cycle(at(20), ports(() => [{ id: 'dsp' }], () => pulse(at(20), [host('hq'), acct('ok')])));   // fresh and ok → verified
-    expect(rxRows().filter(x => x.state === 'verified').map(x => x.finding).sort()).toEqual(['account:account:codex-1:keys', 'source:loop-agents/guardian/last-pulse.json:ledger']);
+    expect(rxRows().filter(x => x.state === 'self-healed').map(x => x.finding).sort()).toEqual(['account:account:codex-1:keys', 'source:loop-agents/guardian/last-pulse.json:ledger']);
   });
 
   test('promises: one unreadable ledger is unknown (not «0 = ok») and keeps the promises prescription open', async () => {
@@ -340,7 +340,7 @@ describe('COORD-PROBE-30M · Terra review round 3 (one literal scene each)', () 
     await cycle(at(40), p(40));
     stalled = false;
     const r = await cycle(at(50), p(50));
-    expect(rxRows().map(x => `${x.state}:${x.finding}`)).toEqual(['open:dsp:alive', 'escalated:dsp:alive', 'verified:dsp:alive']);
+    expect(rxRows().map(x => `${x.state}:${x.finding}`)).toEqual(['open:dsp:alive', 'escalated:dsp:alive', 'self-healed:dsp:alive']);
     expect(r.diagnosis.state.prescriptions).toEqual({});
   });
 
@@ -491,10 +491,10 @@ describe('COORD-PROBE-30M · verify reads GUARDIAN consumption (#42826 ⊕ #4283
     // a re-route before the deadline is not called overdue — card title and digest count say «재배정»
     expect(esc[0]!.body.startsWith('[FED-AUDITOR · 처방 재배정(수호자 집행 불가)] BRD wired')).toBe(true);
     const digest = sent.filter(m => m.key.startsWith('homeostasis:digest:')).at(-1)!;
-    expect(digest.body.split('\n')[2]!.startsWith('처방(수호자 원장) 새로 0 · 검증 닫힘 1 · 기한 넘김 0 · 재배정 1 ·')).toBe(true);
+    expect(digest.body.split('\n')[2]!.startsWith('처방(수호자 원장) 새로 0 · 검증 닫힘 1 · Self-healed 0 · 기한 넘김 0 · 재배정 1 ·')).toBe(true);
     // the re-routed row heals next cycle (still before its deadline) → «재배정 뒤 회복», never «기한 넘긴 뒤»
     const r3 = await cycle(at(15), ports(() => [{ id: 'dsp', liveness: 'alive', lastTickAgeMin: 4 }, { id: 'brd' }], () => pulse(at(15), [host('hq')])));
-    expect(r3.diagnosis.prescriptions.map(x => `${x.state}:${fk(x.finding)} ${x.verifyWhy}`)).toEqual(['verified:brd:wired 재배정 뒤 회복 · 수호자 집행 불가: GUARDIAN unsupported re-register-trigger/wired']);
+    expect(r3.diagnosis.prescriptions.map(x => `${x.state}:${fk(x.finding)} ${x.verifyWhy}`)).toEqual(['self-healed:brd:wired 재배정 뒤 회복 · 수호자 집행 불가: GUARDIAN unsupported re-register-trigger/wired']);
   });
 
   test('a terminated host resolves its hold-out prescription instead of escalating a no-target receipt', async () => {

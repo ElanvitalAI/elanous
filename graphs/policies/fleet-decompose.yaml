@@ -27,6 +27,9 @@ size:
   # A cell can declare `Atomic change: <shared invariant>` with one done-when clause and paths in multiple modules.
   # Keep it together even if size signals are high. Open design questions still take precedence.
   as_is_max_listed_files: 3
+  # Scenes, expected values and tests prove a change and belong to it. 12-23 04:29: one product file with its scene, pack and test counted
+  # as four files and became four sub-cells, one file each. No measure counts them, unless a goal has nothing else.
+  proof_files: ['\.(?:test|spec)\.tsx?$', '^src/ux-sim/(?:sim-world|worlds)/', '^test/']
   title_separators: ['·', ',', '、']
   # the cell's own done-when line starts with one of these (case-insensitive)
   done_when_headers: ['Done-when (cell)', 'Done-when:', '완료 판정']

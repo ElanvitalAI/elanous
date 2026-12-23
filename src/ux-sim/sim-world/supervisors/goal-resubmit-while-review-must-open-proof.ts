@@ -41,18 +41,26 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const cleared = brd(3, old);
     review(1, 'pass', [], 'second', '2026-12-19T03:00:00Z');
     const reopened = brd(1, old);
+    // An unscoped receipt cannot prove delivery to the next review or owner.
+    const legacy = join(store.root, 'review-must-open', reopened.job.key);
+    mkdirSync(join(store.root, 'review-must-open'), { recursive: true });
+    writeFileSync(legacy, 'old receipt');
     const at = '2026-12-19T04:00:00Z';
     review(1, 'warn', ['new finding'], 'second', at);
     const second = refusal(() => steward({ pr: 1, head: old, by: 'OP' }));
     refusal(() => brd(1, old));
     review(1, 'warn', ['new finding'], 'second', at, 'TC');
     refusal(() => brd(1, old));
+    // A hand's PR stays the hand's mail, one per review. Every other writer's goes to the owner of repairs, one per PR and day.
+    const handSeat = ['HAND', '7'].join('-');
+    review(1, 'warn', ['new finding'], 'second', at, handSeat);
+    refusal(() => brd(1, old));
     const mail = openMsgStore(defaultMsgStorePath(root));
     const requests: string[] = [];
     try {
-      for (const seat of ['OP', 'TC']) {
+      for (const seat of ['RUN-DOCTOR', handSeat, 'OP', 'TC', 'COS']) {
         for (const msg of mail.listByRecipient(seat)) {
-          if (msg.correlationId === reopened.job.key) requests.push(seat);
+          if (msg.correlationId === reopened.job.key || seat === handSeat) requests.push(seat);
         }
       }
     } finally { mail.close(); }
@@ -63,9 +71,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const ok = reasons.every(r => r === `review-must-open: PR #1 head ${old} review FAIL must 1`)
       && warn === `review-must-open: PR #3 head ${old} review WARN must 1`
       && second === `review-must-open: PR #1 head ${old} review WARN must 1`
-      && requests.join() === 'OP,OP,TC'
-      && events.slice(3).map(e => e.handoff).join() === 'sent,already-sent,sent'
-      && events.length === 6 && events[0].by === 'BRD' && events[0].to === 'OP' && events[0].handoff === 'sent'
+      && requests.join() === `RUN-DOCTOR,${handSeat}`
+      && events.slice(3).map(e => e.handoff).join() === 'already-sent,already-sent,already-sent,sent'
+      && events.length === 7 && events[0].by === 'BRD' && events[0].to === 'RUN-DOCTOR' && events[0].handoff === 'sent'
       && events[1].by === 'OP' && events[1].handoff === 'already-sent'
       && fixed.job.status === 'queued' && again.reused && again.key === fixed.job.key
       && pass.job.status === 'queued' && cleared.reused && jobs.join() === '1,2,3';

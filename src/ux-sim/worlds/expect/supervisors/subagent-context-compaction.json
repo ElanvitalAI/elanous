@@ -20,6 +20,16 @@
       "expect": "green",
       "reason": "Provider loss after fifth compaction leaves canonical checkpoint available for recovery.",
       "greenSince": "2026-12-21"
+    },
+    "supervisors/SUBAGENT-CONTEXT-RECALL-IN-REPAIR": {
+      "expect": "green",
+      "reason": "A body whose last command failed can still read its archive and save its notes; a wide search is still refused.",
+      "greenSince": "2026-12-23"
+    },
+    "supervisors/SUBAGENT-CONTEXT-ONE-COPY": {
+      "expect": "green",
+      "reason": "A shell result reaches the body once, with its exit code and with a stream that the output does not hold.",
+      "greenSince": "2026-12-23"
     }
   }
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-FANOUT-N-DEVICES-5": {
+      "expect": "green",
+      "greenSince": "2026-12-23 RTCU-FANOUT-N-DEVICES-5",
+      "reason": "Five synthetic devices report to one card; a silent device and a partial failure remain visible."
+    }
+  }
+}

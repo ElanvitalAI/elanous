@@ -11,7 +11,7 @@ test('only verified canary drafts reach gh, harvest 3/3 and close without landin
   try {
     const bin = join(root, 'gh'), log = join(root, 'creates');
     writeFileSync(bin, `#!/bin/sh
-echo "$@" >> "$HOME/creates"
+echo "$PROBE $@" >> "$HOME/creates"
 echo "https://sim.invalid/pull/$PROBE"
 `, { mode: 0o755 });
     const run = (cwd: string, n: number, args: string[], canary?: CanaryPublication) =>
@@ -43,6 +43,9 @@ echo "https://sim.invalid/pull/$PROBE"
     expect(rows.filter(r => r.stage === 'S10' && r.reason === 'ok')).toHaveLength(3);
     expect(mixed).toBeDefined();
     mixed!();
-    expect(readFileSync(log, 'utf8').match(/^pr create --draft /gm)).toHaveLength(3);
+    const creates = readFileSync(log, 'utf8').trim().split('\n').filter(line => /^\d pr create /.test(line));
+    expect(creates).toHaveLength(3);
+    expect(creates.map(line => line.split(' ')[0]).sort()).toEqual(['1', '2', '3']);
+    expect(creates.every(line => /^\d pr create --draft /.test(line))).toBe(true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 90_000);

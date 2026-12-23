@@ -29,7 +29,8 @@ describe('MCP native runtime exposure', () => {
     const previousStateDir = process.env.ELANOUS_STATE_DIR;
     process.env.ELANOUS_STATE_DIR = stateDir;
     try {
-      const store = new MsgStore(join(stateDir, 'msg', 'messages.db'));
+      // Seed the isolated ledger without the host's live mail-routing policies.
+      const store = new MsgStore(join(stateDir, 'msg', 'messages.db'), { readers: null, addressBook: null, cosDoor: null, batonDir: null, incidentStateRoot: null });
       const tcMessage = store.post({ from: 'OP', to: 'TC', body: 'for TC' });
       store.post({ from: 'OP', to: 'MK', body: 'private for MK' });
       store.close();
@@ -229,12 +230,14 @@ describe('MCP native runtime exposure', () => {
       const log = records.find(record => record.category === 'mcp.tools-list' && record.event === 'responded');
 
       expect(tools.map(tool => tool.name)).toContain('remote.search');
+      // Counts classify by native catalog membership; seven creative runtimes are
+      // currently catalog-less as well as the explicitly registered remote proxy.
       expect(log?.data).toMatchObject({
         surface: 'mcp',
         origin: 'mcp-http',
-        totalToolCount: tools.length,
-        nativeToolCount: tools.length - 1,
-        proxyToolCount: 1,
+        totalToolCount: 62,
+        nativeToolCount: 54,
+        proxyToolCount: 8,
       });
     } finally {
       off();

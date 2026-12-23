@@ -10,7 +10,7 @@
 //          수복과 인계 = core → the author · scene → the proof scene · reject → the PR comment · requirement → a decision.
 import { edgeRecipes } from '../kit/review-loop/proof.js';
 import {
-  appendR1Ledger, evaluateRound1, findR1, gateLaterRound, isLateFindingConfirmation, openR1Core, readPrReviewRows, readR1Eval, rejectComment, renderR1Eval, renderR1Gate,
+  appendR1Ledger, evaluateRound1, findR1, gateLaterRound, groupCoreFindings, isLateFindingConfirmation, openR1Core, readPrReviewRows, readR1Eval, rejectComment, renderR1Eval, renderR1Gate,
   sameClaimWith, tryLoadR1EvalPolicy, writeR1Status, type LedgerRow, type R1Eval, type R1EvalPolicy, type R1Gate, type SameClaim,
 } from '../kit/review-loop/r1-eval.js';
 import { tryLoadReviewTriagePolicy, type ReviewTriagePolicy } from '../land-graph/review-finding-triage.js';
@@ -125,7 +125,8 @@ export function applyR1Door(i: { pr: string; head: string; at: string; root: str
     const { maxCore, maxFiles, maxLines } = pol.triage.split;
     const splitSuggested = base.splitSuggested || core.length > maxCore
       || (!!core.length && !!i.size && (i.size.files > maxFiles || i.size.lines > maxLines));
-    return { ...base, core, edges, counts, summary, splitSuggested };
+    const splitGroups = core.length > pol.r1.splitFirstCores ? groupCoreFindings(core, pol.r1, pol.triage.contract.tokenMin) : undefined;
+    return { ...base, core, edges, counts, summary, splitSuggested, ...(splitGroups ? { splitGroups } : {}) };
   };
   if (found && found.r1.head.toLowerCase() === head) {
     // The r1 head again: the saved evaluation decides (never a second evaluation · never a second reject comment).

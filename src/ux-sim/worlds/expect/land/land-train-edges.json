@@ -18,7 +18,7 @@
     },
     "land/LAND-TRAIN-EDGE-HOST-DIES": {
       "expect": "green",
-      "reason": "the check host dies mid-run (ssh drop rc 255 · tsc no slot rc 2): unmeasured → every car back to the queue, no culprit (seeds 1..3)",
+      "reason": "the check host dies mid-run (ssh drop rc 255 · tsc no slot rc 2): no result on two hosts → every car lands and is named not measured, no culprit (seeds 1..3)",
       "greenSince": "2026-12-04"
     },
     "land/LAND-TRAIN-EDGE-SAME-FILE": {

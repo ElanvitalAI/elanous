@@ -1,3 +1,6 @@
+import { parseWorldPolicy } from '../browser-world/policy.js';
+import { StepLedger } from '../browser-world/receipts.js';
+import { surfaceRows } from '../rtcu/run-surfaces.js';
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -325,4 +328,17 @@ test('EXEC2: a failed run reports the failing node\'s error, not «그래프 런
     { output: JSON.stringify({ outcome: 'fail', error: '설치 명령 끝에 마침표가 붙었다' }) },
     { output: 'null' }] });
   expect(runner.get(item.id)!.seats[0]!.reason).toBe('설치 명령 끝에 마침표가 붙었다');
+});
+
+test('a request said on the watch lists the browser steps of the graph it started, under its own id', async () => {
+  const { root, store } = fixture(false);
+  const runner = new ExecRequestRunner({ store, root, graphs: async () => [{ id: 'g', title: 'G', description: '', path: join(root, 'g.yaml') }],
+    plan: async () => [{ seat: 'COO', title: 'Look', graphId: 'g', inputs: {} }],
+    run: (async (_path: string, options: { runId: string }) => {
+      new StepLedger(root, parseWorldPolicy()).completeRun(options.runId, 'node', 'about:blank');
+      return { graphId: 'g', runId: options.runId, status: 'done', path: [], executed: 0, dryRun: false, statePath: '', nodes: [] };
+    }) as never });
+  const said = runner.submit('Look it up', undefined, 'watch');
+  for (let i = 0; i < 100 && store.get(said.id)?.status !== 'done'; i++) await tick();
+  expect(surfaceRows(root, said.id).map(row => row.surface).sort()).toEqual(['browser', 'watch']);
 });

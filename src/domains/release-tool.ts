@@ -7,7 +7,8 @@ import { contextNow, releaseFactSummary, type ContextNowAnswer, type ContextFact
 import type { ToolRuntimeContext } from '../tool-runtime/types.js';
 import { debug } from '../debug/log.js';
 import { requestConfirmation, type ConfirmOpts, type ConfirmResult } from '../hitl/confirm.js';
-import { checklistDevVersion, listChecklist, summarizeChecklist, type Checklist, type ChecklistItem } from '../release-loop/checklist.js';
+import { proofWaitCount, summarizeProven } from '../release-loop/checklist-proof-wait.js';
+import { checklistDevVersion, listChecklist, type Checklist, type ChecklistItem } from '../release-loop/checklist.js';
 import { add, move, validateVersion } from '../release-loop/feature-store.js';
 import { formatKst, formatSchedule, getSchedule, listSchedules, setSchedule, type ReleaseSchedule } from '../release-loop/release-schedule.js';
 import { mergedPrsLast24h as countMergedPrsLast24h } from '../release-loop/placement.js';
@@ -222,12 +223,12 @@ export function dispatchReleaseStatus(rawArgs: Record<string, unknown>, deps: Re
       validateVersion(target);
       const data = checklist(target);
       const matchingItems = data.items.filter(featureItemMatches);
-      const counts = hasFeatureFilters ? summarizeChecklist({ ...data, items: matchingItems }) : summarizeChecklist(data);
+      const counts = hasFeatureFilters ? summarizeProven({ ...data, items: matchingItems }) : summarizeProven(data);
       const items = matchingItems.slice(0, 60).map(({ id, title, status, owner, priority }) =>
         ({ id, title: firstLine(title), status, owner: owner ?? null, priority: priority ?? null }));
       const total = matchingItems.length;
-      result = { text: `${target} 판 피처 ${total}칸 · 초록 ${counts.green} · 노랑 ${counts.yellow} · 빨강 ${counts.red} · 끝 ${counts.done}\n${items.map(item => `${item.id} ${item.title} · ${item.status} · ${item.owner ?? '미배정'}`).join('\n')}${total > 60 ? `\n앞 60칸만 표시(전체 ${total}칸)` : ''}`,
-        structured: { version: target, items, counts: { green: counts.green, yellow: counts.yellow, red: counts.red, done: counts.done }, total, truncated: total > 60, ...(hasFeatureFilters ? { filters } : {}) } };
+      result = { text: `${target} 판 피처 ${total}칸 · 초록 ${counts.green} · 노랑 ${counts.yellow} · 빨강 ${counts.red} · 끝 ${counts.done}${proofWaitCount(counts.proofWait)}\n${items.map(item => `${item.id} ${item.title} · ${item.status} · ${item.owner ?? '미배정'}`).join('\n')}${total > 60 ? `\n앞 60칸만 표시(전체 ${total}칸)` : ''}`,
+        structured: { version: target, items, counts: { green: counts.green, yellow: counts.yellow, red: counts.red, done: counts.done, proofWait: counts.proofWait?.length ?? null }, total, truncated: total > 60, ...(hasFeatureFilters ? { filters } : {}) } };
     } else if (topic === 'cell') {
       const id = requiredString(args, 'id');
       const searched = requested ? [requested as string] : [...new Set([dev, nextVersion(dev), checklist(dev).released].filter(Boolean))];
@@ -265,7 +266,7 @@ export function dispatchReleaseStatus(rawArgs: Record<string, unknown>, deps: Re
     const schedule = (deps.schedule ?? getSchedule)(v);
     const data = (deps.checklist ?? listChecklist)(v);
     if (v === dev) devChecklist = data;
-    const summary = summarizeChecklist(data);
+    const summary = summarizeProven(data);
     const red = data.items.filter(item => item.status === 'red').map(({ id, title, owner }) => ({ id, title, owner: owner ?? '미배정' }));
     const yellowByOwner: Record<string, number> = {};
     for (const item of data.items.filter(item => item.status === 'yellow')) {
@@ -277,12 +278,12 @@ export function dispatchReleaseStatus(rawArgs: Record<string, unknown>, deps: Re
     const cutHoursLeft = schedule ? Math.ceil((Date.parse(schedule.cutAt) - now.getTime()) / 3_600_000) : null;
     const landHoursLeft = schedule?.landBy ? Math.ceil((Date.parse(schedule.landBy) - now.getTime()) / 3_600_000) : null;
     return { version: v, schedule: schedule ? { cutAt: schedule.cutAt, landBy: schedule.landBy, publishAt: schedule.publishAt ?? null, cutDaysLeft, landDaysLeft, cutHoursLeft, landHoursLeft } : null,
-      counts: { green: summary.green, yellow: summary.yellow, red: summary.red, done: summary.done }, red, yellowByOwner };
+      counts: { green: summary.green, yellow: summary.yellow, red: summary.red, done: summary.done, proofWait: summary.proofWait?.length ?? null }, red, yellowByOwner };
   });
   const lines = entries.map(entry => {
     const schedule = entry.schedule;
     return `${entry.version} · 컷 ${schedule ? formatKst(schedule.cutAt) : '미정'}${schedule?.landBy ? ` · 착지 마감 ${formatKst(schedule.landBy)}` : ' · 착지 마감 미정'}${schedule ? ` · 컷 ${dDay(schedule.cutDaysLeft!)} (${schedule.cutHoursLeft}시간)${schedule.landDaysLeft !== null ? ` · 착지 ${dDay(schedule.landDaysLeft)} (${schedule.landHoursLeft}시간)` : ''}` : ''}${schedule?.publishAt ? ` · 발행 ${formatKst(schedule.publishAt).split(' ')[1]} KST` : ''}\n` +
-      `초록 ${entry.counts.green} · 노랑 ${entry.counts.yellow} · 빨강 ${entry.counts.red} · 끝 ${entry.counts.done}\n` +
+      `초록 ${entry.counts.green} · 노랑 ${entry.counts.yellow} · 빨강 ${entry.counts.red} · 끝 ${entry.counts.done}${proofWaitCount(entry.counts.proofWait)}\n` +
       `빨강 칸: ${entry.red.length ? entry.red.map(item => `${item.id} ${item.title} (${item.owner})`).join(', ') : '없음'}\n` +
       `담당별 노랑: ${Object.keys(entry.yellowByOwner).length ? Object.entries(entry.yellowByOwner).map(([owner, count]) => `${owner} ${count}`).join(', ') : '없음'}`;
   });

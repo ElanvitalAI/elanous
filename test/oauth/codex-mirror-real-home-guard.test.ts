@@ -13,7 +13,7 @@
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, mkdirSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import {
   saveTokens, assertMirrorTargetIsSafeUnderTest, isUnderTestRunner, resolveMirrorGuardPath,
@@ -35,7 +35,11 @@ const tokens = (a: string) => {
   const payload = Buffer.from(JSON.stringify({ chatgpt_account_id: 'test-account' })).toString('base64url');
   return { accessToken: a, refreshToken: `${a}-r`, idToken: `header.${payload}.signature`, expiresAt: null };
 };
-const REAL_HOME_AUTH = join(homedir(), '.codex', 'auth.json');
+/** The account's own home. A runner may give a test another $HOME; Bun 1.5 then still names the real one here, 1.4 named $HOME. */
+const REAL_HOME = userInfo().homedir;
+const REAL_HOME_AUTH = join(REAL_HOME, '.codex', 'auth.json');
+/** With another $HOME the default mirror is not the real home, so there is nothing to refuse. */
+const OWN_HOME = homedir() === REAL_HOME;
 
 /** 이 환경에서 심볼릭 링크를 만들 수 있나 — 못 만들면 그 축은 «건너뛴 것으로 표시»된다. */
 const CAN_SYMLINK = (() => {
@@ -63,7 +67,7 @@ describe('① 가드 — 실홈이 대상이면 «던진다» (쓰기는 일어�
   test.skipIf(!CAN_SYMLINK)('⛔ «심볼릭 링크»로 우회해도 던진다 — 문자열 비교로는 통과했다(리뷰 must-fix)', () => {
     // <tmp>/link → ~/.codex  ⇒ <tmp>/link/auth.json 은 «실체로» 같은 파일이다
     const link = join(root, 'link');
-    symlinkSync(join(homedir(), '.codex'), link);
+    symlinkSync(join(REAL_HOME, '.codex'), link);
     expect(() => assertMirrorTargetIsSafeUnderTest(join(link, 'auth.json'))).toThrow(/실제 ~\/\.codex/);
   });
 
@@ -80,7 +84,7 @@ describe('① 가드 — 실홈이 대상이면 «던진다» (쓰기는 일어�
 });
 
 describe('② 배선 — saveTokens 가 그 가드를 «실제로» 거친다', () => {
-  test('⛔ CODEX_HOME 을 지운 뒤 codex 토큰을 저장하면 던진다 (인시던트의 정확한 형태)', () => {
+  test.skipIf(!OWN_HOME)('⛔ CODEX_HOME 을 지운 뒤 codex 토큰을 저장하면 던진다 (인시던트의 정확한 형태)', () => {
     // ⚠️ 여기서도 실물은 안 건드려진다 — 가드가 «쓰기 전»에 던지는 것이 계약이고,
     //   그 계약을 위 ①이 쓰기 없이 이미 잠갔다. 여기서는 「배선이 됐나」만 본다.
     delete process.env.CODEX_HOME;
@@ -89,7 +93,7 @@ describe('② 배선 — saveTokens 가 그 가드를 «실제로» 거친다', 
   });
 
   test('⛔ 이름 계정이 «기록된 홈»으로 가는 경우도 실홈이면 막힌다', () => {
-    expect(() => saveTokens('openai-codex:evil', tokens('X'), { codexHome: join(homedir(), '.codex') }, join(root, 'auth.json')))
+    expect(() => saveTokens('openai-codex:evil', tokens('X'), { codexHome: join(REAL_HOME, '.codex') }, join(root, 'auth.json')))
       .toThrow(/실제 ~\/\.codex\/auth\.json/);
   });
 

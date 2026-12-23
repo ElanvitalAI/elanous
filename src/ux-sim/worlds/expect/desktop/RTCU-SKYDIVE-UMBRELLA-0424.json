@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-SKYDIVE-UMBRELLA-0424": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The shipped map resolves and the shared safety scenario exercises host fallback, dry-run, and remote consent."
+    }
+  }
+}

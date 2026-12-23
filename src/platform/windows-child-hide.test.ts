@@ -29,10 +29,12 @@ test('the child env wins and a visibility request is consumed once', () => {
   const childProcess = { exec: record };
   installWindowsChildHide({ ...win, bun, childProcess, env });
   expect(bun.spawn(['cmd'], options)).toEqual([['cmd'], { env: { KEEP: 'yes' }, windowsHide: false }]);
-  expect(bun.spawnSync({ cmd: ['cmd'] })).toEqual([{ cmd: ['cmd'], env: { KEEP: 'yes' } }]);
-  expect(childProcess.exec('cmd')).toEqual(['cmd', { env: { KEEP: 'yes' } }]);
+  expect(bun.spawn(['cmd'], { env, windowsHide: true })).toEqual([['cmd'], { env: { KEEP: 'yes' }, windowsHide: false }]);
+  expect(bun.spawnSync({ cmd: ['cmd'] })).toEqual([{ cmd: ['cmd'], windowsHide: false, env: { KEEP: 'yes' } }]);
+  expect(childProcess.exec('cmd')).toEqual(['cmd', { windowsHide: false, env: { KEEP: 'yes' } }]);
+  expect(childProcess.exec('cmd', { env, windowsHide: true })).toEqual(['cmd', { windowsHide: false, env: { KEEP: 'yes' } }]);
   expect(childProcess.exec('cmd', { env: {} })).toEqual(['cmd', { env: {}, windowsHide: true }]);
-  expect(withWindowsHide(options) as unknown).toEqual({ windowsHide: false, env: { KEEP: 'yes' } });
+  expect(withWindowsHide({ env, windowsHide: true }) as unknown).toEqual({ windowsHide: false, env: { KEEP: 'yes' } });
   expect(env.ELANOUS_CHILD_VISIBLE).toBe('1');
 });
 
@@ -108,10 +110,16 @@ test('already-linked Bun child_process imports reach the wrapped boundary', () =
 test('CLI and explicit process entries install first', () => {
   const first = (path: string) => readFileSync(new URL('../../' + path, import.meta.url), 'utf8')
     .replace(/^(?:#!.*|\/\/.*|\s|\/\*[\s\S]*?\*\/)+/, '').split('\n')[0]?.trim();
-  expect(first('bin/elanous.mjs')).toBe("(await import('../src/platform/windows-child-hide.ts')).installWindowsChildHide();");
+  const cli = readFileSync(new URL('../../bin/elanous.mjs', import.meta.url), 'utf8').split('\n')
+    .map(line => line.trim()).filter(line => line && !line.startsWith('#!') && !line.startsWith('//'));
+  expect(cli.slice(0, 2)).toEqual([
+    "(await import('../src/version/directory-lease.ts')).pinInstalledEntry(import.meta.dir);",
+    "(await import('../src/platform/windows-child-hide.ts')).installWindowsChildHide();",
+  ]);
   // Keep this explicit list in sync with new process entries.
   for (const [path, base] of [
     ['apps/desktop/src/main.ts', '.'],
+    ['apps/desktop/src/atelier-app/main.ts', '..'],
     ['apps/desktop/src/studio-mcp/entry.ts', '..'],
     ['src/harness/progress-worker-entry.ts', '../platform'],
     ['src/harness/harness-queue-child.ts', '../platform'],

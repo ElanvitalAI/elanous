@@ -163,7 +163,7 @@ describe('log-store ⓑ 수호자: 설치 sha 보다 옛 판으로 logs.db 를 �
       writeFileSync(join(newRoot, '.git', 'HEAD'), `${installedSha}\n`);
       const script = join(oldRoot, 'hold-db.ts');
       const dbPath = join(root, 'logs.db');
-      writeFileSync(script, `import { Database } from 'bun:sqlite';\nconst db = new Database(process.env.TEST_DB!);\ndb.run('CREATE TABLE IF NOT EXISTS hold (x)');\nsetInterval(() => void db, 1000);\n`);
+      writeFileSync(script, `import { Database } from 'bun:sqlite';\nconst db = new Database(process.env.TEST_DB!);\ndb.run('CREATE TABLE IF NOT EXISTS hold (x)');\nsetInterval(() => db.query('select 1').get(), 1000);\n`);
       const { rows, off } = captureStaleOpenerAlerts('stale-opener-old-script-cwd-test');
       const child = Bun.spawn([process.execPath, script], {
         cwd: newRoot, env: { ...process.env, TEST_DB: dbPath }, stdout: 'ignore', stderr: 'pipe',

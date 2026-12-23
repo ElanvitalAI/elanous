@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CHILD-HARNESS-BRAIN-ANY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Real implement and child boot preserve catalog brain and consume host lease."
+    },
+    "supervisors/GOAL-CHILD-HARNESS-BRAIN-ANY-PROOF-QUOTA": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Real implement and child boot preserve catalog brain and consume host lease."
+    },
+    "supervisors/GOAL-CHILD-HARNESS-BRAIN-ANY-PROOF-LEASE-RENEWAL": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Real implement and child boot preserve catalog brain and consume host lease."
+    }
+  }
+}

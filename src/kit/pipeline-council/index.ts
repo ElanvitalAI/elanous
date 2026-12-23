@@ -7,6 +7,8 @@
 //   수복과 인계 = Rx rows (kit/elan-ledger rxRow shape) ⊕ the ladder mails ⊕ the OP first-class card ⊕ the COS stage-capacity door.
 // No agent-specific supervisor: COS (graphs/loop-agents/steward-mail/agent.yaml) supervises the graph; this file has no I/O.
 
+import type { ActsPolicy } from './acts.js';
+
 export const MINUTE = 60_000;
 
 /** want = a KPI's own want instead of a literal: `<kpi>` = the liaison-map kpi_tree row · `<agent>/<kpi>` = that loop agent's
@@ -48,7 +50,11 @@ export interface CouncilPolicy {
   meeting: { every_min: number; due_min: number; improve_ratio: number; hold_when_improving: number; autopsy_after_steps: number;
     unmeasured_notice_to: string; source_timeout_ms: number; tail_bytes: number;
     /** COUNCIL-MUST-DECIDE: the same front red this many meetings in a row forces one chair line (owner · action · due). */
-    same_red_decide: number; chair: string; undecided_to: string };
+    same_red_decide: number; chair: string; undecided_to: string;
+    /** SAME-ORDER-ONCE-A-DAY: hours an order without a result is not sent again · the share that counts as better. Absent = off. */
+    same_order?: { bar_h: number; better_ratio: number } };
+  /** COUNCIL-ACTS-NOT-WORDS: what the meeting does about its stuck stages (acts.ts). Absent = it only prescribes. */
+  acts?: ActsPolicy;
   ladder: string[];
   stages: { id: string; label: string }[];
   sources: Record<string, SourceSpec>;
@@ -88,6 +94,8 @@ export function parseCouncilPolicy(doc: unknown, rnrDomains?: ReadonlySet<string
   if (m.same_red_decide === undefined) m.same_red_decide = 2;
   else if (typeof m.same_red_decide !== 'number' || !Number.isInteger(m.same_red_decide) || (m.same_red_decide as number) < 2)
     errors.push('meeting.same_red_decide must be an integer ≥ 2');
+  if (m.same_order !== undefined && !(isObj(m.same_order) && [m.same_order.bar_h, m.same_order.better_ratio].every(v => typeof v === 'number' && Number.isFinite(v) && v > 0)))
+    errors.push('meeting.same_order needs bar_h and better_ratio > 0');
   if (m.chair === undefined) m.chair = 'TC';
   else if (typeof m.chair !== 'string' || !m.chair.trim()) errors.push('meeting.chair must name a seat');
   if (m.undecided_to === undefined) m.undecided_to = 'OP';
@@ -148,7 +156,10 @@ export function parseCouncilPolicy(doc: unknown, rnrDomains?: ReadonlySet<string
     errors.push('selection.impact_over_direct_ratio must be a finite number ≥ 1');
   }
   if (errors.length) return { policy: null, errors };
-  return { policy: { meeting: m as CouncilPolicy['meeting'], ladder, stages, sources, signals, doctor_stage_map: map, selection }, errors };
+  const acts = isObj(doc.acts) ? { ...m.same_order as object, ...doc.acts } as unknown as ActsPolicy : undefined; // one bar for orders and acts
+  if (acts) for (const k of ['stages_max', 'check_min', 'run_by_min', 'bar_h', 'better_ratio', 'org_after'] as const)
+    if (typeof acts[k] !== 'number' || !Number.isFinite(acts[k]) || acts[k] <= 0) return { policy: null, errors: [`acts.${k} must be a number > 0`] };
+  return { policy: { ...(acts ? { acts } : {}), meeting: m as CouncilPolicy['meeting'], ladder, stages, sources, signals, doctor_stage_map: map, selection }, errors };
 }
 
 /** Dotted path · `name[k=v]` picks the first array row whose k equals v. */
@@ -363,6 +374,16 @@ export function foldTable(p: CouncilPolicy, verdicts: readonly SignalVerdict[], 
         ? { red: selected.map(v => v.id), owner: owners[selected[0].domain] ?? null } : null,
       state: !vs.length ? 'none' : red.length ? 'red' : unmeasured.length ? 'unmeasured' : 'green' };
   });
+}
+
+/** The whole table as one text. A decision node hands a model only words and numbers of a node's output, never its lists, so without this
+ *  line the chair was asked to choose between two signals it could not see. An unmeasured number is written «unknown», never 0. */
+export function boardText(stages: readonly { id: string; value: number | null; target: number | null; queue: number | null; red: boolean | null; why?: string }[],
+  verdicts: readonly SignalVerdict[], front: StageRow | null): string {
+  const n = (v: number | null | undefined) => v == null ? 'unknown' : String(v);
+  const rows = stages.map(s => `${s.id}: ${n(s.value)}/h of ${n(s.target)} wanted, ${n(s.queue)} waiting, ${s.red === null ? 'state unknown' : s.red ? 'RED' : 'ok'}${s.red && s.why ? ` (${s.why})` : ''}`);
+  const signals = verdicts.filter(v => v.red !== false).map(v => `${v.id} [${v.stage}]: ${v.red ? 'RED' : 'unknown'}, values ${v.values.map(n).join('/')}, depth ${n(v.depth)}`);
+  return ['STAGES', ...rows, 'SIGNALS', ...signals, ...(front ? [`CHOICES front = ${front.red[0] ?? 'none'}, alternate = ${front.red[1] ?? 'none'}`] : [])].join('\n');
 }
 
 /** The stage selected for prescription, with its eligible causes and default owner. */

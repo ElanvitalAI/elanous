@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { tickLoadPolicy } from '../../../loops/tick-load.js';
 import { tickDeps } from '../../../loops/trigger-cli.js';
 import { loadRunTimeoutPolicy } from '../../../loops/trigger-launch.js';
-import { listFires, openTriggerRegistry, readTriggerDecl, registerTrigger, tickTriggers } from '../../../loops/trigger-registry.js';
+import { listFires, openTriggerRegistry, readTriggerDecl, registerTrigger, retireTrigger, reviveTrigger, tickTriggers } from '../../../loops/trigger-registry.js';
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const close of cleanup.splice(0)) close(); });
@@ -31,6 +31,7 @@ async function scene(disabled = false) {
         return { pid: 1000 + starts.length, pidStartedAt: now.toISOString() };
       },
     } }, repo, root);
+  deps.tickShort = undefined; // these loops stand for long runs: one queue
   deps.tickLimit = 7;
   deps.vars.seatState = root;
   if (disabled) deps.tickStages = new Map();
@@ -50,7 +51,7 @@ async function scene(disabled = false) {
     utimesSync(goal, now, now);
     done = true;
   };
-  return { tick, complete, now, council, starts, deps, cards, fires: () => listFires(db, council.graphId) };
+  return { db, tick, complete, now, council, starts, deps, cards, fires: () => listFires(db, council.graphId) };
 }
 
 test('live council cron launches outside seven occupied think slots', async () => {
@@ -83,6 +84,21 @@ test('two refusals alert both owners once, then the same hour retries and only c
   await w.tick();
   expect(w.fires().map(f => f.status)).toEqual(['done', 'stale-skipped']);
   expect(w.starts).toHaveLength(8);
+});
+
+test('HQ-TICKS-FIT-THEIR-TIME: windows while a council was stopped on purpose are not misses, windows after the restart are', async () => {
+  const w = await scene(true);
+  await w.tick(); // a refused window from before the stop: it is not added to a refusal after the restart
+  retireTrigger(w.db, w.council.graphId, w.now);
+  w.now.setUTCHours(4, 30);
+  reviveTrigger(w.db, w.council.graphId, w.now);
+  const alarms = () => w.cards.filter(c => c.body.includes('[Council incident]')).length;
+  w.now.setUTCHours(5, 23);
+  await w.tick();
+  expect([w.fires().map(f => f.status), alarms()]).toEqual([['retry-wait', 'retry-wait'], 0]);
+  w.now.setUTCHours(6);
+  await w.tick(); await w.tick();
+  expect(alarms()).toBe(2);
 });
 
 test('zero slots retains council monitoring and clamps the incident threshold', () => {

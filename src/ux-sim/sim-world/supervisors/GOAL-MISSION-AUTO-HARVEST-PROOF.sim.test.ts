@@ -61,7 +61,7 @@ test('failed lane write retries without duplicating evidence; moved head rewrite
     expect(observed.evidenceCalls).toBe(1);
     expect(observed.headMoved.laneAfterSecondPass[0]).toContain(`head=${'6'.repeat(12)}`);
     expect(observed.lane.filter(line => line.startsWith('950006|'))).toEqual([
-      `950006|p0 head=${'5'.repeat(12)} receipt=950006-${'5'.repeat(12)}-gate-cool · mission-harvest SIM-MAH-HEAD-MOVED`,
+      `950006|p0 mission-harvest SIM-MAH-HEAD-MOVED · head=${'5'.repeat(12)} receipt=950006-${'5'.repeat(12)}-gate-cool`,
     ]);
     expect(observed.headMoved.evidence).toHaveLength(1);
     expect(observed.headMoved.evidence[0]).toContain(`head=${'5'.repeat(12)}`);

@@ -292,8 +292,15 @@ describe('reset credit expiry (현재 응답만 읽는 순수 판정)', () => {
 
   test('가까운 만료와 정확한 경계 시각을 드러내며 가장 이른 가용 권리를 고른다', () => {
     expect(describeResetCreditExpiry([far, near], 24 * 60 * 60 * 1000, now)).toEqual({
-      status: 'expiring-soon', expiresAt: '2026-08-11T00:00:00.000Z', hasUnknownExpiry: false,
+      status: 'expiring-soon', expiresAt: '2026-08-11T00:00:00.000Z', hasUnknownExpiry: false, tickets: 2,
     });
+  });
+
+  test('`tickets` = how many can be used now: one that ended is not counted, two without an expiry are', () => {
+    const ended = { ...credit, expires_at: '2026-08-09T00:00:00Z' }, open = { ...credit, expires_at: null };
+    expect(describeResetCreditExpiry([ended, near], 24 * 60 * 60 * 1000, now)).toEqual({ status: 'expiring-soon', expiresAt: '2026-08-11T00:00:00.000Z', hasUnknownExpiry: false });
+    expect(describeResetCreditExpiry([ended, ended], 1, now)).toEqual({ status: 'expired', expiresAt: '2026-08-09T00:00:00.000Z', hasUnknownExpiry: false });
+    expect(describeResetCreditExpiry([open, open], 1, now)).toEqual({ status: 'unknown-expiry', tickets: 2 });
   });
 
   test('먼 만료는 임박이라고 하지 않고, 이미 지난 시각은 별도로 만료다', () => {

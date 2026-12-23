@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MISSION-HARVEST-POSTLAND-BUNDLE-FU-PROOF": {
+      "expect": "green",
+      "reason": "Real conductor harvest retries and preserves merge-only work.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

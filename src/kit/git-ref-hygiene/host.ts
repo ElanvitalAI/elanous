@@ -1,13 +1,16 @@
 // Runs on the host that owns the Git common directory. Keep this module
 // dependency-free so the heartbeat can send the same code to remote hosts.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 export interface GitHygienePolicy {
   fetch: { prune: boolean; tag_opt: string; base_refs: string[]; open_pr_heads: string; open_pr_destination: string; open_pr_prefix: string; forge_host: string };
   gate_refs: { prefix: string; ttl_days: number };
+  cut_turn_refs: { prefix: string; ttl_days: number; delete: boolean };
+  /** A name goes only when it is this old, its commit is in a place the forge never deletes, and the pass is under its limit. */
+  deletion: { min_age_days: number; max_per_run: number; keep_prefixes: string[]; permanent_refs: string };
   transport: { command_timeout_ms: number; host_timeout_ms: number; connect_timeout_sec: number; max_output_bytes: number };
   repos: Record<string, { paths: string[]; open_prs: boolean; allow_no_remote?: boolean; forge_repo?: string; ref_budget: number }>;
 }
@@ -19,16 +22,26 @@ export interface OpenPull { number: number; head: { ref: string; repo?: { full_n
 export function openPullArgs(host: string, slug: string): string[] {
   return ['api', '--hostname', host, '--paginate', '--slurp', `repos/${slug}/pulls?state=open`];
 }
+export interface ExpiredCutTurnRef {
+  name: string;
+  oid: string;
+  unmerged: boolean | 'unknown';
+  error?: string;
+}
 export interface HygieneRow {
   role: string;
   repo: string;
   status: 'ok' | 'skipped' | 'error';
   incident?: string;
   kept?: Array<{ reason: 'kept-unpushed'; branch: string; tip: string }>;
+  expired_cut_turn?: ExpiredCutTurnRef[];
   refs_before: number | null;
   refs_after: number | null;
   fetch_ms: number | null;
   git_refs_over_budget: number | null;
+  /** names this pass deleted (or, when only looking, would delete) · names left because the forge does not hold their commit */
+  deleted?: string[];
+  unconfirmed?: number;
 }
 
 const lines = (out: string) => out.trim().split('\n').filter(Boolean);
@@ -43,7 +56,7 @@ function repositorySlug(url: string, host: string): string | undefined {
   return slug;
 }
 
-export function convergeGitHost(policy: GitHygienePolicy, now: number, home = homedir(), openPulls: Record<string, OpenPull[]> = {}): HygieneRow[] {
+export function convergeGitHost(policy: GitHygienePolicy, now: number, home = homedir(), openPulls: Record<string, OpenPull[]> = {}, look = false): HygieneRow[] {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     if (key.startsWith('GIT_')) delete env[key];
@@ -72,7 +85,8 @@ export function convergeGitHost(policy: GitHygienePolicy, now: number, home = ho
     }
     try {
       const common = realpathSync(git(['rev-parse', '--path-format=absolute', '--git-common-dir']).trim());
-      const bare = git(['rev-parse', '--is-bare-repository']).trim() === 'true';
+      // The HQ's shared repo.git says bare=false and still has no checkout of its own: every pass there ended in «rev-parse failed (128)».
+      const bare = git(['rev-parse', '--is-inside-work-tree']).trim() !== 'true';
       const root = bare ? common : realpathSync(git(['rev-parse', '--show-toplevel']).trim());
       if (realpathSync(repo) !== root) throw new Error('Policy path is not a repository root');
       if (seen.has(common)) return [];
@@ -85,8 +99,11 @@ export function convergeGitHost(policy: GitHygienePolicy, now: number, home = ho
       const upstream = new Map<string, string>();
       const fetchConfig = new Map<string, string[]>();
       const base = new Set(policy.fetch.base_refs);
+      const forge: string[] = []; // the remotes that really are the forge: only what they hold counts as kept
       for (const remote of remotes) {
-        const slug = repositorySlug(git(['config', '--get', `remote.${remote}.url`]).trim(), policy.fetch.forge_host) ?? spec.forge_repo;
+        const onForge = repositorySlug(git(['config', '--get', `remote.${remote}.url`]).trim(), policy.fetch.forge_host);
+        if (onForge) forge.push(remote);
+        const slug = onForge ?? spec.forge_repo;
         const mappings = new Map([...base].map(ref => [ref, `refs/remotes/${remote}/${ref.slice('refs/heads/'.length)}`]));
         if (spec.open_prs && slug) {
           if (!pulls.has(slug)) pulls.set(slug, JSON.parse(run('gh', openPullArgs(policy.fetch.forge_host, slug))).flat());
@@ -127,8 +144,30 @@ export function convergeGitHost(policy: GitHygienePolicy, now: number, home = ho
       const ages: Record<string, Age> = existsSync(ageFile) ? JSON.parse(readFileSync(ageFile, 'utf8')) : {};
       const nextAges: Record<string, Age> = {};
       const protectedHeads = new Set<string>();
-      const deletions: Ref[] = [];
+      const expiredCutTurn: ExpiredCutTurnRef[] = [];
+      let deletions: Ref[] = [];
+      /** how long this name has pointed at this commit: its loose file's last write, or since a pass first saw it packed */
+      const since = (ref: Ref): number => {
+        const loose = join(common, ref.name); const observed = ages[ref.name];
+        return existsSync(loose) ? statSync(loose).mtimeMs : observed?.oid === ref.oid ? observed.since : now;
+      };
       const updates: string[] = [];
+      const wayBack: Array<{ name: string; oid: string }> = [];
+      /** the branch a remote tracking name follows, by its name on the remote */
+      const tracked = (name: string): string => {
+        const remote = remotes.find(r => name.startsWith(`refs/remotes/${r}/`));
+        return remote ? `refs/heads/${name.slice(`refs/remotes/${remote}/`.length)}` : name;
+      };
+      let permanent: Set<string> | undefined;
+      /** «Merged into an open pull request» is not enough: that branch can be deleted tomorrow. The forge's main history and its own
+       *  pull-request refs stay for good, so the commit can always be fetched again. No forge remote = nothing is confirmed. */
+      const forgeKeeps = (refs: readonly Ref[]): Set<string> => {
+        if (!forge.length || !refs.length) return new Set();
+        const bases = forge.flatMap(remote => [...base].map(ref => upstream.get(`refs/remotes/${remote}/${ref.slice('refs/heads/'.length)}`))).filter(Boolean);
+        const inMain = new Set(bases.length ? lines(git(['for-each-ref', '--format=%(refname)', ...bases.map(oid => `--merged=${oid}`)])) : []);
+        permanent ??= new Set(forge.flatMap(remote => lines(git(['ls-remote', '--refs', '--', remote, policy.deletion.permanent_refs])).map(line => line.split('\t')[0]!)));
+        return new Set(refs.filter(ref => inMain.has(ref.name) || permanent!.has(ref.oid)).map(ref => ref.name));
+      };
       const old = new Map(before.map(ref => [ref.name, ref]));
       for (const ref of before) {
         if (ref.name.startsWith('refs/heads/') && !mergedHeads.has(`${ref.name}\t${ref.oid}`)) {
@@ -140,24 +179,63 @@ export function convergeGitHost(policy: GitHygienePolicy, now: number, home = ho
         if (base.has(ref.name)) continue;
         if (ref.symbolic) continue; // Keep remote HEAD aliases and never dereference a symbolic ref during deletion.
         if (ref.name.startsWith(policy.gate_refs.prefix)) {
-          const loose = join(common, ref.name);
-          const observed = ages[ref.name];
-          const since = existsSync(loose) ? statSync(loose).mtimeMs : observed?.oid === ref.oid ? observed.since : now;
-          if (now - since <= policy.gate_refs.ttl_days * DAY_MS) {
-            nextAges[ref.name] = { oid: ref.oid, since };
+          const from = since(ref);
+          if (now - from <= policy.gate_refs.ttl_days * DAY_MS) {
+            nextAges[ref.name] = { oid: ref.oid, since: from };
             continue;
           }
-        } else if (upstream.has(ref.name) || !(ref.name.startsWith(policy.fetch.open_pr_prefix) || /^refs\/(?:heads|remotes|tags)\//u.test(ref.name))) continue;
+        } else if (ref.name.startsWith(policy.cut_turn_refs.prefix)) {
+          try {
+            const from = since(ref);
+            if (now - from <= policy.cut_turn_refs.ttl_days * DAY_MS) {
+              nextAges[ref.name] = { oid: ref.oid, since: from };
+              continue;
+            }
+            const branches = lines(git(['for-each-ref', '--format=%(refname)', `--contains=${ref.oid}`, 'refs/heads/', 'refs/remotes/']));
+            expiredCutTurn.push({ name: ref.name, oid: ref.oid, unmerged: branches.length === 0 });
+            nextAges[ref.name] = { oid: ref.oid, since: from };
+            if (!policy.cut_turn_refs.delete) continue;
+          } catch (error) {
+            expiredCutTurn.push({ name: ref.name, oid: ref.oid, unmerged: 'unknown', error: `could not read: ${(error as Error).message}` });
+            const observed = ages[ref.name];
+            nextAges[ref.name] = { oid: ref.oid, since: observed?.oid === ref.oid ? observed.since : now };
+            continue;
+          }
+        } else if (upstream.has(ref.name) || !(ref.name.startsWith(policy.fetch.open_pr_prefix) || /^refs\/(?:heads|remotes)\//u.test(ref.name))
+          || policy.deletion.keep_prefixes.some(prefix => ref.name.startsWith(prefix) || tracked(ref.name).startsWith(prefix))) continue; // a tag is a name somebody gave: never here
+        else {
+          const from = since(ref);
+          nextAges[ref.name] = { oid: ref.oid, since: from }; // kept until it is gone: a pass that stops at its limit starts the next one here
+          if (now - from <= policy.deletion.min_age_days * DAY_MS) continue;
+        }
         deletions.push(ref);
       }
+      const moved: Array<{ ref: Ref; oid: string }> = [];
+      let unconfirmed = 0;
       for (const [name, oid] of upstream) {
         const previous = old.get(name);
         if (previous?.symbolic) throw new Error('Configured fetch destination is a symbolic ref');
         if (!previous) updates.push(`create ${name} ${oid}`);
-        else if (previous.oid !== oid) updates.push(`update ${name} ${oid} ${previous.oid}`);
+        else if (previous.oid !== oid) moved.push({ ref: previous, oid });
+      }
+      // Moving a name forward keeps its old commit in the history. A rewritten branch drops it, so that needs the same wait, the forge's copy and a line back.
+      const dropped = moved.filter(({ ref, oid }) => !git(['for-each-ref', '--format=%(refname)', `--merged=${oid}`, ref.name]).trim());
+      const droppedKept = forgeKeeps(dropped.map(({ ref }) => ref));
+      let droppedBudget = policy.deletion.max_per_run;
+      for (const { ref, oid } of moved) {
+        if (dropped.some(d => d.ref === ref)) {
+          const from = since(ref);
+          const waited = now - from > policy.deletion.min_age_days * DAY_MS;
+          if (!droppedKept.has(ref.name)) unconfirmed++;
+          if (!waited || !droppedKept.has(ref.name) || droppedBudget <= 0) { nextAges[ref.name] = { oid: ref.oid, since: from }; continue; }
+          droppedBudget--;
+          wayBack.push(ref);
+        }
+        updates.push(`update ${ref.name} ${oid} ${ref.oid}`);
       }
 
       const set = (key: string, values: string[]) => {
+        if (look) return;
         const current = git(['config', '--local', '--null', '--get-all', key], undefined, true).split('\0').slice(0, -1);
         if (JSON.stringify(current) === JSON.stringify(values)) return;
         git(['config', '--local', '--replace-all', key, values[0]!]);
@@ -183,9 +261,24 @@ export function convergeGitHost(policy: GitHygienePolicy, now: number, home = ho
         // Preserve the default HEAD of a bare repository as well.
         if (bare) protectedHeads.add(git(['symbolic-ref', '-q', 'HEAD'], undefined, true).trim().toLowerCase());
       }
-      for (const ref of deletions) {
-        if (!protectedHeads.has(ref.name.toLowerCase())) updates.push(`delete ${ref.name} ${ref.oid}`);
+      deletions = deletions.filter(ref => !protectedHeads.has(ref.name.toLowerCase()));
+      if (expiredCutTurn.length) row.expired_cut_turn = expiredCutTurn;
+      const ownLifetime = (ref: Ref) => ref.name.startsWith(policy.gate_refs.prefix) || ref.name.startsWith(policy.cut_turn_refs.prefix); // scratch refs: never on the forge, own lifetime
+      if (deletions.some(ref => !ownLifetime(ref))) {
+        const all = deletions.length;
+        const kept = forgeKeeps(deletions.filter(ref => !ownLifetime(ref)));
+        deletions = deletions.filter(ref => ownLifetime(ref) || kept.has(ref.name));
+        unconfirmed += all - deletions.length;
       }
+      if (unconfirmed) row.unconfirmed = unconfirmed;
+      deletions = deletions.slice(0, droppedBudget);
+      row.deleted = deletions.map(ref => ref.name);
+      if (look) return [row];
+      // The way back, written before anything goes: git update-ref <name> <oid> (after a fetch of the oid when it was pruned).
+      wayBack.push(...deletions);
+      if (wayBack.length) appendFileSync(join(common, 'elanous-git-hygiene-deleted.jsonl'),
+        wayBack.map(ref => JSON.stringify({ at: new Date(now).toISOString(), name: ref.name, oid: ref.oid }) + '\n').join(''));
+      for (const ref of deletions) { updates.push(`delete ${ref.name} ${ref.oid}`); delete nextAges[ref.name]; }
       if (updates.length) git(['update-ref', '--no-deref', '--stdin'], updates.join('\n') + '\n');
       row.refs_after = refs().length;
       if (JSON.stringify(ages) !== JSON.stringify(nextAges)) {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-49698-PROOF": {
+      "expect": "green",
+      "reason": "A prior owner's report cannot complete a successor's handoff.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

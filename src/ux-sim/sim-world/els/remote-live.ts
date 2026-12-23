@@ -24,15 +24,16 @@ const turnDevice: SimWorldDeviceDef<RemoteTurnDevice> = {
   create(ctx) {
     let now = 0;
     let accepted = false;
-    let gapReads = 0;
     let current: readonly UpdateSeatRow[] = [{ id: 'tui:401', seat: 'TC', ownerPid: 401, alive: true,
       kind: 'tui', sessionId: 'session-1', workdir: CWD, build: { sha: OLD, source: 'installed' } }];
     const events: string[] = [];
     const mark = (kind: string) => { events.push(kind); ctx.recorder.event(kind, { now, pane: ADDRESS }); };
+    let pane: UpdatePane = { address: ADDRESS, host: 'msb1', reach: 'local', seat: 'TC', state: 'working',
+      cwd: CWD, pid: 401, kind: 'pty' };
     return {
-      pane: { address: ADDRESS, host: 'msb1', reach: 'local', seat: 'TC', state: 'working',
-        cwd: CWD, pid: 401, kind: 'pty' }, events,
-      rows: () => { if (now === 2_000 && current.length === 0) gapReads++; return current; },
+      get pane() { return pane; },
+      events,
+      rows: () => current,
       time: () => now,
       migrate: (seat, expected) => runSeatControl(seat, 'migrate', {
         sender: () => 'RES-INFRA', rows: () => current,
@@ -48,10 +49,9 @@ const turnDevice: SimWorldDeviceDef<RemoteTurnDevice> = {
           mark('owner-gap');
         }
         if (now === 3_000) {
-          if (gapReads < 1) throw new Error('product did not poll the owner gap');
-          mark('owner-gap-observed');
           current = [{ id: 'tui:402', seat: 'TC', ownerPid: 402, alive: true, kind: 'tui',
             sessionId: 'session-1', workdir: CWD, build: { sha: DESIRED, source: 'installed' } }];
+          pane = { ...pane, pid: 402, state: 'idle' };
           mark('same-pane-owner-restarted');
         }
       },
@@ -74,7 +74,7 @@ const remoteLive: SimWorldScenario = {
       seats: device.rows, migrate: device.migrate, sleep: device.tick, now: device.time, timeoutMs: 3_000,
       localOnly: true,
     });
-    const parent = await updateAllElsTabs({
+    const runParentWave = () => updateAllElsTabs({
       sender: () => 'RES-INFRA', expectedDesired: DESIRED,
       target: () => ({ desired: DESIRED, installed: DESIRED }),
       list: async () => ({ hosts: [{ name: 'mshq', reach: 'local' }, { name: 'msb1', reach: 'up' }], panes: [remotePane] }),
@@ -84,24 +84,40 @@ const remoteLive: SimWorldScenario = {
         const receipt = await child();
         childReceipts.push(receipt);
         const childRow = receipt.rows.find(row => row.tab === ADDRESS);
-        if (!receipt.ok || receipt.rows.length !== 1 || !childRow || childRow.result !== 'updated')
+        if (!receipt.ok || receipt.rows.length !== 1 || !childRow || childRow.result === 'failed')
           throw new Error(`child refused: ${receipt.reason ?? childRow?.detail ?? 'unknown'}`);
-        return { result: childRow.result, detail: `SSH simulated; child product row ${childRow.detail}`,
+        return { result: childRow.result === 'waiting' ? 'waiting' : 'updated', detail: `SSH simulated; child product row ${childRow.detail}`,
           panes: [childRow] };
       },
       sleep: async () => {}, now: () => 0,
     });
-    const childReceipt = childReceipts[0];
-    ctx.recorder.event('els-remote-live-result', { ok: parent.ok, rows: parent.rows,
-      childRows: childReceipt?.rows ?? null, events: device.events });
-    const childRow = childReceipt?.rows.find(row => row.tab === ADDRESS);
+    // Wave 1 (UPDATE-ALL-REMOTE-NO-TURN-WAIT #47247 + #47270): busy remote tab requests migration and returns waiting immediately.
+    const wave1 = await runParentWave();
+    // Advance the remote host through busy turn -> shell completion -> owner gap -> restarted owner on DESIRED.
+    await device.tick();
+    await device.tick();
+    await device.tick();
+    // Wave 2 verifies the restarted owner on DESIRED.
+    const parent = await runParentWave();
+    const firstChild = childReceipts[0];
+    const secondChild = childReceipts[1];
+    ctx.recorder.event('els-remote-live-result', { ok: parent.ok, wave1Ok: wave1.ok, wave1Rows: wave1.rows, rows: parent.rows,
+      childRows: secondChild?.rows ?? null, events: device.events });
+    const firstChildRow = firstChild?.rows.find(row => row.tab === ADDRESS);
+    const secondChildRow = secondChild?.rows.find(row => row.tab === ADDRESS);
+    const deferredInWave1 = !wave1.ok && firstChild?.ok === true && firstChild.rows.length === 1 && wave1.rows.length === 2
+      && wave1.rows[0]?.tab === 'msb1:*' && wave1.rows[0]?.result === 'waiting'
+      && wave1.rows[1]?.tab === ADDRESS && wave1.rows[1]?.result === 'waiting'
+      && firstChildRow?.result === 'waiting' && firstChildRow?.cause === 'turn-boundary-deferred';
     const correctRows = parent.rows.length === 2 && parent.rows[0]?.tab === 'msb1:*' && parent.rows[0]?.result === 'updated'
       && parent.rows[1]?.tab === ADDRESS && parent.rows[1]?.result === 'updated'
-      && childReceipt?.ok === true && childReceipt.rows.length === 1 && childRow?.result === 'updated';
-    const correctOrder = device.events.join(',') === 'migrate-waiting,busy-turn-still-running,shell-completed,owner-gap,owner-gap-observed,same-pane-owner-restarted';
-    return parent.ok && correctRows && correctOrder ? { ok: true } : {
+      && parent.rows[1]?.executedSha === DESIRED && parent.rows[1]?.verifiedSessionId === 'session-1'
+      && secondChild?.ok === true && secondChild.rows.length === 1 && secondChildRow?.result === 'updated'
+      && secondChildRow.executedSha === DESIRED && secondChildRow.verifiedSessionId === 'session-1';
+    const correctOrder = device.events.join(',') === 'migrate-waiting,busy-turn-still-running,shell-completed,owner-gap,same-pane-owner-restarted';
+    return parent.ok && deferredInWave1 && correctRows && correctOrder ? { ok: true } : {
       ok: false, reason: 'remote busy turn moved before shell completion or wrong pane',
-      diff: `rows ${JSON.stringify(parent.rows)}; events ${JSON.stringify(device.events)}`,
+      diff: `wave1 ${JSON.stringify(wave1.rows)}; rows ${JSON.stringify(parent.rows)}; events ${JSON.stringify(device.events)}`,
     };
   },
 };

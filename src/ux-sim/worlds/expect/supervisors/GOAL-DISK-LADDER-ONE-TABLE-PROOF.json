@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-DISK-LADDER-ONE-TABLE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 DISK-LADDER-ONE-TABLE",
+      "reason": "Clean-up, less work and disk growth read one table. A server under its line has its finished, quiet fleet folders removed; a server with room, a folder just finished and one at work are left alone; the shipped state starts nothing."
+    }
+  }
+}

@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runGraph } from '../../src/graph-runner/runner.js';
+import { decideGraphApproval, runGraph, type GraphRunOptions } from '../../src/graph-runner/runner.js';
 import { releaseGateCutoverPath } from '../../src/graph-runner/release-gate-cutover-policy.js';
 import { parse as parseYaml } from 'yaml';
 import type { GraphContext } from './node-verdict.js';
@@ -55,8 +55,8 @@ test('named release graph lowers traffic after gate and restores it only after v
   let afterGate: TrafficFile | undefined;
   let afterVerify: TrafficFile | undefined;
   try {
-    const state = await runGraph(GRAPH, {
-      input: { version: '0.2.34-rc.2', previousVersion: '0.2.33' },
+    const options: GraphRunOptions = {
+      input: { version: '0.2.34', previousVersion: '0.2.33' },
       deps: {
         root,
         runBash: async (command, options) => {
@@ -81,7 +81,12 @@ test('named release graph lowers traffic after gate and restores it only after v
           return { exitCode: 0, stdout: `${JSON.stringify({ outcome, verdict: 'pass', summary: 'fixture' })}\n`, stderr: '' };
         },
       },
-    });
+    };
+    // WIN-AUTO-UPDATE-CHAIN-1218 (#46899): the release graph ends with an owner approval for the signed Windows upload, and an approval accepts only a release version (no -rc suffix).
+    const awaiting = await runGraph(GRAPH, options);
+    expect(awaiting.pending?.nodeId).toBe('approve-win-signed-upload');
+    decideGraphApproval(awaiting.graphId, awaiting.runId, 'approved', 'OP', root);
+    const state = await runGraph(GRAPH, { resumeRunId: awaiting.runId, deps: options.deps });
 
     expect(state.status).toBe('done');
     const nodeTime = (nodeId: string) => state.nodes.find((node) => node.nodeId === nodeId);
@@ -94,9 +99,9 @@ test('named release graph lowers traffic after gate and restores it only after v
     expect(afterVerify).toMatchObject({ global: 'green', reason: 'preserve-reason', updatedAt: 'preserve-time', extra: { preserve: true } });
     expect(['OP', 'TC', 'MK', 'UX'].every((seat) => afterVerify?.seats[seat]?.perCycle === 6 && afterVerify.seats[seat]?.keep === seat)).toBe(true);
     expect(afterVerify?.seats.EXTRA as unknown).toBe(17);
-    expect(afterVerify?.releaseLifecycle).toMatchObject({ runId: state.runId, version: '0.2.34-rc.2', stage: 2, event: 'verify-complete', startedAt: state.startedAt });
+    expect(afterVerify?.releaseLifecycle).toMatchObject({ runId: state.runId, version: '0.2.34', stage: 2, event: 'verify-complete', startedAt: state.startedAt });
 
-    const sameRunContext: GraphContext = { runId: state.runId, input: { version: '0.2.34-rc.2', previousVersion: '0.2.33' }, outputs: {} };
+    const sameRunContext: GraphContext = { runId: state.runId, input: { version: '0.2.34', previousVersion: '0.2.33' }, outputs: {} };
     const beforeSameRunReplay = readFileSync(trafficFile, 'utf8');
     expect(await applyReleaseTrafficEvent(sameRunContext, 'gate-passed', { trafficFile })).toMatchObject({ applied: true, stage: 2, reason: 'already-applied' });
     expect(readFileSync(trafficFile, 'utf8')).toBe(beforeSameRunReplay);

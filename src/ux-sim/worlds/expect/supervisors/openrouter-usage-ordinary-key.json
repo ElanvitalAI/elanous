@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPENROUTER-USAGE-ORDINARY-KEY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Inference keys show key spend while the account balance remains unknown, and refused credentials stay unauthorized"
+    }
+  }
+}

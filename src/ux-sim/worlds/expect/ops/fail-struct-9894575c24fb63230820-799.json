@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-9894575C24FB63230820-799": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FAIL-STRUCT-9894575C24FB63230820-799",
+      "reason": "Main already keeps informational test-shard/B-SHARD bundle-binding canary observations at one HEAL handoff without repeat escalation, and remeasuring after repair clears the canary."
+    }
+  }
+}

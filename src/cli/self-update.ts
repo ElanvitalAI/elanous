@@ -1,9 +1,11 @@
 import { directoryLease } from '../version/directory-lease.js';
+import { installedCopy, ownBunToMoveTo } from '../nexus/install/own-bun.js';
 import { writePs1File } from '../platform/win-ps1-write.js';
+import { expandShimBun } from '../platform/win-shim-bun.js';
 import { mkdtempSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, readlinkSync, readdirSync, rmdirSync, statSync, rmSync, symlinkSync, renameSync, unlinkSync, writeFileSync, lstatSync } from 'node:fs';
 import { resolve, join, basename, dirname, sep, win32 } from 'node:path';
 import { homedir, platform, tmpdir, userInfo } from 'node:os';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { parse as parseYaml } from 'yaml';
 import { decideRestartNeeded, type RestartNeededResult } from './nexus-restart-needed.js';
 import { debug } from '../debug/log.js';
@@ -15,6 +17,7 @@ import { envLiteral } from '../platform/env-literal.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { planEdgeRail, type EdgeRailInput, type EdgeRailPlan } from './self-update-canary.js';
+import { moveServerBun, type ServerBunMove } from '../kit/server-bun/index.js';
 import { liveRailIo, type RailSeams } from '../kit/stage-ledger/rail-live.js';
 import { probeRailBoot, type RailProbePorts } from '../kit/stage-ledger/rail-health.js';
 import { loadRunLedger } from '../self-implement/run-ledger.js';
@@ -129,6 +132,10 @@ export interface SelfUpdateDeps {
   installEdgeRail?: (options: SelfUpdateOptions, deps: SelfUpdateDeps) => Promise<SelfUpdateResult>;
   rollbackEdgeRail?: (deps: Pick<SelfUpdateDeps, 'installRoot'>) => ReturnType<typeof rollbackDevInstall>;
   restartEdgeRail?: () => Promise<boolean>;
+  /** ELN-COMPILED-AT-INSTALL: compile the version just installed, in the background. Never the real machine in a test. */
+  compileCli?: (installRoot: string) => void;
+  /** SERVER-BUN-PIN: put the machine's pinned Bun in place before the restart. Never the real machine in a test. */
+  serverBun?: (checkout: string) => ServerBunMove;
   /** RAIL-BOOT-NO-NEXUS-HOST: does this host run the nexus service the rail boot probe restarts? Injected in tests. */
   railNexusHosted?: () => boolean;
 }
@@ -136,6 +143,8 @@ export interface SelfUpdateDeps {
 export interface SelfUpdateResult {
   exitCode: 0 | 1 | 2;
   installedVersion: string | null;
+  installedProductVersion?: string | null;
+  nexusStatusVersion?: string | null;
   decision: RestartNeededResult | null;
   restarted: boolean;
   reason: string;
@@ -223,6 +232,7 @@ export function updateTelegramRunner(
   deps: Pick<SelfUpdateDeps, 'telegramRunnerInstalled' | 'os' | 'uid'>,
   run: (command: string, args: string[], cwd: string) => { status: number | null; stderr: string },
   cwd: string,
+  force = false,
 ): RelayUpdateOutcome {
   const os = deps.os ?? platform();
   const installed = (deps.telegramRunnerInstalled ?? (() => existsSync(os === 'darwin'
@@ -231,8 +241,8 @@ export function updateTelegramRunner(
   if (!installed) return { verdict: 'skipped', reason: '러너 서비스 없음(telegram.poller=nexus) — 해당 없음' };
   const from = decision.from?.trim();
   const to = decision.to?.trim();
-  if (!from || !to) return { verdict: 'unknown', reason: '데몬 커밋 또는 새 커밋을 모름 — 러너 재시작 안 함' };
-  if (to.startsWith(from) || from.startsWith(to)) return { verdict: 'unchanged', reason: '같은 커밋 — 러너 재시작 불필요' };
+  if (!force && (!from || !to)) return { verdict: 'unknown', reason: '데몬 커밋 또는 새 커밋을 모름 — 러너 재시작 안 함' };
+  if (!force && from && to && (to.startsWith(from) || from.startsWith(to))) return { verdict: 'unchanged', reason: '같은 커밋 — 러너 재시작 불필요' };
   if (!restart) return { verdict: 'skipped', reason: '--restart 없음: 러너 재시작하지 않음' };
   const [command, args] = os === 'darwin'
     ? ['launchctl', ['kickstart', '-k', `gui/${deps.uid ?? process.getuid?.() ?? userInfo().uid}/com.elanous.telegram`]] as const
@@ -244,7 +254,7 @@ export function updateTelegramRunner(
   } catch (error) {
     return { verdict: 'failed', reason: `러너 재시작 실패: ${String(error)}` };
   }
-  return { verdict: 'restarted', reason: `새 커밋(${from.slice(0, 12)}→${to.slice(0, 12)}) — 러너 재시작` };
+  return { verdict: 'restarted', reason: force ? 'Rail install: Telegram runner restarted' : `새 커밋(${from!.slice(0, 12)}→${to!.slice(0, 12)}) — 러너 재시작` };
 }
 
 /** relay 진입 파일에서 상대 import 를 따라간 파일 집합(저장소 상대 · `.ts`). 못 읽는 파일은 건너뛴다. */
@@ -329,6 +339,22 @@ export async function kickDoctorUpgradeAfterInstall(result: SelfUpdateResult, pr
 async function settleDocsIndexKicks<T>(kicks: Promise<void>[], result: T): Promise<T> {
   await Promise.allSettled(kicks);
   return result;
+}
+
+function startCompiledCliBuild(installRoot: string): void {
+  if (platform() === 'win32') return;
+  // The Bun the installed `eln` runs on, not the one this updater began under: the copy's own when it has one.
+  const copy = join(realpathSync(join(installRoot, 'current')), 'node_modules/elanous'), bun = join(homedir(), '.bun/bin/bun'), installed = installedCopy(join(copy, 'bin'));
+  const builder = join(copy, 'src/version/compiled-cli-build.ts');
+  const child = spawn((installed && ownBunToMoveTo(installed, bun)) ?? bun, [builder, installRoot], { detached: true, stdio: 'ignore' });
+  child.on('error', error => { debug.log('compiled-cli', 'not-started', { error: String(error) }); });
+  child.unref();
+}
+
+/** After the new version is up: a build that fails or is skipped leaves the source running (compiled-cli-build.ts). */
+function compileInstalledCli(deps: Pick<SelfUpdateDeps, 'compileCli' | 'installRoot'>): void {
+  const compile = deps.compileCli ?? (liveRestartBlocked() ? undefined : startCompiledCliBuild);
+  try { compile?.(deps.installRoot ?? defaultInstallRoot()); } catch (error) { debug.log('compiled-cli', 'not-started', { error: String(error) }); }
 }
 
 export function defaultInstallRoot(): string {
@@ -635,6 +661,7 @@ function pwaOutServable(outDir: string): boolean {
 export type DevPwaOutcome =
   | { kind: 'present' }
   | { kind: 'carried'; from: string; generation: string }
+  | { kind: 'no-screen' }
   | { kind: 'missing'; reason: string };
 
 /**
@@ -647,7 +674,8 @@ export type DevPwaOutcome =
  * is copied into the new version's `.pwa-generations/` and `out` is pointed at that copy with a
  * relative link inside the new version. Never leaves a dangling `out`.
  */
-export function ensureDevInstallPwa(root: string, versionName: string, previousName: string | null, carry: boolean): DevPwaOutcome {
+export function ensureDevInstallPwa(root: string, versionName: string, previousName: string | null, carry: boolean, noScreen: boolean = false): DevPwaOutcome {
+  if (noScreen) return { kind: 'no-screen' };
   const pwa = installedPwaDir(root, versionName);
   const out = join(pwa, 'out');
   if (pwaOutServable(out)) return { kind: 'present' };
@@ -686,7 +714,7 @@ export function ensureDevInstallPwa(root: string, versionName: string, previousN
   return { kind: 'carried', from: previousName, generation: join('.pwa-generations', name) };
 }
 
-type DevInstallDeps = Pick<SelfUpdateDeps, 'installRoot' | 'packageVersion' | 'relinkCurrent'> & { writeRestoreRecord?: (path: string, data: string) => void; runInstaller?: (stage: string) => { status: number | null; stderr: string }; expectedCurrent?: string; carryPreviousPwa?: boolean };
+type DevInstallDeps = Pick<SelfUpdateDeps, 'installRoot' | 'packageVersion' | 'relinkCurrent'> & { writeRestoreRecord?: (path: string, data: string) => void; runInstaller?: (stage: string) => { status: number | null; stderr: string }; expectedCurrent?: string; carryPreviousPwa?: boolean; noScreen?: boolean };
 
 export function installDevBuild(_checkout: string, commit: string, deps: DevInstallDeps = {}): { versionName: string; versionDir: string; previous: string; record: InstallRecord; pwa: DevPwaOutcome } {
   const root = deps.installRoot ?? defaultInstallRoot();
@@ -771,7 +799,7 @@ function installLocked(root: string, commit: string, deps: DevInstallDeps, recei
   // A version nexus cannot serve the PWA from is not switched to: headless boot refuses it
   // («setup incomplete: PWA build») and the service manager crash-loops (gcp1 12-03).
   let pwa: DevPwaOutcome;
-  try { pwa = ensureDevInstallPwa(root, versionName, versionDirName(previous), deps.carryPreviousPwa === true); }
+  try { pwa = ensureDevInstallPwa(root, versionName, versionDirName(previous), deps.carryPreviousPwa === true, deps.noScreen === true); }
   catch (error) { return restore(`PWA 이월 실패(${String(error).slice(0, 200)})`, versionName); }
   if (pwa.kind === 'missing') return restore(`PWA 없음(${pwa.reason})`, versionName);
   if (pwa.kind === 'carried') {
@@ -1199,6 +1227,9 @@ export function childPath(env: NodeJS.ProcessEnv = process.env, execPath: string
 // bun 1.4 는 maxBuffer(기본 1MiB)를 넘는 출력을 자르고 자식을 죽인다 — 설치·빌드 로그는 그보다 클 수 있다.
 const SPAWN_MAX_BUFFER = 64 * 1024 * 1024;
 
+/** The web screen of an install is built without its type check: main and the release run that check, and one wrong type in one page left
+ *  every server on the old screen and stopped the new spots, which have no older one (12-23 14:17). */
+const INSTALL_WEB_BUILD = { timeout: 15 * 60_000, env: { ELANOUS_PWA_INSTALL_BUILD: '1' } };
 const execute = (command: string, args: string[], cwd: string, options?: { timeout?: number; env?: Record<string, string> }) => {
   const result = spawnSync(command, args, { cwd, encoding: 'utf8', timeout: options?.timeout, maxBuffer: SPAWN_MAX_BUFFER, env: { ...process.env, ...(options?.env ?? {}), PATH: childPath() } });
   return { status: result.status, stdout: result.stdout ?? '', stderr: result.error?.message ?? result.stderr ?? '' };
@@ -1324,7 +1355,7 @@ function discoverExpectedWindowsBunPaths(prefix: string, env: Readonly<Record<st
   try {
     const shimText = readFileSync(join(prefix, 'bin', 'elanous.cmd'), 'utf8');
     const match = /"([^"\r\n]+bun\.exe)"/i.exec(shimText);
-    if (match?.[1]) add(match[1]);
+    if (match?.[1]) add(expandShimBun(match[1], win32.join(prefix, 'bin', 'elanous.cmd'), env));
   } catch { /* shim absent or unreadable */ }
   if (basename(process.execPath).toLowerCase() === 'bun.exe') add(process.execPath);
   const localAppData = env.LOCALAPPDATA?.trim();
@@ -1959,20 +1990,29 @@ export function serviceDefinitionPresent(path: string, stat: (p: string) => unkn
 // The updater runs from the pinned checkout, so recovery never needs to load the failed package.
 async function activateRailBuild(
   installed: ReturnType<typeof installDevBuild>, sha: string, checkout: string, deps: SelfUpdateDeps,
-  { policy: { boot }, host, incident }: import('../kit/stage-ledger/rail.js').RailIo,
-): Promise<SelfUpdateResult | null> {
+  { policy: { boot }, host, incident }: import('../kit/stage-ledger/rail.js').RailIo, bun?: ServerBunMove,
+): Promise<{ failure: SelfUpdateResult | null; nexusVersion: string | null }> {
   const restart = () => restartEdgeRail(deps, checkout, boot.windowMs).catch(() => false);
   const now = deps.railProbe?.now ?? (() => performance.now());
   const bootVersion = async (commit: string) => {
     const deadline = now() + boot.windowMs;
     const restarted = await restart();
     const windowMs = deadline - now();
-    const healthy = restarted && windowMs > 0 && (await probeRailBoot(commit, { ...boot, windowMs }, deps.railProbe)
-      .catch(() => ({ ok: false }))).ok;
-    return { restarted, healthy };
+    const probe = restarted && windowMs > 0 ? await probeRailBoot(commit, { ...boot, windowMs }, deps.railProbe)
+      .catch(() => ({ ok: false, nexusVersion: null })) : { ok: false, nexusVersion: null };
+    return { restarted, healthy: probe.ok, nexusVersion: probe.nexusVersion };
   };
-  const { restarted, healthy } = await bootVersion(sha);
-  if (healthy) return null;
+  const { restarted, healthy, nexusVersion } = await bootVersion(sha);
+  const installedProductVersion = installed.record.version?.trim() || null;
+  if (healthy && installedProductVersion && nexusVersion === installedProductVersion) return { failure: null, nexusVersion };
+  if (healthy || (nexusVersion && nexusVersion !== installedProductVersion)) {
+    const reason = `rail-service-stale: installed=${installedProductVersion ?? 'unknown'} nexus=${nexusVersion ?? 'unknown'}`;
+    try { incident?.({ key: `rail-service-stale:${host}:${sha}`, owner: boot.owner, severity: boot.severity, detail: reason, refs: [installed.versionDir] }); } catch { /* the rail result records the failure */ }
+    if (healthy) return { failure: { exitCode: 1, installedVersion: installed.versionName, installedProductVersion, nexusStatusVersion: nexusVersion,
+      decision: null, restarted, current: installed.versionDir, reason }, nexusVersion };
+  }
+  // The old build must start with the Bun it ran with, or the way back fails for the same reason.
+  const bunBack = bun?.outcome !== 'moved' ? '' : bun.undo() ? ' · server bun put back' : ' · server bun could not be put back';
 
   const root = deps.installRoot ?? defaultInstallRoot();
   let restored: string | undefined;
@@ -1994,12 +2034,12 @@ async function activateRailBuild(
       } else recovery = rolled.reason;
     } else if (installed.previous) recovery = 'rollback target changed or unchanged install';
   } catch (error) { recovery = `rollback failed: ${String(error)}`; }
-  const reason = `rail ${host} ${sha}: ${restarted ? 'health deadline exceeded' : 'restart failed'} · ${recovery}`;
+  const reason = `rail ${host} ${sha}: ${restarted ? 'health deadline exceeded' : 'restart failed'} · ${recovery}${bunBack}`;
   incident?.({ key: `rail-boot:${host}:${sha}`, owner: boot.owner, severity: boot.severity,
     detail: reason, refs: [installed.versionDir, installed.previous].filter(Boolean) });
-  return { exitCode: 1, installedVersion: installed.versionName, decision: null, restarted,
+  return { failure: { exitCode: 1, installedVersion: installed.versionName, installedProductVersion, nexusStatusVersion: nexusVersion, decision: null, restarted,
     current: readInstallRecord(root)?.versionDir, rolledBackTo: restored,
-    health: recovered ? 'rolled-back' : installed.previous ? 'rollback-failed' : 'no-rollback-target', reason };
+    health: recovered ? 'rolled-back' : installed.previous ? 'rollback-failed' : 'no-rollback-target', reason }, nexusVersion };
 }
 
 export async function runEdgeRailUpdate(options: SelfUpdateOptions, deps: SelfUpdateDeps = {}): Promise<SelfUpdateResult> {
@@ -2136,6 +2176,7 @@ export async function runEdgeRailUpdate(options: SelfUpdateOptions, deps: SelfUp
     saveEdgeRailState(stateFile, { ...state, promoted: true });
   }
   if (installed.installedVersion && !installed.rolledBackTo && installedBuild(record) && installedBuild(nextRecord) && installedBuild(record) !== installedBuild(nextRecord)) registerTriggersAfterUpdate(root, deps.triggerRegisterRunner, out);
+  compileInstalledCli(deps); // the install above ran without a rail of its own, so it started no build
   return emit({ ...installed, restarted: true });
 }
 
@@ -2297,6 +2338,7 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
       const servablePwaOut = presentPwaOut && staticExportProblem(pwaOut) === undefined;
       const stalePwaOut = presentPwaOut && pwaMarker !== head.stdout.trim() && (pwaMarker !== '' || servablePwaOut);
       const hadPwaOut = stalePwaOut && servablePwaOut;
+      let carryInstalledPwa = false;
       if (!options.skipPwaBuild && (!presentPwaOut || stalePwaOut)) {
         const commit = head.stdout.trim().slice(0, 12);
         const started = Date.now();
@@ -2315,7 +2357,7 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
             renameSync(pwaOut, aside);
             try { debug.log('self-update', 'pwa-invalid-out-aside', { commit, aside }); } catch { /* 관측 실패가 갱신을 막지 않는다 */ }
           }
-          const build = run('bun', ['bin/elanous.mjs', 'nexus', 'build'], checkout, { timeout: 15 * 60_000 });
+          const build = run('bun', ['bin/elanous.mjs', 'nexus', 'build'], checkout, INSTALL_WEB_BUILD);
           ok = build.status === 0;
           const output = build.stderr?.trim() || build.stdout?.trim() || '';
           tail = ok ? output.split(/\r?\n/).filter((line) => line.trim()).at(-1)?.trim().slice(0, 500) ?? '' : selfUpdateOutputTail(output);
@@ -2332,7 +2374,17 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
           out.error(`pwa.lean fallback=stale-out reason=checkout-build-failed commit=${commit}`);
           try { debug.log('self-update', 'pwa-lean-fallback', { fallback: 'stale-out', reason: 'checkout-build-failed', commit, tail: tail || '출력 없음' }); } catch { /* 관측 실패가 갱신을 막지 않는다 */ }
         } else if (!ok || !existsSync(join(checkout, 'apps/pwa/out/index.html'))) {
-          return emit({ exitCode: 1, installedVersion: null, decision: null, restarted: false, reason: `PWA 빌드 실패: ${selfUpdateReasonTail(tail) || 'apps/pwa/out/index.html 없음'} — current 를 바꾸지 않음` });
+          const previousName = versionDirName(expectedCurrent);
+          carryInstalledPwa = !!rail?.io && !!previousName && pwaOutServable(join(installedPwaDir(deps.installRoot ?? defaultInstallRoot(), previousName), 'out'));
+          if (!carryInstalledPwa) {
+            const reason = `PWA build failed and no installed PWA export is available: ${selfUpdateReasonTail(tail) || 'apps/pwa/out/index.html missing'}`;
+            if (rail?.io) {
+              const { host, policy, incident } = rail.io;
+              try { incident?.({ key: `rail-pwa-missing:${host}:${head.stdout.trim()}`, owner: policy.boot.owner, severity: policy.boot.severity, detail: reason, refs: [] }); } catch { /* the rail result records the failure */ }
+            }
+            return emit({ exitCode: 1, installedVersion: null, decision: null, restarted: false, reason: `PWA 빌드 실패: ${selfUpdateReasonTail(tail) || 'apps/pwa/out/index.html 없음'} — current 를 바꾸지 않음` });
+          }
+          out.error(`pwa.lean fallback=installed-out reason=checkout-build-failed commit=${commit}`);
         }
       }
       let stagedArtifact: import('./rail-isolated-artifact.js').StagedArtifactReceipt | null = null;
@@ -2364,7 +2416,7 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
       try {
         const installed = installDevBuild(checkout, head.stdout.trim(), {
           ...deps,
-          carryPreviousPwa: options.skipPwaBuild === true,
+          carryPreviousPwa: options.skipPwaBuild === true || carryInstalledPwa,
           expectedCurrent,
           runInstaller: stage => run(
             'bash',
@@ -2374,21 +2426,40 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
           ),
         });
         const nexusHosted = rail?.io ? railNexusHosted(deps) : true;
+        const move = deps.serverBun ?? (liveRestartBlocked() ? undefined : moveServerBun);
+        const bun = rail?.io && move ? move(checkout) : undefined;
+        if (bun) {
+          out.error(bun.said);
+          try { debug.log('self-update', 'server-bun', { host: rail!.io!.host, outcome: bun.outcome, said: bun.said }); } catch { /* observe only */ }
+        }
         if (rail?.io && !nexusHosted) {
           try { debug.log('self-update', 'rail-boot-skipped', { host: rail.io.host, sha: head.stdout.trim(), reason: 'nexus service not hosted' }); } catch { /* observe only */ }
         }
-        if (rail?.io && nexusHosted) {
-          const failure = await activateRailBuild(installed, head.stdout.trim(), checkout, deps, rail.io);
+        const activation = rail?.io && nexusHosted
+          ? await activateRailBuild(installed, head.stdout.trim(), checkout, deps, rail.io, bun)
+          : null;
+        const failure = activation?.failure ?? null;
+        if (rail?.io) {
+          // Restart Telegram even when Nexus failed; recovery may have switched current back.
+          runnerOutcome = updateTelegramRunner({ exitCode: 0 }, true, deps, run, checkout, true);
           if (failure) {
             if (failure.rolledBackTo && failure.health === 'rollback-failed') alertOnce(failure.reason);
             stagedArtifact?.rollback(failure.reason);
             return emit(failure);
           }
+          stagedArtifact?.commit();
+          if (runnerOutcome.verdict === 'failed' || runnerOutcome.verdict === 'unknown') {
+            return emit({ exitCode: 1, installedVersion: installed.versionName, installedProductVersion: installed.record.version?.trim() || null,
+              nexusStatusVersion: activation?.nexusVersion ?? null, decision: null, restarted: nexusHosted,
+              reason: `Telegram runner restart failed: ${runnerOutcome.reason}` });
+          }
         }
-        stagedArtifact?.commit();
+        if (!rail?.io) stagedArtifact?.commit();
+        if (rail?.io) compileInstalledCli(deps);
         return emit({
           exitCode: 0,
           installedVersion: installed.versionName,
+          ...(activation ? { installedProductVersion: installed.record.version?.trim() || null, nexusStatusVersion: activation.nexusVersion } : {}),
           decision: null,
           restarted: !!rail && nexusHosted,
           ...(rail ? { health: nexusHosted ? 'ok' as const : 'unmeasured' as const } : {}),
@@ -2433,7 +2504,7 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
       let ok = false;
       let tail = '';
       try {
-        const build = run('bun', ['bin/elanous.mjs', 'nexus', 'build'], checkout, { timeout: 15 * 60_000 });
+        const build = run('bun', ['bin/elanous.mjs', 'nexus', 'build'], checkout, INSTALL_WEB_BUILD);
         ok = build.status === 0;
         const output = build.stderr?.trim() || build.stdout?.trim() || '';
         tail = ok ? output.split(/\r?\n/).filter((line) => line.trim()).at(-1)?.trim().slice(0, 500) ?? '' : selfUpdateOutputTail(output);
@@ -2573,7 +2644,9 @@ export async function runUpdateThroughRailLedger(
     async () => {
       const result = await runUpdateForInstallation(options, { ...deps, checkout: { railSeams: deps.ledger, ...deps.checkout } });
       const target = result.current ?? result.installedVersion ?? null;
-      return { value: result, rc: result.exitCode, target, detail: `${result.reason}${result.rolledBackTo ? ` · rolledBackTo ${result.rolledBackTo}` : ''}`.slice(0, 400) };
+      const versions = result.installedProductVersion !== undefined || result.nexusStatusVersion !== undefined
+        ? `installed=${result.installedProductVersion ?? 'unknown'} nexus=${result.nexusStatusVersion ?? 'unknown'} · ` : '';
+      return { value: result, rc: result.exitCode, target, detail: `${versions}${result.reason}${result.rolledBackTo ? ` · rolledBackTo ${result.rolledBackTo}` : ''}`.slice(0, 400) };
     }, deps.ledger ?? {});
   if (!r.refused) return r.value;
   const result: SelfUpdateResult = { exitCode: 2, installedVersion: null, decision: null, restarted: false,

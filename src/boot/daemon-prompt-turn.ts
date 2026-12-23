@@ -3,7 +3,7 @@ import type { ResearchSourceAttribution, ResearchSourceUsage } from '../core-tur
 import { classifyShortQuestion } from '../chat/short-question.js';
 import { RESEARCH_ROUTE_WEB_TOOLS } from '../core-turn/research-route.js';
 import { getUserConfig } from '../user-config/reader.js';
-import { runCoreTurn } from '../core-turn/run-core-turn.js';
+import { coreTurnOriginOfInputSource, runCoreTurn } from '../core-turn/run-core-turn.js';
 import type { LLMMessage } from '../llm.js';
 import { maybeImageBearingResult } from '../llm.js';
 import { notifyAgentTurnEnd } from '../web-push/notify-turn-end.js';
@@ -357,9 +357,11 @@ export async function runDaemonPromptTurn(opts: {
   }
   let researchSourceUsage: ResearchSourceUsage | undefined;
   let researchSourceAttribution: ResearchSourceAttribution | undefined;
+  const turnOrigin = coreTurnOriginOfInputSource(request.source?.kind);
   const result = await runCoreTurn({
     sessionId: request.sessionId,
     userText: request.userText,
+    ...(turnOrigin ? { turnOrigin } : {}),
     messages,
     tools,
     dispatchTool,

@@ -22,6 +22,7 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { contractFromDocument, missingContractBlocks, type GoalContract } from '../kit/goal-contract/index.js';
 import { loadCellDoorPolicy, planCellNew } from '../kit/cell-door/index.js';
+import { deviceAsks, loadLiveProofPolicy } from '../kit/requirement-judge/live-proof.js';
 import { prCellIds } from '../kit/cell-busy/index.js';
 import type { ChecklistAddInput, ChecklistItem } from '../release-loop/checklist.js';
 import type { FinishJob } from './finisher.js';
@@ -256,12 +257,22 @@ function originalContractIn(body: string | undefined): GoalContract | undefined 
 }
 
 export function repairCellContract(id: string, pr: number, cls: string, claim?: string | null, original?: GoalContract, ownRevert = false): GoalContract {
-  return planCellNew({
-    id, sceneId: `GOAL-${id}-PROOF`, bindGoal: false, original, universeUsesScene: true,
+  const plan = (from?: GoalContract): GoalContract => planCellNew({
+    id, sceneId: `GOAL-${id}-PROOF`, bindGoal: false, original: from, universeUsesScene: true,
     claims: [claim ?? `#${pr} merges origin/main keeping both behaviours and is no longer refused for ${cls}`],
     edges: [ownRevert ? `An undeclared removal on #${pr} still fails the guard` : `The merged head of #${pr} still conflicts or turns red on main's new definitions`],
     universeEvent: `A land tick reads #${pr}'s repaired head with a green same-head receipt`,
   }, loadCellDoorPolicy()).contract;
+  if (!original) return plan();
+  // A repair is done when its pull request lands. The rows that only a device can show stay with the original cell; every other row is
+  // copied. A block with no row left takes the repair's own.
+  const live = loadLiveProofPolicy(), asks = (rows: Pick<GoalContract, 'core' | 'universe'>): boolean => deviceAsks({ contract: { ...original, ...rows } }, live).length > 0;
+  const core = original.core.filter(row => !asks({ core: [row], universe: [] }));
+  const universe = (original.universe ?? []).filter(row => !asks({ core: [], universe: [row] }));
+  const { live_proof, ...rest } = original;
+  const runs = Array.isArray(live_proof) ? live_proof.filter(p => !live.deviceKinds.includes(p.kind)) : live_proof;
+  return plan({ ...rest, core: core.length ? core : plan().core, universe: universe.length ? universe : plan().universe,
+    ...(runs?.length ? { live_proof: runs } : {}) });
 }
 
 /** The land tick's port (LandDeps.repairCell): policy · the current board's ids · `checklist add` (live only) — `reuse` = the id
@@ -277,7 +288,7 @@ export interface RepairCellDeps { policy(): RepairCellPolicy; board(): RepairBoa
 export interface RepairCellTick { version?: string; outcomes: Array<{ pr: number; id?: string; action: 'promoted' | 'would-promote' | 'promotion-failed' | 'added' | 'reused' | 'would-add' | 'add-failed' | 'skip'; why: string }>; error?: string }
 
 /** The checklist door's cross-board collision («다른 판에 이미 있는 칸» · addItem without --allow-duplicate-id). */
-const OTHER_BOARD = /다른 판에 이미 있는 칸|already (?:exists )?on another board/u;
+export const OTHER_BOARD = /다른 판에 이미 있는 칸|already (?:exists )?on another board/u;
 
 /** LAND-REPAIR-CELL-AUTO: plan this tick's repair cells and (live) register them · every failure is reported, never thrown. */
 export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisions'], prs: ReadonlyMap<number, PrInfo>, jobs: readonly FinishJob[], live: boolean, red?: ReadonlyMap<number, { dir: string; steps: readonly string[] }>, canStart?: () => boolean): RepairCellTick {

@@ -20,6 +20,9 @@ ratchets:
   - id: host-literals-new
     test: scripts/ratchets/host-literals-new.test.ts
     name: this tree adds no host literal against its merge base
+  - id: wait-lines-reason
+    test: scripts/ratchets/wait-lines-reason.test.ts
+    name: this tree adds no unreasoned wait line against its merge base
   - id: feature-maturity
     test: src/maturity/feature-maturity.test.ts
     name: each existing PWA page has exactly one PWA grade

@@ -48,3 +48,31 @@ test('ensureDts uses the optional 30s slot budget; required callers still wait 6
     expect(now).toBe(600_000);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 });
+
+test('a cache of a commit this partial clone does not have is passed over without asking the remote', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'dts-lazy-'));
+  try {
+    const up = join(scratch, 'up'), tree = join(scratch, 'tree'), asked = join(scratch, 'asked'), pack = join(scratch, 'upload-pack');
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+    mkdirSync(up); git(up, 'init', '-q'); git(up, 'config', 'uploadpack.allowFilter', 'true');
+    git(up, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'base');
+    git(scratch, 'clone', '-q', '--filter=blob:none', `file://${up}`, tree);
+    writeFileSync(pack, `#!/bin/sh\ntouch '${asked}'\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
+    git(tree, 'config', 'remote.origin.uploadpack', pack);
+    const main = git(tree, 'rev-parse', 'HEAD'), gone = '08c78e343908cb64ede0c3c5ae479da81d8f29bd';
+    const policy = loadTscRadiusPolicy(); policy.dts.dir = join(scratch, 'cache');
+    mkdirSync(join(policy.dts.dir, gone), { recursive: true });
+    writeFileSync(join(policy.dts.dir, `${gone}.ok`), JSON.stringify({ label: 'tsgo-test', files: 0 }));
+    policy.slots.optionalWaitSec = 1; policy.slots.pollSec = 1;
+    let now = 0;
+    const ports: SlotPorts = {
+      now: () => now, alive: () => true, memory: () => ({ totalGb: 64, availableGb: 1 }), lock: () => true, unlock: () => {},
+      read: () => [{ id: 'busy', pid: 1, kind: 'gate-full', gb: 60, startedAt: 0, owner: 'busy' }], write: () => {}, sleep: ms => { now += ms; }, log: () => {},
+    };
+    expect(ensureDts(main, tree, tree, { compiler: { name: 'tsgo', version: 'test' }, script: join(scratch, 'must-not-run') }, policy, () => {}, { ports })).toBeNull();
+    expect(existsSync(asked)).toBe(false);
+    // The same probe without the setting does ask, so this scene can see the fault.
+    expect(() => git(tree, 'merge-base', '--is-ancestor', gone, main)).toThrow();
+    expect(existsSync(asked)).toBe(true);
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+});

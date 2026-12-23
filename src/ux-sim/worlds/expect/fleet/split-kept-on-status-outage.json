@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"fleet/SPLIT-KEPT-ON-STATUS-OUTAGE":{"expect":"green","reason":"Split results survive board outages and complete children are explained.","greenSince":"2026-12-23"}}}

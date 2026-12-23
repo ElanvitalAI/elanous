@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-SCENE-AUTHOR-7EAC3DC12322AC996EE1A16D-PROOF, module: src/ux-sim/sim-world/supervisors/GUARDIAN-HOST-FACTS-FRESHNESS.ts }

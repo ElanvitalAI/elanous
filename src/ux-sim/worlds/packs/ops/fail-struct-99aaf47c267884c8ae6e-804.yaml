@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: FAIL-STRUCT-99AAF47C267884C8AE6E-804
+    module: src/ux-sim/sim-world/ops/fail-struct-99aaf47c267884c8ae6e-804.ts

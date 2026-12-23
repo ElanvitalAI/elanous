@@ -4,11 +4,12 @@
 // transcript's lines are the recorded ones). Observation: `standby-key-expired`. Decision: the brain in use. Recovery: a named failure.
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { _resetKeyCacheForTests } from '../../../config.js';
-import { _explainAndLogFallbackCandidatesForTest } from '../../../llm.js';
+import { _resetKeyCacheForTests, OPENROUTER_MODEL } from '../../../config.js';
+import { _explainAndLogFallbackCandidatesForTest, decideProviderForConfig, getProviderForConfig, listProviders, openCircuitAlternative } from '../../../llm.js';
 import { makeHqRelayProvider } from '../../../llm/brain-relay/client.js';
-import { getZaiApiKey, makeZaiCodingPlanProvider, zaiStandsBy } from '../../../llm/zai-coding-plan.js';
-import { STATIC_LEASE_COPY_FORMAT, staticLeaseCopyPath, staticLeaseMetaPath } from '../../../secret/static-lease-consumer.js';
+import { getZaiApiKey, makeZaiCodingPlanProvider, ZAI_CODING_DEFAULT_MODEL, zaiStandsBy } from '../../../llm/zai-coding-plan.js';
+import { StaticLeaseExpiredError, STATIC_LEASE_COPY_FORMAT, staticLeaseCopyPath, staticLeaseMetaPath } from '../../../secret/static-lease-consumer.js';
+import { inspectActiveProvider } from '../../../provider-summary.js';
 import { buildImplementReport } from '../../../self-implement/off-diff-evidence.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -23,13 +24,13 @@ export function onlySyntheticKey(): void {
   try { read = getZaiApiKey(); } catch { return; }
   if (read !== undefined && read !== COPY) throw new Error('a key that is not the synthetic one is in reach of this scene');
 }
-/** Run with a Z.ai lease that ends at `endsAt` in an instance of its own. */
-export async function withZaiLease<T>(root: string, endsAt: number, run: () => Promise<T> | T): Promise<T> {
-  const names = ['ELANOUS_LLM_MODE', 'ELANOUS_STATE_DIR', 'ELANOUS_KEEP_ENV_KEYS', 'ELANOUS_KEY_CACHE_DIR', 'ZAI_API_KEY'] as const, before = names.map(n => process.env[n]);
+/** Run with a Z.ai lease (or the lease of `cacheName`) that ends at `endsAt` in an instance of its own. */
+export async function withZaiLease<T>(root: string, endsAt: number, run: () => Promise<T> | T, cacheName = 'zai_api_key', id = 'zai'): Promise<T> {
+  const names = ['ELANOUS_LLM_MODE', 'ELANOUS_STATE_DIR', 'ELANOUS_KEEP_ENV_KEYS', 'ELANOUS_KEY_CACHE_DIR', 'ZAI_API_KEY', 'OPENROUTER_API_KEY'] as const, before = names.map(n => process.env[n]);
   mkdirSync(join(root, 'secrets-lease/meta'), { recursive: true, mode: 0o700 }); mkdirSync(join(root, 'secrets-lease/copies'), { recursive: true, mode: 0o700 });
-  const home = realpathSync(root), copyPath = staticLeaseCopyPath(home, 'zai_api_key');
+  const home = realpathSync(root), copyPath = staticLeaseCopyPath(home, cacheName);
   writeFileSync(copyPath, COPY, { mode: 0o600 });
-  writeFileSync(staticLeaseMetaPath(home, 'zai_api_key'), JSON.stringify({ format: STATIC_LEASE_COPY_FORMAT, leaseId: 'sl_sim', kind: 'static', id: 'zai', cacheName: 'zai_api_key',
+  writeFileSync(staticLeaseMetaPath(home, cacheName), JSON.stringify({ format: STATIC_LEASE_COPY_FORMAT, leaseId: 'sl_sim', kind: 'static', id, cacheName,
     target: 'sim', issuedAt: new Date(endsAt - 3_600_000).toISOString(), expiresAt: new Date(endsAt).toISOString(), copyPath }), { mode: 0o600 });
   for (const n of names) delete process.env[n]; // no real key of this machine may be read here
   process.env.ELANOUS_LLM_MODE = 'real'; /* the real list of brains is read; no brain is called */ process.env.ELANOUS_STATE_DIR = home; process.env.ELANOUS_KEY_CACHE_DIR = join(home, 'no-cache'); _resetKeyCacheForTests();
@@ -39,12 +40,54 @@ export async function withZaiLease<T>(root: string, endsAt: number, run: () => P
   }
 }
 const said = (run: () => unknown): string => { try { return `went on: ${JSON.stringify(run())}`; } catch (e) { return `stopped: ${String((e as Error).message).slice(0, 60)}`; } };
+/** One whole turn on the configured provider, with the network closed: the step that ended it, how often the provider was asked, and its words.
+ *  The key is read when the provider is made, which is the first step of a turn on it. */
+async function turn(config: Parameters<typeof getProviderForConfig>[0]): Promise<string> {
+  const network = globalThis.fetch;
+  let calls = 0, step = 'make';
+  globalThis.fetch = (async () => { calls++; throw new Error('the scene has no network'); }) as unknown as typeof fetch;
+  try {
+    const provider = getProviderForConfig(config);
+    step = 'stream';
+    for await (const _ of provider.streamChat!([{ role: 'user', content: 'go' }], {} as never)) { /* nothing is expected */ }
+    return `answered · ${calls} calls`;
+  } catch (e) { return `stopped at ${step} · ${calls} calls · ${String((e as Error).message).slice(0, 60)}`; }
+  finally { globalThis.fetch = network; }
+}
 const report = (transcript: string, toolCalls: number, reached = false, bootReason?: string) => { const r = buildImplementReport(transcript, { changed: false, toolCalls, reached, timedOut: false, ...(bootReason ? { bootReason } : {}) }); return { reason: r.abortReason, first: r.summary.split('\n')[0] }; };
 
 const CASES: Record<string, { title: string; run(root: string): Promise<unknown> | unknown; ok(r: never): boolean }> = {
   'RELAY-SPARE-KEY-EXPIRED': { title: 'A relayed turn goes on although the lease of a spare brain has ended',
     run: root => withZaiLease(root, Date.now() - 60_000, () => said(() => _explainAndLogFallbackCandidatesForTest(['hq-relay'], ['zai', 'openrouter']))),
     ok: (r: string) => r.startsWith('went on') && !r.includes('glm') && !r.includes('openrouter') },
+  'PAID-SPARE-KEY-EXPIRED': { title: 'A turn on a subscription goes on although the key lease of the paid spare brain has ended',
+    run: root => withZaiLease(root, Date.now() - 60_000, () => said(() => _explainAndLogFallbackCandidatesForTest(['openai-codex'], ['openrouter'])), 'openrouter_api_key', 'openrouter'),
+    ok: (r: string) => r.startsWith('went on') && !r.includes('openrouter') },
+  'PROVIDER-LIST-KEY-EXPIRED': { title: 'The list of providers shows a provider whose key lease has ended as not available, and still shows the others',
+    run: root => withZaiLease(root, Date.now() - 60_000, () => said(() => listProviders().filter(p => ['openrouter', 'openai-codex'].includes(p.name)).map(p => p.name === 'openrouter' ? [p.name, p.available] : p.name).sort()), 'openrouter_api_key', 'openrouter'),
+    ok: (r: string) => r === 'went on: [["openrouter",false],"openai-codex"]' || r === 'went on: ["openai-codex",["openrouter",false]]' },
+  'RELAY-BODY-STARTS-KEY-EXPIRED': { title: 'A body on a relayed brain starts although the key lease of its host\'s configured provider has ended, and a turn on that provider still stops',
+    run: root => withZaiLease(root, Date.now() - 60_000, async () => {
+      const on = (model: string) => ({ llm: { provider: 'openrouter', model } }) as never;
+      return [said(() => decideProviderForConfig(on('hq:claude')).auth), said(() => getProviderForConfig(on('hq:claude')).name), await turn(on(OPENROUTER_MODEL))];
+    }, 'openrouter_api_key', 'openrouter'),
+    ok: (r: string[]) => r[0] === 'went on: "none"' && r[1] === 'went on: "acp:hq"' && r[2]!.startsWith('stopped at make · 0 calls · 자격 없음 · 정적 키 임대 만료') },
+  'RELAY-BODY-STARTS-GLM-KEY-EXPIRED': { title: 'The same with GLM as the configured provider: the relayed body starts and its first line is written, and a turn on GLM still stops',
+    run: root => withZaiLease(root, Date.now() - 60_000, async () => {
+      const on = (model: string) => ({ llm: { provider: 'glm', model } }) as never;
+      return [said(() => decideProviderForConfig(on('hq:agy')).auth), said(() => inspectActiveProvider(on('hq:agy')).auth), said(() => getProviderForConfig(on('hq:agy')).name), await turn(on(ZAI_CODING_DEFAULT_MODEL))];
+    }),
+    ok: (r: string[]) => r[0] === 'went on: "none"' && r[1] === 'went on: "none"' && r[2] === 'went on: "acp:hq"' && r[3]!.startsWith('stopped at make · 0 calls · 자격 없음 · 정적 키 임대 만료') },
+  'PAID-TURN-KEY-EXPIRED': { title: 'The list of spares is still made for a turn that began on a paid brain whose key lease has ended',
+    run: root => withZaiLease(root, Date.now() - 60_000, () => said(() => _explainAndLogFallbackCandidatesForTest(['openrouter'], ['openrouter', 'grok'])), 'openrouter_api_key', 'openrouter'),
+    ok: (r: string) => r.startsWith('went on') && !r.includes('"openrouter"') },
+  'OPEN-CIRCUIT-KEY-EXPIRED': { title: 'A turn whose brain has an open circuit passes over a spare whose lease has ended, also one that ends after it was picked',
+    run: root => withZaiLease(root, Date.now() + 3_600_000, () => {
+      const end = (n: number) => { let asked = 0; return () => { if (asked++ < n) return true; throw new StaticLeaseExpiredError('expired', 'synthetic', 'sl_sim', new Date(0).toISOString()); }; };
+      const brains: Record<string, () => boolean> = { active: () => true, ended: end(0), endsAfterPick: end(1), last: () => true };
+      const go = (chain: string[]) => said(() => openCircuitAlternative('active', chain, names => names.find(n => n !== 'active') ?? names[0], n => ({ name: n, available: brains[n]! }) as never)?.name ?? 'none');
+      return [go(['ended', 'endsAfterPick', 'last']), go(['ended'])];
+    }), ok: (r: string[]) => r[0] === 'went on: "last"' && r[1] === 'went on: "none"' },
   'RELAY-SPARE-KEY-ALIVE': { title: 'A lease that is alive still leaves the spare brain on the list',
     run: root => withZaiLease(root, Date.now() + 3_600_000, () => said(() => zaiStandsBy())), ok: (r: string) => r === 'went on: true' },
   'RELAY-SPARE-KEY-IN-USE': { title: 'The same ended lease still stops the turn that runs on it',
@@ -60,7 +103,7 @@ const CASES: Record<string, { title: string; run(root: string): Promise<unknown>
     }), ok: (r: string) => r.startsWith('stopped: a key that is not the synthetic one') && !r.includes('planted') },
   'RELAY-SPARE-NEEDED': { title: 'When the relay fails and the spare cannot start, the failure names both',
     async run() {
-      const relay = makeHqRelayProvider('agy', { url: () => 'http://127.0.0.1:9', token: () => 'synthetic', capsuleBase: () => 'sim', fetch: (async () => { throw new Error('connection refused'); }) as unknown as typeof fetch,
+      const relay = makeHqRelayProvider('agy', { url: () => 'http://127.0.0.1:9', token: () => 'synthetic', capsuleBase: () => 'sim', restartWaitMs: 0, fetch: (async () => { throw new Error('connection refused'); }) as unknown as typeof fetch,
         fallback: async () => { throw new Error('정적 키 임대 만료 · zai_api_key'); }, log: () => {} } as never);
       try { for await (const _ of relay.streamChat!([{ role: 'user', content: 'go' }], {} as never)) { /* nothing is expected */ } return 'answered'; } catch (e) { return (e as Error).message; }
     }, ok: (r: string) => r.includes('unreachable') && r.includes('zai_api_key') },

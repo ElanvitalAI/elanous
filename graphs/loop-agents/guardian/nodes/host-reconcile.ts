@@ -15,6 +15,7 @@ import { effectiveInstanceRoot } from '../../../../src/instance/resolve.js';
 import { elanousCliArgv } from '../../../../src/instance/cli-bin.js';
 import type { ReconcileDeps, ReconcileReport } from '../../../../src/resource-ledger/host-registry.js';
 import { reconcileCloudInventory, type CloudInventoryPrevious, type CloudInventoryResult } from '../../../../src/guardian/cloud-inventory-reconcile.js';
+import { rebalanceHostPools } from '../../../../src/guardian/host-pools.js';
 import { writeGraphOrganFile } from '../../../../src/kit/elan-resident/contract.js';
 import { autopsyStep, graphOrganFiles } from './organs.js';
 
@@ -37,6 +38,9 @@ export async function reconcileStep(root: string, deps: ReconcileDeps): Promise<
   writeFileSync(join(dir(root), 'inventory.json'), `${JSON.stringify({ at: inventory.at, status: inventory.status, excluded: inventory.excluded, incidents: inventory.incidents,
     deadlines: inventory.deadlines, costReport: inventory.costReport, costReportAt: inventory.costReportAt })}\n`);
   writeFileSync(join(dir(root), 'last.json'), `${JSON.stringify(rep)}\n`);
+  // HOST-POOL-SEPARATION-LEDGER: the same tick keeps the gate and implementation pools (host_pools ledger rows) apart by load.
+  const pools = rebalanceHostPools({ apply: true, facts: deps.facts, write: deps.write, schema: deps.schema, now: deps.now });
+  writeFileSync(join(dir(root), 'pools.json'), `${JSON.stringify(pools)}\n`);
   appendFileSync(join(dir(root), 'reconcile.jsonl'), `${JSON.stringify({ at: rep.at, measured: rep.measured, drift: rep.drift.map(d => `${d.kind}:${d.host}`), applied: rep.applied, proposed: rep.proposed.length, escalations: rep.escalations.length,
     power: rep.power ? { drift: rep.power.drift.map(d => `${d.origin}:${d.host}:${d.observed}`), recorded: rep.power.recorded.filter(x => x.result === 'recorded').length, failed: rep.power.reactions.filter(x => x.result === 'failed').map(x => `${x.host}:${x.change}`) } : null })}\n`);
   // Providers with no census door are blind too, even if the legacy report omitted them.
@@ -45,9 +49,11 @@ export async function reconcileStep(root: string, deps: ReconcileDeps): Promise<
   const failedHeal = rep.applied.some(a => a.result === 'refused' || a.result === 'proposed');
   // HOST-CHANGE-RECORD: a reaction GUARDIAN could not apply (registry write refused · meter append failed) fails the run like a heal.
   const failedReactions = (rep.power?.reactions ?? []).filter(x => x.result === 'failed');
-  const ok = rep.measured.length > 0 && rep.unavailable.length === 0 && blind.length === 0 && !failedHeal && rep.escalationFailures.length === 0 && failedReactions.length === 0;
+  const failedPoolMoves = pools.results.filter(r => r.result === 'refused' || r.result === 'proposed').map(r => `${r.kind}:${r.host}`);
+  const ok = rep.measured.length > 0 && failedPoolMoves.length === 0 && rep.unavailable.length === 0 && blind.length === 0 && !failedHeal && rep.escalationFailures.length === 0 && failedReactions.length === 0;
   return { outcome: ok ? 'ok' : 'fail', measured: rep.measured, drift: rep.drift.length, applied: rep.applied.length, proposed: rep.proposed.length,
     failedHeals: rep.applied.filter(a => a.result === 'refused' || a.result === 'proposed').map(a => `${a.kind}:${a.host}`), escalationFailures: rep.escalationFailures.length,
+    pools: { moves: pools.moves.map(m => `${m.kind}:${m.host}`), failed: failedPoolMoves },
     power: rep.power ? { drift: rep.power.drift.length, recorded: rep.power.recorded.filter(x => x.result === 'recorded').length, failedReactions: failedReactions.map(x => `${x.host}:${x.change}`) } : null };
 }
 

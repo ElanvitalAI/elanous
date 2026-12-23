@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FAILED-GOAL-NEXT-BRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A goal that fails on the brain side avoids that brain on the next batch when another brain is available, falls back to it without waiting when none is, and never avoids it on server faults."
+    }
+  }
+}

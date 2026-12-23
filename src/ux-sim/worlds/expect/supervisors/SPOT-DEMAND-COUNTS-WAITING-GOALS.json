@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-DEMAND-COUNTS-WAITING-GOALS": {
+      "expect": "green",
+      "reason": "Goals left behind when a placement pass runs out of time are still counted as server demand.",
+      "greenSince": "2026-12-23 SPOT-DEMAND-COUNTS-WAITING-GOALS"
+    }
+  }
+}

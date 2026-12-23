@@ -11,7 +11,7 @@
 //    rationale the waiver judge accepts (one `[<class>]` line per finding, in review order).
 // REVIEW-TRIAGE-DEFAULT-NOT-EDGE (0.4.15 P0 · 12-14 13:49 KST tick delegated #45735's five carried core findings and #46210's two
 // races): ① an unmatched finding gets `default_class` — the loader refuses one that does not block · a FAIL blocked by unmatched
-// findings alone takes the second judgment (`recheck` verdicts from the waiver judge · edge → delegated) · ② a must carried from an earlier
+// findings remain blocking · ② a must carried from an earlier
 // FAIL head (prefix marker, or the same claim as an earlier head's must) is `carry_over.class` unless its claim is a `keep` class ·
 // ③ a rule with `beats_contract` (the core families) is decided before the contract's E / U lines.
 // 세 얼굴: 관측 = the triage result rides on the audit row (class ⊕ rule per finding: `carry-over` · `<class>#<k>.<i>` · `default`) and
@@ -25,8 +25,6 @@ export const REVIEW_TRIAGE_POLICY_FILE = resolve(import.meta.dir, '../../graphs/
 /** The rationale author of a triage verdict (never a person · never counted by pickRationale). */
 export const TRIAGE_AUTHOR = 'review-triage';
 export const TRIAGE_MARKER = '[review-triage:auto]';
-/** REVIEW-WAIVER-NO-CORE-DEMOTION: the rule suffix of a reviewer-core must a second model called edge (kept blocking). */
-export const RECHECK_EDGE_NOT_LOWERED = 'recheck-edge-not-lowered';
 
 export interface TriageRule {
   readonly cls: string; readonly markers: readonly RegExp[];
@@ -50,10 +48,6 @@ export interface ReviewTriagePolicy {
   readonly carryOver: { readonly cls: string; readonly markers: readonly RegExp[]; readonly keep: readonly string[];
     /** A PR with an r1 evaluation: the class of a carried must that is no r1 core and whose r1 class blocks. */
     readonly r1NonCoreClass: string };
-  /** ① second judgment of the findings no rule decided (`classes` · rule `default`) · edge → `edgeClass` · core → `coreClass`. */
-  readonly recheck: { readonly enabled: boolean; readonly classes: readonly string[]; readonly edgeClass: string; readonly coreClass: string;
-    /** The brain route per reviewer family (another family than the reviewer's · never claude-acp: 대표 12-13). */
-    readonly brainByReviewerFamily: Readonly<Record<string, string>> };
   readonly blocking: readonly string[];
   /** The blocking classes a seat's rationale comment may still answer (the rest goes to repair whatever the comments say). */
   readonly personMayAnswer: readonly string[];
@@ -104,20 +98,6 @@ export function parseReviewTriagePolicy(text: string): ReviewTriagePolicy {
   if (blocking.includes(carryOver.r1NonCoreClass)) fail('carry_over.r1_non_core_class must be a non-blocking class (a rejected r1 edge never blocks again)');
   if (!blocking.includes(carryOver.cls)) fail('carry_over.class must be a blocking class');
   if (carryOver.keep.some(k => blocking.includes(k))) fail('carry_over.keep must hold only non-blocking classes');
-  const rc = isObj(p.recheck) ? p.recheck : fail('recheck section missing');
-  if (typeof rc.enabled !== 'boolean') fail('recheck.enabled must be true/false');
-  const recheck = { enabled: rc.enabled as boolean,
-    classes: Array.isArray(rc.classes) ? (rc.classes as unknown[]).map((k, i) => cls(k, `recheck.classes[${i}]`)) : fail('recheck.classes must be a list'),
-    edgeClass: cls(rc.edge_class, 'recheck.edge_class'), coreClass: cls(rc.core_class, 'recheck.core_class'),
-    brainByReviewerFamily: (() => {
-      const m = isObj(rc.brain_by_reviewer_family) ? rc.brain_by_reviewer_family : fail('recheck.brain_by_reviewer_family must be a mapping');
-      return Object.fromEntries(Object.entries(m).map(([k, v]) => [k, typeof v === 'string' && v.trim() ? v.trim() : fail(`recheck.brain_by_reviewer_family.${k} must be a route id`)]));
-    })() };
-  // 대표 12-13: no Claude subscription outside the Claude OP seat — the recheck never names the claude-acp route.
-  if (Object.values(recheck.brainByReviewerFamily).some(r => r === 'claude-acp')) fail('recheck.brain_by_reviewer_family must not name claude-acp (👑 12-13)');
-  if (recheck.classes.some(k => !blocking.includes(k))) fail('recheck.classes must be blocking classes');
-  if (blocking.includes(recheck.edgeClass)) fail('recheck.edge_class must be a non-blocking class');
-  if (!blocking.includes(recheck.coreClass)) fail('recheck.core_class must be a blocking class');
   const rl = isObj(p.reviewer_core_label) ? p.reviewer_core_label : fail('reviewer_core_label section missing (fail closed · #47446)');
   const reviewerCoreLabel = { cls: cls(rl.class, 'reviewer_core_label.class'), markers: res(rl.markers, 'reviewer_core_label.markers') };
   if (!blocking.includes(reviewerCoreLabel.cls)) fail('reviewer_core_label.class must be a blocking class (a reviewer core must is never delegated by a marker)');
@@ -128,7 +108,7 @@ export function parseReviewTriagePolicy(text: string): ReviewTriagePolicy {
     enabled: p.enabled as boolean,
     strip: res(p.strip ?? [], 'strip').map(r => new RegExp(r.source, 'ius')),
     unparsed: res(p.unparsed ?? [], 'unparsed'), unparsedClass: cls(p.unparsed_class, 'unparsed_class'),
-    rules, defaultClass, contractClass: cls(p.contract_class, 'contract_class'), carryOver, recheck, blocking, personMayAnswer,
+    rules, defaultClass, contractClass: cls(p.contract_class, 'contract_class'), carryOver, blocking, personMayAnswer,
     split: { maxCore: nat(split, 'max_core', 'split.'), maxFiles: nat(split, 'max_files', 'split.'), maxLines: nat(split, 'max_lines', 'split.'), afterRounds: nat(split, 'after_rounds', 'split.') },
     contract: { coreId: res([contract.core_id], 'contract.core_id')[0]!, edgeId: res([contract.edge_id], 'contract.edge_id')[0]!,
       minOverlap: nat(contract, 'min_overlap', 'contract.'), tokenMin: nat(contract, 'token_min', 'contract.') },
@@ -156,8 +136,6 @@ export interface TriageInput {
   /** REVIEW-TRIAGE-DEFAULT-NOT-EDGE ②: the must of the PR's earlier FAIL heads ⊕ the one sameFinding rule (review-inter-round.yaml) —
    *  a finding that is the same claim as one of them is carried (a full re-review repeats the claim without the prefix). */
   readonly prior?: { readonly must: readonly string[]; readonly same: (a: string, b: string) => boolean } | null;
-  /** ① the second judgment, in finding order (`edge` · `core` · null = not judged / failed → the finding keeps its class). */
-  readonly recheck?: readonly ('edge' | 'core' | null)[] | null;
   /** OP 12-14 20:5x: the PR's r1 evaluation (hand door) — a carried must is core only when it is an r1 core · null = no r1 (old rule). */
   readonly r1?: TriageR1 | null;
   /** R1-EDGE-JUDGEMENT-HONORED: the reviewer seat's (Night Shepherd / OP) r1 classification row, read before the engine's class
@@ -313,16 +291,7 @@ export function triageFindings(i: TriageInput, policy: ReviewTriagePolicy): Tria
     }
     return engine;
   });
-  const again = recheckTargets(first, policy);
-  // REVIEW-WAIVER-NO-CORE-DEMOTION (OP 12-15 · #45922: a second model's «edge» lowered terra's only core must and the head merged
-  // under the over-strict delegation): every finding here is a must the reviewer tagged core (ReviewFact.mustFix) — a re-judgment by
-  // another model never lowers it. Its «edge» is kept on the row (`…+recheck-edge-not-lowered`) · the finding still blocks · only the
-  // policy rules above (and a reviewer-seat row) decide a delegable class.
-  const findings = first.map((f, k) => {
-    const v = again.includes(k) ? i.recheck?.[k] ?? null : null;
-    return v === 'edge' ? { ...f, rule: `${f.rule}+${RECHECK_EDGE_NOT_LOWERED}` }
-      : v === 'core' ? { ...f, cls: policy.recheck.coreClass, rule: 'recheck-core' } : f;
-  });
+  const findings = first;
   const counts: Record<string, number> = {};
   for (const f of findings) counts[f.cls] = (counts[f.cls] ?? 0) + 1;
   const blocking = findings.filter(f => policy.blocking.includes(f.cls));
@@ -335,14 +304,7 @@ export function triageFindings(i: TriageInput, policy: ReviewTriagePolicy): Tria
   return { verdict, findings, counts, blocking, summary };
 }
 
-/** ① The findings the second judgment may decide (their indexes): those of `recheck.classes` that no rule decided (`default`) — and
- *  only when every blocking finding is one of them (another blocking finding already sends the FAIL to repair: no LLM call). */
-export function recheckTargets(findings: readonly TriageFinding[], policy: ReviewTriagePolicy): number[] {
-  if (!policy.recheck.enabled) return [];
-  const blocking = findings.map((f, k) => ({ f, k })).filter(({ f }) => policy.blocking.includes(f.cls));
-  const eligible = blocking.filter(({ f }) => policy.recheck.classes.includes(f.cls) && f.rule === 'default');
-  return eligible.length && eligible.length === blocking.length ? eligible.map(({ k }) => k) : [];
-}
+
 
 /** #46224 terra r1 #3: the blocking findings no seat rationale may answer (classes outside `person_may_answer`) — a FAIL with any of
  *  them goes to repair whatever the comments say. */

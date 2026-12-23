@@ -1,3 +1,4 @@
+import { batchRoomPolicy, type BatchRoomPolicy } from './batch-room.js';
 import { atLeast, workLimits, type WorkLimits } from './work-limits.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
@@ -22,6 +23,10 @@ export interface FleetBatchPolicy {
    *  `remeasureSec`, and starts lanes as room appears · absent = refuse at once (the old one-shot measure). */
   readonly slotWait?: { readonly maxMin: number; readonly remeasureSec: number };
   readonly goalTimeoutMin: number;
+  /** goal_timeout_min before the shared body time raised it · absent = not raised. */
+  readonly ownTimeoutMin?: number;
+  /** BATCH-ROOM: who gives way while bodies run · absent = nobody. */
+  readonly room?: BatchRoomPolicy;
   readonly dominantPhaseCutMin?: number;
   /** Time reserved inside the wallclock cap for stopping, ledger writes and salvage. */
   readonly wallclockFinalizeReserveMs?: number;
@@ -30,6 +35,8 @@ export interface FleetBatchPolicy {
   /** ELAN-LIGHT-BODY-SLOTS: bodies whose work is a model's (document · data · media work graphs — no build, no test run) — their own
    *  RSS, no test peak, and no CPU share (the host's load does not gate them; RAM and LLM still do) · absent = every body
    *  is a code capsule. */
+  /** RAIL-CANARY-SHORT: this batch is one probe goal (probeBatchPolicy). */
+  readonly probe?: true;
   readonly lightBodies?: { readonly kinds: readonly string[]; readonly capsuleRssMb: number };
 }
 
@@ -70,6 +77,12 @@ export function parseFleetBatchPolicy(text: string): { policy: FleetBatchPolicy 
       return maxMin === null || remeasureSec === null ? {} : { slotWait: { maxMin, remeasureSec } };
     })()),
     goalTimeoutMin: need('goal_timeout_min', posInt(raw.goal_timeout_min), 'a positive integer is required'),
+    ...(raw.room === undefined ? {} : (() => {
+      const r = (raw.room ?? {}) as Record<string, unknown>;
+      const room = { longPercent: nonNeg(r.long_percent), memoryFloorMb: nonNeg(r.memory_floor_mb), memoryBodyMb: nonNeg(r.memory_body_mb), checkSec: posInt(r.check_sec) };
+      if (Object.values(room).some(v => v === null) || room.longPercent! > 100) { errors.push('batch.room: long_percent (0–100), memory_floor_mb, memory_body_mb and check_sec are required numbers'); return {}; }
+      return { room: room as BatchRoomPolicy };
+    })()),
     ...(raw.dominant_phase_cut_min === undefined ? {} : {
       dominantPhaseCutMin: need('dominant_phase_cut_min', posInt(raw.dominant_phase_cut_min), 'a positive integer is required'),
     }),
@@ -98,16 +111,23 @@ export function parseFleetBatchPolicy(text: string): { policy: FleetBatchPolicy 
 export function batchGoalTimeout(policy: FleetBatchPolicy, goals: readonly { readonly timeoutMin?: number }[], limits: WorkLimits = workLimits()): FleetBatchPolicy {
   const own = goals.map((g) => g.timeoutMin);
   if (!own.length || own.some((m) => typeof m !== 'number' || !Number.isInteger(m) || m < 1)) return policy;
-  const min = atLeast(Math.max(...(own as number[])), 'body_wall_min', limits);
+  const asked = Math.max(...(own as number[])), min = atLeast(asked, 'body_wall_min', limits);
   if ((policy.wallclockFinalizeReserveMs ?? 0) >= min * 60_000) return policy; // not-policy: minutes → ms
-  return { ...policy, goalTimeoutMin: min };
+  return { ...policy, goalTimeoutMin: min, ownTimeoutMin: asked };
+}
+
+/** RAIL-CANARY-SHORT: the install canary is one goal that writes one line. On 12-23 it waited 7 minutes on minih for idle cores while every
+ *  next install waited for it. One probe goal takes its seat whatever the load reads. RAM still counts, and two goals are ordinary work. */
+export function probeBatchPolicy(policy: FleetBatchPolicy, goals: readonly { readonly probe?: boolean }[]): FleetBatchPolicy {
+  return goals.length === 1 && goals[0]!.probe ? { ...policy, probe: true } : policy;
 }
 
 export function loadFleetBatchPolicy(path = workerFleetPolicyPath()): FleetBatchPolicy {
   if (!existsSync(path)) throw new Error(`worker-fleet policy missing: ${path}`);
   const parsed = parseFleetBatchPolicy(readFileSync(path, 'utf8'));
   if (!parsed.policy) throw new Error(parsed.errors.join('; '));
-  return { ...parsed.policy, goalTimeoutMin: atLeast(parsed.policy.goalTimeoutMin, 'body_wall_min') };
+  const { room, goalTimeoutMin: own } = parsed.policy;
+  return { ...parsed.policy, goalTimeoutMin: atLeast(own, 'body_wall_min'), ownTimeoutMin: own, ...(room ? { room: batchRoomPolicy(room) } : {}) };
 }
 
 // ---------- slots ----------
@@ -151,7 +171,7 @@ export function batchSlots(host: BatchHost, policy: FleetBatchPolicy, llmSlots: 
   const cpuSlots = Math.floor(Math.max(0, host.cpus - reserve - Math.max(0, host.load1 ?? 0)) / policy.cpuPerCapsule);
   const llm = llmSlots === null ? null : Math.max(0, Math.floor(llmSlots));
   // a light body waits on a model, not on this host's cores — the load never gates it (RAM · llm still do)
-  const candidates: [SlotLimit, number][] = [['ram', ramSlots], ...(light ? [] : [['cpu', cpuSlots] as [SlotLimit, number]]), ...(llm === null ? [] : [['llm', llm] as [SlotLimit, number]])];
+  const candidates: [SlotLimit, number][] = [['ram', ramSlots], ...(light || policy.probe ? [] : [['cpu', cpuSlots] as [SlotLimit, number]]), ...(llm === null ? [] : [['llm', llm] as [SlotLimit, number]])];
   let [limitedBy, slots] = candidates[0]!;
   for (const [k, n] of candidates.slice(1)) if (n < slots) { limitedBy = k; slots = n; }
   return { slots, ramSlots, cpuSlots, llmSlots: llm, limitedBy, perCapsuleMb, usableRamMb };

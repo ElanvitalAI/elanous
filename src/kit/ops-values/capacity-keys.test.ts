@@ -48,12 +48,12 @@ describe('capacity keys are registered and exist in their YAML', () => {
 
 describe('one ledger row moves each capacity reader (no PR · no rail)', () => {
   test('tick-spawn: max_children · ceiling · a stage share', async () => {
-    expect(tickLoadPolicy().max).toBe(4); // 6 less the CEO tick's slot and the urgent slot (from_ordinary)
+    expect(tickLoadPolicy().max).toBe(3); // 6 less the CEO tick's slot, the urgent slot and the chair's slot (from_ordinary)
     expect((await set('tick-spawn.yaml#max_children_ceiling', '40')).ok).toBe(true);
     expect((await set('tick-spawn.yaml#max_children', '12')).ok).toBe(true);
     expect((await set('tick-spawn.yaml#stage_shares.review.max_children', '1')).ok).toBe(true);
     const p = tickLoadPolicy();
-    expect([p.max, p.ceiling]).toEqual([10, 38]);
+    expect([p.max, p.ceiling, p.short!.max]).toEqual([9, 37, 4]);
   });
   test('tick-spawn stage share: a ledger value is the share admission cap · 0 keeps the share with no room (r1 C1)', async () => {
     expect((await set('tick-spawn.yaml#stage_shares.judge.max_children', '3')).ok).toBe(true);

@@ -40,6 +40,8 @@ export function subagentContextState(messages: readonly LLMMessage[]): SubagentC
 }
 
 /** One capsule owns its checkpoint and archive namespace. No summary-model call or second transcript in memory. */
+const SHELL_TOOLS: ReadonlySet<string> = new Set(['Bash', 'RunShell']);
+
 export function createSubagentContext(sessionId: string, messages: LLMMessage[]) {
   const p = policy();
   let checkpoint = messages.find(m => m.role === 'system' && typeof m.content === 'string' && m.content.startsWith(MARKER));
@@ -70,7 +72,17 @@ export function createSubagentContext(sessionId: string, messages: LLMMessage[])
     debug.log('agent.context', 'checkpoint', { taskId: sessionId, compactions: state.compactions });
     return { ok: true };
   };
-  const truncate = (result: unknown) => {
+  /** A shell result holds its text twice, as stdout/stderr and as `output`. The body gets it once, so the limit counts what it reads.
+   *  Only a stream `output` holds letter for letter goes, and only from the shell: another tool may mean something else by these names. */
+  const once = (result: unknown, tool?: string): unknown => {
+    if (!SHELL_TOOLS.has(tool ?? '') || !result || typeof result !== 'object' || Array.isArray(result)) return result;
+    const { output, ...rest } = result as Record<string, unknown>;
+    if (typeof output !== 'string') return result;
+    for (const key of ['stdout', 'stderr']) if (typeof rest[key] === 'string' && output.includes(rest[key] as string)) delete rest[key];
+    return { ...rest, output };
+  };
+  const truncate = (given: unknown, tool?: string) => {
+    const result = once(given, tool);
     const text = typeof result === 'string' ? result : JSON.stringify(result) ?? 'null';
     if (text.length <= p.outputChars) return result;
     const handle = `output-${randomUUID()}`;

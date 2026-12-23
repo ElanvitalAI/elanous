@@ -1,5 +1,5 @@
 // UNION-MEMBER-MISSION: a mission as a fleet body. The capsule lifecycle (own folder, push check, salvage, cleanup) is the one every body has;
-// only the worker differs: `eln mission run` starts the host's own CLI on its own sign-in.
+// only the worker differs: `eln mission run` starts the host's own CLI on its own sign-in, or a mission that thinks over the HQ relay where there is none.
 // Observe: the mission's record and the memory of its process tree. Decide: the delivery check, not the CLI's word. Recover: the same mission
 // session is asked for what is missing; a CLI that cannot start ends the body, and the caller moves the work to another one.
 import { execFile } from 'node:child_process';
@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { createMissionOutStore, type MissionAgent } from '../agent-mission/mission-out.js';
 import { modelRefusal } from '../agent-mission/mission-model.js';
 import { parseAcpModelRef } from '../llm/acp-llm/backends.js';
+import { HQ_RELAY_PROVIDER_NAME } from '../llm/brain-relay/client.js';
 import { parseHqRelayRef } from '../llm/brain-relay/policy.js';
 import { childHarnessEndLine, type ChildHarnessContinueResult } from './child-harness-continue.js';
 import { createChildHarnessFleetDriver, realChildHarnessHost, type CapsuleBodyInput, type ChildHarnessDriverOptions, type ChildHarnessHost } from './fleet-child-harness.js';
@@ -18,11 +19,11 @@ type Status = { answeredModel?: string; status?: string; body?: string; error?: 
 /** One call of the body's own `eln mission` command: the JSON it answers. */
 export type MissionCall = (body: CapsuleBodyInput, args: readonly string[]) => Promise<Record<string, unknown>>;
 
-/** The CLI and the model the goal asked for. A relayed brain has no CLI on this host, and a CLI that cannot say which model answered
- *  would leave a guess in the receipt: both are refused, never swapped. */
-export function missionBrainFor(env: Env): { agent: MissionAgent; model: string } {
+/** The agent and the model the goal asked for. A relayed brain names its relay in the environment, and the relay says which model answered.
+ *  A CLI that cannot say it would leave a guess in the receipt: it is refused, never swapped. */
+export function missionBrainFor(env: Env): { agent: MissionAgent; model: string | null } {
   const model = env.ELANOUS_LLM_MODEL, provider = env.ELANOUS_LLM_PROVIDER;
-  if (parseHqRelayRef(model)) throw new Error(`a mission needs a CLI signed in on this host, and ${model} runs through the HQ relay`);
+  if (parseHqRelayRef(model)) return { agent: 'acp-hq-relay', model: null };
   const acp = parseAcpModelRef(model);
   const agent = acp?.backend ?? (provider === 'openai-codex' ? 'codex' : provider);
   const name = acp ? acp.model : model;
@@ -46,12 +47,15 @@ export function createMissionFleetDriver(host: ChildHarnessHost = realChildHarne
   const workers = new Map<string, number>();
   const runBody = async (body: CapsuleBodyInput): Promise<ChildHarnessContinueResult> => {
     const { agent, model } = missionBrainFor(body.workdir.env), { id: self, scratchDir, artifactsDir } = body.workdir.body!;
+    // A relay mission has no session to go on in: what is missing is asked of a new one in the same folder.
+    const relayed = agent === 'acp-hq-relay';
     let id = body.repair?.sessionId ?? null, turns = 0;
     const ask = async (text: string): Promise<Status> => {
       const prompt = join(scratchDir, `mission-${++turns}.md`), out = join(scratchDir, `mission-${turns}.out.md`);
       writeFileSync(prompt, text);
       const files = ['--prompt-file', prompt, '--out', out, '--json'];
-      const started = await mission(body, id ? ['mission', 'continue', id, ...files] : ['mission', 'run', '--agent', agent, '--model', model, '--deliverable', 'code', ...files]);
+      const started = await mission(body, id && !relayed ? ['mission', 'continue', id, ...files]
+        : ['mission', 'run', '--agent', agent, ...(model ? ['--model', model] : ['--keep-work']), '--deliverable', 'code', ...files]);
       if (typeof started.missionId !== 'string') throw new Error(`the ${agent} mission did not start: ${String(started.error ?? started.message ?? 'no mission id')}`);
       id = started.missionId;
       const store = createMissionOutStore(body.workdir.env.ELANOUS_STATE_DIR ?? body.workdir.stateRoot);
@@ -67,18 +71,20 @@ export function createMissionFleetDriver(host: ChildHarnessHost = realChildHarne
     // A session that only had to put its receipt right makes no new commit, and the mission reads that as no progress.
     const ended = (s: Status) => s.status === 'done' || s.tried?.at(-1)?.class === 'no-progress';
     // The mission's own environment is filtered, so the folder for the receipt is named in the text.
-    let last = await ask(body.repair?.feedback ?? `${body.goal}\n\nELANOUS_ELAN_ARTIFACTS is the folder ${artifactsDir}. End with one line: CHILD_HARNESS_END done <what you did>, or CHILD_HARNESS_END blocked <reason>.`);
+    const whole = `${body.goal}\n\nELANOUS_ELAN_ARTIFACTS is the folder ${artifactsDir}. End with one line: CHILD_HARNESS_END done <what you did>, or CHILD_HARNESS_END blocked <reason>.`;
+    const goOn = (what: string) => relayed ? `${whole}\n\nAn earlier mission did part of this in your folder. ${what}` : what;
+    let last = await ask(body.repair ? goOn(body.repair.feedback) : whole);
     const said = () => last.body ?? last.error ?? '';
     let gap: string | null = null;
     for (;;) {
       if (!ended(last) || body.signal.aborted || childHarnessEndLine(said())?.state === 'blocked') break;
       gap = await body.unfinished?.(said()) ?? null;
       if (!gap || turns > (body.continues ?? 0)) break;
-      last = await ask(`The work is not delivered yet: ${gap}\nYour changes are still in ${body.cwd}. Finish what is missing, then end your turn.`);
+      last = await ask(goOn(`The work is not delivered yet: ${gap}\nYour changes are still in ${body.cwd}. Finish what is missing, then end your turn.`));
     }
     const blocked = childHarnessEndLine(said())?.state === 'blocked';
     const ok = ended(last) && !gap && !blocked && !body.signal.aborted;
-    return { state: ok ? 'done' : 'blocked', turns, sessionId: id, brains: [{ provider: body.workdir.env.ELANOUS_LLM_PROVIDER ?? agent, model: last.answeredModel ?? null }], reply: said(),
+    return { state: ok ? 'done' : 'blocked', turns, sessionId: id, brains: [{ provider: relayed ? HQ_RELAY_PROVIDER_NAME : body.workdir.env.ELANOUS_LLM_PROVIDER ?? agent, model: last.answeredModel ?? null }], reply: said(),
       reason: ok ? `${agent} mission ${id} completed` : `${agent} mission ${id}: ${gap ?? (blocked ? said() : last.error ?? last.status ?? 'unknown').slice(0, 400)}` };
   };
   const capsule = createChildHarnessFleetDriver(host, { ...options, runBody });

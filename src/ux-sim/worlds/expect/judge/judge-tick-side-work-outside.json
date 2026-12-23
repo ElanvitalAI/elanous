@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-TICK-SIDE-WORK-OUTSIDE": {
+      "expect": "green",
+      "reason": "A judge tick ends with none of the asked facts read; one reader of its own reads them, a dead reader is reported and a second one is refused.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

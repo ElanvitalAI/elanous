@@ -2,6 +2,7 @@
 import { createSeatQuietMail, loadSeatQuietPolicy } from '../../../seat/seat-quiet-policy.js';
 import { createNextTuiQueue } from '../../../tui/core/queue.js';
 import { createSeatMailArrivalWatcher } from '../../../tui/seat-mail-arrival.js';
+import { seatMailOnArrived } from '../../../tui/seat-mail-on-arrived.js';
 import type { SeatMailMessage } from '../../../tui/seat-message-receipts.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
@@ -14,14 +15,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const queue = createNextTuiQueue({ log: () => {} });
     const inbox: SeatMailMessage[] = [];
     const wakes: number[] = [];
+    let busy = true;
+    let idleWakes = 0;
+    const onArrived = seatMailOnArrived({
+      busy: () => busy,
+      injectKey: () => { if (busy) throw new Error('Busy seat must not receive an idle wake'); idleWakes++; },
+      queueWake: null,
+      enqueueMidTurn: event => { wakes.push(Number(event.id)); return true; },
+    });
     const watcher = createSeatMailArrivalWatcher(ctx.universeRoot, queue, {
       messages: { read: () => ({ seat: 'OP', messages: inbox }) },
       wakeFilter: quiet.wakeFilter,
-      onArrived(arrivals) {
-        for (const mail of arrivals ?? []) {
-          if (!mail.passive && mail.msgId !== undefined) wakes.push(mail.msgId);
-        }
-      },
+      onArrived,
       log: () => {}, turnLifeLog: () => {},
     });
     function poll(phase: string) {
@@ -57,7 +62,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         duplicate: { wakes: [14, 15], queued: 2, held: 3 },
       };
       if (JSON.stringify(observed) !== JSON.stringify(expected)) {
-        return simWorldFailure(JSON.stringify({ observed, expected }), 'Unexpected OP mail wake or retention');
+        return simWorldFailure(`OP must hold ordinary mail and deliver crown and urgent COS cards: ${JSON.stringify({ observed, expected })}`, 'Unexpected OP mail wake or retention');
+      }
+      busy = false;
+      inbox.push({ ...peer, id: 16 });
+      poll('idle ordinary mail');
+      const afterOrdinary = idleWakes;
+      inbox.push({ ...card, id: 17 });
+      poll('idle urgent COS');
+      inbox.push({ ...peer, id: 18, crownDirective: 'crown-18' });
+      poll('idle crown');
+      if (afterOrdinary !== 0 || idleWakes !== 2 || quiet.held() !== 4) {
+        return simWorldFailure(`Idle OP must wake only for crown and urgent COS; ordinary mail waits: ${JSON.stringify({ afterOrdinary, idleWakes, held: quiet.held() })}`, 'Unexpected idle OP mail wake');
       }
       return { ok: true };
     } finally {

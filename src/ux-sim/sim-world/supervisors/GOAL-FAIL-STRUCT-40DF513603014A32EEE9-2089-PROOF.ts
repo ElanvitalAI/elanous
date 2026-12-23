@@ -1,0 +1,89 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Command } from 'commander';
+import { registerDeviceLane } from '../../../cli/browser-device-lane.js';
+import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
+import { failures } from '../../../kit/failure-inbox/index.js';
+import { reviewFleet } from '../../../kit/review-loop/fleet.js';
+import { butlerHome } from '../../../judge-butler/memory.js';
+import { simWorldScenarios as browserDeviceLane } from './GOAL-BROWSER-REAL-DEVICE-LANE-NEXT-PROOF.js';
+import { simWorldFailure, type SimWorldScenario } from '../types.js';
+
+export { browserDeviceLane };
+
+const LINE = 'REVIEW fleet unavailable for device-BROWSER';
+
+type DailyMatrixRow = {
+  readonly failureCell: { readonly id: string; readonly status: string } | null;
+};
+
+/** Collect open failure-cell topics from the landed browser-device lane daily report. */
+async function openBrowserDeviceTopics(universeRoot: string): Promise<string[]> {
+  const home = mkdtempSync(join(universeRoot, 'device-lane-'));
+  const previous = getElanousConfigDirOverride();
+  setElanousConfigDir(home);
+  try {
+    const ledger = join(home, 'attempts.jsonl');
+    writeFileSync(ledger, '');
+    const program = new Command().exitOverride();
+    let output = '', status = 0;
+    registerDeviceLane(program.command('browser'), s => { output = s; }, n => { status = n; });
+    await program.parseAsync(['browser', 'device-lane', 'daily', ledger, '--day', '2026-01-03'], { from: 'user' });
+    const report = JSON.parse(output) as { ok: boolean; matrix?: DailyMatrixRow[] };
+    if (status !== 1 || report.ok !== false || !Array.isArray(report.matrix)) return [];
+    return report.matrix
+      .map(row => row.failureCell)
+      .filter((cell): cell is { id: string; status: string } => cell !== null && cell.status === 'open')
+      .map(cell => cell.id);
+  } finally {
+    previous === undefined ? resetElanousConfigDir() : setElanousConfigDir(previous);
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+/** Judge sign is on, and open device topics from the browser-device lane are still waiting. */
+function tick(root: string, atMs: number, deviceTopics: readonly string[]) {
+  mkdirSync(butlerHome(root), { recursive: true });
+  // Judge wait must be past judge_wait_target_min or device topics are not read.
+  const at = new Date(atMs).toISOString();
+  const since = new Date(atMs - 30 * 60_000).toISOString();
+  writeFileSync(join(butlerHome(root), 'last-tick.json'), JSON.stringify({
+    at,
+    level: 'live',
+    queue: deviceTopics.map(cell => ({ cell, since, lane: 'butler' })),
+    deviceTopics,
+    fleetGoals: [],
+  }));
+}
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'GOAL-FAIL-STRUCT-40DF513603014A32EEE9-2089-PROOF',
+  title: 'An open device-BROWSER shortage is not counted again on the next tick',
+  async run(ctx) {
+    const laneOutcome = await browserDeviceLane[0]!.run(ctx);
+    if (!laneOutcome.ok) return laneOutcome;
+    const deviceTopics = await openBrowserDeviceTopics(ctx.universeRoot);
+    if (!deviceTopics.length) return simWorldFailure('no device topics', 'Browser-device lane opened no failure cells');
+
+    const root = join(ctx.universeRoot, 'recovery');
+    const t0 = Date.parse('2026-12-22T12:00:00Z');
+    tick(root, t0, deviceTopics);
+    const first = reviewFleet(root, t0, null, 0, () => ({ review: [], judge: [] }));
+    if (!first) return simWorldFailure('no fleet act', 'Judge sign did not ask the review fleet');
+    await first.act();
+    const opened = failures(root).filter(f => f.line === LINE);
+    tick(root, t0 + 60_000, deviceTopics);
+    const second = reviewFleet(root, t0 + 60_000, null, 0, () => ({ review: [], judge: [] }));
+    if (!second) return simWorldFailure('no second act', 'The next tick dropped the same device topic');
+    await second.act();
+    const again = failures(root).filter(f => f.line === LINE);
+    ctx.recorder.event('device-browser-once', {
+      topics: deviceTopics,
+      opened: opened.map(f => f.count),
+      again: again.map(f => f.count),
+    });
+    if (opened.length !== 1 || opened[0]!.count !== 1 || again.length !== 1 || again[0]!.count !== 1)
+      return simWorldFailure(JSON.stringify({ opened, again }), 'device-BROWSER was counted again while still open');
+    return { ok: true };
+  },
+}];

@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOALS-FOLLOW-THE-BOARD
+    module: src/ux-sim/sim-world/fleet/goals-follow-the-board.ts

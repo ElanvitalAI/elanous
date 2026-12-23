@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SMALL-CHECK-ONLY-WITH-ITS-BUN": {
+      "expect": "green",
+      "greenSince": "2026-12-23 SERVER-BUN-PIN",
+      "reason": "A server that keeps the measured Bun reserves the small size for a widened check. A server with only an older Bun reserves the size of tsgo."
+    }
+  }
+}

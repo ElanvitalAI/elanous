@@ -1,5 +1,6 @@
 // Synthetic L2 completion enters the live conductor harvest door. Git, salvage and handoff are real;
 // only the PR transport is a port. Workspace allocation / AgentRegistry remain owned by the capsule-path cell.
+import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -41,7 +42,7 @@ function fixture(root: string, empty: boolean, ship = true) {
   return { root, repo, git, base, checkout, shipped, summary };
 }
 
-function harvest(ctx: SimWorldScenarioContext, f: ReturnType<typeof fixture>, body: 'subagent' | 'child-harness', refused: boolean, state: 'done' | 'failed' = 'done') {
+async function harvest(ctx: SimWorldScenarioContext, f: ReturnType<typeof fixture>, body: 'subagent' | 'child-harness', refused: boolean, state: 'done' | 'failed' = 'done') {
   const dir = join(ctx.universeRoot, body, 'loop-agents', 'fleet-conductor'); mkdirSync(dir, { recursive: true });
   const g: GoalRow = { id: goal, version: '0.4.24', priority: 'P0', title: 'Synthetic edit', kind: 'implement', world: 'elan-organ',
     done: 'Open a PR for the committed edit', route: 'goal', why: 'synthetic', at, status: 'placed', batch: 'batch', attempts: 0, triedHosts: [] };
@@ -63,9 +64,9 @@ function harvest(ctx: SimWorldScenarioContext, f: ReturnType<typeof fixture>, bo
   } as unknown as ConductorPorts;
   const d: ConductorDeps = { dir, now, ports, policy: loadFleetConductorPolicy(), runId: ctx.scenarioId };
   writeFileSync(ledgerPath(d), JSON.stringify(ledger));
-  nodeHarvest(d);
+  nodeHarvest(d); await nodeShipRound(d);
   const events = () => readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(s => JSON.parse(s));
-  return { d, rows: () => readLedger(d), events, drafts: () => drafts, retry: () => { refuse = false; nodeHarvest(d); } };
+  return { d, rows: () => readLedger(d), events, drafts: () => drafts, retry: async () => { refuse = false; nodeHarvest(d); await nodeShipRound(d); } };
 }
 
 function judge(ctx: SimWorldScenarioContext, checks: Record<string, boolean>) {
@@ -81,7 +82,7 @@ const shipScenarios: readonly SimWorldScenario[] = [{
     const local = await localSalvage(ctx, 'empty');
     if (!local.ok) return local;
     const f = fixture(join(ctx.universeRoot, 'git'), false);
-    const sub = harvest(ctx, f, 'subagent', false); const child = harvest(ctx, f, 'child-harness', false);
+    const sub = await harvest(ctx, f, 'subagent', false); const child = await harvest(ctx, f, 'child-harness', false);
     const row = sub.rows().batches.batch!.outcomes?.[0]; const other = child.rows().batches.batch!.outcomes?.[0];
     // The inherited handoff door keeps the same manifest contract; no subagent-specific serialization.
     const art = join(ctx.universeRoot, 'artifacts'); mkdirSync(art);
@@ -90,7 +91,7 @@ const shipScenarios: readonly SimWorldScenario[] = [{
       title: 'Result', path: 'result.txt', producedBy: { elan: 'synthetic', template: 'work-graph', role: 'writer' }, version: 1, facts: {} }));
     const contract = loadHeteroBodyContract();
     const handoff = writeBodyHandoff(contract, { artifactsDir: art, node: 'synthetic', endState: 'done', stopReason: null });
-    nodeHarvest(sub.d);
+    nodeHarvest(sub.d); await nodeShipRound(sub.d);
     return judge(ctx, {
       shipped: sub.drafts() === 1 && sub.rows().goals[goal]?.pr === 123 && !!sub.rows().pregates['123'],
       outcome: row?.class === 'pr' && row.body === 'subagent' && row.peakRssMb === 128,
@@ -103,7 +104,7 @@ const shipScenarios: readonly SimWorldScenario[] = [{
 }, {
   id: 'SUBAGENT-HARVEST-NO-COMMIT', title: 'Zero commits retains a no-change row without inventing a PR',
   async run(ctx) {
-    const f = fixture(join(ctx.universeRoot, 'git'), true); const h = harvest(ctx, f, 'subagent', false);
+    const f = fixture(join(ctx.universeRoot, 'git'), true); const h = await harvest(ctx, f, 'subagent', false);
     const row = h.rows().batches.batch!.outcomes?.[0];
     return judge(ctx, { noChange: row?.class === 'no-change' && row.body === 'subagent',
       noPr: h.drafts() === 0 && Object.keys(h.rows().pregates).length === 0 && !h.rows().batches.batch!.produced,
@@ -113,17 +114,18 @@ const shipScenarios: readonly SimWorldScenario[] = [{
 }, {
   id: 'SUBAGENT-HARVEST-PR-REFUSED', title: 'A refused PR keeps a salvage patch and retries the existing branch',
   async run(ctx) {
-    const f = fixture(join(ctx.universeRoot, 'git'), false); const h = harvest(ctx, f, 'subagent', true);
+    const f = fixture(join(ctx.universeRoot, 'git'), false); const h = await harvest(ctx, f, 'subagent', true);
     const row = h.rows().batches.batch!.outcomes?.[0];
     const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: 'synthetic', repo: f.repo }),
       universe: 'sim', stateRoot: join(f.root, 'state'), configDir: join(f.root, 'config'), prodRoot: join(f.root, 'prod'), stateDirSource: 'sim' }, loadElanWorkdirPolicy());
     const cleanup = salvageAndRemoveCapsuleWorktree({ repo: f.repo, worktree: f.checkout, baseSha: f.base, workdir,
       salvageDir: join(f.root, 'salvage'), ended: 'failed', endState: 'blocked', endReason: 'Synthetic PR door refusal' }, f.git, () => now);
     const patch = cleanup.salvaged.find(p => p.endsWith('.patch'));
-    const failed = row?.failureClass === 'hq-ship' && row.reason.includes('Synthetic PR door refusal') && row.reason.includes('preserved branch');
+    // A refused push that will be tried again is «handed-over», not yet a failure (#51313): the class comes with the last try.
+    const failed = row?.class === 'handed-over' && !row.failureClass && row.reason.includes('Synthetic PR door refusal') && row.reason.includes('preserved branch');
     const retained = !!patch && existsSync(patch) && readFileSync(patch, 'utf8').includes('+after');
     const uncounted = !h.rows().batches.batch!.produced;
-    h.retry();
+    await h.retry();
     const recovered = h.rows().batches.batch!.outcomes?.[0];
     return judge(ctx, { failed: !!failed, retained, uncounted, recovered: recovered?.class === 'pr' && !recovered.failureClass,
       sameBatch: h.events().filter(e => e.kind === 'batch-harvested').length === 1,
@@ -143,8 +145,8 @@ async function localSalvage(ctx: SimWorldScenarioContext, mode: 'commit' | 'empt
   // runFleetBatch appends this marker to successful PR-bearing completion envelopes.
   f.summary = completed.state === 'done' ? `${completed.reply}\nCHILD_RESULT ${goal} pr=123`
     : childHarnessIncompleteSummary(completed);
-  const sub = harvest({ ...ctx, universeRoot: join(ctx.universeRoot, mode) }, f, 'subagent', false, completed.state === 'done' ? 'done' : 'failed');
-  const child = harvest({ ...ctx, universeRoot: join(ctx.universeRoot, mode) }, f, 'child-harness', false, completed.state === 'done' ? 'done' : 'failed');
+  const sub = await harvest({ ...ctx, universeRoot: join(ctx.universeRoot, mode) }, f, 'subagent', false, completed.state === 'done' ? 'done' : 'failed');
+  const child = await harvest({ ...ctx, universeRoot: join(ctx.universeRoot, mode) }, f, 'child-harness', false, completed.state === 'done' ? 'done' : 'failed');
   const row = sub.rows().batches.batch!.outcomes?.[0];
   const other = child.rows().batches.batch!.outcomes?.[0];
   const checks: Record<string, boolean> = {

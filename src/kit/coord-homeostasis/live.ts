@@ -69,6 +69,15 @@ export interface PendingCycle { readonly t0: number; readonly now: Date; readonl
 /** Run one cycle (observe ⊕ commit). `ports` default to the live doors over `stateRoot`. */
 export async function runHomeostasisCycle(o: CycleInput): Promise<CycleResult> { return commitCycle(await observeCycle(o)); }
 
+/** What the last finished cycle wrote, and how old it is: a reader never waits for a new one. */
+export function lastCycle(stateRoot: string, nowMs = Date.now()): { at: string | null; ageMin: number | null; line: string | null; page: string | null } {
+  const home = homeostasisHome(stateRoot);
+  try {
+    const row = JSON.parse(readFileSync(join(home, 'facts.jsonl'), 'utf8').trimEnd().split('\n').at(-1)!) as { at: string; line: string };
+    return { at: row.at, ageMin: Math.round((nowMs - Date.parse(row.at)) / 60_000), line: row.line, page: readFileSync(join(home, 'latest.md'), 'utf8') }; // not-policy: ms → minutes
+  } catch { return { at: null, ageMin: null, line: null, page: null }; }
+}
+
 /** Observe ⊕ classify (the elan's observe step). */
 export async function observeCycle(o: CycleInput): Promise<PendingCycle> {
   const now = o.now ?? new Date();

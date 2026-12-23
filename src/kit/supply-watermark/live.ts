@@ -1,3 +1,4 @@
+import { goalFactReader } from '../fleet-conductor/goal-facts.js';
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -172,14 +173,17 @@ export async function runSupplyWatermark(stateRoot: string, world: WatermarkWorl
         if (!brain.ok) return { host: null, detail: brain.refused };
         const pin = conductor.ports.accountPin(host);
         if (!pin.env && !pin.account) return { host: null, detail: pin.why };
+        // This door writes its own goal text: the cell body goes with it here too.
+        const facts = goalFactReader(conductor.ports);
+        const sent = goals.map(g => ({ ...g, goal: facts.text({ id: g.cell, version: g.version, picked: true }, g.goal) }));
         const cells = goals.map(g => g.cell);
         const key = 'supply-' + createHash('sha256').update(JSON.stringify([version, cells, now.toISOString()])).digest('hex').slice(0, 20);
-        writeFileSync(join(dir, key + '.json'), JSON.stringify(goals, null, 2) + '\n');
+        writeFileSync(join(dir, key + '.json'), JSON.stringify(sent, null, 2) + '\n');
         // Persist intent before the remote call. A lost SSH response can mean a successful detached launch.
         const reservation = { version, cells, files: goals.flatMap(g => g.files), host, at: now.toISOString(), key, reason };
         batchKey = key;
         appendReservation(reservation);
-        const launch = conductor.ports.launch(host, key, goals, pin.env ?? { [conductor.policy.placement.account.env]: pin.account! });
+        const launch = conductor.ports.launch(host, key, sent, pin.env ?? { [conductor.policy.placement.account.env]: pin.account! });
         if (launch.notStarted) appendReservation({ ...reservation, released: true });
         return { host: launch.ok ? host : null, detail: launch.ok ? key : `${key} · ${launch.notStarted ? 'released' : 'reserved'} · ${launch.detail}` };
       },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-STATE-HUB-V1": {
+      "expect": "green",
+      "reason": "Resident HQ state hub serves internal side ls and checklist status reads first, tracks tail/asOf/fresh, and falls back to spawn when unavailable.",
+      "greenSince": "HQ-STATE-HUB-V1"
+    }
+  }
+}

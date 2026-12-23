@@ -89,6 +89,17 @@ const round = (value: number): number => Math.round(value * 1e9) / 1e9;
 
 /** Axes for the decision node (pure). Keys absent when a side did not measure them. */
 export function compareSides(a: SimKitReceipt, b: SimKitReceipt, policy: Pick<SimKitPolicy['ab'], 'tieBand' | 'maxCostRatio'>): SimKitAbAxes {
+  const coverage = (receipt: SimKitReceipt): Set<string> => {
+    const keys = receipt.runs.map((run) => JSON.stringify([run.scene, run.seed]));
+    const unique = new Set(keys);
+    if (!keys.length || unique.size !== keys.length || receipt.totals.runs !== keys.length ||
+        receipt.runs.some((run) => !run.scene || !Number.isSafeInteger(run.seed)))
+      throw new Error('A/B coverage is empty, duplicated, or invalid');
+    return unique;
+  };
+  const aCoverage = coverage(a); const bCoverage = coverage(b);
+  if (aCoverage.size !== bCoverage.size || [...aCoverage].some((key) => !bCoverage.has(key)))
+    throw new Error('A/B coverage differs between sides');
   const na = sideNumbers(a); const nb = sideNumbers(b);
   const input: Record<string, number> = {};
   const rate = (n: Record<string, number>, useTasks: boolean) => useTasks ? n['m.completed']! / n['m.tasks']! : (n.runs ? n.pass! / n.runs : 0);
@@ -206,8 +217,13 @@ export async function runSimKitAb(options: SimKitAbOptions): Promise<{ receipt: 
     'simkit-ab-run-a': () => runSide('a'),
     'simkit-ab-run-b': () => runSide('b'),
     'simkit-ab-compare': async () => {
-      axes = compareSides(sides.a.receipt!, sides.b.receipt!, policy.ab);
-      return { ok: true, outcome: 'ok', result: axes.input };
+      try {
+        axes = compareSides(sides.a.receipt!, sides.b.receipt!, policy.ab);
+        return { ok: true, outcome: 'ok', result: axes.input };
+      } catch (error) {
+        sides.b.error = error instanceof Error ? error.message : String(error);
+        return { ok: true, outcome: 'fail', error: sides.b.error };
+      }
     },
     'simkit-ab-decide': async () => {
       const evaluated = await evaluateDecisionNode({ spec: policy.ab.decision, input: (axes as SimKitAbAxes | null)?.input ?? {} });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-TICKS-FIT-THEIR-TIME": {
+      "expect": "green",
+      "greenSince": "HQ-TICKS-FIT-THEIR-TIME",
+      "reason": "Regular HQ jobs reuse fresh GUARDIAN disk readings without ssh, save room measurements and holds before slow clean-up, skip contract-backed machine-mail cells, report stale fed snapshots with what was last read, and ignore stopped council windows."
+    }
+  }
+}

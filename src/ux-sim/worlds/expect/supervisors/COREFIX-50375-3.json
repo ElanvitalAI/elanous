@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50375-3": {
+      "expect": "green",
+      "reason": "Fresh conductor placeable=0 owns impl forecast and is not overwritten by an existing impl capacity ask.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

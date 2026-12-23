@@ -7,7 +7,8 @@
 // 판단 근거 = ResPolicy thresholds; a finding fires ONCE when it enters and re-arms only after it clears /
 // 수복과 인계 = in-policy: reap chains that have no terminal or a frozen root, VM start/stop within budget;
 // out-of-policy: one batched «[수호자 · RES]» card per tick to OP (KPI-OWNERS 11-29: RES has no reader).
-import type { ChainPlan } from '../tui/restart-chain.js';
+import { tmpdir } from 'node:os';
+import type { ChainPlan, ProcRow } from '../tui/restart-chain.js';
 import { decideResAction, loadCeiling, pregateSlotCap, type ResAction, type ResDecision, type ResPolicy } from './policy.js';
 
 export interface PatrolHost {
@@ -17,6 +18,7 @@ export interface PatrolHost {
   /** System free memory % (macOS `memory_pressure` · Linux MemAvailable · heartbeat vm_stat/free for remote hosts). */
   readonly memoryAvailablePercent?: number;
   readonly swapUsedMb?: number;
+  readonly swapTotalMb?: number;
   /** macOS kern.memorystatus_vm_pressure_level (1 normal · 2 warn · 4 critical). */
   readonly memoryPressureLevel?: 'normal' | 'warn' | 'critical';
   /** Linux /proc/pressure/memory `some avg10`. */
@@ -25,6 +27,29 @@ export interface PatrolHost {
   readonly bunRssMb?: number;
   /** Live terminal panes (distinct controlling ttys) — counted on the patrol host only. */
   readonly livePanes?: number;
+}
+
+export interface PatrolSeat {
+  readonly id: string;
+  readonly seat: string;
+  readonly ageMs: number;
+  /** True when mid-turn; only turn-boundary `els update-seat` is used, never OS signals. */
+  readonly working?: boolean;
+}
+
+export interface OrphanHolderReclaim {
+  readonly pid: number;
+  readonly stateRoot: string;
+  readonly rssKb: number;
+  readonly elapsedSec: number;
+}
+
+export interface PressureReclaimPlan {
+  readonly triggeredBy: 'warn' | 'critical';
+  readonly orphanHolders: readonly OrphanHolderReclaim[];
+  readonly tuiSeats: readonly PatrolSeat[];
+  readonly maxConcurrentHeavyTicks: number;
+  readonly maxConcurrentGitOps: number;
 }
 
 export interface PatrolCredential {
@@ -45,6 +70,8 @@ export interface PatrolVm {
 }
 
 export interface PatrolSnapshot {
+  /** Fresh memory fact published by this host's Nexus, if available. */
+  readonly nexusMemory?: import('../nexus/memory-fact.js').NexusMemoryFact;
   readonly hosts: readonly PatrolHost[];
   readonly chains: readonly ChainPlan[];
   /** Live pregate runs per host (RES inflight locks). */
@@ -54,6 +81,10 @@ export interface PatrolSnapshot {
   readonly credentials?: readonly PatrolCredential[];
   /** USD already spent on cloud VMs today (estimate). */
   readonly vmSpentTodayUsd: number;
+  /** Optional process table for orphan test-holder detection during memory pressure. */
+  readonly processes?: readonly ProcRow[];
+  /** Optional long-lived TUI seats for turn-boundary migration during memory pressure. */
+  readonly longLivedSeats?: readonly PatrolSeat[];
 }
 
 export interface PatrolState {
@@ -98,6 +129,8 @@ export interface PatrolResult {
   readonly reap: readonly ChainPlan[];
   /** Every VM decision the patrol took this tick (allow = act in live mode). */
   readonly vm: readonly PatrolDecision[];
+  /** Active memory-pressure reclamation and throttling plan (null when memory is healthy). */
+  readonly pressureReclaim: PressureReclaimPlan | null;
   readonly next: PatrolState;
 }
 
@@ -114,21 +147,56 @@ export function chainsToEnd(chains: readonly ChainPlan[]): { chains: number; pro
   return { chains: count, processes, mb: Math.round(kb / 1024) };
 }
 
+const isTmpStateRoot = (path: string): boolean => {
+  const normalized = path.replace(/\\/g, '/');
+  if (/^\/(?:private\/)?tmp\//.test(normalized) || /^\/var\/folders\//.test(normalized)) return true;
+  const sysTmp = tmpdir().replace(/\\/g, '/').replace(/\/+$/, '');
+  return sysTmp.length > 1 && (normalized === sysTmp || normalized.startsWith(`${sysTmp}/`));
+};
+
+/** Exact-PID orphan test holders: ppid === 1, holder-main with --state-root under tmp, older than policy age. */
+export function findOrphanTestHolders(rows: readonly ProcRow[], minAgeSec: number): OrphanHolderReclaim[] {
+  const out: OrphanHolderReclaim[] = [];
+  for (const row of rows) {
+    if (row.ppid !== 1) continue;
+    if (row.elapsedSec === undefined || row.elapsedSec < minAgeSec) continue;
+    if (/\b(?:nexus|land-train-serve)\b/.test(row.command)) continue;
+    if (!/(?:^|[\/\s])holder-main\.(?:ts|js)(?:\s|$)/.test(row.command)) continue;
+    const tokens = row.command.split(/\s+/);
+    let stateRoot: string | null = null;
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i]!;
+      if (tok === '--state-root' && tokens[i + 1]) { stateRoot = tokens[i + 1]!; break; }
+      if (tok.startsWith('--state-root=')) { stateRoot = tok.slice('--state-root='.length); break; }
+    }
+    if (!stateRoot || !isTmpStateRoot(stateRoot)) continue;
+    out.push({ pid: row.pid, stateRoot, rssKb: row.rssKb, elapsedSec: row.elapsedSec });
+  }
+  return out;
+}
+
 /** Memory severity from system signals only — never from the bun RSS sum (shared pages count once per process). */
 function memoryFinding(policy: ResPolicy, host: PatrolHost): PatrolFinding | null {
   const free = host.memoryAvailablePercent;
   const swap = host.swapUsedMb;
+  const swapTotal = host.swapTotalMb;
+  const swapPct = swap !== undefined && swapTotal !== undefined && swapTotal > 0 ? (swap / swapTotal) * 100 : undefined;
   const psi = host.memoryPsiSomeAvg10;
   const level = host.memoryPressureLevel;
-  const signals = [free !== undefined ? `free ${free.toFixed(0)}%` : null, swap !== undefined ? `swap ${(swap / 1024).toFixed(1)} GB` : null,
+  const swapSignal = swapPct !== undefined
+    ? `swap ${(swap! / 1024).toFixed(1)}/${(swapTotal! / 1024).toFixed(1)} GB (${swapPct.toFixed(0)}%)`
+    : swap !== undefined ? `swap ${(swap / 1024).toFixed(1)} GB` : null;
+  const signals = [free !== undefined ? `free ${free.toFixed(0)}%` : null, swapSignal,
     level ? `pressure ${level}` : null, psi !== undefined ? `psi some avg10 ${psi.toFixed(1)}` : null].filter(Boolean).join(' · ');
   const critical: string[] = [];
   if (free !== undefined && free < policy.load.minMemoryAvailablePercent) critical.push(`free < ${policy.load.minMemoryAvailablePercent}%`);
+  if (swapPct !== undefined && swapPct >= policy.load.swapCriticalUsedPercent) critical.push(`swap ${swapPct.toFixed(0)}% ≥ ${policy.load.swapCriticalUsedPercent}%`);
   if (level === 'critical') critical.push('vm pressure critical');
   if (psi !== undefined && psi >= policy.load.psiCriticalAvg10) critical.push(`psi ≥ ${policy.load.psiCriticalAvg10}`);
   if (critical.length) return { key: `memory-low:${host.host}`, rule: 'memory-low', subject: host.host, severity: 'critical', detail: `${signals} — ${critical.join(', ')}` };
   const warn: string[] = [];
   if (free !== undefined && free < policy.load.memoryWarnFreePercent) warn.push(`free < ${policy.load.memoryWarnFreePercent}%`);
+  if (swapPct !== undefined && swapPct >= policy.load.swapWarnUsedPercent) warn.push(`swap ${swapPct.toFixed(0)}% ≥ ${policy.load.swapWarnUsedPercent}%`);
   if (swap !== undefined && swap >= policy.load.swapWarnMb && free !== undefined && free < policy.load.swapWarnBelowFreePercent)
     warn.push(`swap ≥ ${(policy.load.swapWarnMb / 1024).toFixed(0)} GB with free < ${policy.load.swapWarnBelowFreePercent}%`);
   if (level === 'warn') warn.push('vm pressure warn');
@@ -261,8 +329,19 @@ export function evaluatePatrol(snapshot: PatrolSnapshot, policy: ResPolicy, prev
   fresh.sort((a, b) => sevRank[b.severity] - sevRank[a.severity]);
   const cleared = Object.keys(prev.active).filter((key) => !(key in active));
 
+  const memoryTriggers = findings.filter((f) => (f.rule === 'memory-warn' || f.rule === 'memory-low') && (f.severity === 'warn' || f.severity === 'critical'));
+  const pressureReclaim: PressureReclaimPlan | null = memoryTriggers.length > 0
+    ? {
+        triggeredBy: memoryTriggers.some((f) => f.severity === 'critical') ? 'critical' : 'warn',
+        orphanHolders: findOrphanTestHolders(snapshot.processes ?? [], policy.load.orphanProbeHolderMinAgeMinutes * 60),
+        tuiSeats: (snapshot.longLivedSeats ?? []).filter((s) => s.ageMs >= policy.load.tuiSessionMaxAgeDays * 86_400_000),
+        maxConcurrentHeavyTicks: policy.load.maxConcurrentHeavyTicks,
+        maxConcurrentGitOps: policy.load.maxConcurrentGitOps,
+      }
+    : null;
+
   return {
-    findings, fresh, cleared, reap: safeReapPlans(snapshot.chains), vm,
+    findings, fresh, cleared, reap: safeReapPlans(snapshot.chains), vm, pressureReclaim,
     next: { active, idleSince, ...(snapshot.credentials ? { credentialsCheckedAt: now.toISOString() } : prev.credentialsCheckedAt ? { credentialsCheckedAt: prev.credentialsCheckedAt } : {}) },
   };
 }

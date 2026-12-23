@@ -17,7 +17,7 @@ policies: { heartbeat_every_min: 30, inventory_limit: $stage.open_pr_inventory }
 kpis:
   - { name: open_pr_inventory, from: inventory.open_pr_inventory, at_most: $policies.inventory_limit, unit: PR }
 supervises:
-  - { graph: pr-triage, kpis: [green_draft_prs, inactive_prs, open_prs, open_pr_inventory, pr_age_p90_h, draft_stale_24h, red_fail_untouched_4h, pr_exits_per_hour, repair_to_ready_ratio] }
+  - { graph: pr-triage, kpis: [green_draft_prs, inactive_prs, open_prs, open_pr_inventory, pr_age_p90_h, draft_stale_24h, red_fail_untouched_4h, passed_waiting_1h, pr_exits_per_hour, repair_to_ready_ratio] }
 body:
   entry_node: finish
   terminal_nodes: [done, failed]

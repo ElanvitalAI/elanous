@@ -129,13 +129,17 @@ export async function pretscWithRepick(hosts: readonly string[], prePool: readon
 export class PretscHosts {
   private readonly mine = new Map<string, number>();
   private readonly wake = new Set<() => void>();
+  /** when a look found the host occupied · every waiting car shares that answer for one poll */
+  private readonly busyAt = new Map<string, number>();
   constructor(private readonly occupied: (host: string, limit: { timeoutMs: number; signal?: AbortSignal }) => Promise<boolean> = async () => false) {}
 
   running(host: string): number { return this.mine.get(host) ?? 0; }
 
-  private leave(host: string): void {
+  /** `freed` = one of our checks ended there, so a waiting car may go in. A look that found the host occupied freed nothing: waking the others
+   *  then made each of them look and wake the rest, without a pause (12-23 10:42: 616 ssh a minute from HQ, 360 of them to one host). */
+  private leave(host: string, freed: boolean): void {
     this.mine.set(host, this.running(host) - 1);
-    for (const w of [...this.wake]) w();
+    if (freed) for (const w of [...this.wake]) w();
   }
 
   /** One look at a host, never past the car's wall or its abort. An unreadable host counts as free: the runner's own slot gate decides. */
@@ -154,18 +158,22 @@ export class PretscHosts {
   private async take(hosts: readonly string[], perHost: number, pollMs: number, deadlineMs: number, signal?: AbortSignal): Promise<string | null> {
     for (;;) {
       for (const host of hosts) {
-        if (this.running(host) >= perHost) continue;
+        if (this.running(host) >= perHost || Date.now() - (this.busyAt.get(host) ?? -Infinity) < pollMs) continue;
         this.mine.set(host, this.running(host) + 1);   // counted before the probe: a second car must not pass it meanwhile
         const free = await this.probe(host, deadlineMs, signal);
         if (free && !signal?.aborted && Date.now() < deadlineMs) return host;
-        this.leave(host);
-        if (signal?.aborted || Date.now() >= deadlineMs) return null;
+        const over = signal?.aborted || Date.now() >= deadlineMs;
+        this.leave(host, over); // a car that gives up has learned nothing: the next one looks for itself
+        if (over) return null;
+        this.busyAt.set(host, Date.now());
       }
       const left = deadlineMs - Date.now();
       if (signal?.aborted || left <= 0) return null;
+      // the shared answer of a host may end sooner than a whole poll: look again then, or a freed host is seen almost two polls late
+      const again = hosts.map(h => (this.busyAt.get(h) ?? -Infinity) + pollMs - Date.now()).filter(ms => ms > 0);
       await new Promise<void>((done) => {
         const end = () => { clearTimeout(timer); this.wake.delete(end); signal?.removeEventListener('abort', end); done(); };
-        const timer = setTimeout(end, Math.min(pollMs, left));
+        const timer = setTimeout(end, Math.min(pollMs, left, ...again));
         this.wake.add(end);
         signal?.addEventListener('abort', end, { once: true });
       });
@@ -184,7 +192,7 @@ export class PretscHosts {
       const waitedSec = Math.round((Date.now() - from) / 1000);
       if (waitedSec >= policy.waitPollSec! || !host) note({ event: 'train.pretsc-host-wait', waitedSec, host });
       if (!host) return last ?? { verdict: 'unmeasured', detail: `pre-tsc@- rc=124 · no free host in ${waitedSec} s`, signature: 'tsc:124' };
-      try { last = await check(host); } finally { this.leave(host); }
+      try { last = await check(host); } finally { this.leave(host, true); }
       if (last.verdict !== 'unmeasured' || pretscAttemptOf(last.detail)?.rc === 124) return last;
       tried.add(host);
     }

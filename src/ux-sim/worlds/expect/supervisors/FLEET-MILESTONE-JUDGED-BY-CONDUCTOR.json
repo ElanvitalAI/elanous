@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-MILESTONE-JUDGED-BY-CONDUCTOR": {
+      "expect": "green",
+      "greenSince": "FLEET-MILESTONE-JUDGED-BY-CONDUCTOR",
+      "reason": "The fleet conductor judges each milestone against measured results once an hour without Claude and records met, not met, or not measured with the next action."
+    }
+  }
+}

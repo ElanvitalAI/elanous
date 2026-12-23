@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SPOT-CEILING-HELD-FIXED, module: src/ux-sim/sim-world/supervisors/SPOT-CEILING-HELD-FIXED.ts }

@@ -6,9 +6,11 @@ import { expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { claimLaunch, finishLaunch } from '../../loops/trigger-launch.js';
+import { openTriggerRegistry } from '../../loops/trigger-registry.js';
 import { loadOpDecide } from '../op-decide/index.js';
 import { loadMandate } from './index.js';
-import { buildLiveTick, runCeoTick, ticksPath, type Started } from './live.js';
+import { buildLiveTick, runCeoTick, tickCalls, ticksPath, type Started } from './live.js';
 
 const pol = loadOpDecide();
 const m = loadMandate();
@@ -123,7 +125,7 @@ test('CEO-ORDER-CARRY: reads that hang still leave time for the orders · an ord
     const calls: string[] = [];
     const io = { ...h.io, ps: () => PS, cwds: () => [] as string[], spawn: (a: readonly string[], ms: number) => {
       calls.push(a.slice(0, 2).join(' '));
-      if (a[0] === 'msg' && a[1] === 'post') return killPosts ? { status: 143, stdout: '', stderr: '' } : { status: 0, stdout: 'posted #7', stderr: '' };
+      if ((a[0] === 'msg' && a[1] === 'post') || a[0] === 'release') return killPosts ? { status: 143, stdout: '', stderr: '' } : { status: 0, stdout: 'posted #7', stderr: '' };
       return h.io.spawn(a, ms);
     } };
     const tick = async (at: number) => {
@@ -137,7 +139,7 @@ test('CEO-ORDER-CARRY: reads that hang still leave time for the orders · an ord
     killPosts = false;
     calls.length = 0;
     const second = await tick(NOW + 15 * 60_000);
-    expect(calls[0]).toBe('msg post'); // before any read
+    expect(calls[0]).toBe('release checklist'); // before any read, and by the same route as the first try: nobody can act on it yet, so it is a cell
     expect(second.resent?.every(x => x.rc === 0)).toBe(true);
     expect(second.resent?.length).toBe(first.unsent?.length);
     expect(second.unsent).toBeUndefined();
@@ -164,8 +166,8 @@ test('ORDER-REACHES-WHO-CAN: an owner without an act door opens one cell, not a 
       seen.push((row.heal?.orders ?? []).map(x => x.cause));
     }
     expect(cards).toEqual(['HQ-LOCAL-CHECKS-MOVE-OFF']);
-    // the first sweep saw 114 folders and none may go, so the next ticks give the turn to the next cause
-    expect(seen.map(c => c.includes('worktrees'))).toEqual([true, false, false]);
+    // worktrees folder count (114) is never selected as a load cause without measured CPU share
+    expect(seen.map(c => c.includes('worktrees'))).toEqual([false, false, false]);
   } finally { w.close(); }
 });
 
@@ -225,5 +227,105 @@ test('a read that comes back cut is written on the row as unread, never taken fo
     const t = await buildLiveTick({ ...h.io, ps: () => '', cwds: () => [] as string[], git: () => null, spawn: (a: readonly string[]) => ({ status: 0, stdout: a[0] === 'side' ? '{"panes":[{"seat":"A"' : 'null', stderr: '' }) });
     const row = await runCeoTick({ root: w.root, nowMs: NOW, version: '0.4.24', door: t.door, detach: t.detach, ports: t.ports, mandate: t.mandate, noReader: t.noReader, decide: t.decide });
     expect(row.unread?.some(x => x.startsWith('side ls --json') && x.includes('broken JSON'))).toBe(true);
+  } finally { w.close(); }
+});
+
+test('WAITING-IS-NOT-DOWN: an old tick whose next run waits for a slot is neither down nor revived · a stopped or failed one still is', async () => {
+  const seen: Record<string, { down: boolean; revived: boolean; waiting: string | undefined }> = {};
+  for (const [name, last, waits] of [['waits', 'done', true], ['stopped', 'done', false], ['failed', 'failed', true], ['never ran', null, true]] as const) {
+    const w = world();
+    const db = openTriggerRegistry(w.root);
+    try {
+      const file = join(w.root, 'loop-agents', m.inputs.elan_reports!.elans!['RUN-DOCTOR']!);
+      mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, '{}');
+      utimesSync(file, (NOW - 40 * 60_000) / 1000, (NOW - 40 * 60_000) / 1000);
+      const graphId = m.revival.triggers!['RUN-DOCTOR']!;
+      db.exec('CREATE TABLE tick_waits (graph TEXT PRIMARY KEY, since TEXT NOT NULL)');
+      if (waits) db.query('INSERT INTO tick_waits VALUES (?, ?)').run(graphId, new Date(NOW - 35 * 60_000).toISOString());
+      if (last) {
+        claimLaunch(db, { runId: 'r1', graphId, graphPath: 'x', window: 'w', attempt: 1, launchKey: 'k', timeoutSec: 60, startedAt: new Date(NOW - 42 * 60_000).toISOString(), inputJson: '{}' });
+        finishLaunch(db, 'r1', last, new Date(NOW - 40 * 60_000).toISOString(), last === 'done' ? null : 'boom');
+      }
+      const t = await buildLiveTick(hangingIo(w).io);
+      const row = await runCeoTick({ root: w.root, nowMs: NOW, version: '0.4.19', door: t.door, detach: t.detach, ports: t.ports, mandate: t.mandate, noReader: t.noReader, decide: t.decide });
+      const lines = row.deviations.filter(d => d.symptom === 'elans-down' || d.symptom === 'elan-report-missing');
+      seen[name] = { down: lines.some(d => d.detail.includes('RUN-DOCTOR')), revived: !!row.heal?.revive?.some(r => r.address === 'RUN-DOCTOR'), waiting: row.waiting?.['RUN-DOCTOR'] };
+    } finally { db.close(); w.close(); }
+  }
+  expect(seen).toEqual({
+    waits: { down: false, revived: false, waiting: new Date(NOW - 35 * 60_000).toISOString() },
+    stopped: { down: true, revived: true, waiting: undefined }, failed: { down: true, revived: true, waiting: undefined }, 'never ran': { down: true, revived: true, waiting: undefined },
+  });
+});
+
+const liveRow = async (w: ReturnType<typeof world>) => {
+  const t = await buildLiveTick(hangingIo(w).io);
+  return runCeoTick({ root: w.root, nowMs: NOW, version: '0.4.19', door: t.door, detach: t.detach, ports: t.ports, mandate: t.mandate, noReader: t.noReader, decide: t.decide });
+};
+
+test('WAITING-IS-NOT-DOWN: with no tick file at all, Elans that only wait are not a missing report · without the waits they are', async () => {
+  for (const waits of [true, false]) {
+    const w = world(); const db = openTriggerRegistry(w.root);
+    try {
+      db.exec('CREATE TABLE tick_waits (graph TEXT PRIMARY KEY, since TEXT NOT NULL)');
+      for (const [n, graphId] of Object.values(m.revival.triggers!).entries()) {
+        if (waits) db.query('INSERT INTO tick_waits VALUES (?, ?)').run(graphId, new Date(NOW - 35 * 60_000).toISOString());
+        claimLaunch(db, { runId: `r${n}`, graphId, graphPath: 'x', window: 'w', attempt: 1, launchKey: `k${n}`, timeoutSec: 60, startedAt: new Date(NOW - 42 * 60_000).toISOString(), inputJson: '{}' });
+        finishLaunch(db, `r${n}`, 'done', new Date(NOW - 40 * 60_000).toISOString(), null);
+      }
+      const row = await liveRow(w);
+      const known = Object.keys(m.inputs.elan_reports!.elans!).filter(a => m.revival.triggers![a]);
+      expect(Object.keys(row.waiting ?? {}).sort()).toEqual(waits ? known.sort() : []);
+      expect(row.observe.missing.includes('elan_reports')).toBe(!waits);
+    } finally { db.close(); w.close(); }
+  }
+});
+
+test('WAITING-IS-NOT-DOWN: an unreadable registry hides nothing — an old tick is still down and revived', async () => {
+  const w = world();
+  try {
+    const file = join(w.root, 'loop-agents', m.inputs.elan_reports!.elans!['RUN-DOCTOR']!);
+    mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, '{}');
+    utimesSync(file, (NOW - 40 * 60_000) / 1000, (NOW - 40 * 60_000) / 1000);
+    writeFileSync(join(w.root, 'graph-trigger-registry.db'), 'not a database');
+    const row = await liveRow(w);
+    expect(row.waiting).toBeUndefined();
+    expect(row.deviations.some(d => d.symptom === 'elans-down' && d.detail.includes('RUN-DOCTOR'))).toBe(true);
+    expect(row.heal?.revive?.some(r => r.address === 'RUN-DOCTOR')).toBe(true);
+  } finally { w.close(); }
+});
+
+test('a figure that cannot be read answers with its last value and its age, to the millisecond of its limit; an answer that is null was read', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'op-reads-')), min = 60_000, argv = ['fed', 'kpi', '--json'], cut = 'fed kpi --json: rc 143 · 0 chars of broken JSON';
+  const at = (nowMs: number, stdout: string) => tickCalls({ budgetMs: 1000, minCallMs: 1, clock: () => 0, call: () => ({ status: stdout ? 0 : 143, stdout, stderr: '' }), keep: { dir, nowMs, maxAgeMin: 45 } });
+  const ask = (nowMs: number, stdout = '') => { const c = at(nowMs, stdout); return [c.kept(argv), c.unread]; };
+  try {
+    expect(ask(NOW)).toEqual([null, [cut]]); // never read before
+    expect(ask(NOW, '{"lands":70}')).toEqual([{ lands: 70 }, []]);
+    expect(ask(NOW + 45 * min)).toEqual([{ lands: 70 }, [`${cut} · used the answer of 45 min ago`]]);
+    expect(ask(NOW + 45 * min + 1)).toEqual([null, [cut]]);
+    const c = at(NOW, 'null');
+    c.unread.push('another read failed');
+    expect([c.kept(argv), c.unread]).toEqual([null, ['another read failed']]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the live tick steers by the last landing count for its limited time; the check against the CEO direction never uses an old answer', async () => {
+  const w = world();
+  const tick = async (afterMin: number, up: boolean) => {
+    const h = hangingIo(w), lands: (number | null)[] = [], targets: (number | null)[] = [];
+    const spawn = (argv: readonly string[]) => ({ status: up ? 0 : 143, stderr: '', stdout: !up ? '' : argv[0] === 'fed' ? '{"landedPerHour":70}' : argv[0] === 'phase' ? '{"active":{"by":"COS","why":"calibration","targets":{"landsPerHour":50}}}'
+      : argv[1] === 'checklist' ? '{"items":[{"id":"A","status":"open"},{"id":"B","status":"green"}]}' : 'null' });
+    const nowMs = NOW + afterMin * 60_000;
+    const t = await buildLiveTick({ ...h.io, nowMs, spawn, ps: () => '', git: () => null, cwds: () => [] as string[] });
+    const flow = { ...t.flow!, facts: (n: number | null) => { lands.push(n); const f = t.flow!.facts(n); targets.push(f.phaseLandTarget); return f; } };
+    const row = await runCeoTick({ root: w.root, nowMs, version: '0.4.19', door: t.door, detach: t.detach, ports: t.ports, mandate: t.mandate, noReader: t.noReader, decide: t.decide, flow }) as { unread?: string[] };
+    if (!t.ports.openCells) throw new Error('live tick must provide openCells');
+    return { lands, targets, cells: t.ports.openCells(['A', 'B']), conflict: t.decide.crownConflict({ key: 'test', kind: 'test', subject: 'test', why: 'test', evidence: 'test', source: 'tick' }), kpi: row.unread?.find(u => u.startsWith('fed kpi')) };
+  };
+  try {
+    expect(await tick(0, true)).toEqual({ lands: [70], targets: [50], cells: ['A'], conflict: false, kpi: undefined });
+    expect(await tick(23, false)).toEqual({ lands: [70], targets: [50], cells: ['A'], conflict: null, kpi: 'fed kpi --json: rc 143 · 0 chars of broken JSON · used the answer of 23 min ago' });
+    expect(await tick(46, false)).toEqual({ lands: [null], targets: [null], cells: [], conflict: null, kpi: 'fed kpi --json: rc 143 · 0 chars of broken JSON' });
   } finally { w.close(); }
 });

@@ -71,7 +71,10 @@ export function security4Hits(files: readonly string[], table: Security4Table = 
   return out;
 }
 
-export interface CellIn { readonly id: string; readonly title?: string; readonly status: string; readonly owner?: string; readonly evidence?: string; readonly doneCriterion?: string; readonly updatedAt?: string; readonly updatedBy?: string;
+export interface CellIn {
+  /** The board row has no completion rows (C1, E1, U1): nothing says what a green would mean, so it is never signed. */
+  readonly noRows?: boolean;
+  readonly id: string; readonly title?: string; readonly status: string; readonly owner?: string; readonly evidence?: string; readonly doneCriterion?: string; readonly updatedAt?: string; readonly updatedBy?: string;
   /** AUTHOR-RESOLVE: the hand writing a coordinator-held cell (board `writer` event) — refusals go to it first. */
   readonly writerSeat?: string; readonly contract?: GoalContract;
   /** Desk-backed line verified by the live reader against the current cell and landing. */
@@ -108,6 +111,8 @@ export interface PrFacts {
   readonly reviewCarriedFrom?: string;
   readonly reviewCarryWhy?: string;
   readonly reviewSceneAbsent?: readonly string[];
+  /** JUDGE-READS-EDGE-RULING: how many open findings DIRECTOR's ruling closed, and when it was written. */
+  readonly reviewEdgeRuled?: { readonly count: number; readonly at: string; readonly fixed?: { readonly count: number; readonly at: string } };
   /** JUDGE-GREEN-PR-BINDING: what the PR says about itself (body «칸» · title · branch · its post-merge sweep row);
    *  null = unknown (body not read yet · not merged) → the PR counts for no cell. */
   readonly binding: PrCellBinding | null;
@@ -133,6 +138,8 @@ export interface ReceiptFacts {
   readonly grade?: string; readonly focusedExit?: number | null;
   /** pregate same-host focused-vs-main: head failures that also fail on main (newFailures = head-only names). */
   readonly focusedBaseline?: { readonly mine: number; readonly onMain: number; readonly newFailures: readonly string[] };
+  /** Why the receipt's comparison with main could not be used. */
+  readonly baselineUnread?: string;
   /** Taken on this older head and reused by patch-id (#40358 reuseByPatchId · PR-own delta equal). */
   readonly reusedFrom?: string;
   /** JUDGE-SIM-TEST-IN-RECEIPT: the test files the receipt's focused stage ran (receipt.json `focused`) · absent = unknown. */
@@ -232,7 +239,7 @@ export function judgeCell(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rul
     }
     if (!focusedTxt) {
       const seen = fx === null ? 'unreadable' : 'exit' in fx ? `exit ${fx.exit}` : `${fx.pass} pass ${fx.fail} fail`;
-      const base = fb ? ` · baseline new ${fb.newFailures.length}${fb.newFailures.length ? ` (${fb.newFailures.slice(0, 2).join(', ')})` : ''}` : '';
+      const base = fb ? ` · baseline new ${fb.newFailures.length}${fb.newFailures.length ? ` (${fb.newFailures.slice(0, 2).join(', ')})` : ''}` : f.receipt.baselineUnread ? ` · ${f.receipt.baselineUnread}` : '';
       missing.push(`#${f.pr} focused exit 0 (${seen}${base})`); continue;
     }
     // the evidence ref stays «#PR@head dir focused» (the veto fingerprint); the patch-id reuse is told in the why only

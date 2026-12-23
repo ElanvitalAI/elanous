@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CHANGED-TSC-PWA-DOCTOR-REMEDY-IMPORT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The real gate and tsconfig.pwa-env.json overlay pass a clean kit-only PR while failing missing-remedy TS2307 diagnostics in changed importers and TS2322 type errors in doctor-remedy.ts."
+    }
+  }
+}

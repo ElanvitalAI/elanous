@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-RED-FENCE-AUDIT-CLI": {
+      "expect": "green",
+      "greenSince": "2026-12-22 MAIN-RED-FENCE-AUDIT-CLI",
+      "reason": "The fence-audit CLI reads the operational crontab exactly once through the PATH executable and performs zero crontab writes."
+    }
+  }
+}

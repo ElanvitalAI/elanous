@@ -13,11 +13,21 @@ gb:
   affected: 6                      # an affected-roots program (changed ⊕ direct importers)
   isolation: 3                     # ci-isolation-hardcode-gate on a merge result
 # Peak RSS per kind under tsgo (aws1 12-04, load 18–20 · gate 15.5 · land 13.2 · pwa-env 7.4 · affected kit 4.3 · hub 8.5 GB).
+# These are the least a check reserves. Each host keeps the size of its last twenty runs per kind (size-<compiler>-<kind>.json in `dir`)
+# and reserves the 90th percentile when that is larger (12-23: three checks of 19, 15 and 15 GB shared a 61 GB host).
 gb_tsgo:
   gate-full: 16
   land-full: 14
   pwa-env: 8
   affected: 5
+  isolation: 3
+# `bun check` of the pinned Bun (server-bun.yaml) in the place of tsgo. Measured 12-23 with 1.5.0: gate 12.7 s · 3.4 GB (16 cores) and 12.5 s · 3.3 GB
+# (8 cores), land 3.1 GB, pwa-env 2.5 GB. Eleven missions of that day had their repair ready and no 16 GB for the check before the push.
+gb_bun:
+  gate-full: 4
+  land-full: 4
+  pwa-env: 3
+  affected: 4
   isolation: 3
 lease_sec:                         # legacy configuration; live holder PIDs retain slots regardless of age
   gate-full: 1800

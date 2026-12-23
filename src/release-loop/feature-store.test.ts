@@ -444,7 +444,7 @@ test('들여오기 전 충돌 이동도 수입·이벤트·배치를 모두 롤�
   db.close();
 });
 
-test('한 트랜잭션 이동은 상태·제목·근거를 보존하고 이벤트 한 줄; 충돌 실패는 어느 판도 바꾸지 않는다', () => {
+test('한 트랜잭션 이동은 상태·제목·근거와 writer 경계를 보존하고 충돌 실패는 어느 판도 바꾸지 않는다', () => {
   setup(); fixture('0.2.9'); fixture('0.2.10');
   features.importJson('0.2.9'); features.importJson('0.2.10');
   const beforeFrom = listChecklist('0.2.9'), beforeTo = listChecklist('0.2.10');
@@ -459,12 +459,15 @@ test('한 트랜잭션 이동은 상태·제목·근거를 보존하고 이벤�
   features.move('L13e', '0.2.9', '0.2.10', 'OP', '', '');
   expect(listChecklist('0.2.9').items.find((i) => i.id === 'L13e')).toBeUndefined();
   expect(listChecklist('0.2.10').items.find((i) => i.id === 'L13e')).toMatchObject({ title: '같은 제목', status: 'yellow', evidence: '#123', disposition: 'move' });
-  expect(features.history('L13e').slice(count)).toMatchObject([{ version: '0.2.10', field: 'move', from: '0.2.9', to: '0.2.10' }]);
+  expect(features.history('L13e').slice(count)).toMatchObject([
+    { version: '0.2.10', field: 'move', from: '0.2.9', to: '0.2.10' },
+    { version: '0.2.10', field: 'writer', from: null, to: null, reason: 'carry writer from 0.2.9' },
+  ]);
 });
 
 test('history 와 retitle 은 아직 방문하지 않은 판의 JSON 도 들여와 전체 정체성을 찾는다', () => {
   setup(); fixture('0.2.9'); fixture('0.2.10');
-  expect(features.history('L13e').map((entry) => entry.version)).toEqual(['0.2.9', '0.2.10']);
+  expect(features.history('L13e').map((entry) => entry.version).sort()).toEqual(['0.2.10', '0.2.9']);
   features.retitle('L13e', '새 제목', 'OP');
   expect(listChecklist('0.2.9').items[0]?.title).toBe('새 제목');
   expect(listChecklist('0.2.10').items[0]?.title).toBe('새 제목');
@@ -539,7 +542,7 @@ test('제목 변경은 상태와 이전 이력을 보존하며 빈 제목 거부
   features.set('0.2.10', 'L13e', { status: 'green' }, 'OP');
   expect(listChecklist('0.2.10').items[0]?.evidence).toBe('#123\n#321');
   expect(features.history('L13e').slice(1).map((e) => [e.version, e.field, e.to])).toEqual([
-    ['0.2.9', 'title', '새 제목'], ['0.2.9', 'evidence.add', '#321'], ['0.2.10', 'move', '0.2.10'], ['0.2.10', 'status', 'green'],
+    ['0.2.9', 'title', '새 제목'], ['0.2.9', 'evidence.add', '#321'], ['0.2.10', 'move', '0.2.10'], ['0.2.10', 'writer', null], ['0.2.10', 'status', 'green'],
   ]);
   const db = new Database(join(dir, 'release/features.sqlite'));
   expect(db.query('SELECT version, ref FROM evidence').all()).toEqual([{ version: '0.2.10', ref: '#321' }]);
@@ -585,4 +588,20 @@ test('옛 판 JSON 재조정은 원장에서 옮기거나 지운 칸을 되살�
     expect(lines).toContain('⚠ checklist 0.2.9: 원장에서 옮기거나 지운 칸 2은 옛 판 checklist.json 에 남아 있어도 다시 넣지 않았다(L13e, X0.2.9)');
     expect(lines).toContain('⚠ checklist 0.2.9: 옛 판이 checklist.json 에 쓴 1칸을 다시 들였다(FRESH)');
   } finally { warning.mockRestore(); }
+});
+
+test('a board is read by its version, not through every cell of every board; a ledger from before the index gets it at the next open (BOARD-READ-BY-VERSION)', () => {
+  setup();
+  const cell = (id: string) => ({ id, title: id, status: 'yellow' as const, updatedAt: '2026-10-07T00:00:00Z', updatedBy: 'OP' });
+  for (const [version, id] of [['0.2.19', 'B'], ['0.2.20', 'C'], ['0.2.19', 'A'], ['0.2.20', 'B2'], ['0.2.19', 'Z']] as const) features.add(version, cell(id));
+  const path = join(dir, 'release', 'features.sqlite'), before = features.list('0.2.19');
+  let db = new Database(path); db.exec('DROP INDEX assignments_version'); db.close(); // an older ledger
+  expect(features.list('0.2.19')).toEqual(before);
+  expect(before.items.map(i => i.id)).toEqual(['B', 'A', 'Z']); // the order cells were added in stays
+  db = new Database(path);
+  try {
+    const plan = (db.query('EXPLAIN QUERY PLAN SELECT f.id FROM assignments a JOIN features f ON f.id = a.feature_id WHERE a.version = ? ORDER BY a.rowid').all('0.2.19') as { detail: string }[]).map(r => r.detail).join(' | ');
+    expect(plan).toContain('SEARCH a USING INDEX assignments_version');
+    expect(plan).not.toMatch(/SCAN|TEMP B-TREE/);
+  } finally { db.close(); }
 });

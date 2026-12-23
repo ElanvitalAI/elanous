@@ -33,18 +33,24 @@ test('a failed touch only says so (the pane route and the next tick still read t
   expect([reply.result, self.result, touched]).toEqual(['skipped-reply', 'skipped-self', []]);
 });
 
-// GATE-DESK-MAIL-WAKE (OP 12-10 · GATE-DESK mail logged «wake=none · pane-census-unavailable» while the gate-desk agent ran): an address
-// that no table row, registry entry or live pane claims resolves to the loop agent that declares it (agent.yaml identity.address).
-test('GATE-DESK resolves to its loop agent from agent.yaml identity — no pane census · no address list', async () => {
+// #48597: the shipped GATE-DESK table route wins before pane discovery; it still touches the declared agent's signal.
+test('GATE-DESK uses its declared loop-table route, even when a live pane exists', async () => {
   expect(loopAgentIdOf('GATE-DESK')).toBe('gate-desk');
   const noCensus = { listHerdrPanes: () => null, readRegistry: () => ({ status: 'absent' as const }) };
-  expect(resolveWake('GATE-DESK', noCensus)).toEqual({ wake: 'cron', target: 'gate-desk', source: 'loop-agent' });
-  // the owner is read from the declaration seam — an undeclared address stays «모름», never a false route
-  expect(resolveWake('NOBODY-HERE', { ...noCensus, loopAgentOf: () => null })).toMatchObject({ wake: 'none', source: 'unresolved' });
-  // a live pane still wins over the loop declaration
-  const pane = { listHerdrPanes: () => [{ paneId: 'w1:p1', title: 'eln | GATE-DESK', cwd: '/x/seats/GATE-DESK', status: 'idle' }], readRegistry: () => ({ status: 'absent' as const }) };
-  expect(resolveWake('GATE-DESK', pane)).toMatchObject({ wake: 'herdr', target: 'w1:p1', source: 'herdr.pane' });
+  expect(resolveWake('GATE-DESK', noCensus)).toEqual({ wake: 'cron', source: 'loop-table' });
+  const pane = { ...noCensus, listHerdrPanes: () => [{ paneId: 'w1:p1', title: 'eln | GATE-DESK', cwd: '/x/seats/GATE-DESK', status: 'idle' }] };
+  expect(resolveWake('GATE-DESK', pane)).toEqual({ wake: 'cron', source: 'loop-table' });
   const touched: string[] = [];
   const r = await wakeRecipient('GATE-DESK', 351329, { from: 'OP' }, { ...noCensus, now: () => NOW, touchWakeSignal: id => { touched.push(id); } });
   expect([r.wake, r.result, r.agentSignal, touched]).toEqual(['cron', 'wake-deferred', 'wake-signal:gate-desk', ['gate-desk']]);
+});
+
+// Preserve the original fallback contract using an address not already claimed by the shipped loop table.
+test('an agent declaration resolves without a census; a live pane wins over that fallback', () => {
+  const noCensus = { listHerdrPanes: () => null, readRegistry: () => ({ status: 'absent' as const }),
+    loopAgentOf: (address: string) => address === 'SIM-DESK' ? 'sim-desk' : null };
+  expect(resolveWake('SIM-DESK', noCensus)).toEqual({ wake: 'cron', target: 'sim-desk', source: 'loop-agent' });
+  expect(resolveWake('NOBODY-HERE', noCensus)).toMatchObject({ wake: 'none', source: 'unresolved' });
+  const pane = { ...noCensus, listHerdrPanes: () => [{ paneId: 'w1:p1', title: 'eln | SIM-DESK', cwd: '/x/seats/SIM-DESK', status: 'idle' }] };
+  expect(resolveWake('SIM-DESK', pane)).toMatchObject({ wake: 'herdr', target: 'w1:p1', source: 'herdr.pane' });
 });

@@ -1,5 +1,6 @@
 // The tick report records completion. SQLite's writer lock is held for the entire
 // tick, so a busy tick is skipped and process exit releases the lock automatically.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -19,9 +20,15 @@ export interface LockedTickOptions {
   staleSec?: number;
   /** Called once per skipped run whose holder is stale (best-effort: a throw is logged, the skip still returns). */
   onStale?: (holder: TickHolder) => void;
+  /** One pending wake may wait for the tick, until this absolute deadline. */
+  wait?: { deadlineMs: number; sleep?: (ms: number) => Promise<void> };
 }
 
 const HOLDER_FILE = 'tick-holder.json';
+
+const waitEnd = new AsyncLocalStorage<number | null>();
+/** Inside a locked tick: when this run got the lock after waiting for it · null = it did not wait. Its wall clocks count from here. */
+export const tickWaitEndedMs = (): number | null => waitEnd.getStore() ?? null;
 
 // the file's identity ⊕ its bytes: an atomic rewrite (tmp + rename) is a new inode, an in-place rewrite changes the bytes — neither
 // depends on the clock or the filesystem's mtime resolution (review #46355). Byte-identical rewrite = the same report either way.
@@ -64,26 +71,45 @@ export async function runLockedTick<T extends { at: string; error?: string }>(
 ): Promise<T | TickSkip> {
   mkdirSync(home, { recursive: true });
   const db = new Database(join(home, 'tick-lock.sqlite'));
+  let waiter: Database | undefined;
   try {
-    try {
-      db.exec('BEGIN IMMEDIATE');
-    } catch (error) {
+    while (true) {
+    try { db.exec('BEGIN IMMEDIATE'); break; } catch (error) {
       if ((error as { code?: string }).code !== 'SQLITE_BUSY') throw error;
       const holder = readHolder(home, now().getTime());
       const stale = !!holder && (opts.staleSec ?? 0) > 0 && holder.ageSec > opts.staleSec!;
-      debug.log('loop.tick-lock', stale ? 'tick-stale-holder' : 'tick-running', { home, ...(holder ? { holderPid: holder.pid, holderAgeSec: holder.ageSec } : {}), ...(stale ? { staleSec: opts.staleSec } : {}) });
+      if (!waiter || stale) debug.log('loop.tick-lock', stale ? 'tick-stale-holder' : 'tick-running', { home, ...(holder ? { holderPid: holder.pid, holderAgeSec: holder.ageSec } : {}), ...(stale ? { staleSec: opts.staleSec } : {}) });
       if (stale && opts.onStale) {
         try { opts.onStale(holder!); } catch (e) { debug.log('loop.tick-lock', 'stale-alert-failed', { home, error: e instanceof Error ? e.message : String(e) }); }
       }
+      if (!stale && opts.wait && now().getTime() < opts.wait.deadlineMs) {
+        if (!waiter) {
+          waiter = new Database(join(home, 'tick-waiter.sqlite'));
+          try { waiter.exec('BEGIN IMMEDIATE'); }
+          catch (e) { if ((e as { code?: string }).code !== 'SQLITE_BUSY') throw e; waiter.close(); waiter = undefined; return { skipped: 'tick-running', ...(holder ? { holder } : {}) }; }
+        }
+        await (opts.wait.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(Math.min(1000, opts.wait.deadlineMs - now().getTime()));
+        if (now().getTime() < opts.wait.deadlineMs) continue;
+        const lastHolder = readHolder(home, now().getTime());
+        const lastStale = !!lastHolder && (opts.staleSec ?? 0) > 0 && lastHolder.ageSec > opts.staleSec!;
+        if (lastStale) debug.log('loop.tick-lock', 'tick-stale-holder', { home, holderPid: lastHolder!.pid, holderAgeSec: lastHolder!.ageSec, staleSec: opts.staleSec });
+        if (lastStale && opts.onStale) {
+          try { opts.onStale(lastHolder!); } catch (e) { debug.log('loop.tick-lock', 'stale-alert-failed', { home, error: e instanceof Error ? e.message : String(e) }); }
+        }
+        return { skipped: 'tick-running', ...(lastHolder ? { holder: lastHolder } : {}), ...(lastStale ? { stale: true as const } : {}) };
+      }
       return { skipped: 'tick-running', ...(holder ? { holder } : {}), ...(stale ? { stale: true as const } : {}) };
     }
+    }
+    const waited = waiter ? now().getTime() : null;
+    waiter?.close(); waiter = undefined;
 
     // the holder record: a skipped run reads its age (the lock itself has no time) · overwritten by the next holder
     try { writeFileSync(join(home, HOLDER_FILE), JSON.stringify({ pid: process.pid, startedAt: now().toISOString() })); } catch { /* the age is observation */ }
     const path = join(home, 'last-tick.json');
     const before = stampOf(path);
     const startedMs = Date.now();
-    const returned = await tick();
+    const returned = await waitEnd.run(waited, tick);
     // TICK-RECORD-NO-CLOBBER (12-14 · judge-butler · gate-desk · tc/mk/ux-super-agent last-tick.json = 33 bytes {"at"} → every KPI
     // «모름»): a body that writes its own report during the tick (the judge-butler.tick runner's kpi/queue/budget · the walk record)
     // was replaced by the wrapper's thin return value. A report rewritten during THIS tick (inode · mtime · size changed) is kept and the return value lands on
@@ -99,6 +125,7 @@ export async function runLockedTick<T extends { at: string; error?: string }>(
     renameSync(tmp, path);
     return report;
   } finally {
+    waiter?.close();
     db.close();
   }
 }

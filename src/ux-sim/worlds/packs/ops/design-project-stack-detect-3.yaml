@@ -1,5 +1,0 @@
-schema: 1
-world: ops
-scenarios:
-  - id: DESIGN-PROJECT-STACK-DETECT-3
-    module: src/ux-sim/sim-world/ops/design-project-stack-detect-3.ts

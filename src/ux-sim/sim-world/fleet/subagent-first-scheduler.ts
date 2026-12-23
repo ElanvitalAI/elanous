@@ -29,6 +29,7 @@ export async function schedulerScene(root: string, edge: 'mixed' | 'pressure' | 
     at, attempts: 0, triedHosts: [], goal: `Synthetic work ${i} in src/ux-sim/part.ts, shown by src/ux-sim/part.test.ts`,
     isolationTags: [i < 26 ? 'verb:watch' : i < 32 ? 'repo:read' : i < 38 ? 'verb:make' : 'verb:execute'] };
   const save = (l: Ledger) => writeFileSync(join(dir, 'ledger.json'), JSON.stringify(l));
+  // #52091 removed the fleet-wide canary gate; scheduling no longer needs a release fixture.
   save({ goals, batches: {}, pregates: {} });
   if (edge === 'pressure') freeRamMb = 800;
   nodePlace(d);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-CHAT-VOICE-SCREEN-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Chat composer Esc cancels preparation and pending prompts; normal typed and synthetic voice screen tasks retain their existing outcomes."
+    }
+  }
+}

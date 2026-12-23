@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"desktop/DOCTOR-REMEDY-RETENTION":{"expect":"green","greenSince":"DOCTOR-REMEDY-RETENTION","reason":"Five-release ceiling preserves live references, orphan grace and fail-closed safety."}}}

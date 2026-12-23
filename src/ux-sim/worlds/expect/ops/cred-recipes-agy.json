@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CRED-RECIPES-AGY": {
+      "expect": "green",
+      "greenSince": "2026-12-22 CRED-RECIPES-AGY",
+      "reason": "agy credential recipe renewal extends vault expiry, 2FA wall hands off, broken recipe records repair row and hands off, and ledger extension failure rolls back to handoff."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: RTCU-LAYER-ORDER-API-DOM-A11Y-PIXEL
+    module: src/ux-sim/sim-world/ops/rtcu-layer-order-api-dom-a11y-pixel.ts

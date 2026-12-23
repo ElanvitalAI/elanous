@@ -11,8 +11,8 @@
 // Extend keep leases or convert roster manual starts in place · any other live lease refuses (that lease's owner decides).
 import { loadLeases, mintLeaseId, receipt, saveLeases, type Lease } from './burst.js';
 import { kstDay, loadVmRosterPolicy } from './vm-roster.js';
-import { readResourceLedger, recordWorldEvents } from '../resource-ledger/resource-ledger.js';
-import { foldWorld } from '../resource-ledger/world-registry.js';
+import { recordWorldEvents } from '../resource-ledger/resource-ledger.js';
+import { readWorldView } from '../resource-ledger/room-view.js';
 
 export interface KeepLeaseInput {
   host: string; until: string; reason: string; requester: string;
@@ -63,7 +63,7 @@ export function keepLease(root: string, ledgerPath: string, input: KeepLeaseInpu
   }
 
   // the host's existing world actor (a vm row first) carries the justification · none yet → a host row
-  const actors = foldWorld(readResourceLedger(ledgerPath), now).actors.filter(a => (a.host ?? a.id.replace(/^(host|vm):/u, '')) === host
+  const actors = readWorldView(ledgerPath, now).actors.filter(a => (a.host ?? a.id.replace(/^(host|vm):/u, '')) === host
     && (a.kind === 'vm' || a.kind === 'host'));
   const actor = actors.find(a => a.kind === 'vm') ?? actors[0];
   const actorId = actor?.id ?? `host:${host}`;

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: MAIN-RED-LIAISON-BRD-KPI-ORPHAN, module: src/ux-sim/sim-world/supervisors/MAIN-RED-LIAISON-BRD-KPI-ORPHAN.ts }

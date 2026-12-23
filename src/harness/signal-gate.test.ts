@@ -5,6 +5,9 @@ import type { AttractivenessVerdict } from '../domains/attractiveness-read.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { diagnose, EMPTY_STATE } from '../kit/coord-homeostasis/index.js';
+import { loadHomeostasisPolicy } from '../kit/coord-homeostasis/live.js';
+import { MINUTE_MS } from '../kit/kpi/index.js';
 import { runSignalUnknownScene } from '../ux-sim/sim-world/supervisors/signal-unknown-is-alarm.js';
 
 describe('extractSymbolCandidates', () => {
@@ -69,4 +72,21 @@ test('FED-AUDITOR cards an unreadable tick and an absent KPI after the grace per
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('only a fresh termination retires an unknown placement signal', () => {
+  const policy = loadHomeostasisPolicy();
+  const now = new Date((policy.infra.maxAgeMin + 1) * MINUTE_MS);
+  const id = 'fixture';
+  const key = `host:${id}:reach`;
+  const observe = (at: string) => diagnose([], {
+    ...EMPTY_STATE, unknownSince: { [key]: now.toISOString() },
+    open: { [key]: { state: 'fail', since: now.toISOString() } },
+  }, policy, now, null, { ok: true, at, rows: [{ kind: 'host', id, status: 'terminated' }] }).state;
+  const stale = observe(new Date(0).toISOString());
+  expect(stale.open[key]?.state).toBe('fail');
+  expect(stale.unknownSince?.[key]).toBe(now.toISOString());
+  const fresh = observe(now.toISOString());
+  expect(fresh.open[key]).toBeUndefined();
+  expect(fresh.unknownSince?.[key]).toBeUndefined();
 });

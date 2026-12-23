@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-CAPSULE-SYMLINK-ROOT-FAKE": {
+      "expect": "green",
+      "greenSince": "2026-12-20 FLEET-CAPSULE-SYMLINK-ROOT-FAKE (this PR)",
+      "reason": "capsuleProvenance keeps a live brain when the stamp and the config dir are one folder through a symlink. A path.resolve string compare reports them as different and drops the brain (fake). Repair off is RED."
+    }
+  }
+}

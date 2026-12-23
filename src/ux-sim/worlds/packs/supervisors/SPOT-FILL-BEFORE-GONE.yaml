@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SPOT-FILL-BEFORE-GONE, module: src/ux-sim/sim-world/supervisors/SPOT-FILL-BEFORE-GONE.ts }

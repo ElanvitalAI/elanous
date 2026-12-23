@@ -1,7 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: PAVILION-CONCEPT-3UP
-    module: src/ux-sim/sim-world/desktop/pavilion-concept-3up.ts
-  - id: PAVILION-CONCEPT-3UP-EDGES
-    module: src/ux-sim/sim-world/desktop/pavilion-concept-3up.ts

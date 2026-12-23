@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: IDLE-SPOT-WHILE-WORK-WAITS
+    module: src/ux-sim/sim-world/supervisors/IDLE-SPOT-WHILE-WORK-WAITS.ts

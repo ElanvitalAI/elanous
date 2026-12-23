@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-4AC7E14C3E1DB9224873-637-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FAIL-STRUCT-4AC7E14C3E1DB9224873-637",
+      "reason": "A review-pending car leaves a named review-wait intake row in both emission shapes, so the refusal readers fold it to its review category instead of the unclassified train.intake-skip fallback."
+    }
+  }
+}

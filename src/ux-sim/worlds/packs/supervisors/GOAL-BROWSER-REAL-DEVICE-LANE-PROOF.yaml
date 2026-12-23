@@ -1,4 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - { id: GOAL-BROWSER-REAL-DEVICE-LANE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-REAL-DEVICE-LANE-PROOF.ts, packages: [apps/desktop] }

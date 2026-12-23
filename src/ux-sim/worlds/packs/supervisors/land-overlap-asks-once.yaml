@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LAND-OVERLAP-ASKS-ONCE
+    module: src/ux-sim/sim-world/supervisors/LAND-OVERLAP-ASKS-ONCE.ts

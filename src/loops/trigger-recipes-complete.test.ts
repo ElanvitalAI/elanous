@@ -42,8 +42,8 @@ describe('product trigger recipes are complete', () => {
   test.each([
     ['full', 'full', 5400],
     ['incr', 'incr', 2700],
-    ['status', 'status --alert', 230],
-    ['tail', 'tail', 230],
+    ['status', 'status --alert', 840],
+    ['tail', 'tail', 840],
   ] as const)('the backup chain %s trigger runs its command recipe in dry run', async (trigger, args, timeoutSec) => {
     const root = mkdtempSync(join(tmpdir(), 'backup-trigger-'));
     try {

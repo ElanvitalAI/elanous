@@ -78,7 +78,13 @@ function world(p: RunTimeoutPolicy, all: Spec[], keepRunning = false) {
       load: () => ({ load1: 1, ncpu: 18 }),
     },
   };
-  for (const s of all) registerTrigger(db, decl(s), { now: new Date(T0 - 18 * 60 * MIN) });
+  // #48804: a supervisor list must fit its admission cap. Spread this full-fleet workload
+  // across valid lists; the scenario's global start-rate/aging policy remains unchanged.
+  const groupSize = loadRunTimeoutPolicy().startRate?.groups?.sizeWarn;
+  if (!groupSize || groupSize < 1) throw new Error('missing trigger group admission cap');
+  for (const [index, s] of all.entries()) registerTrigger(db,
+    { ...decl(s), group: `SIM-OWNER-${Math.floor(index / groupSize)}` },
+    { now: new Date(T0 - 18 * 60 * MIN) });
   /** History before the scene: the reserve and the inputs started a minute ago · everything else last started 17 h ago (12-11 02:38Z). */
   const seed = (id: string, at: number) => {
     const runId = `seed-${id}`; const graphPath = join(root, `${id}.yaml`);

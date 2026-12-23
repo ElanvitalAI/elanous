@@ -24,7 +24,10 @@ export function checkLoops(entries: CheckEntry[], now: Date, opts: { failureStat
     const age = entry.lastRunAt ? now.getTime() - Date.parse(entry.lastRunAt) : NaN;
     if (!entry.enabled) { state = 'off'; reason = 'disabled'; }
     else if (!entry.registered) { state = 'unregistered'; reason = 'not registered'; }
-    else if (entry.recentStatuses?.length && entry.recentStatuses.length >= 3
+    else if (entry.intervalSchedule && Number.isFinite(age) && entry.expectEveryMinutes !== undefined && entry.expectEveryMinutes > 0) {
+      state = age > entry.expectEveryMinutes * 3 * 60_000 ? 'late' : 'alive';
+      reason = state === 'late' ? `last start exceeds three ${entry.expectEveryMinutes}m intervals` : 'within three intervals';
+    } else if (entry.recentStatuses?.length && entry.recentStatuses.length >= 3
       && entry.recentStatuses.slice(0, 3).every(status => failures.includes(status))) {
       state = 'failing'; reason = 'last 3 runs failed';
     } else if (Number.isFinite(age) && entry.dueAt && Number.isFinite(Date.parse(entry.dueAt))) {
@@ -64,8 +67,9 @@ export function scheduleFindings(results: CheckResult[], now: Date): ScheduleFin
 
 export function daemonScheduleEntries(rows: readonly ScheduleRow[], now: Date): CheckEntry[] {
   const owner = (require('../org/org-map.js') as typeof import('../org/org-map.js')).orgDuty('trigger-owner');
-  return rows.filter(row => row.enabled && row.cron && (row.run_via === 'elanous' || row.run_via === 'trigger'))
-    .map(row => ({ id: row.id, owner, enabled: true, registered: true, dueAt: dueBefore(row.cron!, now) ?? undefined,
+  return rows.filter(row => row.enabled && (row.cron || (row.interval_ms && row.interval_ms > 0)) && (row.run_via === 'elanous' || row.run_via === 'trigger'))
+    .map(row => ({ id: row.id, owner, enabled: true, registered: true,
+      ...(row.interval_ms && row.interval_ms > 0 && !row.cron ? { intervalSchedule: true, scheduleName: row.name, expectEveryMinutes: row.interval_ms / 60_000 } : { dueAt: dueBefore(row.cron!, now) ?? undefined }),
       ...(row.last_seen ? { observedSince: row.last_seen } : {}),
       ...(row.last_run ? { lastRunAt: row.last_run } : {}),
       ...(row.last_status ? { lastStatus: row.last_status, recentStatuses: [row.last_status] } : {}),
@@ -174,7 +178,7 @@ export function notifyOwners(results: CheckResult[], deps: CheckerDeps = {}, fin
     ...findings.filter(result => result.owner && (result.kind !== 'late' && result.kind !== 'failing' ||
       !results.some(row => row.id === result.id && row.state === result.kind)))
       .map(result => ({ ...result, alertState: result.kind })),
-  ].filter(result => escalation ? result.owner !== 'OP' : true);
+  ].filter(result => escalation ? result.owner !== 'OP' && !('intervalSchedule' in result && result.intervalSchedule) : true);
   if (!eligible.length) return 0;
   const now = deps.now ?? new Date();
   const path = join(deps.root ?? effectiveInstanceRoot(), 'seat-requests', 'requests.jsonl');
@@ -201,7 +205,9 @@ export function notifyOwners(results: CheckResult[], deps: CheckerDeps = {}, fin
       }
       let added = 0;
       for (const result of eligible) {
-        const ownerKey = `loopcheck:${result.id}:${now.toISOString().slice(0, 10)}:${result.alertState}`;
+        const ownerKey = 'intervalSchedule' in result && result.intervalSchedule
+          ? `loopcheck:interval:${result.id}:${result.lastRunAt}:late`
+          : `loopcheck:${result.id}:${now.toISOString().slice(0, 10)}:${result.alertState}`;
         let requestKey = ownerKey;
         if (escalation) {
           const yesterday = new Date(now.getTime() - 24 * 3600_000).toISOString().slice(0, 10);
@@ -218,7 +224,7 @@ export function notifyOwners(results: CheckResult[], deps: CheckerDeps = {}, fin
           if (!request || request.status !== 'queued' || !request.queuedAt ||
               now.getTime() - Date.parse(request.queuedAt) < 30 * 60_000) continue;
         }
-        const row = { key, receiptId: key, seat: escalation ? 'OP' : result.owner, text: `${result.id} ${result.alertState} — 마지막 ${result.lastRunAt ?? '없음'} · ${result.reason}`,
+        const row = { key, receiptId: key, seat: escalation ? 'OP' : result.owner, text: 'intervalSchedule' in result && result.intervalSchedule ? `${result.scheduleName || result.id} (${result.owner}) late — last start ${result.lastRunAt} · ${result.reason}` : `${result.id} ${result.alertState} — 마지막 ${result.lastRunAt ?? '없음'} · ${result.reason}`,
           status: 'queued', queuedAt: now.toISOString(), source: 'loop-checker' };
         appendFileSync(path, JSON.stringify(row) + '\n');
         existing.add(key);

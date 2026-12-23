@@ -41,6 +41,13 @@ interface Opts {
   gateMinutes?: number;
   runRateUsd?: () => number;
   quotaAvailable?: () => number;
+  /** the cloud's whole quota answer for an offer (default: one pool with quotaAvailable) */
+  quotaOf?: (offer: Record<string, unknown>) => unknown;
+  /** the quota step itself, for a scene that runs the real one · undefined = answer as above */
+  quotaStep?: (offer: Record<string, unknown>) => { status: number | null; stdout: string; stderr: string } | undefined;
+  spotFirst?: SpotDeps['policy']['spot']['first'];
+  /** more price-table rows (gcp spot has no live quote) */
+  rates?: string;
   quotaRejectHost?: () => string | undefined;
   launchBarrier?: () => Promise<void>;
   stageSlots?: SpotDeps['stageSlots'];
@@ -83,14 +90,14 @@ export function spotWorld(universe: string, o: Opts = {}) {
       return this.spot(step, host, offer);
     },
     // these scenes judge the demand/pressure path: floor 0 (the standing floor and the pace live in spot-workers.test.ts)
-    now, root, seatState: seat, worldLedgerPath: o.worldLedgerPath, policy: ((p) => ({ ...p, ...(o0.firstTries ? { scaleUp: { ...p.scaleUp, providerStop: { ...p.scaleUp.providerStop, failures: o0.firstTries } } } : {}), offers: p.offers.filter(o => o0.offerIds ? o0.offerIds.includes(o.id) : o.type === (o0.offerType ?? 'r8g.2xlarge') || o.provider === 'gcp'), fleet: { ...p.fleet, minWorkers: 0 }, budget: { ...p.budget, monthlyKrw: o.monthlyKrw ?? SCENE_MONTHLY_KRW }, phases: { ...p.phases, hq_on_cloud: { ...p.phases.hq_on_cloud, minWorkers: 0 } } }))(loadSpotPolicy()),
+    now, root, seatState: seat, worldLedgerPath: o.worldLedgerPath, policy: ((p) => ({ ...p, ...(o0.firstTries ? { scaleUp: { ...p.scaleUp, providerStop: { ...p.scaleUp.providerStop, firstTries: o0.firstTries } } } : {}), ...(o0.spotFirst ? { spot: { ...p.spot, first: o0.spotFirst } } : {}), offers: p.offers.filter(o => o0.offerIds ? o0.offerIds.includes(o.id) : o.type === (o0.offerType ?? 'r8g.2xlarge') || o.provider === 'gcp'), fleet: { ...p.fleet, minWorkers: 0 }, budget: { ...p.budget, monthlyKrw: o.monthlyKrw ?? SCENE_MONTHLY_KRW }, phases: { ...p.phases, hq_on_cloud: { ...p.phases.hq_on_cloud, minWorkers: 0 } } }))(loadSpotPolicy()),
     runRateUsd: o.runRateUsd ?? (() => 0),
     stageSlots: o.stageSlots, relayRoom: o.relayRoom, placedBatches: o.placedBatches, deskRunning: o.deskRunning,
     askOp: o.askOp, deskRows: o.deskRows,
     conductorDir: o.conductorDir, launchHosts: o.launchHosts,
     gateMinutes: () => o.gateMinutes ?? null,
     // 출처: AWS on-demand r8g.2xlarge Seoul = r8g.4xlarge 1.13696 / 2 (OP/cloud-rates.tsv row) — a literal here
-    ratesTsv: () => 'vm\tr8g.2xlarge\tap-northeast-2\tlinux\t0.56848\n',
+    ratesTsv: () => 'vm\tr8g.2xlarge\tap-northeast-2\tlinux\t0.56848\n' + (o.rates ?? ''),
     rosterSampleMin: () => 10,
     leases: () => [],
     ...(o.lease ? { lease: o.lease } : {}),
@@ -119,7 +126,7 @@ export function spotWorld(universe: string, o: Opts = {}) {
       calls.push(`${step}:${host}${step === 'launch' || step === 'price' ? `:${id}` : ''}`);
       const ok = (v: unknown) => ({ status: 0, stdout: `${JSON.stringify(v)}\n`, stderr: '' });
       switch (step) {
-        case 'quota': return ok({ pool: 'sim', available: o.quotaAvailable?.() ?? 1000, units: 8 });
+        case 'quota': return (offer && o.quotaStep?.(offer)) || ok(o.quotaOf && offer ? o.quotaOf(offer) : { pool: 'sim', available: o.quotaAvailable?.() ?? 1000, units: 8 });
         case 'score': return ok({ score: o.scores?.[id] ?? null });
         case 'price': return ok({ usd: o.prices?.[id] ?? (offer?.provider === 'aws' ? 0.2 : null) });
         case 'launch': {
@@ -147,7 +154,7 @@ export function spotWorld(universe: string, o: Opts = {}) {
     },
   });
   /** Walks one graph from its entry with the product node bodies; returns the node path. */
-  async function walk(name: 'guardian-spot-workers' | 'guardian-spot-watch' | 'warm-pool-keeper', d = deps()): Promise<string[]> {
+  async function walk(name: 'guardian-spot-workers' | 'guardian-spot-prepare' | 'guardian-spot-watch' | 'warm-pool-keeper', d = deps()): Promise<string[]> {
     const g = graphOf(name); const path: string[] = []; const visits: Record<string, number> = {};
     let node = g.entry_node;
     while (!g.terminal_nodes.includes(node)) {
@@ -155,12 +162,14 @@ export function spotWorld(universe: string, o: Opts = {}) {
       visits[node] = (visits[node] ?? 0) + 1;
       if (visits[node] > def.max_visits) throw new Error(`${name}: ${node} over max_visits`);
       path.push(node);
-      const out = await runSpotNode(def.recipe!.replace(/^cmd:res-spot-/, ''), d, path);
+      const out = await runSpotNode(def.recipe!.replace(/^(?:cmd:res|handler:)-?spot-/, ''), d, path);
       const next = g.edges.find(e => e.from === node)?.map[out.outcome];
       if (!next) throw new Error(`${name}: ${node} outcome ${out.outcome} has no edge`);
       node = next;
     }
     path.push(node);
+    // What this round launched is prepared by its own graph, which the handover file starts.
+    if (name === 'guardian-spot-workers' && path.includes('launch') && existsSync(join(root, 'spot-workers/prepare-wanted.json'))) path.push(...await walk('guardian-spot-prepare', d));
     return path;
   }
   const prevPr = process.env.ELANOUS_RES_SMOKE_PR;
@@ -183,7 +192,7 @@ async function scene(universe: string, o: Opts, fn: (w: ReturnType<typeof spotWo
   try { return await fn(w); } finally { w.restoreEnv(); }
 }
 
-async function demandScene(universe: string, opts: Opts, verify: (w: ReturnType<typeof spotWorld>, before: number) => Promise<SimWorldScenarioOutcome>) {
+export async function demandScene(universe: string, opts: Opts, verify: (w: ReturnType<typeof spotWorld>, before: number) => Promise<SimWorldScenarioOutcome>) {
   let want = 1;
   return scene(universe, { ...opts, gateMinutes: 9, stageSlots: () => ({ stages: { land: { blocked: 'host-room', cap: 1, kpi: { waitPerSlot: 2 + want * 10 } } } }) }, async (w) => {
     // Seed five with ticks accepted by both the old and new graph. Nine-minute gates turn every ten queued items into one worker.
@@ -298,7 +307,7 @@ export const spotWorkerScenarios: readonly SimWorldScenario[] = [
       const path = await w.walk('guardian-spot-workers');
       const f = w.fleet().workers[0];
       return verdict(
-        eq('path', path, ['facts', 'guard', 'decide', 'launch', 'join', 'onboard', 'report', 'done']),
+        eq('path', path, ['facts', 'guard', 'decide', 'launch', 'report', 'done', 'prepare', 'done']),
         eq('worker', [f?.host, f?.state, f?.offerId, f?.hourlyUsd], ['spot-aws-sim-1', 'ready', 'aws-spot-r8g-2xl-c', 0.2]),
         eq('door steps before admission', w.calls.filter(c => /^(res-|version|auth|smoke)/.test(c)), ['res-detect:spot-aws-sim-1', 'res-sanitize:spot-aws-sim-1', 'version:spot-aws-sim-1', 'auth:spot-aws-sim-1', 'smoke:spot-aws-sim-1']),
         eq('takes work (pregate pool ⊕ ready ⊕ world registry)', [w.burstHosts(), w.ready('spot-aws-sim-1'), w.registry['spot-aws-sim-1']?.roles], [['spot-aws-sim-1'], 'ready', ['gate', 'test']]),
@@ -344,7 +353,7 @@ export const spotWorkerScenarios: readonly SimWorldScenario[] = [
       return verdict(
         eq('path', path, ['facts', 'guard', 'decide', 'launch', 'report', 'done']),
         eq('launch order', w.calls.filter(c => c.startsWith('launch:')).map(c => c.split(':')[2]), ['aws-spot-r8g-2xl-c', 'aws-spot-r8g-2xl-a', 'aws-spot-r8g-2xl-b']),
-        eq('gcp skipped (no live price · no table rate)', skips, ['gcp-spot-c2d-16-b', 'gcp-spot-c2d-16-c']),
+        eq('gcp skipped (no live price · no table rate)', skips, loadSpotPolicy().offers.filter(o => o.provider === 'gcp').map(o => o.id)),
         eq('no worker', live, []),
       );
     }),
@@ -384,7 +393,7 @@ export const spotWorkerScenarios: readonly SimWorldScenario[] = [
     run: ({ universeRoot }) => scene(universeRoot, { onDemandStartAllowed: true }, async (w) => {
       w.setPressure(true);
       const path = await w.walk('guardian-spot-workers');
-      return verdict(eq('path', path, ['facts', 'guard', 'decide', 'launch', 'join', 'onboard', 'report', 'done']),
+      return verdict(eq('path', path, ['facts', 'guard', 'decide', 'launch', 'report', 'done', 'prepare', 'done']),
         eq('spot launched', w.fleet().workers.map(x => [x.market, x.state]), [['spot', 'ready']]));
     }),
   },
@@ -429,7 +438,7 @@ export const spotWorkerScenarios: readonly SimWorldScenario[] = [
       w.setPressure(true);
       const path = await w.walk('guardian-spot-workers');
       return verdict(
-        eq('path', path, ['facts', 'guard', 'decide', 'launch', 'join', 'onboard', 'retire', 'report', 'done']),
+        eq('path', path, ['facts', 'guard', 'decide', 'launch', 'report', 'done', 'prepare', 'done']),
         eq('never in pool or registry', [w.burstHosts(), Object.keys(w.registry)], [[], []]),
         eq('terminated', [w.calls.includes('terminate:spot-aws-sim-1'), w.fleet().workers[0].state], [true, 'failed']),
       );

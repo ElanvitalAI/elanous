@@ -14,7 +14,7 @@ import { configuredLandRepo } from '../land-graph/land-repo.js';
 import { landingOwner } from '../org/land-authority.js';
 import { installJsonCommit, parseSuspects, SMOKES, tickRailWatch, type RailWatchDeps, type RailWatchRollbackPolicy, type SmokeResult } from '../land-graph/rail-watch.js';
 import { defaultInstallRoot, readInstallRecord, rollbackDevInstall } from './self-update.js';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { resolveLandRepo } from './land-graph-cli.js';
 import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { opsNumber } from '../kit/ops-values/reader.js';
@@ -22,6 +22,8 @@ import { liveRailIo } from '../kit/stage-ledger/rail-live.js';
 import { openRequest, closeRequest, projectRail, readRailRows, type RailIo } from '../kit/stage-ledger/rail.js';
 import { readDesiredRecord, DESIRED_FILENAME, RAIL_LOCK_FILENAME } from '../kit/stage-ledger/rail-desired.js';
 import { homedir } from 'node:os';
+import { installedVersions } from '../worker/fleet-placement-version.js';
+import { scheduledRunsSwitchedOn } from '../loops/scheduled-runs-root.js';
 
 /** Probe the selected build through the universe-aware launcher, with the operator smoke budget. */
 export function runSmokesWith(bin: string, timeoutMs = opsNumber('rail-watch.yaml#rollback.smoke_timeout_ms'), ids?: readonly string[], busy: () => boolean = () => false): SmokeResult[] {
@@ -46,7 +48,7 @@ export function scheduledToolsSmoke(env: NodeJS.ProcessEnv = process.env, path =
     const { parse } = require('yaml') as typeof import('yaml');
     const tools = (parse(readFileSync(path, 'utf8')) as { scheduled_tools: string[] }).scheduled_tools;
     const missing = tools.filter(t => !Bun.which(t, { PATH: scheduled }) && Bun.which(t, { PATH: env.PATH ?? '' }));
-    return [{ id, ok: !missing.length, detail: missing.length ? `scheduled runs do not find ${missing.join(', ')} by name (PATH=${scheduled.slice(0, 160)})` : 'found' }];
+    return [{ id, ok: !missing.length, ...(missing.length ? { failure: 'missing-tools' as const } : {}), detail: missing.length ? `scheduled runs do not find ${missing.join(', ')} by name (PATH=${scheduled.slice(0, 160)})` : 'found' }];
   } catch (e) { return [{ id, ok: false, detail: `policy unreadable: ${String(e).slice(0, 120)}` }]; }
 }
 
@@ -85,6 +87,15 @@ export function previousSmokeBin(root: string): string | null {
   return existsSync(bin) ? bin : null;
 }
 
+/** Can the build `sha` run the scheduled graphs? It must still be here and read today's ledgers: a build that cannot read them is never used. */
+export function previousTakesRuns(root: string, sha: string, probe: (bin: string) => SmokeResult[]): { from: string; root: string; why?: string } {
+  const from = realpathSync(join(root, 'current', 'node_modules', 'elanous'));
+  const previous = installedVersions(root, [sha], [])?.good;
+  if (!previous) return { from, root: from, why: 'it is no longer installed' };
+  const bad = probe(join(previous.root, 'bin', 'elanous.mjs')).find(s => !s.ok);
+  return { from, root: previous.root, ...(bad ? { why: `${bad.id}: ${bad.detail}` } : {}) };
+}
+
 /** Write the request before touching the installation; DESIRED remains pinned for the rail owner. */
 export function railWatchRollback(io: RailIo, rollback: NonNullable<RailWatchDeps['rollback']>, from: string | null): ReturnType<NonNullable<RailWatchDeps['rollback']>> {
   const desired = readDesiredRecord(join(io.stateRoot, 'rail', DESIRED_FILENAME))?.sha ?? 'unreadable';
@@ -120,6 +131,7 @@ export function defaultRailWatchDeps(over: Partial<RailWatchDeps> = {}): RailWat
     runSmokes: () => [...runSmokesWith(installedBin(), undefined, undefined, () => railWatchBusy(stateRoot)), ...scheduledToolsSmoke()],
     runPreviousSmokes: ids => { const bin = previousSmokeBin(defaultInstallRoot()); return bin ? runSmokesWith(bin, undefined, ids, () => railWatchBusy(stateRoot)) : []; },
     railBusy: () => railWatchBusy(stateRoot),
+    scheduledRuns: { on: scheduledRunsSwitchedOn(stateRoot), take: sha => previousTakesRuns(defaultInstallRoot(), sha, bin => runSmokesWith(bin, undefined, ['version', 'loop-trigger-list'])) },
     landedBetween(from, to) {
       if (!repo.root) return null;
       spawnSync('git', ['-C', repo.root, 'fetch', '-q', 'origin', 'main'], { timeout: 60_000 }); // Source: one fetch so both rail commits are known.
@@ -144,11 +156,24 @@ export function defaultRailWatchDeps(over: Partial<RailWatchDeps> = {}): RailWat
   };
 }
 
-export function registerRailWatch(land: Command, deps: () => RailWatchDeps = () => defaultRailWatchDeps()): void {
+export function registerRailWatch(land: Command, deps: () => RailWatchDeps = defaultRailWatchDeps,
+  pregate = async () => {
+    const { liveHost } = await import('../kit/stage-ledger/rail-live.js');
+    const { hqPregateTarget } = await import('../kit/pregate-runtime/install.js');
+    return hqPregateTarget(liveHost());
+  }): void {
   land.command('rail-watch').description('Post-rail regression watch: smoke the installed build once per rail · confirmed regression of a rail install → roll back to the previous build ⊕ Rx · card suspects + revert commands')
-    .option('--json').action((o: { json?: boolean }) => {
+    .option('--json').action(async (o: { json?: boolean }) => {
       try {
-        const r = tickRailWatch(deps());
+        const d = deps();
+        const result = tickRailWatch(d);
+        const target = await pregate();
+        const check = target && (await import('../kit/pregate-runtime/watch.js')).watchPregate(target, d.stateRoot, d.installedSha());
+        const r = { ...result, ...(check ? { pregate: check } : {}) };
+        if (check && !check.ok) {
+          if (!o.json) console.error(check.issue);
+          process.exitCode = 1;
+        }
         console.log(o.json ? JSON.stringify(r) : `rail-watch · ${r.status} · ${r.prev?.slice(0, 12) ?? '—'} → ${r.sha?.slice(0, 12) ?? '?'}${r.regressed ? ` · regressed ${r.regressed.join(',')} · suspects ${(r.suspects ?? []).map(s => `#${s.pr}`).join(' ') || '—'}` : ''}`);
         if (r.status === 'unknown-sha') process.exitCode = 1;
       } catch (e) { console.error(`rail-watch: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }

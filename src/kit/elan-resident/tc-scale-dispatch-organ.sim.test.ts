@@ -17,6 +17,7 @@ import { Database } from 'bun:sqlite';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setGitCommandRunnerForTesting } from '../../git-fs/runner.js';
 import { lintAgentDir } from '../../loop-agent/v3/agent-yaml.js';
 import { elanOrganObserveWith, type KindRunner } from '../../loop-agent/v3/kind-runners.js';
 import { runListedTick } from '../../loop-agent/v3/listed-tick.js';
@@ -30,7 +31,7 @@ const T0 = new Date('2026-12-19T00:00:00.000Z');
 const MIN = 60_000; // 출처: #40065 test clock unit — one minute in ms
 const at = (m: number): Date => new Date(T0.getTime() + m * MIN);
 const roots: string[] = [];
-afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
+afterEach(() => { setGitCommandRunnerForTesting(undefined); for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
 const AGENT = 'tc-super-agent';
 type Compiled = NonNullable<ReturnType<typeof lintAgentDir>['compiled']>;
 const shipped = (): Compiled => {
@@ -52,11 +53,13 @@ function world(): string {
     CREATE TABLE assignments (feature_id TEXT NOT NULL, version TEXT NOT NULL, status TEXT NOT NULL, owner TEXT, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL, priority TEXT, PRIMARY KEY(feature_id, version));
     CREATE TABLE release_schedules (version TEXT PRIMARY KEY, cut_at TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL);`);
   db.run(`INSERT INTO release_schedules VALUES ('0.4.20', '2026-12-20T19:00:00.000Z', '2026-12-10T00:00:00.000Z', 'sim')`);
-  for (let i = 0; i < 230; i++) {
-    const id = `TC-WAIT-${String(i).padStart(3, '0')}`; const since = at(-200 + i % 60).toISOString();
-    db.run('INSERT INTO features VALUES (?, ?, ?, NULL, ?)', [id, id, 'TC', since]);
-    db.run('INSERT INTO assignments VALUES (?, ?, ?, NULL, ?, ?, ?)', [id, '0.4.20', 'yellow', since, 'sim', 'P1']);
-  }
+  db.transaction(() => {
+    for (let i = 0; i < 230; i++) {
+      const id = `TC-WAIT-${String(i).padStart(3, '0')}`; const since = at(-200 + i % 60).toISOString();
+      db.run('INSERT INTO features VALUES (?, ?, ?, NULL, ?)', [id, id, 'TC', since]);
+      db.run('INSERT INTO assignments VALUES (?, ?, ?, NULL, ?, ?, ?)', [id, '0.4.20', 'yellow', since, 'sim', 'P1']);
+    }
+  })();
   db.close();
   return root;
 }
@@ -86,9 +89,11 @@ async function tick(root: string, now: Date, seen: Seen, compiled: Compiled) {
 
 const idleSection = (user: string): string => { const i = user.indexOf('## 지금 대상이 없는 기관'); return i < 0 ? '' : user.slice(i, user.indexOf('\n## ', i + 3) > 0 ? user.indexOf('\n## ', i + 3) : undefined); };
 const missingScale = (seen: Seen): number => seen.contracts.flatMap(c => c.records).filter(r => r.kind === 'missing-organ' && String(r.organ).includes('scale-dispatch')).length;
-const frontRows = (root: string) => readRx(prescriptionsPath(root, 'tc'));
+const frontRows = (root: string) => readRx(prescriptionsPath(root, 'tc')).filter(r => ['seat_cells_waiting', 'oldest_cell_wait_min'].includes(r.kpi));
 
 async function breachWalk(compiled: Compiled) {
+  // Rail install lag is unrelated to this scene: no uninstalled landings, regardless of host Git history.
+  setGitCommandRunnerForTesting(() => ({ status: 0, stdout: '', stderr: '' }));
   const root = world();
   const seen: Seen = { users: [], contracts: [] };
   await tick(root, T0, seen, compiled);
@@ -107,6 +112,7 @@ describe('TC-SCALE-DISPATCH-ORGAN', () => {
   test('BREACH: count breach → one ladder row (DSP → GUARDIAN → OP) · the brain turn shows no idle scale-dispatch · 0 missing scale-dispatch', async () => {
     const { root, seen } = await breachWalk(shipped());
     const rows = frontRows(root);
+    console.log('DIAGNOSTIC rows', JSON.stringify(rows.map(r => ({ kpi: r.kpi, actor: r.actor, symptom: r.symptom }))));
     expect(rows.length).toBe(1);
     expect(rows[0]!.actor).toBe('DSP');
     expect(rows[0]!.succession[0]).toBe('GUARDIAN');

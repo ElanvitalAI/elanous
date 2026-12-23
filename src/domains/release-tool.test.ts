@@ -49,7 +49,7 @@ test('status returns KST schedule, counts, red identities, yellow owners, latest
   expect(output.text).toContain('컷 D-1 (23시간)');
   expect(output.text).toContain('TC 1');
   expect(output.text).toContain('done · 끝 노드 publish');
-  expect((output.structured.releases as any[])[0].counts).toEqual({ green: 2, yellow: 1, red: 1, done: 0 });
+  expect((output.structured.releases as any[])[0].counts).toEqual({ green: 2, yellow: 1, red: 1, done: 0, proofWait: 0 });
   const cards = parseElanousCard(output.text);
   expect(cards.map(card => card.kind)).toEqual(['release-schedule', 'release-checklist']);
   expect(cards[0]?.items[0]).toMatchObject({ title: '0.2.10 컷', due: '2026-10-03', daysLeft: 1 });

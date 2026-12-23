@@ -281,4 +281,13 @@ describe('gate host pin', () => {
     expect(result.reason).toContain('host-not-gate-host');
     expect(runner.scripts).toHaveLength(0);
   });
+
+  test('a killed remote run (exit 137 or 143) is «unmeasured», never fail', async () => {
+    for (const rc of [137, 143]) {
+      const runner = fakeRunner({ ssh: RAN(rc) });
+      const result = await runTrainGateOnHost({ repo: '/r', commit: COMMIT, baseSha: BASE, changedFiles: ['src/a.ts'], settings }, runner, { observe: () => {} });
+      expect(result.outcome).toBe('unmeasured');
+      expect(result.reason).toContain(`exit ${rc}`);
+    }
+  });
 });

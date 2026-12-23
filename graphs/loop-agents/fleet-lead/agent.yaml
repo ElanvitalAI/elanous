@@ -26,6 +26,9 @@ kpis:
   - { name: repair_chain_stall_min, from: { file: last-tick.json, path: repair_chain_stall_min }, at_most: $policies.stall_min, unit: min }
 supervises:
   - { graph: fleet-conductor, kpis: *metrics }
+  - { graph: fleet-refill, kpis: [] }
+  - { graph: fleet-ship, kpis: [] }
+  - { graph: fleet-spot-move, kpis: [] }
 body:
   entry_node: finish
   terminal_nodes: [done, failed]

@@ -117,10 +117,10 @@ export function registerPulseCommands(program: Command): void {
       const root = elanousStateRoot(); const now = new Date();
       if (o.stop) {
         const closed = f.closeFast(root, 'stop', o.by.toUpperCase(), now);
-        const pl = await import('../kit/op-phase/live.js'); const ph = await import('../kit/op-phase/index.js');
+        const pl = await import('../kit/op-phase/live.js');
         const pp = pl.livePhasePolicy();
         const cur = pl.liveActive(root, now.getTime()).active;
-        if (cur.fast) { const r = ph.decideSet({ phase: pp.defaultPhase, budgets: {}, by: o.by.toUpperCase(), why: o.why || 'eln pulse fast --stop' }, pp, pl.standingTargets(), pl.liveCaps(pp), now, pl.liveDeciderTargets(root)); if (r.ok) pl.appendRow(root, r.row); }
+        if (cur.fast) { const r = pl.liveSet(root, { phase: pp.defaultPhase, budgets: {}, by: o.by.toUpperCase(), why: o.why || 'eln pulse fast --stop' }, now); if (r.ok) pl.appendRow(root, r.row); }
         console.log(closed || cur.fast ? `FAST 닫음 (${o.by.toUpperCase()}) — 국면 ${pp.defaultPhase} · 보통 규칙으로 복귀` : 'FAST 창 없음');
         return;
       }
@@ -133,12 +133,10 @@ export function registerPulseCommands(program: Command): void {
       const forMin = o.for === undefined ? null : f.parseWindowMin(o.for);
       if (o.for !== undefined && forMin === null) { console.error(`pulse fast: --for ${o.for} — use 90m · 2h · 1h30m`); process.exitCode = 2; return; }
       // OP-PHASE-LEDGER: FAST is absorbed into the phase — opening FAST = `eln phase set ACCEL` (one desired row · every subscriber converges)
-      const ph = await import('../kit/op-phase/index.js');
       const pl = await import('../kit/op-phase/live.js');
       const policy = liveFastPolicy();
-      const pp = pl.livePhasePolicy();
-      const untilMs = now.getTime() + (forMin ?? policy.defaultWindowMin) * 60_000;
-      const r = ph.decideSet({ phase: 'ACCEL', budgets: {}, untilMs, by: o.by.toUpperCase(), why: o.why || 'eln pulse fast' }, pp, pl.standingTargets(), pl.liveCaps(pp), now, pl.liveDeciderTargets(root)); // PHASE-TARGET-CARRY
+      const r = pl.liveSet(root, { phase: 'ACCEL', budgets: {}, untilMs: now.getTime() + (forMin ?? policy.defaultWindowMin) * 60_000, by: o.by.toUpperCase(), why: o.why || 'eln pulse fast' }, now); // PHASE-TARGET-CARRY
+
       if (!r.ok) { console.error(`pulse fast → phase ACCEL 거부: ${r.error}`); if (r.row) pl.appendRow(root, r.row); process.exitCode = 1; return; }
       const committed = pl.appendRow(root, r.row, 'renew');
       const kept = committed.until !== r.row.until;

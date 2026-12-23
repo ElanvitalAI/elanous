@@ -38,10 +38,10 @@ export function readPhase(root: string): string {
 
 async function record(event: string, data: Record<string, unknown>): Promise<void> {
   try {
-    const { registerLogStoreSink, setLogInstanceName } = await import('../src/mss/logging/log-store.js');
+    const { LOG_RETENTION_DEFAULTS, registerLogStoreSink, setLogInstanceName } = await import('../src/mss/logging/log-store.js');
     const config = getUserConfig().logs;
     setLogInstanceName(config.instanceName);
-    const off = registerLogStoreSink(s => debug.registerSink(s), 'scheduler', config.retention);
+    const off = registerLogStoreSink(s => debug.registerSink(s), 'scheduler', LOG_RETENTION_DEFAULTS);
     if (!off) throw new Error('lifecycle log sink unavailable');
     try { debug.log('memory.lifecycle', event, data); } finally { off(); }
   } catch (error) {

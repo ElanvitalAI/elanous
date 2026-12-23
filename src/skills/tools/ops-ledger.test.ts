@@ -17,6 +17,7 @@ import { effectiveInstanceRoot, releaseLedgerRoot } from '../../instance/resolve
 import { listChecklist } from '../../release-loop/checklist.js';
 import {
   buildMsgListTool,
+  webMail,
   buildMsgPostTool,
   dispatchMsgAck,
   dispatchMsgList,
@@ -48,6 +49,30 @@ describe('ops-ledger msg tools (우편)', () => {
     dir = mkdtempSync(join(tmpdir(), 'ops-ledger-msg-'));
     const dbPath = join(dir, 'messages.db');
     msgDeps = { openStore: () => new MsgStore(dbPath) };
+  });
+
+  test('web mail pins sender, ignores envelope injection and isolates replies', async () => {
+    const audit = spyOn(debug, 'log');
+    const post = { recipientId: 'OP', body: '@MK 그대로', from: 'TC', replyTo: 77 };
+    for (const audience of ['unknown', 'member', undefined] as const) {
+      expect((await webMail(audience, 'a', {}, msgDeps)).seats).toEqual([]);
+      await expect(webMail(audience, 'a', post, msgDeps)).rejects.toThrow('operator');
+    }
+    expect(audit).toHaveBeenCalledWith('webchat.mail', 'refused', { audience: 'member', reason: 'operator' });
+    expect(audit).toHaveBeenCalledWith('webchat.mail', 'refused', { audience: 'unknown', reason: 'operator' });
+    audit.mockRestore();
+    await expect(webMail('operator', 'a', { ...post, attachmentIds: ['../other'] }, msgDeps)).rejects.toThrow('attachment');
+    await expect(webMail('operator', 'a', { ...post, recipientId: 'ALL' }, msgDeps)).rejects.toThrow('recipient');
+    const sent = await webMail('operator', 'a', post, msgDeps);
+    const store = msgDeps.openStore!();
+    try {
+      const original = store.getMessage(sent.id!)!;
+      expect(original).toMatchObject({ from: 'HUMAN-WEB', to: 'OP', body: post.body });
+      expect(original.replyTo).toBeUndefined();
+      store.post({ from: 'OP', to: original.from, body: '확인', replyTo: original.id });
+    } finally { store.close(); }
+    expect((await webMail('operator', 'a', {}, msgDeps)).items.map(m => m.body)).toEqual([post.body, '확인']);
+    expect((await webMail('operator', 'b', {}, msgDeps)).items).toEqual([]);
   });
 
   afterEach(() => {

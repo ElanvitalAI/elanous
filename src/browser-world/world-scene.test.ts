@@ -41,7 +41,7 @@ const page = { url: 'https://dart.fss.or.kr/report/1', title: 'Q3 report', selec
 describe('policy and context', () => {
   test('the shipped verbs, consent modes and step kinds', () => {
     expect(policy.verbs.map((v) => `${v.id}:${v.via}:${v.consent}:${v.step}`)).toEqual([
-      'recall:mcp:none:read', 'verify:mcp:once:verify', 'hwp:mcp:once:doc', 'sheet:mcp:once:doc',
+      'kr-site-handoff:kr-site-handoff:none:decide', 'recall:mcp:none:read', 'verify:mcp:once:verify', 'hwp:mcp:once:doc', 'sheet:mcp:once:doc',
       'kr-docs:kr-docs:each:doc',
       'shell:local:each:act', 'implement:mcp:card:implement', 'elan:cli:card:dispatch', 'member-publish:member-publish:each:act',
     ]);
@@ -151,7 +151,7 @@ describe('scene: verbs from a page', () => {
     expect(out).toMatchObject({ status: 'failed', text: 'Elanous is not running on this computer — start it (`elanous nexus start`) and try again.' });
     expect(down.bridge.ledger.list()[0]!.code).toBe('daemon-down');
     const partial = bridgeWith(fakePorts(['memory_recall']));
-    expect((await partial.bridge.verbs()).map((v) => `${v.id}:${v.available}`)).toEqual(['recall:true', 'verify:false', 'hwp:false', 'sheet:false', 'kr-docs:true', 'shell:true', 'implement:false', 'elan:true', 'member-publish:false']);
+    expect((await partial.bridge.verbs()).map((v) => `${v.id}:${v.available}`)).toEqual(['kr-site-handoff:true', 'recall:true', 'verify:false', 'hwp:false', 'sheet:false', 'kr-docs:true', 'shell:true', 'implement:false', 'elan:true', 'member-publish:false']);
     expect(listedName(['SkillExec'], 'skill_exec')).toBe('SkillExec');
     expect(listedName(['SkillExec'], 'skill_list')).toBe(null);
   });
@@ -289,7 +289,7 @@ describe('scene: side panel → extension → hub → Elanous', () => {
     await ext.share(7);
 
     const verbs = await ext.worldCall({ op: 'verbs' }) as Array<{ id: string; available: boolean }>;
-    expect(verbs.map((v) => v.id)).toEqual(['recall', 'verify', 'hwp', 'sheet', 'kr-docs', 'shell', 'implement', 'elan', 'member-publish']);
+    expect(verbs.map((v) => v.id)).toEqual(['kr-site-handoff', 'recall', 'verify', 'hwp', 'sheet', 'kr-docs', 'shell', 'implement', 'elan', 'member-publish']);
     expect(await ext.worldCall({ op: 'page' })).toEqual({ url: 'https://dart.fss.or.kr/report/1', title: 'Q3 report' });
 
     const recall = await ext.worldCall({ op: 'run', verb: 'recall' }) as { status: string; text: string };

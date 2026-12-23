@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-50194-PROOF": {
+      "expect": "green",
+      "reason": "Machine identities must prove distinct remote hosts.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

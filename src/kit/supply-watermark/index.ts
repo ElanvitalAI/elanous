@@ -3,6 +3,7 @@ import { parse } from 'yaml';
 import type { ChecklistItem } from '../../release-loop/checklist.js';
 import { renderGoalContractSection } from '../../self-implement/goal-contract-fields.js';
 import { prCellIds } from '../cell-busy/index.js';
+import { draftRows } from '../goal-contract/copied-rows.js';
 
 export interface WatermarkPolicy {
   queue_below: number;
@@ -92,7 +93,7 @@ function buildSupplyGoal(c: ChecklistItem, version: string, files: readonly stri
     contract: 'goal-contract@1',
     core: [{ id: 'C1', claim, security4: 'none', proof: { kind: 'sim', ref: `ops/${c.id}-CORE`, status: 'new' } }],
     edges: [{
-      id: 'E1', case: '완료 조건을 충족하지 못한 입력', expect: 'fixed',
+      id: 'E1', case: draftRows(claim).edge, expect: 'fixed',
       proof: { kind: 'sim', ref: `ops/${c.id}-EDGE`, status: 'new' },
     }],
     proof_budget: { scenes_max: 8, seeds: 5 },

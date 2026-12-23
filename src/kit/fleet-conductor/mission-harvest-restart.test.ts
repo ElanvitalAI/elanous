@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadFleetConductorPolicy, nodeHarvest, readLedger, type ConductorPorts } from './graph-nodes.js';
+import { nodeShipRound } from './ship-round.js';
 import { conductorTestDir } from './conductor-test-dir.js';
 import { loadMissionHarvestPolicy, readMissionInbox, registerSupervisorMission } from './mission-harvest.js';
 
@@ -42,7 +43,9 @@ test('concurrent duplicate registration processes are adopted once and ship once
     } as unknown as ConductorPorts;
     const deps = { dir, now: new Date(), policy: loadFleetConductorPolicy(), missionHarvest: policy, ports, runId: 'concurrent' };
     nodeHarvest(deps);
+    await nodeShipRound(deps);
     nodeHarvest({ ...deps, runId: 'restart' });
+    await nodeShipRound({ ...deps, runId: 'restart' });
     expect(ships).toEqual([sample.branch]);
     const events = readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(events.filter(e => e.kind === 'mission-harvest-adopted')).toHaveLength(1);
@@ -50,7 +53,7 @@ test('concurrent duplicate registration processes are adopted once and ship once
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('duplicate mission registrations survive a conductor restart and yield one ship', () => {
+test('duplicate mission registrations survive a conductor restart and yield one ship', async () => {
   const dir = conductorTestDir('mission-restart-');
   try {
     const policy = loadFleetConductorPolicy();
@@ -68,13 +71,16 @@ test('duplicate mission registrations survive a conductor restart and yield one 
     } as unknown as ConductorPorts;
     const first = { dir, now, policy, missionHarvest, ports, runId: 'before-restart' };
     nodeHarvest(first);
+    await nodeShipRound(first);
     expect(shipments).toEqual([]);
     expect(Object.keys(readLedger(first).batches)).toEqual([`mission-${registration.missionId}`]);
     running = false;
     // A new dependency object and run ID model restart; only the on-disk ledger and inbox carry state.
     const restarted = { dir, now: new Date(now.getTime() + 1000), policy: loadFleetConductorPolicy(), missionHarvest: loadMissionHarvestPolicy(), ports, runId: 'after-restart' };
     nodeHarvest(restarted);
+    await nodeShipRound(restarted);
     nodeHarvest({ ...restarted, runId: 'later-tick' });
+    await nodeShipRound({ ...restarted, runId: 'later-tick' });
     expect(shipments).toEqual(['OP/sim-restart']);
     const events = readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(events.filter(e => e.kind === 'mission-harvest-adopted')).toHaveLength(1);

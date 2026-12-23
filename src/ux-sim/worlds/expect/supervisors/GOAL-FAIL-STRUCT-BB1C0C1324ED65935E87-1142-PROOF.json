@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-BB1C0C1324ED65935E87-1142-PROOF": {
+      "expect": "green",
+      "reason": "Repeated train size defers are queue waits for both manager and audit, not refusal spikes.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

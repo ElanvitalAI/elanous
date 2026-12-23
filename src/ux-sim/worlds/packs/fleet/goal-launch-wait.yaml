@@ -1,0 +1,15 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-LAUNCH-WAIT-SAYS-WHY
+    module: src/ux-sim/sim-world/fleet/goal-launch-wait.ts
+  - id: GOAL-LAUNCH-WAIT-GOES-FIRST
+    module: src/ux-sim/sim-world/fleet/goal-launch-wait.ts
+  - id: GOAL-LAUNCH-WAIT-ON-MAIN
+    module: src/ux-sim/sim-world/fleet/goal-launch-wait.ts
+  - id: GOAL-LAUNCH-WAIT-FIRST-HANDED-BACK
+    module: src/ux-sim/sim-world/fleet/goal-launch-wait.ts
+  - id: GOAL-LAUNCH-WAIT-LAUNCH-FAILED
+    module: src/ux-sim/sim-world/fleet/goal-launch-wait.ts
+  - id: GOAL-HARVEST-CLOSED-IS-NOT-MERGED
+    module: src/ux-sim/sim-world/fleet/goal-launch-wait.ts

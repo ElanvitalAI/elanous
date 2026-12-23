@@ -19,3 +19,5 @@ scenarios:
     module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-ROOM-BY-BODY-COST-PROOF.ts
   - id: FLEET-ROOM-BY-BODY-COST-ROOT-DISK-UNKNOWN
     module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-ROOM-BY-BODY-COST-PROOF.ts
+  - id: FLEET-ROOM-BY-BODY-COST-READ-ONCE
+    module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-ROOM-BY-BODY-COST-PROOF.ts

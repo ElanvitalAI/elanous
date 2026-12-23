@@ -10,7 +10,7 @@ import { judgeEvidenceDemand } from '../../../kit/stage-slots/judge-evidence.js'
 import { measureStageSlots, writeStageSlotsSnapshot, stageSlotsSnapshotPath } from '../../../kit/stage-slots/live.js';
 import { foldStageTable } from '../../../kit/stage-capacity/index.js';
 import { gatherReadings, loadStageCapacity } from '../../../kit/stage-capacity/live.js';
-import { fleetShare, stageOrder } from '../../../kit/fleet-conductor/stage-share.js';
+import { fleetShare, shareBounds, stageOrder } from '../../../kit/fleet-conductor/stage-share.js';
 import { kindOf } from '../../../kit/fleet-conductor/index.js';
 import { loadFleetConductorPolicy } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { decisionShards } from '../../../kit/judge-queue/shards.js';
@@ -61,11 +61,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const policy = loadStageCapacity(undefined, undefined, root);
       const share = () => fleetShare(foldStageTable(gatherReadings(root, now, policy, {
         idleWithWork: null, pregateWaiting: null, pregateRoom: null, landsPerHour: null,
-      }), 50, policy, now));
-      assert.equal(share()['judge-evidence'], 1);
+      }), 50, policy, now), shareBounds(root));
+      assert.ok(Math.abs(share()['judge-evidence'] - 0.4) < 1e-9); // the rest is the floor of new work (FLEET-SHARE-BOUNDS)
       const conductor = loadFleetConductorPolicy(undefined, root);
       assert.equal(kindOf('SCENE-AUTHOR-' + 'A'.repeat(24), conductor), 'sim-scene');
-      assert.equal(stageOrder(['implement', 'sim-scene'], share(), k => k, () => 'P0')[0], 'sim-scene');
+      assert.equal(stageOrder(['implement', 'implement', 'sim-scene'], share(), k => k, () => 'P0')[1], 'sim-scene');
       const store = liveDeskStore(root), kinds = loadJobKinds();
       for (const [i, row] of queue.entries()) {
         const request: Parameters<typeof submit>[2] = { by: 'JUDGE-BUTLER', ...(i % 2

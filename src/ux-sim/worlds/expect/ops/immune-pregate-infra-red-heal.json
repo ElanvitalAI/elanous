@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"ops/IMMUNE-PREGATE-INFRA-RED-HEAL":{"expect":"green","greenSince":"2026-12-22","reason":"An infrastructure failure retries on another host and completes green."}}}

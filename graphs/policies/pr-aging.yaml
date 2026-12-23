@@ -47,10 +47,12 @@ close_proposal:
 #            the head older than pregate_fresh_hours → one case to the writer seat (kit/incident · domain pr-triage)
 #   ready    a draft ⊕ a same-head receipt whose status is in green_statuses ⊕ base main → `gh pr ready`
 #   pregate  a draft with no same-head receipt ⊕ head updated within pregate_fresh_hours → `pregate <PR> --light` (one job per head)
+#            a draft no gate ever looked at stays in this class until candidate_idle_hours (12-23: after its first day it was never sent again)
 #   candidate no cell ⊕ (same head as another open PR · or head unchanged ≥ candidate_idle_hours) → close-candidate list only
 #   wait     everything else (counted)
 triage:
   lead_batch_size: 5
+  on_main_closes_max: 20             # closes by its lines on main, or of one commit opened twice, until somebody read them; 0 = none
   cleanup_stale_hours: 12
   room_max_age_min: 30
   green_statuses: [LIGHT_PASS_NOT_FULL_GATE, GATES_PASS_REVIEW_REQUIRED]   # SUMMARY.json status of a PREGATE-GREEN receipt
@@ -97,7 +99,7 @@ triage:
   # · no hold marker) pregate, or ready on a same-head GREEN · abandoned (idle ≥ abandoned_hours ⊕ cell in close_cell_statuses or a
   # newer same-cell duplicate) close proposal (a candidate row in pr-triage.jsonl · never closed by this rule). Delete this block = off.
   harvest:
-    agent_branch_prefixes: [fleet/implement-, capsule/, self-impl/]
+    agent_branch_prefixes: [fleet/, capsule/, self-impl/]
     agent_keep_labels: [elanous:keep]
     idle_hours: 2
     abandoned_hours: 72
@@ -107,6 +109,7 @@ triage:
   # budget_ms keeps what it has and the next one goes on. rules = the text those answers follow: any edit drops them all.
   answers:
     budget_ms: 70000
+    run_budget_ms: 300000 # the run that acts: what it has no time to read waits for the next run, the rest is acted on
     max_age_hours: 6
     rules: [src/land-graph/review-hold.ts, src/land-graph/op-core-waiver.ts, src/kit/receipt-identity, src/kit/receipt-carry, src/kit/receipt,
       src/kit/smart-merge/delta.ts, src/kit/land-overlap, graphs/policies/land-review-hold.yaml, graphs/policies/land-no-spin.yaml, graphs/policies/security-review.yaml,
@@ -134,6 +137,8 @@ triage:
     riding_train_hours: 6
     judge_idle_hours: 72
     close_per_run: 40
+    close_gap_ms: 3000                  # one close is three REST calls; a burst trips the secondary rate limit
+    person_words: [customer, 고객, payment, billing, 결제]   # in a title or a label: a person closes it (money paths = judging.yaml same_pr_fix)
     every_hours: 24                     # daily ⊕ sooner when the open set is over open_prs_over (burst cooldown between)
     open_prs_over: 300
     burst_cooldown_hours: 2
@@ -152,5 +157,6 @@ triage:
 inventory:
   draft_stale_hours: 24            # draft_stale_24h — a draft whose head is unchanged this long
   untouched_after_fail_hours: 4    # red_fail_untouched_4h — a same-head pregate RED / review FAIL with no new commit this long
+  passed_waiting_hours: 1          # passed_waiting_1h — an open PR whose head passed this long ago (each with the one word it waits on)
   age_percentile: 90               # pr_age_p90_h — nearest-rank percentile of open PR age (createdAt)
   max_age_min: 180                 # pr-triage.json older than this = the stage reads unmeasured (the trigger wakes ≥ every snapshot refresh · cooldown 30)

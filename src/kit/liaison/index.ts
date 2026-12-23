@@ -324,7 +324,7 @@ export interface Situation {
   readonly pregateCoreProofRed?: number | null; readonly pregateCoreProofUnmeasured?: number | null; readonly pregateRatchetRed?: number | null;
   /** PR-INVENTORY-KPI (A = TC · R = DSP ⊕ PR triage) — the «PR 재고» stage from pr-triage.json `inventory` (kit/pr-aging/inventory) ·
    *  null = not measured (no / stale triage file · every fact unknown — never 0) · absent = not read. */
-  readonly openPrInventory?: number | null; readonly prAgeP90H?: number | null; readonly draftStale24h?: number | null; readonly redFailUntouched4h?: number | null;
+  readonly openPrInventory?: number | null; readonly prAgeP90H?: number | null; readonly draftStale24h?: number | null; readonly redFailUntouched4h?: number | null; readonly passedWaiting1h?: number | null;
   readonly landsPerH: number | null; readonly greensPerH: number | null;
   readonly targets: { readonly lands_per_hour: number; readonly greens_per_hour: number };
   readonly slots: number | null; readonly readyPrs: number | null; readonly idleHands: number | null;

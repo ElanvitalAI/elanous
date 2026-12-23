@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-51121-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-7C22F36E47EE96DD68E4-1899",
+      "reason": "A real merge of four main files and a second guarded push retain the original repair pin."
+    }
+  }
+}

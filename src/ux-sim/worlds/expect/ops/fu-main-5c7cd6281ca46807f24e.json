@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-5C7CD6281CA46807F24E": {
+      "expect": "green",
+      "reason": "The real ladder and synthetic conductor retry and PR harvest pass.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

@@ -12,11 +12,12 @@ import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const head = (n: number) => String(n).padStart(40, 'a');
 const NEW = 'LATER-REGISTERED-SCENE';
+const LOWER = 'later-registered-in-small-letters';
 const diff = (file: string, line: string) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -0,0 +1 @@\n+${line}\n`;
 const pack = 'src/ux-sim/worlds/packs/ops/x.yaml';
 const OWN: Record<number, string> = {
   1: diff(pack, '  - { id: SOME-OTHER-SCENE }'), // touches a scene path, never names the new scene
-  2: diff(pack, `  - { id: ${NEW} }`), // its own pack row, registered only after it was read
+  2: diff(pack, `  - { id: ${NEW} } # ${LOWER}`), // its own pack row, registered only after it was read
   3: diff('src/plain.ts', `const note = '${NEW}';`), // names it outside the scene paths: binds nothing
   4: diff(pack, `  - { id: ${NEW}-LONGER }`), // a longer name is another scene
 };
@@ -50,14 +51,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const added = tick(), after = tick();
       registry = new Map([...registry, ['UNRELATED-SCENE', 'ops']]);
       const unrelated = tick();
+      registry = new Map([...registry, [LOWER, 'ops']]);
+      const lower = tick();
       // Rows written before this change carry no names: a registration still re-reads them.
       const saved = JSON.parse(readFileSync(file, 'utf8')) as { rows: Record<string, { facts: { diffNames?: string[] } }> };
       for (const row of Object.values(saved.rows)) delete row.facts.diffNames;
       writeFileSync(file, JSON.stringify(saved));
       registry = new Map([...registry, ['ONE-MORE-SCENE', 'ops']]);
       const unknown = tick();
-      ctx.recorder.event('sign-cache.scene-names', { cold, warm, added, after, unrelated, unknown });
-      assert.deepEqual({ cold, warm, added, after, unrelated, unknown }, { cold: prs, warm: [], added: [2], after: [], unrelated: [], unknown: [1, 2, 4] });
+      ctx.recorder.event('sign-cache.scene-names', { cold, warm, added, after, unrelated, lower, unknown });
+      assert.deepEqual({ cold, warm, added, after, unrelated, lower, unknown }, { cold: prs, warm: [], added: [2], after: [], unrelated: [], lower: [2], unknown: [1, 2, 4] });
       return { ok: true };
     } catch (e) { return simWorldFailure(String(e)); }
   },

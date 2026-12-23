@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: CEO-TICK-READS-THE-STAGES, module: src/ux-sim/sim-world/supervisors/CEO-TICK-READS-THE-STAGES.ts }

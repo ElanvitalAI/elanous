@@ -1,0 +1,6 @@
+# RUN-TABLE — one read-only page of everything that runs (src/kit/run-table). DSP and RUN-DOCTOR read the same page.
+version: 1
+ended_h: 6              # a try that ended without a PR stays on the page this long
+quiet_min: 20           # a run with no sign of progress for this long is marked quiet
+late_min: 15            # a part measured longer ago than this is shown with its time and marked late
+walks_h: 24             # what a body did on its graph stays on the page this long

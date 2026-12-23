@@ -65,7 +65,7 @@ git update-ref refs/remotes/origin/main ${main} "$prior"`);
 export function finishSpotRepair(repo: string, host: string, target: RepairTarget, read: ReadPr, policy: FleetConductorPolicy,
   envelope: BatchEnvelope): BatchEnvelope {
   if (envelope.state !== 'done') return envelope;
-  const match = /^CAPSULE_SHIP (\S+) branch=([\w./-]+) head=([a-f0-9]{40}) original=([a-f0-9]{40})$/.exec(envelope.summary.trim().split('\n').at(-1)!);
+  const match = /^CAPSULE_SHIP (\S+) branch=([\w./-]+) head=([a-f0-9]{40}) original=([a-f0-9]{40})( tests=red)?$/.exec(envelope.summary.trim().split('\n').at(-1)!);
   if (!match || match[1] !== envelope.id || match[4] !== target.head)
     return { ...envelope, state: 'failed', summary: 'missing or mismatched HQ repair receipt' };
   const branch = match[2]!, expectedHead = match[3]!;
@@ -77,7 +77,7 @@ export function finishSpotRepair(repo: string, host: string, target: RepairTarge
     repair: { ...target, stillOpen } }, policy, repo);
   // The repair owner recognizes this exact stranded line and retries on the host holding the commit.
   return ship.ok
-    ? { ...envelope, summary: `CHILD_RESULT ${envelope.id} pr=${target.pr} head=${ship.head.slice(0, 12)} tests=gate via HQ` }
+    ? { ...envelope, summary: `CHILD_RESULT ${envelope.id} pr=${target.pr} head=${ship.head.slice(0, 12)} tests=${match[5] ? 'red' : 'gate'} via HQ` }
     : { ...envelope, state: 'failed', summary: `repair: stranded ${branch} ${expectedHead} — not on ${target.branch} · ${ship.detail}` };
 }
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COUNCIL-CHAIR-READS-THE-TABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The model that picks the cause is handed every stage with its number, target and queue, and what each choice stands for."
+    }
+  }
+}

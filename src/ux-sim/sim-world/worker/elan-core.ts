@@ -9,7 +9,7 @@
 //   V5-CORE-SELF-DESTRUCT every organ fails → self-destruct at max_failures · one state.health incident · retired · organs 0
 //   V5-CORE-FLEET-SIX   the Elan on the fleet face: spawn · observe · send · steer · collect · stop (stop = self-destruct)
 //   V5-CORE-WORLDS      the same template in a federation world (guide answers · board · receptor owner · secrets) and a
-//                       single-PC world (no guide → minimal · log only · held) — both done
+//                       single-PC world (no guide → minimal · missing places held · no false completion)
 //   V5-CORE-WEIGHT      «README 한 줄» → feather with 0 device calls · «착지 수리 5건» → heavy (parallel 3) stepping down to normal
 //   V5-CORE-GROW        one Elan grows feather → normal → heavy (subagent · hand · child-harness fail, ta ok) · same memory graph ·
 //                       organs left working 0
@@ -99,7 +99,7 @@ function rig(ctx: SimWorldScenarioContext, script: (organ: string, goal: string)
   const base = (name: 'federation' | 'pc'): ElanWorld => {
     const m = minimalWorld({ stateRoot: join(dir, name), localOrgan: 'subagent', cwd: join(dir, 'repo'), universe: 'sim', envKeep: ['PATH'] });
     if (name === 'pc') return m;
-    return { ...m, name: 'federation', minimal: false, organs: ['subagent', 'hand', 'child-harness', 'ta'], secrets: ['github-token'], skillsAvailable: [],
+    return { ...m, name: 'federation', minimal: false, host: { hostname: 'sim-federation', totalRamMb: 65536, freeRamMb: 52000, cpus: 16, load1: 0 }, organs: ['subagent', 'hand', 'child-harness', 'ta'], secrets: ['github-token'], skillsAvailable: [],
       locations: { repo: join(dir, 'repo'), train: 'train:land', gate: 'gate:pregate' }, signalBoard: join(dir, 'federation', 'board.jsonl'),
       receptors: (kind) => (kind === 'need.resource' ? { owner: 'RESOURCE-OWNER', subscribers: [] } : kind === 'state.health' ? { owner: 'HEALTH-OWNER', subscribers: [] } : kind === 'result.pr-ready' ? { owner: 'TRAIN-OWNER', subscribers: ['JUDGE-OWNER'] } : null) };
   };
@@ -228,7 +228,7 @@ async function fleetSix(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
     if (!se.ok || !st.ok) return fail('send-steer', JSON.stringify([se, st]));
     if (R.organs.steered.join('|') !== 'keep the diff small|only the README') return fail('steered', R.organs.steered.join('|'));
     const mid = await R.fleet.collect(sp.workerId);
-    if ('refused' in mid || mid.final || !mid.tail?.startsWith('elan-land-repair-task-1 run · feather')) return fail('collect-mid', JSON.stringify(mid));
+    if ('refused' in mid || mid.final || !mid.tail?.startsWith('elan-land-repair-task-1 run · normal')) return fail('collect-mid', JSON.stringify(mid));
     const stop = await R.fleet.stop(sp.workerId, 'parent moved on');
     if (!stop.ok || stop.detail !== 'Elan elan-land-repair-task-1 self-destructed: parent moved on') return fail('stop', JSON.stringify(stop));
     const end = await R.fleet.collect(sp.workerId);
@@ -250,13 +250,13 @@ async function worlds(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
     if (typeof fed === 'string' || typeof pc === 'string') return fail('start', `${fed} / ${pc}`);
     if (fed.world.name !== 'federation' || fed.world.minimal || fed.world.reason !== 'world guide answered (federation)') return fail('fed-world', JSON.stringify(fed.world));
     if (pc.world.name !== 'minimal' || !pc.world.minimal || pc.world.reason !== 'no world guide bound — minimal world') return fail('pc-world', JSON.stringify(pc.world));
-    if (fed.verdict !== 'done' || pc.verdict !== 'done') return fail('verdicts', `${fed.reason} / ${pc.reason}`);
-    if (organsOf(fed) !== 'hand:true' || organsOf(pc) !== 'subagent:true') return fail('organs', `${organsOf(fed)} / ${organsOf(pc)}`);
+    if (fed.verdict !== 'done' || pc.verdict !== 'failed' || pc.reason !== 'unobservable: world locations train · gate') return fail('verdicts', `${fed.reason} / ${pc.reason}`);
+    if (organsOf(fed) !== 'hand:true' || organsOf(pc) !== '') return fail('organs', `${organsOf(fed)} / ${organsOf(pc)}`);
     if (fed.recipes.join(',') !== 'stale-base' || pc.recipes.join(',') !== 'stale-base') return fail('recipes', `${fed.recipes} / ${pc.recipes}`);
     const fedSig = fed.signals.map(s => `${s.kind}>${s.owner}:${s.to}:${s.held}`).join(',');
     if (fedSig !== 'result.pr-ready>TRAIN-OWNER:board:false') return fail('fed-signals', fedSig);
     const pcSig = pc.signals.map(s => `${s.kind}>${s.owner}:${s.to}:${s.held}`).join(',');
-    if (pcSig !== 'need.resource>null:log:true,result.pr-ready>null:log:true') return fail('pc-signals', pcSig);
+    if (pcSig !== 'need.resource>null:log:true,need.resource>null:log:true,need.resource>null:log:true') return fail('pc-signals', pcSig);
     if (fed.cleanse.leases !== 1 || pc.cleanse.leases !== 0) return fail('leases', `${fed.cleanse.leases} / ${pc.cleanse.leases}`);
     return { ok: true };
   } finally { R.close(); }
@@ -346,7 +346,7 @@ async function packGrowth(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
     if (grown.version !== 2 || grown.lessons.map(l => `${l.key}=${l.text}@${l.areas.length}`).join(',') !== 'lesson.rung=rung=hand@2') return fail('grown', JSON.stringify(grown.lessons));
     const v = rollbackElanPack(packRoot, 'land-repair-task', 1, new Date('2026-12-02T23:30:00.000Z'));
     const back = loadElanPack(base, packRoot, 'land-repair-task');
-    if (v !== 3 || back.version !== 3 || back.lessons.length !== 0 || back.recipes.length !== 5) return fail('rollback', `${v} ${back.version} ${back.lessons.length}`);
+    if (v !== 3 || back.version !== 3 || back.lessons.length !== 0 || back.recipes.map(r => r.id).join(',') !== 'stale-receipt,stale-base,ratchet,merge-race,pregate-red,review-must-fix') return fail('rollback', `${v} ${back.version} ${back.lessons.length} ${back.recipes.map(r => r.id).join(',')}`);
     return { ok: true };
   } finally { R.close(); }
 }

@@ -11,3 +11,5 @@ scenarios:
     module: src/ux-sim/sim-world/fleet/subagent-kind-tags.ts
   - id: SUBAGENT-BRIEF-NAMES-FILES
     module: src/ux-sim/sim-world/fleet/subagent-kind-tags.ts
+  - id: SUBAGENT-REVIEW-CELL-CAN-WRITE
+    module: src/ux-sim/sim-world/fleet/subagent-kind-tags.ts

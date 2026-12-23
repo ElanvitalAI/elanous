@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RECEIPTS-LISTED-ONCE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 RECEIPTS-LISTED-ONCE",
+      "reason": "A dispatch pass lists the receipt folder once instead of once per waiting check, and the tick report is written before the dispatch, so a slow pass cannot lose it."
+    }
+  }
+}

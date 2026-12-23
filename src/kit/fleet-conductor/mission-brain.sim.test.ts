@@ -9,7 +9,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { recordBrainObservation } from '../../resource-ledger/resource-ledger.js';
 import { fleetBrainRequest } from '../brain-supply/fleet.js';
-import { loadSupplyContract } from '../brain-supply/index.js';
+import { brainReceiptFor, loadSupplyContract } from '../brain-supply/index.js';
+import { resolveBrain, seedBrainEnv } from '../brain-supply/live.js';
+import { runFleetBatch, withBrainReceipt } from '../../worker/fleet-batch.js';
+import { host as batchHost, POLICY as BATCH_POLICY } from '../../worker/fixtures/fleet-batch-policy.js';
 import { loadBodyLoginPolicy } from '../body-login/index.js';
 import { BrainDoor, type DoorFacts, type DoorIo } from '../brain-door/index.js';
 import { accountPinFor, liveDeps, loadFleetConductorPolicy, nodeHarvest, nodePlace, readLedger, type ConductorPorts, type GoalRow } from './graph-nodes.js';
@@ -20,12 +23,13 @@ import type { MissionLaunch } from './mission-door.js';
 const policy = loadFleetConductorPolicy();
 const NOW = Date.parse('2026-12-22T01:30:00Z');
 const END = Date.parse('2026-12-26T21:58:00Z');
-type Use = { codex?: [number, number]; agy?: number; claude?: number; grok?: number; ratio?: Record<string, number> };
+type Use = { /** the account policy lets the first codex account work */ first?: boolean; codex?: [number, number]; agy?: number; claude?: number; grok?: number; ratio?: Record<string, number> };
 const facts = (u: Use): Omit<DoorFacts, 'book'> => {
   const ratio: Record<string, number> = { 'codex:team': 1.5, 'codex:third': 1.6, 'agy:Gemini Models': 0.4, 'claude:all models': 0.9, 'grok:default': 1.2, ...u.ratio };
   const [team, third] = u.codex ?? [47, 51];
   const row = (provider: string, account: string, usedPercent: number) => ({ provider, account, usedPercent, resetsAt: END, observedAtMs: NOW, status: 'ok' });
   return {
+    veto: c => c.accounts.includes('default') && !u.first ? 'openai-codex:default skip' : null,
     curvePolicy: null, defaultCapPct: 95, caps: { 'codex:default': 100, 'codex:team': 100, 'codex:third': 100, 'grok:default': 80 },
     usage: [row('codex', 'default', 5), row('codex', 'team', team), row('codex', 'third', third), row('agy', 'Gemini Models', u.agy ?? 8), row('agy', 'Claude and GPT models', 100),
       row('claude', 'all models', u.claude ?? 37), row('grok', 'default', u.grok ?? 46)],
@@ -38,19 +42,25 @@ const rig = (root: string, u: Use): BrainDoor => {
   const io: DoorIo = { ledgerPath: ledger, now: () => NOW, buildFacts: () => ({ ...facts(u), routerUses: {}, routerRoutes: {} }), gradeSteps: () => [], append: f => { recordBrainObservation(f, ledger); } };
   const door = new BrainDoor(io);
   for (const p of ['agy', 'claude']) door.signin('hq', p, true, 'sim');
+  if (u.first) { // the ops value that names it, after the servers have the build
+    const shipped = door.policy(), p = shipped.policy!, implement = p.roles.implement!;
+    door.policy = () => ({ ...shipped, policy: { ...p, roles: { ...p.roles, implement: { ...implement, order: implement.order!.flatMap(id => id === 'terra-team' ? ['terra-default', id] : [id]) } } } });
+  }
   return door;
 };
 const READY: MissionBodies['probe'] = () => null;
 const missing = (...agents: string[]): MissionBodies['probe'] => (host, a) => agents.includes(a) ? `binary not installed on ${host}` : null;
 const BACKENDS = [{ id: 'agy', provider: 'agy' }, { id: 'codex', provider: 'codex' }, { id: 'claude', provider: 'claude' }];
 
-type O = { use?: Use; probe?: MissionBodies['probe']; prior?: { agent?: string }; goals?: Partial<GoalRow>[]; relay?: boolean; hqRelay?: boolean; relayRunning?: number; keep?: boolean; /** capsules, not missions · the relay's answer to one */ hosts?: { id: string; market: 'local' | 'spot' | 'fixed'; free: number }[]; capsule?: MissionBodies['relay'] };
+const HEAD = 'a'.repeat(40);
+type O = { use?: Use; /** finished work the ledger already holds, oldest first */ history?: { provider: string; route: string; ok: boolean }[]; probe?: MissionBodies['probe']; prior?: { agent?: string }; goals?: Partial<GoalRow>[]; relay?: boolean; hqRelay?: boolean; relayRunning?: number; keep?: boolean; /** how the kept mission ends */ end?: { summary: string; agent: string }; /** capsules, not missions · the relay's answer to one */ hosts?: { id: string; market: 'local' | 'spot' | 'fixed'; free: number }[]; capsule?: MissionBodies['relay'] };
 function place(o: O = {}) {
   const root = mkdtempSync(join(tmpdir(), 'mission-brain-'));
   const dir = join(root, 'fleet', 'conductor');
   try {
     mkdirSync(dir, { recursive: true });
     const door = rig(root, o.use ?? {});
+    for (const h of o.history ?? []) door.worked({ host: 'h', candidate: { id: h.route, provider: h.provider }, work: 'implement', result: h.ok ? { ok: true } : { ok: false, error: 'no result' }, consumer: 'sim' });
     const now = new Date(NOW), at = now.toISOString();
     const goals = (o.goals ?? [{}]).map((g, i): GoalRow => ({ id: `G-${i}`, title: `G-${i}`, version: 'sim', kind: 'implement', world: 'ops', priority: 'P0', route: 'goal',
       done: '', why: '', status: 'verified', attempts: 0, at, triedHosts: [], goal: 'Edit.', ...g }));
@@ -63,22 +73,23 @@ function place(o: O = {}) {
     writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim-run', paths: { local: { implement: o.capsule ? 'capsule' : 'mission' }, spot: {} }, limited: {} }));
     const launched: MissionLaunch[] = [];
     const on: string[] = [];
-    const reports: unknown[] = [];
+    const reports: unknown[] = [], worked: unknown[] = [];
     const capsules: { env: Record<string, string>; brains?: readonly string[] }[] = [];
     let mission: ReturnType<NonNullable<ConductorPorts['readMission']>> = { status: 'running', id: 'sim-mission' };
     const never = () => { throw new Error('unexpected port'); };
     const ports: ConductorPorts = {
       boards: never, throughput: never, boardList: never, boardSet: never, brain: never, readBatch: never, pregateStart: never, pregatePoll: never,
-      prView: () => null, prReady: never, mail: () => true, hosts: () => (o.hosts ?? [{ id: 'hand-a' }]).map(h => h.id),
+      prView: pr => o.end ? { state: 'OPEN', head: HEAD, isDraft: true, number: pr } as never : null, prReady: never, mail: () => true, hosts: () => (o.hosts ?? [{ id: 'hand-a' }]).map(h => h.id),
       ...(o.hosts ? { market: (h: string) => o.hosts!.find(x => x.id === h)!.market, resourceRoom: (h: string, busy: number) => { const cap = o.hosts!.find(x => x.id === h)!.free; return { cap, left: Math.max(0, cap - busy), slots: cap, why: 'sim' }; } } : {}),
       launch: (_h, _b, batchGoals, env) => { capsules.push({ env, brains: batchGoals[0]!.brains }); return { ok: true, detail: 'launched' }; },
-      accountPin: host => accountPinFor(false, policy.placement.account, provider => ({ verdict: 'credits', provider, account: null, model: 'fixture/fallback', why: 'sim' }), undefined,
-        missionBrainFor(door, { backends: BACKENDS, hqHost: 'hq', probe: o.probe ?? READY, relay: o.capsule! }, { host, native: true, relay: true, capsule: true })),
+      accountPin: (host, spread) => accountPinFor(false, policy.placement.account, provider => ({ verdict: 'credits', provider, account: null, model: 'fixture/fallback', why: 'sim' }), undefined,
+        missionBrainFor(door, { backends: BACKENDS, hqHost: 'hq', probe: o.probe ?? READY, relay: o.capsule! }, { host, native: true, relay: true, capsule: true, needs: { work: 'implement', body: 'capsule' }, ...(spread?.inBody ? { inBody: spread.inBody } : {}) })),
       missionAvailable: () => o.relay ? { door: 'relay', why: 'sim' } : { door: 'native', why: 'sim' },
       relayDoor: () => o.relay || o.hqRelay ? { door: 'relay', why: 'sim' } : { door: 'none', why: 'HQ relay is not serving' },
       prepareRelayMission: () => ({ ok: true, url: 'http://relay.example' }),
       missionBrain: (ask, relay) => missionBrainFor(door, { backends: BACKENDS, hqHost: 'hq', probe: o.probe ?? READY, relay }, ask),
       brainReport: (host, brain, result) => { reports.push({ host, ...brain, ...result }); },
+      brainWorked: (_host, brain, result) => { worked.push([brain.route, brain.payer, result.ok]); },
       readMission: () => mission,
       launchMission: (h, _b, _g, launch) => { launched.push(launch); on.push(h); return { ok: true, id: 'sim-mission' }; },
     };
@@ -89,11 +100,11 @@ function place(o: O = {}) {
     const batch = Object.values(ledger.batches).find(b => b.id.startsWith('fc-'));
     let ran: string | undefined;
     if (o.keep) {
-      mission = { status: 'done', id: 'sim-mission', summary: 'done', agent: 'claude', tried: [{ body: 'agy', class: 'auth', why: 'x', output: false }, { body: 'claude', class: 'ok', why: 'x' }] };
+      mission = o.end ? { status: 'done', id: 'sim-mission', ...o.end } : { status: 'done', id: 'sim-mission', summary: 'done', agent: 'claude', tried: [{ body: 'agy', class: 'auth', why: 'x', output: false }, { body: 'claude', class: 'ok', why: 'x' }] };
       nodeHarvest(d);
       ran = readLedger(d).batches[batch!.id]!.brainRan;
     }
-    return { result, launched, on, capsules, ledger, events, batch, reports, ran };
+    return { result, launched, on, capsules, ledger, events, batch, reports, worked, ran };
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
@@ -122,6 +133,32 @@ test('agy missing on the host → HQ relay agy before any other vendor · the re
   expect(full.launched).toEqual([{ agent: 'claude' }]);
   expect(full.batch!.brainWhy).toContain(`quota ${max}/${max}`);
   expect(place({ probe: missing('agy') }).batch!.brainWhy).toContain('HQ relay is not serving');
+});
+
+test('the first codex account works only through the HQ relay — never on a login of the host, whichever host asks', () => {
+  const FIRST: Use = { first: true, agy: 96, claude: 96, ratio: { 'codex:default': 0.1 } };
+  const codexByRelay = [{ agent: 'acp-hq-relay', relayUrl: 'http://relay.example', backend: 'codex' }];
+  // a host with codex logins of its own (team · third, both over pace): the relay, not its own login
+  const own = place({ use: FIRST, hqRelay: true });
+  expect(own.launched).toEqual(codexByRelay);
+  expect(own.batch).toMatchObject({ missionDoor: 'relay', account: null, brain: { payer: 'codex' }, brainWhy: expect.stringContaining('hq-relay/terra-default (codex:default') });
+  // a host without a login takes it the same way
+  expect(place({ use: FIRST, relay: true }).launched).toEqual(codexByRelay);
+  // no relay → the host's named accounts, and the reason is said; with those full too the goal waits
+  const shut = place({ use: FIRST });
+  expect(shut.launched).toEqual([{ agent: 'grok' }]);
+  expect(shut.batch!.brainWhy).toContain('HQ relay is not serving');
+  expect(place({ use: { ...ALL_OUT, first: true, ratio: { 'codex:default': 0.1 } } }).launched).toEqual([]);
+  // closed by the account policy → the relay is not asked for it
+  expect(place({ use: { ...FIRST, first: false }, hqRelay: true }).launched).toEqual([{ agent: 'grok' }]);
+  // asked without a relay door at all (a mission that picks its next body on its own host): never offered
+  const root = mkdtempSync(join(tmpdir(), 'first-account-'));
+  try {
+    const door = rig(root, { ...ALL_OUT, first: true });
+    const alone = door.ask({ role: 'implement', host: 'hand-a', quiet: true });
+    expect(alone).toMatchObject({ skipped: expect.arrayContaining([{ id: 'terra-default', why: 'thinks only through the HQ relay (its login stays on HQ)' }]) });
+    expect(nextRelayBrain([{ id: 'agy', why: 'saturated' }], door, BACKENDS, 'hq')).toMatchObject({ id: 'codex' });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('MUTANT GUARD: every payer at its cap → no launch, the goal waits with the named reasons (a codex default turns this RED)', () => {
@@ -157,6 +194,15 @@ test('a relay-only host takes the same order · all at cap → waits', () => {
   expect(place({ relay: true, use: ALL_OUT }).launched).toEqual([]);
 });
 
+test('BRAIN-SUCCESS-IS-A-RESULT: a mission through the HQ relay counts for the brain HQ picked, and only a PR is a success', () => {
+  const relay = (summary: string) => place({ relay: true, use: { agy: 96 }, keep: true, end: { summary, agent: 'acp-hq-relay' } });
+  expect(relay(`https://github.com/acme/widget/pull/7 · ${HEAD}`).worked).toEqual([['mission:claude', 'claude', true]]);
+  const nothing = relay('The tests pass on main. Nothing to change.');
+  expect(nothing.worked).toEqual([['mission:claude', 'claude', false]]);
+  expect(nothing.reports).toEqual([]);   // no hold and no sign-in is learned from a turn HQ thought
+  expect(place({ keep: true }).worked).toEqual([['mission:claude', 'claude', false]]);   // the same rule on a login of the host
+});
+
 test('the brain that really ran is recorded and its success goes back to the door', () => {
   const r = place({ keep: true });
   expect(r.ran).toBe('claude');
@@ -166,7 +212,7 @@ test('the brain that really ran is recorded and its success goes back to the doo
 const noRelay: MissionBodies['relay'] = () => ({ why: 'no usable brain-relay token for this host' });
 test('a capsule asks the same door: agy on the host itself · its order is the worker ladder · the record says who and why', () => {
   const r = place({ capsule: noRelay });
-  expect(r.capsules).toEqual([{ env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_LLM_MODEL: 'agy:gemini-4-hydrogen-medium' }, brains: ['gemini-acp-medium', 'claude-acp', 'glm', 'grok'] }]);
+  expect(r.capsules).toEqual([{ env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_MODEL: 'agy:gemini-4-hydrogen-medium' }, brains: ['gemini-acp-medium', 'claude-acp', 'glm', 'grok'] }]);
   expect(r.batch).toMatchObject({ executionPath: 'capsule', account: null, brain: { route: 'gemini-acp-medium', payer: 'agy' }, brainPace: 0.4 });
   expect(r.events.find(e => e.kind === 'placed')).toMatchObject({ brain: r.batch!.brain, brainPace: 0.4 });
   expect(r.batch!.brainWhy).toMatch(/ranked after: .*terra-(?:team|third) \(hot, pace 1\.[56]\)/); // codex was a candidate, and why it came later
@@ -174,12 +220,12 @@ test('a capsule asks the same door: agy on the host itself · its order is the w
 
 test('a capsule: agy not signed in there → HQ relay agy · no relay token either → Claude there · GLM only where its key is leased', () => {
   const relayed = place({ capsule: () => ({ url: 'http://relay.example' }), probe: missing('agy') });
-  expect(relayed.capsules[0]!.env).toMatchObject({ ELANOUS_LLM_MODEL: 'hq:agy', ELANOUS_BRAIN_RELAY_URL: 'http://relay.example' });
+  expect(relayed.capsules[0]!.env).toMatchObject({ ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_MODEL: 'hq:agy', ELANOUS_BRAIN_RELAY_URL: 'http://relay.example' });
   expect(relayed.batch!.brain).toMatchObject({ payer: 'agy', relay: true });
-  expect(place({ capsule: noRelay, probe: missing('agy') }).capsules[0]!.env).toEqual({ ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_LLM_MODEL: 'claude:opus' });
+  expect(place({ capsule: noRelay, probe: missing('agy') }).capsules[0]!.env).toEqual({ ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_MODEL: 'claude:opus' });
   expect(place({ capsule: noRelay, probe: missing('agy', 'claude') }).batch!.brain).toMatchObject({ route: 'glm', payer: 'zai' });
   const noKey = place({ capsule: noRelay, use: { grok: 80 }, probe: missing('agy', 'claude', 'zai') });
-  expect(noKey.capsules).toEqual([{ env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_CODEX_ACCOUNT: 'team', ELANOUS_LLM_PROVIDER: 'openai-codex', ELANOUS_LLM_MODEL: 'gpt-6.1-terra' }, brains: ['terra-team'] }]);
+  expect(noKey.capsules).toEqual([{ env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_CODEX_ACCOUNT: 'team', ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_PROVIDER: 'openai-codex', ELANOUS_LLM_MODEL: 'gpt-6.1-terra' }, brains: ['terra-team'] }]);
   expect(noKey.batch).toMatchObject({ account: 'team', brainWhy: expect.stringContaining('glm: binary not installed') });
 });
 
@@ -190,11 +236,44 @@ test('a capsule with no brain left waits with the reasons — never codex by def
   expect(r.events.find(e => e.kind === 'capsule-brain-wait')).toMatchObject({ cells: ['G-0'] });
 });
 
-test('the worker walks the order HQ sent, not a draw of its own', () => {
+test('the worker walks the order HQ sent, not a draw of its own — failover and receipt in a real batch', async () => {
   const contract = loadSupplyContract();
   const goal = { id: 'G-0', goal: 'Edit.', brains: ['gemini-acp-medium', 'glm'] };
-  expect(fleetBrainRequest(goal, undefined, contract, () => ({ terra: 1 }))).toEqual({ shape: 'code', tierLadder: goal.brains });
+  const req = fleetBrainRequest(goal, undefined, contract, () => ({ terra: 1 }));
+  expect(req).toEqual({ shape: 'code', tierLadder: goal.brains });
+  expect(fleetBrainRequest({ ...goal, deliverable: 'document' }, undefined, contract, () => ({ terra: 1 }))).toEqual({ shape: 'document', tierLadder: goal.brains });
   expect(fleetBrainRequest({ ...goal, brain: 'grok' }, undefined, contract)).toEqual({ shape: 'code', brain: 'grok' });
+  const res = await brainReceiptFor(
+    { ...req, who: 'sim', what: 'G-0', how_many: 1 },
+    contract,
+    {
+      resolve: name => resolveBrain(name),
+      seed: seedBrainEnv,
+      now: () => NOW,
+      ping: async b => b.name === 'glm' ? { ok: true, toolCalls: 1 } : { ok: false, toolCalls: 0, reason: 'quota' },
+    },
+    null,
+  );
+  expect(res.ok).toBe(true);
+  if (!res.ok) return;
+  expect(res.receipt.brain.name).toBe('glm');
+  expect(res.receipt.attempts.map(a => [a.brain, a.ok])).toEqual([['gemini-acp-medium', false], ['glm', true]]);
+  const batch = await runFleetBatch({
+    goals: [withBrainReceipt(goal, res.receipt)],
+    kind: 'child-harness',
+    host: batchHost(16),
+    policy: BATCH_POLICY,
+    fleet: {
+      spawn: async () => ({ ok: true, workerId: 'w-1', driver: 'sim', selection: null }),
+      collect: async () => ({ workerId: 'w-1', final: true, state: 'done', result: { ok: true, summary: 'ok' }, tail: null, cleanup: null }),
+      stop: async () => ({ ok: true, detail: 'stopped' }),
+    },
+  });
+  const [envelope] = JSON.parse(JSON.stringify(batch)).envelopes;
+  expect(envelope.state).toBe('done');
+  expect(envelope.brainReceipt).toBe(res.receipt.id);
+  expect(envelope.selectedBrain.name).toBe('glm');
+  expect(envelope.brainAttempts.map((a: { brain: string; ok: boolean }) => [a.brain, a.ok])).toEqual([['gemini-acp-medium', false], ['glm', true]]);
 });
 
 test('a key plan is ready only where the owner has a live lease of it', () => {
@@ -314,4 +393,18 @@ test('code subagents spread: a subscription left out of the draw is not taken, a
     expect(key(seen.filter(k => k !== 'codex:third'))).toBe('codex:third');
     expect(key(seen.filter(k => k !== 'codex:third'), ['third'])).toBe('wait');
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// 12-23: Claude in child harnesses stood at 0 of 5 and stayed first in the order, because ten runs are needed before rates are compared.
+test('five runs in a row without a result: one goal at a time in that kind of body, and one result opens the brain again', () => {
+  const no = (route: string, n = 5) => Array.from({ length: n }, () => ({ provider: 'claude', route, ok: false }));
+  const yes = (route: string) => ({ provider: 'claude', route, ok: true });
+  const payers = (history: O['history']) => Object.values(place({ history, use: { agy: 96 }, hosts: TWO, goals: [{}, {}, {}] }).ledger.batches).map(b => b.brain?.payer).sort();
+  expect(payers([])).toEqual(['claude', 'claude', 'claude']);
+  expect(payers(no('mission:claude', 4))).toEqual(['claude', 'claude', 'claude']);
+  const one = payers(no('mission:claude'));
+  expect(one.filter(x => x === 'claude')).toHaveLength(1);          // it still gets work: a repaired cause shows by itself
+  expect(one).toHaveLength(3);                                       // and nothing waits: the others go to the next brain
+  expect(payers(no('claude-acp'))).toEqual(['claude', 'claude', 'claude']);   // capsules failed · missions are another body
+  expect(payers([...no('mission:claude'), yes('mission:claude')])).toEqual(['claude', 'claude', 'claude']);
 });

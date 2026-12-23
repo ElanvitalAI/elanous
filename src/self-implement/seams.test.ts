@@ -4530,6 +4530,15 @@ describe('assertBaseBranchOnOrigin — PR base 는 브랜치 이름이지 remote
     expect(assertBaseBranchOnOrigin(repo, 'origin/main')).toBe('main');
   });
 
+  test('a commit is no branch: work that started at one opens against the default branch, and a commit of another history is refused', () => {
+    const at = git(repo, 'rev-parse', 'HEAD').stdout.trim();
+    writeFileSync(join(repo, 'a.txt'), 'b'); git(repo, 'commit', '-qam', 'main moved on'); git(repo, 'fetch', '-q', 'origin');
+    expect(assertBaseBranchOnOrigin(repo, at)).toBe('main');
+    const alien = git(repo, 'commit-tree', '-m', 'alien', `${at}^{tree}`).stdout.trim();
+    expect(() => assertBaseBranchOnOrigin(repo, alien)).toThrow('origin 에 없다');
+    expect(() => assertBaseBranchOnOrigin(repo, 'no-such-branch')).toThrow('origin 에 없다');
+  });
+
   test('base 를 안 주면 그대로 undefined 다', () => {
     expect(assertBaseBranchOnOrigin(repo, undefined)).toBeUndefined();
   });

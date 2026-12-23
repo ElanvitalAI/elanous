@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-CONDUCTOR-EVIDENCE-MARKER-HIDES-CELL-DOOR-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-conductor-evidence-marker-hides-cell-door-proof.ts

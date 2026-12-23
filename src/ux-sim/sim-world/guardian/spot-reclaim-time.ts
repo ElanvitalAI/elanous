@@ -99,7 +99,9 @@ export function createIsolatedSpotUniverse(baseDir: string): ReclaimUniversePath
   const source = spotPolicyPath();
   copyFileSync(source, policyFile);
   cpSync(join(dirname(source), 'guardian-spot-workers'), join(dirname(policyFile), 'guardian-spot-workers'), { recursive: true });
-  const policy = loadSpotPolicy(policyFile);
+  const loaded = loadSpotPolicy(policyFile);
+  // These scenes ask when an AWS hold ends, so no provider goes first here (spot.first has its own scene, SPOT-X86-MORE-KINDS).
+  const policy = { ...loaded, spot: { ...loaded.spot, first: null } };
   const seatState = join(absBase, 'seat');
   const root = join(seatState, 'RES', 'graph-state');
   mkdirSync(join(root, 'spot-workers'), { recursive: true });

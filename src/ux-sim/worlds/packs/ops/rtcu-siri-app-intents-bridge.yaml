@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: RTCU-SIRI-APP-INTENTS-BRIDGE
+    module: src/ux-sim/sim-world/ops/rtcu-siri-app-intents-bridge.ts

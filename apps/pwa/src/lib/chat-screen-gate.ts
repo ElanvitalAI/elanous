@@ -77,7 +77,37 @@ export type ScreenSubmitResult =
 
 const IRREVERSIBLE_WORDS = /\b(delete|remove|erase|send|pay|purchase|submit|post)\b/gi;
 
+/** Recognize the narrow, explicit list form, not arbitrary prose. The original request still goes to the planner. */
+export function extractConjoinedFillValues(text: string): string[] | null {
+  const say = text.trim();
+  const ko = /^엑셀에\s+(.+?)\s*(?:을|를)\s*(?:입력|넣|적어|써|채워)/.exec(say);
+  if (ko) {
+    const list = ko[1]!;
+    if (!/(?:와|과|하고)\s+/.test(list)) return null;
+    const values = list.split(/(?:와|과|하고)\s+/).map(value => value.trim());
+    if (values.length >= 2 && values.every(value => /^[가-힣A-Za-z0-9]+$/.test(value) && !/^(?:표|목록|내용|데이터|입력|저장)$/.test(value))) return values;
+    return null;
+  }
+  const en = /^(?:type|enter|put|write|fill)\s+(.+?)\s+(?:into|in)\s+excel\s*[.!?]?$/i.exec(say);
+  if (!en || !/\s+and\s+/i.test(en[1]!)) return null;
+  const values = en[1]!.split(/\s+and\s+/i).map(value => value.trim());
+  return values.length >= 2 && values.every(value => /^[A-Za-z0-9]+$/.test(value) && !/^(?:the|a|an|table|list|data|it|save|and)$/i.test(value)) ? values : null;
+}
+
+/** Existing tabular input or a concrete conjunction list can be sent to the planner. */
+export function hasConcreteFillValues(text: string): boolean {
+  // Trailing punctuation alone is not cell content (for example, «fill the table:»).
+  return /\d/.test(text) || /[,、，:\t\n|]\s*[^\s,、，:|.!?]/.test(text) || extractConjoinedFillValues(text) !== null;
+}
+
 /** An explicit `:screen <App>: <task>` addresses the agent; ambient voice is ordinary chat. */
+/** A plain request to put values into Excel («fill this table into Excel»). The daemon's planner decides whether it really is one. */
+export function parseFillRequest(text: string): ScreenInstruction | null {
+  const say = text.trim();
+  if (say.startsWith(SCREEN_PREFIX) || say.length > 4000 || !/엑셀|\bexcel\b/i.test(say)) return null;
+  if (!/채워|채우|넣|적어|적고|입력|써|\b(?:fill|put|enter|write|type)\b/i.test(say) || !hasConcreteFillValues(say)) return null;
+  return { app: 'EXCEL', say, irreversible: [] };
+}
 export function parseScreenCommand(text: string, _via: ScreenVia = 'text'): ScreenInstruction | null {
   const trimmed = text.trim();
   const prefixed = new RegExp(`^${SCREEN_PREFIX}\\s+`).exec(trimmed);
@@ -113,19 +143,28 @@ export function stoppedCard(card: OutputCard): ScreenChatCard {
   };
 }
 
-export function createScreenChatGate(deps: ScreenGateDeps) {
-  const now = deps.now ?? Date.now;
-  const addressee = createAddresseeGate('mic');
-  function blocked(what: string, humanAction: string): ScreenSubmitResult {
-    const card: ScreenChatCard = {
+export function makeBlockedCard(what: string, humanAction: string): ScreenChatCard {
+    return {
       kind: OUTPUT_CARD_KIND, status: 'needs-human', title: 'Voice instruction', app: '',
       result: what, blocked: { what, humanAction },
       ref: { graph: '', run: '', node: '' }, buttons: [], irreversible: [],
       evidence: { mode: 'voice-gate', steps: 0, frameHashes: [], stopReason: what, startedAt: null, endedAt: null },
       replay: { label: REPLAY_LABEL, href: '' }, focus: { before: '', after: '', changed: false },
     };
+}
+
+export function createScreenChatGate(deps: ScreenGateDeps) {
+  const now = deps.now ?? Date.now;
+  const addressee = createAddresseeGate('mic');
+  function blocked(what: string, humanAction: string): ScreenSubmitResult {
+    const card = makeBlockedCard(what, humanAction);
     deps.emit({ type: 'card', card });
     return { state: 'card', card };
+  }
+  function stopped(): ScreenSubmitResult {
+    const card = stoppedCard(makeBlockedCard('You stopped this run before it finished.', 'Ask again when you want it to continue.'));
+    deps.emit({ type: 'card', card });
+    return { state: 'stopped', card };
   }
   let active: { readonly abort: AbortController; stoppedByUser: boolean } | null = null;
   let armedAt: number | null = null;
@@ -150,11 +189,14 @@ export function createScreenChatGate(deps: ScreenGateDeps) {
     // Reserve the slot before the first await so two submits cannot both pass.
     const run = { abort: new AbortController(), stoppedByUser: false };
     active = run;
+    const cancelled = new Promise<false>((resolve) => run.abort.signal.addEventListener('abort', () => resolve(false), { once: true }));
     try {
       if (!deps.consent.granted()) {
         const disclosure = screenDisclosure(deps.providers);
         deps.emit({ type: 'disclosure', disclosure });
-        if (!await deps.ask(disclosure)) {
+        const allowed = await Promise.race([deps.ask(disclosure), cancelled]);
+        if (run.stoppedByUser) return stopped();
+        if (!allowed) {
           deps.emit({ type: 'declined', why: 'consent' });
           return { state: 'declined', runs: 0 };
         }
@@ -162,7 +204,9 @@ export function createScreenChatGate(deps: ScreenGateDeps) {
       }
       if (instruction.irreversible.length) {
         deps.emit({ type: 'confirm', irreversible: instruction.irreversible });
-        if (!await deps.confirm(instruction.irreversible)) {
+        const confirmed = await Promise.race([deps.confirm(instruction.irreversible), cancelled]);
+        if (run.stoppedByUser) return stopped();
+        if (!confirmed) {
           deps.emit({ type: 'declined', why: 'irreversible' });
           return { state: 'declined', runs: 0 };
         }
@@ -180,6 +224,7 @@ export function createScreenChatGate(deps: ScreenGateDeps) {
       deps.emit({ type: 'card', card });
       return run.stoppedByUser ? { state: 'stopped', card } : { state: 'card', card };
     } catch {
+      if (run.stoppedByUser) return stopped();
       return blocked('The screen task could not finish.', 'Try the instruction again.');
     } finally {
       active = null;

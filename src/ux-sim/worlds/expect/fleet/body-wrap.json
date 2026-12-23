@@ -21,6 +21,11 @@
       "greenSince": "2026-12-22",
       "reason": "A repair that removes no error is undone, the next one is told, and the third is not made."
     },
+    "fleet/BODY-WRAP-NAMED-NO-MISSION": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A goal named for the walk goes to a child harness and walks, although a mission door is open; other goals stay missions."
+    },
     "fleet/BODY-WRAP-ONE-GOAL": {
       "expect": "green",
       "greenSince": "2026-12-22",
@@ -35,6 +40,16 @@
       "expect": "green",
       "greenSince": "2026-12-22",
       "reason": "An undone repair leaves the files as they were, unfinished ones too, and keeps what it wrote under a ref."
+    },
+    "fleet/BODY-WRAP-NAMES-THE-BODY": {
+      "expect": "green",
+      "reason": "A goal named with «:subagent» walks in a subagent; security and the ceiling still hold",
+      "greenSince": "2026-12-23 BODY-WRAP-NAMES-THE-BODY"
+    },
+    "fleet/GRAPH-CANARY-GOES-ON": {
+      "expect": "green",
+      "reason": "With «next» the conductor names the next goal of the graph walk by itself, one at a time",
+      "greenSince": "2026-12-23 GRAPH-CANARY-GOES-ON"
     }
   }
 }

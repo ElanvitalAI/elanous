@@ -8,7 +8,7 @@
 // A: a command recipe declares `main_thread: { budget_ms, sub_timeout_ms }`. The runner waits at most budget_ms; past it the
 //    still-running command is NOT killed — it becomes this node's sub-thread (its own process group, output to a receipt dir)
 //    and the node reports outcome `offloaded` (unmapped → the `ok` edge). The next tick of the same graph·node adopts it:
-//    finished → its result is consumed as that tick's result · still running → `offloaded` again (no duplicate spawn) ·
+//    finished → its result is consumed as that tick's result (with `start_next: true` the same tick also starts its own run) · still running → `offloaded` again (no duplicate spawn) ·
 //    past sub_timeout_ms → the wrapper's own watchdog SIGKILLs its group (no tick needed · whole seconds) and the next tick
 //    fails the node · gone without a receipt (crash / host restart) → `sub-lost` row, a fresh run starts. A per-node lock
 //    (atomic mkdir) makes look → consume / spawn one owner; a pid whose start time cannot be proven is never signalled.
@@ -23,7 +23,11 @@ import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
 
-export interface MainThreadSpec { readonly budgetMs: number; readonly subTimeoutMs: number }
+export interface MainThreadSpec {
+  readonly budgetMs: number; readonly subTimeoutMs: number;
+  /** A tick that reads a late result also starts its own run (a slow recurring node then works on every tick, not on every second one). */
+  readonly startNext?: boolean;
+}
 
 export type MainThreadVerdict = 'inline-done' | 'offloaded' | 'still-running' | 'consumed-late' | 'sub-timeout' | 'sub-lost';
 
@@ -50,15 +54,16 @@ type BashOpts = { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; sig
 const SAFE = (s: string): string => s.replace(/[^A-Za-z0-9._-]/gu, '_').slice(0, 120) || '_';
 
 /** Parse a recipe's `main_thread:` mapping · undefined = absent · throws on a malformed one (loud, at graph load). */
-export function parseMainThreadRecipe(raw: unknown, recipeId: string): { budget_ms: number; sub_timeout_ms: number } | undefined {
+export function parseMainThreadRecipe(raw: unknown, recipeId: string): { budget_ms: number; sub_timeout_ms: number; start_next?: boolean } | undefined {
   if (raw === undefined) return undefined;
-  const bad = (): never => { throw new Error(`invalid recipe: ${recipeId}: main_thread is { budget_ms: int > 0, sub_timeout_ms: int ≥ budget_ms }`); };
+  const bad = (): never => { throw new Error(`invalid recipe: ${recipeId}: main_thread is { budget_ms: int > 0, sub_timeout_ms: int ≥ budget_ms, start_next?: boolean }`); };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return bad();
   const m = raw as Record<string, unknown>;
-  if (Object.keys(m).some((k) => k !== 'budget_ms' && k !== 'sub_timeout_ms')) return bad();
+  if (Object.keys(m).some((k) => k !== 'budget_ms' && k !== 'sub_timeout_ms' && k !== 'start_next')) return bad();
+  if (m.start_next !== undefined && typeof m.start_next !== 'boolean') return bad();
   const b = m.budget_ms; const s = m.sub_timeout_ms;
   if (!Number.isSafeInteger(b) || (b as number) <= 0 || !Number.isSafeInteger(s) || (s as number) < (b as number)) return bad();
-  return { budget_ms: b as number, sub_timeout_ms: s as number };
+  return { budget_ms: b as number, sub_timeout_ms: s as number, ...(m.start_next === undefined ? {} : { start_next: m.start_next }) };
 }
 
 export function subThreadDir(root: string, graphId: string, nodeId: string): string {
@@ -161,6 +166,9 @@ export function mainThreadRunBash(o: {
     // SUB-TIMEOUT-NO-LOST-TICK: the tick that finds a timed-out predecessor still starts its own command, then fails for the predecessor.
     // Failing alone cost two windows for one overrun (12-22: gate-desk, 5–9 of 30 passes an hour failed this way with 209 jobs queued).
     let overrun: Error | null = null;
+    // SLOW-TICK-STARTS-NEXT: the same for a predecessor that finished late. Its result is this tick's result, and the next run is already under way
+    // (12-23: the gate desk's passes take 40 to 80 s of a 30 s budget, so every second tick only read a result and placed no check).
+    let late: BashResult | null = null;
     // 1. adopt what an earlier tick left behind
     if (existsSync(dir)) {
       const meta = readMeta(dir);
@@ -177,9 +185,10 @@ export function mainThreadRunBash(o: {
       else if (existsSync(join(dir, 'exit'))) {
         const r = consume(dir);
         row('consumed-late', { mainMs: deps.now() - t0, exitCode: r.exitCode, sinceRunId: meta?.runId ?? null, ageMs });
-        return { ...r, stderr: `${r.stderr}${r.stderr && !r.stderr.endsWith('\n') ? '\n' : ''}[main-thread] consumed the sub-thread result of run ${meta?.runId ?? '?'}\n` };
+        late = { ...r, stderr: `${r.stderr}${r.stderr && !r.stderr.endsWith('\n') ? '\n' : ''}[main-thread] consumed the sub-thread result of run ${meta?.runId ?? '?'}\n` };
+        if (!spec.startNext) return late;
       }
-      const who = overrun ? 'settled' : meta ? identity(meta) : 'gone';
+      const who = overrun || late ? 'settled' : meta ? identity(meta) : 'gone';
       const overdue = ageMs > (meta?.subTimeoutMs ?? spec.subTimeoutMs);
       if (who === 'live') {
         if (!overdue) {
@@ -196,7 +205,7 @@ export function mainThreadRunBash(o: {
         return offloadedResult('still-running', meta!, ageMs, spec);
       }
       if (who === 'unknown') throw timedOut(); // it may still be alive, so no second copy · past its cap — the wrapper's own watchdog bounds it; we only stop waiting
-      if (!overrun) {
+      if (!overrun && !late) {
         rmSync(dir, { recursive: true, force: true });
         row('sub-lost', { mainMs: deps.now() - t0, pid: meta?.pid ?? null, ageMs, sinceRunId: meta?.runId ?? null });
       }
@@ -218,9 +227,10 @@ export function mainThreadRunBash(o: {
     let exited = false;
     child.on('exit', () => { exited = true; });
     child.unref();
-    if (overrun) {
+    if (overrun || late) {
       row('offloaded', { mainMs: deps.now() - t0, pid });
-      throw overrun;
+      if (overrun) throw overrun;
+      return late!;
     }
     // 3. wait on the main thread for at most budget_ms
     const aborted = (): boolean => opts.signal?.aborted === true;

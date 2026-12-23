@@ -1,0 +1,31 @@
+schema: 1
+world: land
+scenarios:
+  - id: TRAIN-ENDED-PRS-LEAVE-LEFT-BY-AN-OLDER-SERVE
+    module: src/ux-sim/sim-world/land/train-ended-prs-leave.ts
+  - id: TRAIN-ENDED-PRS-LEAVE-PARKED-AFTER-ITS-END
+    module: src/ux-sim/sim-world/land/train-ended-prs-leave.ts
+  - id: TRAIN-ENDED-PRS-LEAVE-NOT-IN-THE-LIST-YET
+    module: src/ux-sim/sim-world/land/train-ended-prs-leave.ts
+  - id: TRAIN-ENDED-PRS-LEAVE-OPENED-AGAIN
+    module: src/ux-sim/sim-world/land/train-ended-prs-leave.ts
+  - id: TRAIN-ENDED-PRS-LEAVE-LINE-REPLACED-MEANWHILE
+    module: src/ux-sim/sim-world/land/train-ended-prs-leave.ts
+  - id: TRAIN-ENDED-PRS-LEAVE-LEDGER-REPLACED
+    module: src/ux-sim/sim-world/land/train-ended-prs-leave.ts
+  - id: TRAIN-ENDED-PRS-LEAVE-LEDGER-WRITE-FAILS
+    module: src/ux-sim/sim-world/land/train-ended-prs-leave.ts
+  - id: TRAIN-ENDED-PRS-LEAVE-QUEUE-LOCKED
+    module: src/ux-sim/sim-world/land/train-ended-prs-leave.ts
+  - id: TRAIN-ENDED-PRS-LEAVE-REPAIR-HOLDS-IT
+    module: src/ux-sim/sim-world/land/train-ended-prs-leave.ts
+  - id: TRAIN-ENDED-PRS-LEAVE-NO-LIST
+    module: src/ux-sim/sim-world/land/train-ended-prs-leave.ts
+  - id: TRAIN-ENDED-PRS-LEAVE-EMPTY-LIST
+    module: src/ux-sim/sim-world/land/train-ended-prs-leave.ts
+  - id: TRAIN-ENDED-PRS-LEAVE-SECOND-LINE-MEANWHILE
+    module: src/ux-sim/sim-world/land/train-ended-prs-leave.ts
+  - id: TRAIN-ENDED-PRS-LEAVE-LOCKED-THEN-OPENED
+    module: src/ux-sim/sim-world/land/train-ended-prs-leave.ts
+  - id: TRAIN-ENDED-PRS-LEAVE-LOCKED-THEN-REPAIR
+    module: src/ux-sim/sim-world/land/train-ended-prs-leave.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: SUBAGENT-GRAPH-BODY-LEDGER-SCENE-RED
+    module: src/ux-sim/sim-world/enterprise/subagent-graph-body-ledger-scene-red.ts

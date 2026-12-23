@@ -48,6 +48,13 @@ run_tsc() {
   local tree="$1" label="$2" rc
   local log="$TMP/$label.log" diagnostics="$TMP/$label.diagnostics"
   if (cd "$tree" && NODE_OPTIONS='--max-old-space-size=12288' bun "$SLOT_RUNNER" slot --kind land-full --owner "main-delta:$label" -- bunx tsc --noEmit --pretty false) >"$log" 2>&1; then rc=0; else rc=$?; fi
+  # A V8 heap exhaustion is infrastructure, never a TypeScript diagnostic verdict.
+  # Inspect before parsing: a compiler may have printed diagnostics before aborting.
+  if [[ "$rc" != 0 ]] && LC_ALL=C grep -Eq 'FATAL ERROR:.*(heap out of memory|Allocation failed - JavaScript heap out of memory)' "$log"; then
+    cat "$log" >&2
+    echo "error: TSC_MAIN_DELTA_OOM label=$label (infra unmeasured; retry another host)" >&2
+    return 2
+  fi
   if [[ "$rc" == 75 ]]; then
     cat "$log" >&2
     echo "error: $label TSC_SLOT refused (unmeasured)" >&2

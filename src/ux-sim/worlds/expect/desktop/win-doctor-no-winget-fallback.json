@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-DOCTOR-NO-WINGET-FALLBACK": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Windows doctor --fix without winget installs Node and MinGit in user scope with SHA-256 verification and approval."
+    }
+  }
+}

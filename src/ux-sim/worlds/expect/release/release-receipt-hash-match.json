@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-RECEIPT-HASH-MATCH": {
+      "expect": "green",
+      "reason": "Signing receipt must match the installer and folder",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

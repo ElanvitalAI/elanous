@@ -37,7 +37,7 @@ export function createAddresseeGate(source: 'mic' | 'popup') {
       return { kind: 'recall', text: [previous, latest].filter(Boolean).join(' · ') || '주변 대화 없음' };
     }
     // An app-qualified instruction keeps its target, but tests the task verb.
-    const request = body.replace(/^[^:]{1,60}:\s*/, '');
+    const request = body.replace(/^[^:]{1,60}:\s+/, '');
     if (prefix && (speechControl.test(body) || koreanRequest.test(request) || englishRequest.test(request) || politeRequest.test(request))) {
       return { kind: 'command', text: body };
     }

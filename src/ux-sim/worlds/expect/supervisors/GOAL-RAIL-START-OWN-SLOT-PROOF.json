@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RAIL-START-OWN-SLOT-PROOF": {
+      "expect": "green",
+      "reason": "COS-KEEPS-ITS-ROUND: steward-mail runs every round in the op slot while ordinary queue is full, yields to op-ceo-tick on overlap, and both start reliably over 3 hours.",
+      "greenSince": "GOAL-RAIL-START-OWN-SLOT-PROOF"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/M5-STAGE-P50-WEEKLY-TABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 M5-STAGE-P50-WEEKLY-TABLE",
+      "reason": "Weekly 7d stage table marks M4 (0.4.23) completion baseline stages, excludes carried/out-of-window rows, and renders one complete 13-stage p50 table via stageSlotsTable and pipeline stage-slots CLI."
+    }
+  }
+}

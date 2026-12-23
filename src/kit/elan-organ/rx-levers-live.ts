@@ -17,8 +17,8 @@ import type { Lever, SubRxResult } from './rx-sub-hook.js';
 import type { SelfBreachResult } from './self-breach-act.js';
 import type { CoverTickResult } from './super-cover.js';
 
-const liveSelfBreachTickLazy = (stateRoot: string, agentId: string, now: Date): { result: SelfBreachResult | null; why: string | null } =>
-  (require('./self-breach-act.js') as typeof import('./self-breach-act.js')).liveSelfBreachTick(stateRoot, agentId, now);
+const liveSelfBreachTickLazy = (stateRoot: string, agentId: string, now: Date, makeLevers?: typeof import('./self-breach-act.js').liveSelfLevers): { result: SelfBreachResult | null; why: string | null } =>
+  (require('./self-breach-act.js') as typeof import('./self-breach-act.js')).liveSelfBreachTick(stateRoot, agentId, now, makeLevers);
 
 const liveSuperCoverLazy = (stateRoot: string, agentId: string, now: Date): { results: CoverTickResult[]; why: string | null } =>
   (require('./super-cover.js') as typeof import('./super-cover.js')).liveSuperCoverTick(stateRoot, agentId, now);
@@ -73,7 +73,8 @@ export function liveLevers(address: string, stateRoot: string, post?: (key: stri
   // ORG-SUPPLY-UNDER-TC (지시 12-18): the supply organs' levers
   if (me === 'brd') return { 'brd-ready-refill': b.brdReadyRefillLever(b.liveBrdRefillPorts(stateRoot)) };
   if (me === 'dsp') return { 'dsp-reassign': b.dspReassignLever(b.liveDspReassignPorts(stateRoot)) };
-  if (me === 'gate-desk') return { 'gate-room-request': b.gateRoomRequestLever(b.liveGateRoomPorts(stateRoot)) };
+  if (me === 'fleet-lead') return { 'fleet-impl-reassign': b.fleetImplReassignLever(b.liveDspReassignPorts(stateRoot)) };
+  if (me === 'gate-desk') return { 'gate-room-request': b.gateRoomRequestLever(b.liveGateRoomPorts(stateRoot)), 'closed-hosts-recheck': b.hostsRecheckLever(b.liveRelaunchPorts(stateRoot)) };
   if (address !== organId(BUTLER_SEAT)) return {};
   const { butlerHome } = require('../../judge-butler/memory.js') as typeof import('../../judge-butler/memory.js');
   const send = post ?? ((key: string, to: string, body: string) => {
@@ -83,7 +84,9 @@ export function liveLevers(address: string, stateRoot: string, post?: (key: stri
     const store = m.openMsgStore(defaultMsgStorePath(stateRoot)); // the store of THIS state root (a temp root never mails the live one)
     try { appendOnce(store, key, () => ({ from: BUTLER_SEAT, to, kind: 'request', intent: 'request', refs: [key], body })); } finally { store.close(); }
   });
-  return { 'reviewer-swap': b.reviewerSwapLever(b.liveReviewSwapPorts(stateRoot, reviewFacts)), 'judge-evidence-rerequest': judgeEvidenceRerequestLever(butlerHome(stateRoot), send) };
+  const refire: Lever = (rx, now) => (require('../stage-capacity/levers.js') as typeof import('../stage-capacity/levers.js')).liveReviewQueuedRefire(stateRoot, reviewFacts)
+    .pull({ now, actor: address, flow: { kpi: rx.kpi, value: null, target: 0 } as never });
+  return { 'review-queued-refire': refire, 'reviewer-swap': b.reviewerSwapLever(b.liveReviewSwapPorts(stateRoot, reviewFacts)), 'judge-evidence-rerequest': judgeEvidenceRerequestLever(butlerHome(stateRoot), send) };
 }
 
 /** The shared tick door's call (fail-open): the hook for this sub's address · null = not a governed sub or the hook failed (why). */
@@ -99,7 +102,8 @@ export function liveSubRxTick(stateRoot: string, address: string | null | undefi
     if (!policy.levers[raw] && organId(raw) !== raw) return { result: null, why: null };
     address = organId(address);
     const governed = !!policy.levers[address];
-    const result = subRxTick({ stateRoot, actor: address, now, policy,
+    const { liveRepairGoal } = require('../director-catch/surgery-live.js') as typeof import('../director-catch/surgery-live.js');
+    const result = subRxTick({ stateRoot, actor: address, now, policy, repair: liveRepairGoal(stateRoot, address),
       levers: governed ? liveLevers(address, stateRoot) : {},
       organIds: governed ? undefined : [policy.organ] });
     // Keep idle mail-only actors silent while still inspecting their TC prescriptions.
@@ -124,15 +128,16 @@ export function subRxAtDoor(stateRoot: string, agentId: string, home: string, no
   hook: (stateRoot: string, agentId: string, now: Date) => { result: SubRxResult | null; why: string | null } = liveSubRxTickFor,
   // COORD-ACT-BODY-COMMON: after the TC rows, the coordinator's OWN flow breach → its own lever (kit/elan-organ/self-breach-act) ·
   // same fail-open contract · injectable for the scenes
-  selfHook: (stateRoot: string, agentId: string, now: Date) => { result: SelfBreachResult | null; why: string | null } = liveSelfBreachTickLazy,
+  selfHook: (stateRoot: string, agentId: string, now: Date, makeLevers?: typeof import('./self-breach-act.js').liveSelfLevers) => { result: SelfBreachResult | null; why: string | null } = liveSelfBreachTickLazy,
   // SUPER-COORDINATOR-COVERS-SUBS: last, the super's cover step over its subs' «can't» (kit/elan-organ/super-cover) · same fail-open contract
-  coverHook: (stateRoot: string, agentId: string, now: Date) => { results: CoverTickResult[]; why: string | null } = liveSuperCoverLazy): DoorSummary {
+  coverHook: (stateRoot: string, agentId: string, now: Date) => { results: CoverTickResult[]; why: string | null } = liveSuperCoverLazy,
+  makeLevers?: typeof import('./self-breach-act.js').liveSelfLevers): DoorSummary {
   let r: { result: SubRxResult | null; why: string | null };
   try { r = hook(stateRoot, agentId, now); } catch (e) { r = { result: null, why: `rx hook failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` }; }
   const said = r.result && (r.result.carded?.length || r.result.pulled.length || r.result.handedUp.length || r.result.held.length || r.result.incidents.length);
   const summary: DoorSummary = said ? { rxLevers: r.result! } : r.why ? { rxLevers: { error: r.why } } : {};
   let sb: { result: SelfBreachResult | null; why: string | null };
-  try { sb = selfHook(stateRoot, agentId, now); } catch (e) { sb = { result: null, why: `self-breach door failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` }; }
+  try { sb = selfHook(stateRoot, agentId, now, makeLevers); } catch (e) { sb = { result: null, why: `self-breach door failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` }; }
   if (sb.result && (sb.result.pulled.length || sb.result.failed.length || sb.result.verified.length || sb.result.escalated || sb.result.incident)) summary.selfBreach = sb.result;
   else if (sb.why) summary.selfBreach = { error: sb.why };
   if (sb.result || sb.why) {

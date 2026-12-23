@@ -6,6 +6,9 @@
  *  ToolSearch hydrates them) and listed only while the desktop app's bridge file exists (the `probe` below). */
 export const DESKTOP_BROWSER_TOOL_NAMES = [
   'desktop_browser_open',
+  'desktop_browser_close_tab',
+  'desktop_browser_back', 'desktop_browser_forward', 'desktop_browser_reload', 'desktop_browser_tabs',
+  'desktop_browser_downloads',
   'desktop_browser_state',
   'desktop_browser_snapshot',
   'desktop_browser_screenshot',
@@ -16,6 +19,7 @@ export const DESKTOP_BROWSER_TOOL_NAMES = [
   'desktop_browser_press_key',
   'desktop_browser_hover',
   'desktop_browser_select_option',
+  'desktop_browser_upload',
   'desktop_browser_wait',
   'desktop_browser_type',
   'desktop_browser_scroll',
@@ -37,6 +41,7 @@ export const DESKTOP_BROWSER_TOOL_NAMES = [
 export type DesktopBrowserToolName = (typeof DESKTOP_BROWSER_TOOL_NAMES)[number];
 
 const READ_ONLY = new Set<DesktopBrowserToolName>([
+  'desktop_browser_downloads',
   'desktop_browser_state',
   'desktop_browser_snapshot',
   'desktop_browser_screenshot',

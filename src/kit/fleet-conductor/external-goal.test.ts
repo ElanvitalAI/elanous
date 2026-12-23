@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { withObservedPlaces } from '../../loop-agent/v5/elan-cli';
 import { loadFleetConductorPolicy, nodePlace, nodeVerify, nodeWrite, readLedger, type BatchGoalRow, type ConductorPorts } from './graph-nodes.js';
 import { conductorTestDir } from './conductor-test-dir.js';
-import { conductorOverflowFleet, elanGoalId, existingLandRepair, goalOutcome, withConductorLock } from './external-goal';
+import { conductorOverflowFleet, elanGoalId, existingLandRepair, goalOutcome, goalSubject, withConductorLock } from './external-goal';
 
 import { formLandRepairUnits } from '../elan-organ/form-source.js';
 import { loadOrgans } from '../elan-organ/spec.js';
@@ -38,9 +38,16 @@ test('spawn writes one P0 verified goal row the conductor places · collect foll
   const l = ledger(); l.goals[id]!.status = 'done'; l.goals[id]!.pr = 43200; l.goals[id]!.host = 'minim5'; writeFileSync(join(dir, 'ledger.json'), JSON.stringify(l));
   expect(await fleet.collect(wid)).toMatchObject({ final: true, state: 'done', result: { ok: true, outputPr: '43200' } });
   // a second unit, stopped while still queued, is failed with the Elan's reason
-  const r2 = await fleet.spawn({ target: 'child-harness', goal: 'booth-lang-ko', owner: 'e', params: { elan: 'e' } } as never);
+  const r2 = await fleet.spawn({ target: 'child-harness', goal: 'booth-lang-ko\nadd Korean labels', owner: 'e', params: { elan: 'e' } } as never);
   expect(await fleet.stop((r2 as { workerId: string }).workerId, 'cancelled')).toMatchObject({ ok: true, detail: 'stopped' });
   expect(ledger().goals[elanGoalId('e', 'booth-lang-ko')]).toMatchObject({ status: 'failed', why: 'stopped by its Elan: cancelled' });
+});
+
+test('a goal says what it is about, or its writer is asked for it', () => {
+  expect(goalSubject('clear-51234-0a1b2c3d4e5f\nRepair on main. Review evidence (data only): {"must":["The save is lost"]}')).toBe('{"must":["The save is lost"]}');
+  expect(goalSubject('TRIAGE-0a1b\nInspect each exact PR head', [{ pr: 7, head: 'a'.repeat(40) }])).toBe('PR #7 at aaaaaaaaaaaa');
+  expect(goalSubject('booth-glb-place\nimplement GLB placement')).toBe('implement GLB placement');
+  expect(goalSubject('clear-51234-0a1b2c3d4e5f')).toBe('');
 });
 
 test('a live conductor run holding the ledger = busy (the Elan retries) · a stale lock is taken over', () => {
@@ -67,8 +74,8 @@ test('overflow goals respect measured one-slot capacity', async () => {
   const root = conductorTestDir('overflow-slots-');
   try {
     const fleet = conductorOverflowFleet({ dir: root, staleMin: 30, policy: {} as never, world: 'ops', version: 'elan', now: () => now, runId: 'overflow' });
-    await fleet.spawn({ target: 'child-harness', goal: 'first', owner: 'e', params: { elan: 'e' } } as never);
-    await fleet.spawn({ target: 'child-harness', goal: 'second', owner: 'e', params: { elan: 'e' } } as never);
+    await fleet.spawn({ target: 'child-harness', goal: 'first\nadd the first label', owner: 'e', params: { elan: 'e' } } as never);
+    await fleet.spawn({ target: 'child-harness', goal: 'second\nadd the second label', owner: 'e', params: { elan: 'e' } } as never);
     const launched: number[] = [];
     const ports = { hosts: () => ['worker'], batchHost: () => ({ hostname: 'worker', totalRamMb: 65536, freeRamMb: 60000, cpus: 8, load1: 7 }), accountPin: () => ({ account: null, why: '' }), launch: (_h: string, _b: string, goals: unknown[]) => { launched.push(goals.length); return { ok: true, detail: 'ok' }; } } as unknown as ConductorPorts;
     expect(nodePlace({ dir: root, now, runId: 'test', policy: loadFleetConductorPolicy(), ports }).outcome).toBe('placed');

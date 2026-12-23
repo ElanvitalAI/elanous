@@ -1,0 +1,7 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GCP-PROJECT-BASELINE
+    module: src/ux-sim/sim-world/ops/gcp-project-baseline.ts
+  - id: GCP-PROJECT-BASELINE-DIVERGENT-WORKTREE
+    module: src/ux-sim/sim-world/ops/gcp-project-baseline.ts

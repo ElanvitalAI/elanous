@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/M5-UNION-N10-HOSTS3": {
+      "expect": "green",
+      "reason": "N=10 across 3 hosts verification passes with receipt; 2 hosts and duplicate workers are rejected.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

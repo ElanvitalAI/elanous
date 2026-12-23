@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-CARD-TO-OP-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-23 RAIL-CARD-TO-OP-ONLY",
+      "reason": "An install card goes to the council seats (OP mail) with tier:delegated, not to the CEO's phone (telegram/push)."
+    }
+  }
+}

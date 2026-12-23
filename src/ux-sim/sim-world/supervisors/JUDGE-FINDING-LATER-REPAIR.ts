@@ -1,0 +1,177 @@
+import { strict as assert } from 'node:assert';
+import { mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { gitAt } from '../../../git-fs/smart-run.js';
+import type { GoneAnswer } from '../../../kit/requirement-judge/finding-gone.js';
+import { liveFindingProof, type FindingProofRequest } from '../../../kit/requirement-judge/finding-proof-live.js';
+import { checkUndo } from '../../../kit/requirement-judge/finding-proof.js';
+import { contractReviewAtLanded } from '../../../kit/requirement-judge/contract-review.js';
+import type { SimWorldScenario } from '../types.js';
+
+const EMPTY = 'An empty name is saved. Refuse it in src/names.ts.', LONG = 'A long name is cut without a word. Report it.', LOGGED = 'Every name is written to the log. Stop that in src/names.ts.';
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'JUDGE-FINDING-LATER-REPAIR',
+  title: 'A core finding that was open when its cell landed closes only when its later repair is proven and another brain says it is gone',
+  async run(ctx) {
+    const root = join(ctx.universeRoot, 'later-repair'), repo = join(root, 'repo'), state = join(root, 'state'), pr = 9_000_011, fixer = 9_000_012, other = 9_000_013, cutter = 9_000_014;
+    try {
+      const git = gitAt(repo);
+      const sh = (...args: string[]): string => { const r = git(args); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+      mkdirSync(join(repo, 'src/ux-sim/worlds/packs/supervisors'), { recursive: true });
+      mkdirSync(join(repo, 'src/ux-sim/sim-world'), { recursive: true });
+      mkdirSync(join(state, 'review-results'), { recursive: true });
+      sh('init', '-q');
+      const tree = (lines: readonly string[], more: Record<string, string> = {}): string => {
+        for (const [path, text] of Object.entries({ 'src/names.ts': `${lines.join('\n')}\n`, ...more })) writeFileSync(join(repo, path), text);
+        sh('add', '.');
+        return sh('write-tree');
+      };
+      const commit = (of: string, message: string, parent?: string): string =>
+        sh('-c', 'user.name=sim', '-c', 'user.email=sim@example.test', 'commit-tree', of, ...(parent ? ['-p', parent] : []), '-m', message);
+      const refuse = "  if (!name) throw new Error('empty');", tell = "  if (name.length > 9) warn('cut');", trim = '  name = name.trim();', note = '  log(name);';
+      const file = (...fixes: readonly string[]) => ['export function save(name) {', ...fixes, '  store(name);', '}'];
+      const base = commit(tree(['// names']), 'base');
+      const head = commit(tree(file()), 'work', base), landed = commit(tree(file()), `save names (#${pr})`, base);
+      const elsewhere = commit(tree(file(trim, note)), `trim names (#${other})`, landed), otherHead = commit(tree(file(trim, note)), 'trim work', landed);
+      const module = 'src/ux-sim/sim-world/names-repair.ts';
+      const pack = { 'src/ux-sim/worlds/packs/supervisors/names.yaml': `schema: 1\nscenarios:\n  - id: names-repair\n    module: ${module}\n`, [module]: "save('');\nsave('a very long name');\n" };
+      const fixed = commit(tree(file(trim, note, refuse, tell), pack), `Repair open review findings of #${pr} (#${fixer})`, elsewhere);
+      const fixHead = commit(tree(file(trim, note, refuse, tell), pack), 'repair work', elsewhere);
+      // A repair that only takes a wrong line out.
+      const cut = commit(tree(file(trim, refuse, tell), pack), `Stop writing names to the log (#${cutter})`, fixed), cutHead = commit(tree(file(trim, refuse, tell), pack), 'stop logging', fixed);
+      sh('update-ref', 'refs/remotes/origin/main', fixed);
+      const undo = (...lines: string[]) => `${sh('diff', '--no-color', fixed, tree(lines, pack))}\n`;
+      const review = (of: number, at: string, row: Record<string, unknown>, minute = 1_000) => {
+        const path = join(state, 'review-results', `pr-${of}-${at.slice(0, 12)}.json`);
+        writeFileSync(path, `${JSON.stringify({ reviewed: true, headCommit: at, mustFix: [], securityFindings: [], findings: [], ...row })}\n`);
+        utimesSync(path, minute, minute);
+      };
+      const open = (security: readonly string[] = []) => review(pr, head, { verdict: 'FAIL', mustFix: [EMPTY, LONG], securityFindings: security, findings: [{ text: EMPTY, class: 'core' }, { text: LONG, class: 'core' }] });
+      const answered = (must: readonly string[] = []) => review(fixer, fixHead, { verdict: must.length ? 'FAIL' : 'WARN', mustFix: must });
+      open(); answered(); review(other, otherHead, { verdict: 'PASS' });
+      const clear = () => contractReviewAtLanded(state, pr, head, { repo, sceneRegistered: () => true }).reviewCoreClear;
+
+      let runs = 0, asked: string[] = [], brain = 'acp:claude/opus', said: Partial<GoneAnswer> = {};
+      const answers = (id: string, question: string): GoneAnswer => {
+        const guard = question.includes(EMPTY) ? refuse : tell, line = question.includes(EMPTY) ? 1 : 2;
+        const at = sh('show', `${fixed}:src/names.ts`).split('\n').indexOf(guard) + 1;
+        return { id, answer: 'gone', now: { file: 'src/names.ts', line: at, text: guard }, fix: { file: 'src/names.ts', line: at, text: guard }, scene_shows: 'yes',
+          scene_line: { file: module, line, text: pack[module]!.split('\n')[line - 1]! }, missing: '', why: 'the guard stands', ...said };
+      };
+      const prove = (change: Partial<FindingProofRequest>, watch = refuse, scenes = ['supervisors/cell'], bad = '\0') => liveFindingProof(state, { version: '0.9.1', cell: 'SIM-CELL', pr, landed, finding: 1, scene: 'supervisors/names-repair',
+        undo: undo(...file(trim, note, tell)), repair: { pr: fixer, landed: fixed, makers: ['gpt-maker'] }, ...change }, { repo, scenesOf: () => scenes, hosts: () => ({ local: 'sim-hq', test: ['sim-test'] }),
+        reviewer: async (makers) => { assert.ok(makers.has('gpt') || makers.has('claude')); return { brain, ask: async (question) => {
+          asked.push(question);
+          const id = /=== FINDING ([0-9a-f]{12}) /u.exec(question)![1]!;
+          return { text: JSON.stringify({ schema: 'finding-gone@1', answers: [answers(id, question)] }) };
+        } }; },
+        dispatch: (request) => {
+          runs++;
+          const text = sh('show', `${request.commit}:src/names.ts`), good = text.includes(watch) && !text.includes(bad);
+          return { kind: 'ran', rc: good ? 0 : 1, receipt: null, outputTail: good ? 'GREEN names' : 'FAIL names seed 1 legacy=regression graph=regression 3ms' };
+        } });
+      const refused = async (why: RegExp, ran: number, ...args: Parameters<typeof prove>) => {
+        const before = runs, result = await prove(...args);
+        const answer = 'refused' in result ? result.refused : 'accepted';
+        assert.ok(why.test(answer), `${why} got ${answer}`);
+        assert.equal(runs - before, ran, `${why} test runs`);
+      };
+
+      assert.equal(clear(), false, 'both findings are open');
+      await refused(/No such fixed core finding/, 0, { repair: undefined });
+      await refused(/not on main after/, 0, { repair: { pr, landed, makers: ['gpt'] } });
+      await refused(/not the one of/, 0, { repair: { pr: other, landed: fixed, makers: ['gpt'] } });
+      await refused(/not a scene of/, 0, { scene: 'supervisors/unrelated' });
+      await refused(/not part of the fix/, 0, { undo: undo(...file(note, refuse, tell)) });
+      await refused(/removes the whole change/, 0, { undo: undo(...file(trim, note)) });
+      await refused(/does not turn red/, 2, {}, 'store(name);');
+      answered(['The repair lets a blank name through.']);
+      await refused(/still has open core findings/, 0, {});
+      // A newer review of another head says nothing about the change that landed.
+      answered(); rmSync(join(state, 'review-results', `pr-${fixer}-${fixHead.slice(0, 12)}.json`)); review(fixer, otherHead, { verdict: 'PASS' }, 2_000);
+      await refused(/no finished review of the landed change/, 0, {});
+      answered(); review(pr, otherHead, { verdict: 'FAIL', mustFix: ['A finding of another head.'] }, 2_000);
+      await refused(/not a scene of/, 0, { scene: 'supervisors/unrelated' });
+      // The list names one open finding and the must-fix lines name a second one: both count.
+      review(pr, head, { verdict: 'FAIL', mustFix: [EMPTY, LONG], findings: [{ text: EMPTY, class: 'core' }] });
+      await refused(/removes the whole change/, 0, { undo: undo(...file(trim, note)) });
+      review(fixer, fixHead, { verdict: 'FAIL', mustFix: [LONG], findings: [{ text: EMPTY, class: 'core', fixed: true }] });
+      await refused(/still has open core findings/, 0, {});
+      answered(); open(['A token is written to the log.']);
+      await refused(/formal review/, 0, {});
+      open();
+      assert.equal(clear(), false, 'a refusal records nothing');
+
+      // Red on undo shows that the scene guards the line. Whether the finding is gone is the reviewer's word, checked against the code.
+      said = { answer: 'other-repair', why: 'the name is trimmed elsewhere' };
+      await refused(/says other-repair/, 2, {});
+      said = { answer: 'still-there', why: 'a blank name still passes' };
+      await refused(/says still-there/, 2, {});
+      said = { answer: 'cannot-tell', missing: 'store in src/store.ts' }; asked = [];
+      await refused(/says cannot-tell/, 2, {});
+      assert.equal(asked.length, 2, 'one more question with what was missing');
+      said = { now: { file: 'src/names.ts', line: 4, text: "  if (name === '') return;" } };
+      await refused(/quotes code that is not on main/, 2, {});
+      said = { fix: { file: 'src/names.ts', line: 2, text: trim } };
+      await refused(/quotes no given repair line/, 2, {});
+      said = { scene_shows: 'no' };
+      await refused(/does not see supervisors\/names-repair drive/, 2, {});
+      said = {}; asked = []; brain = 'acp:codex/gpt-reviewer';
+      await refused(/gpt made the repair/, 2, {});
+      brain = 'acp:claude/opus';
+      await refused(/is unknown/, 2, { repair: { pr: fixer, landed: fixed, makers: ['agy'] } });
+      await refused(/not named/, 2, { repair: { pr: fixer, landed: fixed, makers: [] } });
+      assert.equal(clear(), false, 'no other answer closes a finding');
+
+      const first = await prove({});
+      assert.ok('row' in first, JSON.stringify(first));
+      assert.deepEqual([first.row.check?.brain, first.row.check?.makers, first.row.check?.commit], ['acp:claude/opus', ['gpt'], fixed]);
+      assert.ok(asked.at(-1)!.includes(EMPTY) && asked.at(-1)!.includes(`put in: ${refuse}`) && !asked.at(-1)!.includes(LONG), 'the question carries the words and the repair lines');
+      assert.deepEqual([first.row.repairedBy, first.row.fixLines], [{ pr: fixer, landed: fixed }, [{ file: 'src/names.ts', line: 4, text: refuse }]]);
+      assert.equal(clear(), false, 'the other finding is still open');
+      await refused(/already prove another finding/, 0, { finding: 2 });
+      const second = await prove({ finding: 2, undo: undo(...file(trim, note, refuse)) }, tell);
+      assert.ok('row' in second, JSON.stringify(second));
+      assert.equal(clear(), true, 'each open finding has its own proven repair');
+      // A row without the reviewer's word closes nothing.
+      const folder = join(state, 'finding-proofs'), ledger = join(folder, readdirSync(folder)[0]!), rows = readFileSync(ledger, 'utf8');
+      writeFileSync(ledger, rows.split('\n').filter(Boolean).map((line) => JSON.stringify({ ...JSON.parse(line), check: undefined })).join('\n') + '\n');
+      assert.equal(clear(), false, 'a proof without an answer');
+      writeFileSync(ledger, rows);
+      open(['A token is written to the log.']);
+      assert.equal(clear(), false, 'a security finding still holds the cell');
+
+      // The undo of a repair that only took a line out puts that line back.
+      const lined = checkUndo(git, `${sh('diff', '--no-color', cut, tree(file(trim, note, refuse, tell), pack))}\n`, { from: `${cut}^1`, landed: cut, musts: 1, wholeChange: true });
+      assert.deepEqual('fixLines' in lined ? lined.fixLines : lined, [{ file: 'src/names.ts', line: 3, text: note, gone: true }]);
+      const whole = checkUndo(git, `${sh('diff', '--no-color', cut, tree(file(trim, note, refuse, tell), pack))}\n`, { from: `${cut}^1`, landed: cut, musts: 2 });
+      assert.match('refused' in whole ? whole.refused : 'accepted', /whole change/);
+      // The same through the live path: the line comes back, the scene turns red, a reviewer answers, and only then the finding closes.
+      sh('update-ref', 'refs/remotes/origin/main', cut);
+      review(other, otherHead, { verdict: 'FAIL', mustFix: [LOGGED] }); review(cutter, cutHead, { verdict: 'PASS' });
+      const logged = () => contractReviewAtLanded(state, other, otherHead, { repo, sceneRegistered: () => true }).reviewCoreClear;
+      const stop = (watchFor = note): Parameters<typeof prove> => [{ pr: other, landed: elsewhere, undo: `${sh('diff', '--no-color', cut, tree(file(trim, note, refuse, tell), pack))}\n`,
+        repair: { pr: cutter, landed: cut, makers: ['gpt-maker'] } }, trim, ['supervisors/names-repair'], watchFor];
+      const quotes = { now: { file: 'src/names.ts', line: 2, text: trim }, fix: { file: 'src/names.ts', line: 3, text: note } };
+      assert.equal(logged(), false, 'the logging is open');
+      said = quotes;
+      await refused(/does not turn red/, 2, ...stop('\0'));
+      said = { ...quotes, answer: 'still-there', why: 'the caller logs it too' };
+      await refused(/says still-there/, 2, ...stop());
+      said = { ...quotes, fix: { file: 'src/names.ts', line: 3, text: refuse } };
+      await refused(/quotes no given repair line/, 2, ...stop());
+      assert.equal(logged(), false, 'no refusal closes it');
+      said = quotes;
+      const third = await prove(...stop());
+      assert.ok('row' in third, JSON.stringify(third));
+      assert.ok(asked.at(-1)!.includes(LOGGED) && asked.at(-1)!.includes(`taken out: ${note}`), 'the question names the line that was taken out');
+      assert.deepEqual([third.row.fixLines, third.row.check?.answer.answer], [[{ file: 'src/names.ts', line: 3, text: note, gone: true }], 'gone']);
+      assert.equal(logged(), true, 'a repair that only takes a line out closes its finding');
+      ctx.recorder.event('later-repair', { proven: 3 });
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, reason: 'later repair', diff: String(error) };
+    }
+  },
+}];

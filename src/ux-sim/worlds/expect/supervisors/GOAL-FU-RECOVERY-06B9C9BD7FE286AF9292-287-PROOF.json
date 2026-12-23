@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-06B9C9BD7FE286AF9292-287-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-06B9C9BD7FE286AF9292-287",
+      "reason": "A repair is checked against its pinned original main even after main advances; outside-scope changes remain refused."
+    }
+  }
+}

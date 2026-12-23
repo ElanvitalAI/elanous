@@ -44,11 +44,25 @@ export function browserWindowEnv(): BridgeEnv {
 
 type Rect = { x: number; y: number; width: number; height: number };
 
-export function createDesktopBrowserBridge(env: BridgeEnv = browserWindowEnv()): DesktopBrowserBridge {
+const DEFAULT_PREVIEW_TIMEOUT_MS = 5000;
+
+export function createDesktopBrowserBridge(
+  env: BridgeEnv = browserWindowEnv(),
+  options?: { readonly previewTimeoutMs?: number },
+): DesktopBrowserBridge {
   let connected = false;
   let stylePreview = false;
   let previewId = 0;
+  let refreshId = 0;
+  let pendingRefresh: ((value: string | null) => void) | undefined;
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  const settleRefresh = (value: string | null) => {
+    if (refreshTimer !== undefined) { clearTimeout(refreshTimer); refreshTimer = undefined; }
+    const resolve = pendingRefresh; pendingRefresh = undefined; resolve?.(value);
+  };
   let pendingPreview: ((ok: boolean) => void) | undefined;
+  let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+  const previewTimeoutMs = options?.previewTimeoutMs ?? DEFAULT_PREVIEW_TIMEOUT_MS;
   const connectedListeners = new Set<(c: boolean) => void>();
   const selectedListeners = new Set<(e: BrowserElementRef) => void>();
   let slot: HTMLElement | null = null;
@@ -60,10 +74,17 @@ export function createDesktopBrowserBridge(env: BridgeEnv = browserWindowEnv()):
   /** Was the browser already open when the editor took it? Then it is handed back open, in the side place. */
   let wasOpen = false;
 
+  const settlePreview = (ok: boolean) => {
+    if (pendingTimer !== undefined) { clearTimeout(pendingTimer); pendingTimer = undefined; }
+    const resolve = pendingPreview;
+    pendingPreview = undefined;
+    resolve?.(ok);
+  };
+
   const setConnected = (next: boolean) => {
     if (connected === next) return;
     connected = next;
-    if (!next) { pendingPreview?.(false); pendingPreview = undefined; }
+    if (!next) { settlePreview(false); settleRefresh(null); }
     for (const l of [...connectedListeners]) l(next);
   };
   const link = (m: DesignPageToMain) => env.say(designPageLine(m));
@@ -71,7 +92,8 @@ export function createDesktopBrowserBridge(env: BridgeEnv = browserWindowEnv()):
   const onMain = (event: { detail?: unknown }) => {
     const m = parseDesignMainDetail(event.detail);
     if (!m) return;
-    if (m.kind === 'previewed') { if (m.id === previewId) { pendingPreview?.(m.ok); pendingPreview = undefined; } return; }
+    if (m.kind === 'refreshed') { if (m.id === refreshId) settleRefresh(m.value); return; }
+    if (m.kind === 'previewed') { if (m.id === previewId) settlePreview(m.ok); return; }
     if (m.kind === 'ready') { stylePreview = m.stylePreview === true; wasOpen = m.browserOpen; setConnected(true); lastHighlight = undefined; return; }
     if (m.kind === 'gone') { setConnected(false); return; }
     for (const l of [...selectedListeners]) l({ selector: m.selector, dataEl: m.dataEl, url: m.url, ...(m.matches && { matches: m.matches }) });
@@ -129,12 +151,27 @@ export function createDesktopBrowserBridge(env: BridgeEnv = browserWindowEnv()):
       if (slot) detach();
       if (next) attach(next);
     },
-    preview(selector, properties, url) {
-      pendingPreview?.(false);
-      if (!connected || !slot || !stylePreview) return Promise.resolve(false);
+    refreshComputed(selector, property, url) {
+      settleRefresh(null);
+      if (!connected || !slot || !selector || !url || property !== 'border-radius') return Promise.resolve(null);
       return new Promise(resolve => {
+        const id = ++refreshId;
+        pendingRefresh = resolve;
+        refreshTimer = setTimeout(() => { if (refreshId === id) settleRefresh(null); }, 10000); // a preview that never answers must not hold the panel
+        link({ kind: 'refresh', id, selector, property, url });
+      });
+    },
+    preview(selector, properties, url) {
+      settlePreview(false);
+      if (!connected || !slot || !stylePreview) return Promise.resolve(false);
+      if (selector === null ? Object.keys(properties).length !== 0 : (!selector || !url)) return Promise.resolve(false);
+      return new Promise(resolve => {
+        const id = ++previewId;
         pendingPreview = resolve;
-        link({ kind: 'preview', id: ++previewId, selector, properties, ...(url ? { url } : {}) });
+        pendingTimer = setTimeout(() => {
+          if (previewId === id) settlePreview(false);
+        }, previewTimeoutMs);
+        link(selector === null ? { kind: 'preview', id, selector: null, properties: {} } : { kind: 'preview', id, selector, properties, url: url! });
       });
     },
     highlight(selector, url) {
@@ -144,6 +181,8 @@ export function createDesktopBrowserBridge(env: BridgeEnv = browserWindowEnv()):
       link({ kind: 'highlight', selector, ...(url ? { url } : {}) });
     },
     dispose() {
+      settleRefresh(null);
+      settlePreview(false);
       detach();
       env.removeEventListener(DESIGN_BROWSER_EVENT, onMain);
       env.removeEventListener('elanous:cells-native', onNative);

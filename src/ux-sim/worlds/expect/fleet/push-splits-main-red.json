@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PUSH-MAIN-RED-GOES-ON": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The base is red and the goal adds nothing: the push goes through. The repository is synthetic, the hook, git and bun are real."
+    },
+    "fleet/PUSH-MAIN-RED-OWN-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The base is green and the goal is red: refused. The repository is synthetic."
+    },
+    "fleet/PUSH-MAIN-RED-SAME-NAME": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "One more broken place under the same test name is refused. The repository is synthetic."
+    },
+    "fleet/PUSH-MAIN-RED-ONE-OF-TWO": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A second failure that the base does not have is refused. The repository is synthetic."
+    },
+    "fleet/PUSH-MAIN-RED-BASE-UNMEASURED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "With an unreadable reader the push is refused as before. The repository is synthetic."
+    }
+  }
+}

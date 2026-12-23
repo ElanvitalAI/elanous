@@ -174,6 +174,14 @@ describe('scenes', () => {
     expect(drift.map(d => `${d.host}:${d.origin}:${d.observed}`).sort()).toEqual(['gcp3:door:stopped', 'spot-aws-x:door:deleted']);
   });
 
+  // 12-23 17:01: a spot was called deleted 2 min after its launch, for the list of machines was asked for before it was on it.
+  test('START-NOT-YET-LISTED: a machine started a moment ago and not on the list is judged later, one listed as gone at once', () => {
+    const started = meterLast(JSON.stringify({ ts: t0.toISOString(), host: 'spot-gcp-x', provider: 'gcp', instanceId: '77', action: 'start', result: 'confirmed', market: 'spot' }), at(1), policy.meterLookbackDays);
+    const said = (min: number, instances: Array<{ provider: string; id: string; name: string; state: string }> = []) => detectPowerDrift({ subjects: powerSubjects({ rows: [], meter: started, schema }), instances, measured: ['gcp'], events: [], meter: started, policy, now: at(min) }).map(d => d.observed);
+    expect([said(2), said(policy.startSettleMin - 1), said(policy.startSettleMin)]).toEqual([[], [], ['deleted']]);
+    expect(said(2, [{ provider: 'gcp', id: '77', name: 'spot-gcp-x', state: 'TERMINATED' }])).not.toEqual([]);
+  });
+
   test('⑥ remote record → the HQ ledger gets one row by machine:<m> · GUARDIAN reacts in the same request · a bad change is 422', async () => {
     seedHost('msb1');
     const wakes: unknown[] = [];

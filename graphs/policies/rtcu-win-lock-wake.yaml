@@ -1,0 +1,5 @@
+# RTCU-WIN-LOCK-WAKE: sub-captain readiness, before binding/planning only.
+# One additional wake per job; repeated sleep cannot create an unbounded wake loop.
+rewakes: 1
+# Clamp on read; the caller's stop/deadline always wins.
+wait_ms: 120000

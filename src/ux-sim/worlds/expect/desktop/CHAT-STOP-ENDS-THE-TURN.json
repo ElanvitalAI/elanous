@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-STOP-ENDS-THE-TURN": {
+      "expect": "green",
+      "greenSince": "CHAT-STOP-ENDS-THE-TURN",
+      "reason": "After Stop the turn ends within one second even when the after-turn lesson model is slow or an approval card nobody answers is up, and the next message is answered."
+    }
+  }
+}

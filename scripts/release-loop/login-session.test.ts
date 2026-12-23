@@ -138,6 +138,31 @@ test('the Mac visit of the release runs in the login session; a refusal leaves t
   expect(windows.calls).toEqual([]);
 });
 
+test('login-session desktop retry preserves the successful child receipt and output when the next build fails', async () => {
+  const dir = folder(), policy = desktopReleasePolicy(), version = '0.4.25', commit = 'a'.repeat(40);
+  const receipt = join(dir, 'desktop-build.receipt.json'), output = join(dir, 'desktop-build.output.json');
+  const cut = join(dir, 'cut.sha'), marker = join(dir, 'fail');
+  writeFileSync(cut, commit); writeFileSync(join(dir, 'verify.rc'), '0');
+  writeFileSync(join(dir, policy.release_manifest), JSON.stringify({ version, tag: `v${version}`, sourceCommit: commit,
+    distDir: join(dir, policy.cli_dir), publicRepo: 'scene/release' }));
+  const child = script(`import { existsSync } from 'node:fs';
+    import { runDailyDesktopCli } from ${JSON.stringify(join(import.meta.dir, 'desktop-daily.ts'))};
+    process.exitCode = await runDailyDesktopCli(process.argv.slice(3), ${JSON.stringify(receipt)}, {
+      build: async () => { if (existsSync(${JSON.stringify(marker)})) throw new Error('Mac signing failed');
+        return { outcome: 'ok', assetsDir: '/assets', assets: [], signing: 'mac-developer-id-notarized/windows-unsigned' }; },
+      macFeed: async () => ({ outcome: 'ok', verdict: 'pass' })
+    });`);
+  const args = ['desktop-build', version, dir, cut];
+  expect(await runDailyDesktopVisit(child, args, receipt, launchd().deps)).toBe(0);
+  const beforeReceipt = readFileSync(receipt, 'utf8'), beforeOutput = readFileSync(output, 'utf8');
+  expect(JSON.parse(beforeReceipt).outcome).toBe('ok');
+  expect(JSON.parse(beforeOutput).outcome).toBe('ok');
+  writeFileSync(marker, 'fail');
+  expect(await runDailyDesktopVisit(child, args, receipt, launchd().deps)).toBe(1);
+  expect(readFileSync(receipt, 'utf8')).toBe(beforeReceipt);
+  expect(readFileSync(output, 'utf8')).toBe(beforeOutput);
+});
+
 /** The real `desktop-mac-sign-check.ts`, started as the release graph starts it; only the machine's own commands are stand-ins. */
 function realCheck(codesign: number) {
   const dir = folder(), bin = join(dir, 'bin'), cwd = join(dir, 'release-0.0.1'), policy = desktopReleasePolicy().mac_sign;

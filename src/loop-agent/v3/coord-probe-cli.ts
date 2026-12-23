@@ -6,11 +6,17 @@ import type { Command } from 'commander';
 export function registerProbeCommand(loop: Command): void {
   loop.command('probe').description('Federation homeostasis now: grade every coordinator (7 vital signs) and host (infra hygiene) · prescriptions → GUARDIAN desired-state rows · verify last cycle · one COS digest — page <state>/loop-agents/fed-auditor/homeostasis/latest.md')
     .option('--json', 'Print the cycle as JSON')
+    .option('--fresh', 'Measure now (over a minute on a busy HQ). Without it: the last measurement and when it was taken; the fed-auditor measures every 30 minutes')
     .option('--state-root <dir>', 'State root (default the instance state root)')
-    .action(async (o: { json?: boolean; stateRoot?: string }) => {
+    .action(async (o: { json?: boolean; fresh?: boolean; stateRoot?: string }) => {
       try {
-        const { runHomeostasisCycle } = await import('../../kit/coord-homeostasis/live.js');
+        const { runHomeostasisCycle, lastCycle } = await import('../../kit/coord-homeostasis/live.js');
         const stateRoot = o.stateRoot ?? (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot();
+        if (!o.fresh) {
+          const last = lastCycle(stateRoot);
+          console.log(o.json ? JSON.stringify(last) : last.at ? `${last.page}\n잰 시각 ${last.at} (${last.ageMin}분 전) · 새로 재기 = eln loop probe --fresh` : '아직 잰 값이 없다 · 새로 재기 = eln loop probe --fresh');
+          return;
+        }
         const r = await runHomeostasisCycle({ stateRoot });
         if (o.json) {
           console.log(JSON.stringify({ at: r.diagnosis.at, line: r.line, page: r.page, federation: r.diagnosis.federation, new: r.diagnosis.newFindings.map(f => f.key),

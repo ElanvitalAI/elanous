@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WEAVE-DESIGN-ORGAN-CALL": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Weave calls elanous-design organ, returns one validated Design link openable in Design, preserves needs-human to the human node with zero external effects, and refuses done without a usable reference."
+    }
+  }
+}

@@ -1,5 +1,0 @@
-schema: 1
-world: ops
-scenarios:
-  - id: AU-TLS-INTERCEPT-AND-CHECK-TIMEOUT
-    module: src/ux-sim/sim-world/ops/au-tls-intercept-and-check-timeout.ts

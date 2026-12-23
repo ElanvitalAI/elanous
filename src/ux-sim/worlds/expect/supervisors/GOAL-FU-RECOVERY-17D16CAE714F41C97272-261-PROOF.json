@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-17D16CAE714F41C97272-261-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-17D16CAE714F41C97272-261",
+      "reason": "Cell proof: the repaired gateDiffBase falls back to local HEAD in a real remoteless git repo, and the repaired exception scan skips a tracked file missing from disk, commit f773ff72a9a58 re-verified on both engines."
+    }
+  }
+}

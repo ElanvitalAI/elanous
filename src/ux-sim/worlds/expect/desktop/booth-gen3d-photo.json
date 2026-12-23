@@ -1,8 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/BOOTH-GEN3D-PHOTO": { "expect": "green", "reason": "Progressive model and GLB download retain the photo prop placement.", "greenSince": "2026-12-14" },
-    "desktop/BOOTH-GEN3D-PHOTO-EDGES": { "expect": "green", "reason": "Failed and stale jobs preserve the last asset.", "greenSince": "2026-12-14" },
-    "desktop/BOOTH-GEN3D-PHOTO-EVENT": { "expect": "green", "reason": "The synthetic request reports policy time estimates.", "greenSince": "2026-12-14" }
-  }
-}

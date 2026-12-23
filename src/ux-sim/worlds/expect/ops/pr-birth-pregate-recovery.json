@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PR-BIRTH-PREGATE-RECOVERY": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Partial evidence: ten no-receipt PRs enter receipt supply in one live tick, and a cached finisher pass with no receipt is retried. PR birth and the finisher-to-desk handoff remain unproven."
+    }
+  }
+}

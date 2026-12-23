@@ -25,10 +25,40 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }
 
     // Structure receipt (the cell's done-when: lines · reference graph · cycles 0) and behaviour unchanged.
-    const lines = Object.fromEntries([basename(LIAISON_MAP_PATH), ...files].map(f => [f, readFileSync(join(ctx.universeRoot, f), 'utf8').split('\n').length - 1]));
+    const self = basename(LIAISON_MAP_PATH);
+    const lines = Object.fromEntries([self, ...files].map(f => [f, readFileSync(join(ctx.universeRoot, f), 'utf8').split('\n').length - 1]));
     const IMPORTS = ['stage_imports', 'board_import', 'event_imports'];
-    const leafRefs = files.filter(f => { const d = parse(readFileSync(join(ctx.universeRoot, f), 'utf8')); return d && !Array.isArray(d) && IMPORTS.some(k => k in d); });
-    const graph = { manifest: basename(LIAISON_MAP_PATH), edges: files.length, leafEdges: leafRefs.length, cycles: leafRefs.length };
+    const refsOf = (doc: unknown): string[] => {
+      if (!doc || Array.isArray(doc) || typeof doc !== 'object') return [];
+      const out: string[] = [];
+      for (const k of IMPORTS) {
+        const v = (doc as Record<string, unknown>)[k];
+        if (typeof v === 'string') out.push(v);
+        else if (Array.isArray(v)) out.push(...v.filter((x): x is string => typeof x === 'string'));
+      }
+      return out;
+    };
+    const adj: Record<string, string[]> = { [self]: [...files] };
+    for (const f of files) adj[f] = refsOf(parse(readFileSync(join(ctx.universeRoot, f), 'utf8')));
+    let cycles = 0;
+    const state = new Map<string, 1 | 2>();
+    const dfs = (u: string) => {
+      state.set(u, 1);
+      for (const v of adj[u] ?? []) {
+        if (state.get(v) === 1) cycles++;
+        else if (!state.has(v)) dfs(v);
+      }
+      state.set(u, 2);
+    };
+    for (const node of Object.keys(adj)) if (!state.has(node)) dfs(node);
+    const graph = {
+      manifest: self,
+      edges: adj[self]!.length,
+      leafEdges: files.reduce((sum, f) => sum + adj[f]!.length, 0),
+      cycles,
+    };
+    const linesOk = Object.keys(lines).length === 7 && lines[self]! > 0 && lines[self]! <= 1250
+      && files.every(f => lines[f]! > 0 && lines[f]! <= 100);
     // the same policy written inline (no imports) loads to the same map
     const inline = { ...manifest } as Record<string, unknown>;
     const rowsOf = (f: string) => parse(readFileSync(join(ctx.universeRoot, f), 'utf8')) as unknown[];
@@ -44,7 +74,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const m = parse(readFileSync(path, 'utf8')) as Record<string, unknown>; patch(m);
       const p = join(ctx.universeRoot, 'liaison-cycle.yaml'); writeFileSync(p, stringify(m)); return loadLiaisonMap(p) === null;
     };
-    const self = basename(LIAISON_MAP_PATH);
     const refused = [
       back(m => { m.stage_imports = [...(m.stage_imports as string[]), self]; }),
       back(m => { m.board_import = self; }),
@@ -71,9 +100,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const emptyLeafClosed = emptyLeaf.map === null && emptyLeaf.errors.some(e => e.includes(manifest.board_import));
     ctx.recorder.event('liaison-structure-receipt', { lines, graph, sameAsInline: same, cycleRefused: refused, readFail,
       empty: { same: emptySame, inline: emptyInline.errors, split: emptySplit.errors, leafClosed: emptyLeafClosed } });
-    if (!same || graph.cycles !== 0 || refused.some(r => !r) || files.length < 2
+    if (!same || !linesOk || graph.edges !== 6 || graph.leafEdges !== 0 || graph.cycles !== 0 || refused.some(r => !r)
       || readFail.some(r => !r.map || !r.named) || !emptySame || !emptyLeafClosed) {
-      return { ok: false, reason: 'structure-receipt', diff: JSON.stringify({ lines, graph, same, refused, readFail, emptySame, emptyLeafClosed }) };
+      return { ok: false, reason: 'structure-receipt', diff: JSON.stringify({ lines, linesOk, graph, same, refused, readFail, emptySame, emptyLeafClosed }) };
     }
 
     const leaf = join(ctx.universeRoot, manifest.board_import);

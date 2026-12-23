@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: LANDED-RECEIPTS-RIDE-TOGETHER
+    module: src/ux-sim/sim-world/judge/LANDED-RECEIPTS-RIDE-TOGETHER.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HARNESS-BACKPRESSURE-REMOTE-CONTEXT": {
+      "expect": "green",
+      "reason": "The launch-side context measures msb1 without a remote alias; failed reads remain unknown.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

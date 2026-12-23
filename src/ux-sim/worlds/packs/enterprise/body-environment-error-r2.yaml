@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: BODY-ENVIRONMENT-ERROR-R2
+    module: src/ux-sim/sim-world/enterprise/body-environment-error-r2.ts

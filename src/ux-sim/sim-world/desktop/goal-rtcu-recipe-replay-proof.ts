@@ -219,7 +219,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const stored = JSON.parse(readFileSync(file, 'utf8'));
     const forgedBody = { key: stored.key, goal: stored.goal, target_app: stored.target_app, revision: stored.revision, done: stored.done,
       steps: [{ ...stored.steps[0], target: { ...stored.steps[0].target, role: 'textarea', name: 'Body' } }, ...stored.steps.slice(1)] };
-    writeFileSync(file, JSON.stringify({ ...forgedBody, id: recipeId(forgedBody), sig: stored.sig }));
+    writeFileSync(file, JSON.stringify({ schema: 'recipe@1', kind: 'screen', ...forgedBody, id: recipeId(forgedBody), sig: stored.sig }));
     notes.reset();
     notes.app.saveAt = [280, 190];
     const forgedClicks = notes.app.clicks.length;

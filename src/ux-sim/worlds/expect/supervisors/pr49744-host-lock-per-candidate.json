@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PR49744-HOST-LOCK-PER-CANDIDATE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 PR49744-HOST-LOCK-PER-CANDIDATE",
+      "reason": "Synthetic deployment host loss releases A and locks B before deployment and execution."
+    },
+    "supervisors/GOAL-PR49744-HOST-LOCK-PER-CANDIDATE-PROOF-CONTENTION": {
+      "expect": "green",
+      "greenSince": "2026-12-21 PR49744-HOST-LOCK-PER-CANDIDATE",
+      "reason": "Synthetic host loss followed by contention skips B and locks C before execution; the competing owner retains B."
+    },
+    "supervisors/GOAL-PR49744-HOST-LOCK-PER-CANDIDATE-PROOF-DISCONNECT-RETENTION": {
+      "expect": "green",
+      "greenSince": "2026-12-23 PRFIX-49744",
+      "reason": "SSH disconnect with continuing remote task keeps the host lock fail-closed and blocks a second caller from entering the desktop."
+    },
+    "supervisors/GOAL-PR49744-HOST-LOCK-PER-CANDIDATE-PROOF-DELAYED-REGISTRATION": {
+      "expect": "green",
+      "greenSince": "2026-12-23 PRFIX-49744",
+      "reason": "Delayed Register/Start-ScheduledTask synchronizes with stop() via fence and tombstone so desktop tasks cannot overlap after lock release."
+    },
+    "supervisors/GOAL-PR49744-HOST-LOCK-PER-CANDIDATE-PROOF-QUERY-ERROR": {
+      "expect": "green",
+      "greenSince": "2026-12-23 PRFIX-49744",
+      "reason": "Get-ScheduledTask query error keeps the host lock fail-closed and blocks re-entry."
+    },
+    "supervisors/GOAL-PR49744-HOST-LOCK-PER-CANDIDATE-PROOF-EARLY-EXIT-RETENTION": {
+      "expect": "green",
+      "greenSince": "2026-12-23 PRFIX-49744",
+      "reason": "Early exit on failure, UAC, invalid evidence, and cleanup failure require remote stop confirmation and retain the host lock when uncertain."
+    }
+  }
+}

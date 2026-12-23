@@ -19,6 +19,8 @@ import { costOrder, type CostOrder } from '../kit/flow-council/cost-order.js';
  * 세 얼굴: 관측 = facts.json · candidates.json · decision.json · events.jsonl · last.json / 판단 근거 = the policy ⊕ the guards ⊕
  *          Jev probabilities / 수복과 인계 = one VM action per window · cooldown · verify incident to GUARDIAN (card OP).
  */
+import { fixedApproved, fixedEvidence, type FixedEvidence } from './fixed-evidence.js';
+import type { StageSlots } from './spot-workers.js';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -102,8 +104,11 @@ export interface HostLoad {
   host: string; ncpu: number | null; load1: number | null; loadAt: string | null; hq: boolean; healthy: boolean; gate: boolean;
   /** the policy start_role ⊕ paid and approved ⊕ not HQ (guardian ledger) — a start candidate when it is a stopped cloud VM of the host table */
   startable?: boolean;
+  /** resource-facts classification; a preemptible host is live capacity, not fixed capacity. */
+  preemptible?: boolean;
+  justification?: FixedEvidence;
 }
-export interface StageWait { stage: string; waitPerSlot: number | null; blocked: string | null }
+export interface StageWait { localRoom?: number; queueDepth?: number; localUnknown?: boolean; signalAgeMin?: number; stage: string; waitPerSlot: number | null; blocked: string | null }
 export interface AutoscaleFacts {
   at: string;
   /** vm-roster snapshot time (null = no snapshot) */
@@ -113,6 +118,7 @@ export interface AutoscaleFacts {
   hosts: HostLoad[];
   stages: StageWait[];
   leases: Lease[];
+  committedUsd?: number;
   monthSpendUsd: number;
   /** $/h of the start-pool hosts (cloud-vm.sh map ⊕ cloud-rates.tsv) · null = unknown */
   startRates: Record<string, number | null>;
@@ -204,6 +210,20 @@ export function guardAutoscale(facts: AutoscaleFacts, clock: ClockState, pol: Vm
     return r && at && minutesBetween(now, at) < min ? `${word}: ${r.why} (${Math.round(minutesBetween(now, at))}/${min}분)` : null;
   };
   const p = pressureNow(facts, pol, now);
+  const stageAge = minutesBetween(now, parseTs(facts.stageSlotsAt) ?? new Date(0));
+  const waitingOnStage = p.on && (stageAge < 0 || stageAge > pol.maxFactAgeMin || facts.stages.some(s =>
+    pol.pressure.stages.includes(s.stage) && s.blocked === 'host-room' && (s.waitPerSlot ?? 0) >= pol.pressure.waitPerSlotMin));
+  const fixedHosts = new Set(facts.hosts.filter(h => h.startable && !h.preemptible).map(h => h.host));
+  const fixed = facts.vms.filter(v => isLive(v.status) && v.inMap && !protectedHost(v) && !hqHosts.has(v.host) && fixedHosts.has(v.host));
+  const need = (h: HostLoad | undefined, extra: boolean) => {
+    const j = h?.justification;
+    const age = minutesBetween(now, parseTs(facts.stageSlotsAt) ?? new Date(0));
+    if (!fixedApproved(j, now, extra) || age < 0 || age > pol.maxFactAgeMin) return false;
+    return facts.stages.some(s => (s.stage === j!.workKind || (j!.workKind === 'gate' && ['test', 'land'].includes(s.stage)))
+      && pol.pressure.stages.includes(s.stage) && !s.localUnknown && s.blocked !== 'no-signal'
+      && (s.signalAgeMin ?? 0) >= 0 && (s.signalAgeMin ?? 0) + age <= pol.maxFactAgeMin
+      && Number.isSafeInteger(s.localRoom) && s.localRoom! >= 0 && Number.isSafeInteger(s.queueDepth) && s.queueDepth! > s.localRoom!);
+  };
   const live = new Set<string>();
   // stop side: running, in the table, not azure (no ssh signal)
   for (const v of facts.vms) {
@@ -228,7 +248,7 @@ export function guardAutoscale(facts: AutoscaleFacts, clock: ClockState, pol: Vm
       : lease ? `active lease ${lease.id} (${lease.requester})`
       : !owner || !pol.systemStartSources.includes(owner.source) ? `not ours: started by ${owner?.source ?? 'unknown'} — a human VM needs a lease/handover`
       : !due ? 'not idle long enough'
-      : p.on ? `work is waiting (${p.why}) — no stop under pressure`
+      : p.on && (!fact?.startable || waitingOnStage) ? `work is waiting (${p.why}) — no stop under pressure`
       : held(clock.refused, v.host, pol.refusedHoldMin, 'cloud-vm refused')
       ?? cooling(v.host);
     if (deny) { out.push({ ...c, deny }); continue; }
@@ -250,11 +270,15 @@ export function guardAutoscale(facts: AutoscaleFacts, clock: ClockState, pol: Vm
       const rate = facts.startRates[host] ?? null;
       const c: Candidate = { host, action: 'start', due: sustained, hourlyUsd: rate, allowed: false,
         why: `${p.why} · ${Math.round(sustainedFor)}/${pol.pressure.sustainMin}분` };
-      const cost = rate === null ? null : facts.monthSpendUsd + rate * pol.budget.startHorizonH;
+      const horizon = rate === null ? null : facts.monthSpendUsd + rate * pol.budget.startHorizonH;
+      const cost = rate === null ? null : (facts.committedUsd ?? facts.monthSpendUsd) + rate * Math.max(pol.budget.startHorizonH,
+        (require('./spot-workers.js') as typeof import('./spot-workers.js')).hoursLeftInMonth(now));
       let deny: string | null = pol.protect.includes(host) ? 'protect'
         : order?.usable?.pregate.length ? 'Idle paid gate capacity'
         : !sustained ? 'pressure not sustained'
+        : !need(fact, fixed.length > 0) ? 'Fixed VM needs local deficit, current spot-unfit evidence and a major reason for additional capacity'
         : rate === null ? 'rate unknown (cloud-rates.tsv) — budget cannot be checked'
+        : horizon! > budgetUsd ? `budget: $${horizon!.toFixed(0)} > $${budgetUsd.toFixed(0)} (월 ${pol.budget.monthlyKrw}원)`
         : cost! > budgetUsd ? `budget: $${cost!.toFixed(0)} > $${budgetUsd.toFixed(0)} (월 ${pol.budget.monthlyKrw}원)`
         : held(clock.failedStart, host, pol.cooldownMin, 'start failed')
         ?? cooling(host);
@@ -340,6 +364,7 @@ export interface AutoscaleDeps {
   actuate(step: string, host: string, tag: string): ActResult;
   /** guardian host facts (resource-facts) */
   hostFacts(): HostLoad[];
+  stageSlots?(): StageSlots;
   leases(): Lease[];
   jev: JevAsk;
   incident: { raise(input: { key: string; owner: string; coordinator: string; severity: string; detail: string; by: string; refs: string[] }, now: Date): string } | null;
@@ -365,16 +390,20 @@ export function hostRate(mapStdout: string, ratesTsv: string, host: string): num
 }
 
 /** Month-to-date VM spend from the vm-roster cost samples (each sample covers `sampleMin`). */
-export function monthSpendUsd(samplesJsonl: string, sampleMin: number, now: Date, accountedHosts?: ReadonlySet<string>): number {
+export function monthSpendUsd(samplesJsonl: string, sampleMin: number, now: Date, accountedHosts?: ReadonlySet<string>, byHost?: Map<string, number>): number {
   const month = kstDay(now).slice(0, 7);
   let usd = 0;
   for (const l of samplesJsonl.split('\n')) {
     if (!l.trim()) continue;
     try {
-      const s = JSON.parse(l) as { ts: string; hourlyUsd: number; guardianHost?: string };
-      // Guardian adds exact fleet lifetimes separately. Autoscale needs all samples.
+      const s = JSON.parse(l) as { ts: string; host?: string; hourlyUsd: number; guardianHost?: string };
+      // The fleet ledger adds exact lifetimes separately.
       if (s.guardianHost && accountedHosts?.has(s.guardianHost)) continue;
-      if (kstDay(new Date(s.ts)).slice(0, 7) === month) usd += (s.hourlyUsd || 0) * sampleMin / 60;
+      if (kstDay(new Date(s.ts)).slice(0, 7) !== month) continue;
+      const cost = (s.hourlyUsd || 0) * sampleMin / 60;
+      usd += cost;
+      const host = s.guardianHost ?? s.host;
+      if (host && byHost) byHost.set(host, (byHost.get(host) ?? 0) + cost);
     } catch { /* skip a torn line */ }
   }
   return usd;
@@ -382,10 +411,11 @@ export function monthSpendUsd(samplesJsonl: string, sampleMin: number, now: Date
 
 export function nodeFacts(d: AutoscaleDeps): Out {
   const snap = readJson<{ ts?: string; vms?: VmRow[] } | null>(join(d.root, 'vm-roster', 'snapshot.json'), null);
-  const slots = readJson<{ at?: string; stages?: Record<string, { kpi?: { waitPerSlot?: number | null }; blocked?: string | null }> } | null>(
+  const slots = d.stageSlots ? d.stageSlots() : readJson<StageSlots>(
     join(d.stateRoot, 'loop-agents', 'guardian', 'stage-slots.json'), null);
   const snapshotAt = snap?.ts ?? null;
-  if (!snapshotAt || minutesBetween(d.now, new Date(snapshotAt)) > d.policy.maxFactAgeMin) {
+  const age = minutesBetween(d.now, parseTs(snapshotAt) ?? new Date(0));
+  if (!snapshotAt || age < 0 || age > d.policy.maxFactAgeMin) {
     writeJson(join(dirOf(d), 'facts.json'), { at: d.now.toISOString(), stale: true, snapshotAt });
     return { outcome: 'stale', why: `vm-roster snapshot ${snapshotAt ?? 'missing'} older than ${d.policy.maxFactAgeMin}분 — no VM action on old facts` };
   }
@@ -407,11 +437,19 @@ export function nodeFacts(d: AutoscaleDeps): Out {
     try { rates = readFileSync(join(d.seatState, 'OP', 'cloud-rates.tsv'), 'utf8'); } catch { /* unknown rates → start denied */ }
     for (const h of startable) if (inTable.has(h)) startRates[h] = hostRate(map.stdout, rates, h);
   }
+  const spot = require('./spot-workers.js') as typeof import('./spot-workers.js');
+  const fleet = spot.loadFleet(d.root);
+  const inFleet = new Set(fleet.workers.map(w => w.host));
+  // spotMonthUsd counts only the workers that began this month. One that began before keeps its samples, or its cost of this month is in neither sum.
+  const spent = monthSpendUsd(samples, sampleMin, d.now, new Set(spot.monthWorkers(fleet, d.now).map(w => w.host))) + spot.spotMonthUsd(fleet, d.now);
+  const hourly = (snap?.vms ?? []).filter(v => isLive(v.status) && !inFleet.has(v.guardianHost ?? v.host))
+    .reduce((n, v) => n + (v.hourlyUsd ?? Infinity), 0) +
+    fleet.workers.filter(w => spot.LIVE_SPOT.includes(w.state)).reduce((n, w) => n + w.hourlyUsd, 0);
   const facts: AutoscaleFacts = {
     at: d.now.toISOString(), snapshotAt, stageSlotsAt: slots?.at ?? null,
     vms: snap?.vms ?? [], hosts, leases: d.leases(),
-    stages: Object.entries(slots?.stages ?? {}).map(([stage, s]) => ({ stage, waitPerSlot: typeof s.kpi?.waitPerSlot === 'number' ? s.kpi.waitPerSlot : null, blocked: s.blocked ?? null })),
-    monthSpendUsd: monthSpendUsd(samples, sampleMin, d.now), startRates, owners,
+    stages: Object.entries(slots?.stages ?? {}).map(([stage, s]) => ({ stage, localRoom: s.localRoom, localUnknown: s.localUnknown, queueDepth: s.queueDepth, signalAgeMin: s.signalAgeMin, waitPerSlot: typeof s.kpi?.waitPerSlot === 'number' ? s.kpi.waitPerSlot : null, blocked: s.blocked ?? null })),
+    monthSpendUsd: spent, committedUsd: Number.isFinite(hourly) ? spent + hourly * spot.hoursLeftInMonth(d.now) : Number.MAX_VALUE, startRates, owners,
   };
   writeJson(join(dirOf(d), 'facts.json'), facts);
   return { outcome: 'ok', vms: facts.vms.length, hosts: facts.hosts.length, monthSpendUsd: Math.round(facts.monthSpendUsd) };
@@ -456,6 +494,21 @@ export function nodeAct(d: AutoscaleDeps): Out {
   if (d.policy.protect.includes(dec.host)) return { outcome: 'fail', why: `${dec.host} protected (refused at act too)` };
   if (dec.choice === 'start' && costOrder(d.stateRoot,d.now)?.usable?.pregate.length)
     return { outcome:'fail', why:'Idle paid gate capacity' };
+  if (dec.choice === 'start') {
+    // A decision can outlive its local queue, evidence or remaining budget while Jev runs.
+    if (nodeFacts(d).outcome !== 'ok') return { outcome: 'fail', why: 'Start observations expired' };
+    const fresh = readJson<AutoscaleFacts | null>(join(dirOf(d), 'facts.json'), null);
+    const clock = readJson<ClockState>(join(dirOf(d), 'clock.json'), emptyClock());
+    const check = fresh && guardAutoscale(fresh, clock, d.policy, d.now, {
+      stopGuard: () => ({ ok: false, line: 'start recheck' }),
+      cloudState: host => {
+        const r = d.actuate('state', host, 'vm-autoscale');
+        return r.status === 0 ? parseCloudState(r.stdout) : null;
+      },
+    });
+    if (!check?.candidates.some(c => c.action === 'start' && c.host === dec.host && c.allowed))
+      return { outcome: 'fail', why: 'Fixed start no longer eligible' };
+  }
   const would = { action: dec.choice, host: dec.host, confidence: dec.confidence, decidedBy: dec.decidedBy, why: dec.why };
   // Live by default (대표 11-25 · 12-04 01:30 «그림자 모드 만들지 말라»): safety = the guards ⊕ the budget ⊕ cloud-vm.sh's own refusals
   // ⊕ a one-line revert PR — not a mode switch.
@@ -514,12 +567,14 @@ export function liveDeps(ctx: NodeContext): AutoscaleDeps {
       const r = spawnSync(act, [step, host, tag], { encoding: 'utf8', timeout: timeouts[step] ?? 600_000 });
       return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? (r.error ? String(r.error) : '')) };
     },
+    stageSlots: () => (require('./spot-workers.js') as typeof import('./spot-workers.js')).liveDeps(ctx).stageSlots!(),
     hostFacts: () => {
+      const evidence = fixedEvidence(stateRoot, new Date());
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { resourceFacts } = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
-      return resourceFacts().hosts.map(h => ({ host: h.host, ncpu: h.ncpu, load1: h.load1 ?? null, loadAt: h.loadAt ?? null, hq: h.hq,
-        healthy: h.health === 'healthy', gate: (h.roles as readonly string[]).includes('gate'),
-        startable: (h.roles as readonly string[]).includes(policy.startRole) && h.paid && h.paidApproved && !h.hq }));
+      return resourceFacts().hosts.map(h => ({ host: h.host, justification: evidence.get(h.host), ncpu: h.ncpu, load1: h.load1 ?? null, loadAt: h.loadAt ?? null, hq: h.hq,
+        healthy: h.health === 'healthy', gate: (h.roles as readonly string[]).includes('gate'), preemptible: h.preemptible,
+        startable: (h.roles as readonly string[]).includes(policy.startRole) && h.paid && h.paidApproved && !h.preemptible && !h.hq }));
     },
     leases: () => loadLeases(root),
     jev: kitJevAsk(policy.decide.jevSite),

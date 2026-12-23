@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-OVERLAP-ASKS-ONCE-PICK": {
+      "expect": "green",
+      "reason": "Three PRs board, the type's user waits, and the process is given back between two questions.",
+      "greenSince": "2026-12-23 LAND-OVERLAP-ASKS-ONCE"
+    },
+    "land/LAND-OVERLAP-ASKS-ONCE-JOINS-MEANWHILE": {
+      "expect": "green",
+      "reason": "A car that departs while the questions are asked is asked too.",
+      "greenSince": "2026-12-23 LAND-OVERLAP-ASKS-ONCE"
+    },
+    "land/LAND-OVERLAP-ASKS-ONCE-ASKED-AGAIN": {
+      "expect": "green",
+      "reason": "The same two commits: the same answer and no git.",
+      "greenSince": "2026-12-23 LAND-OVERLAP-ASKS-ONCE"
+    },
+    "land/LAND-OVERLAP-ASKS-ONCE-GIT-DOWN": {
+      "expect": "green",
+      "reason": "A question git could not answer is asked again.",
+      "greenSince": "2026-12-23 LAND-OVERLAP-ASKS-ONCE"
+    },
+    "land/LAND-OVERLAP-ASKS-ONCE-NEW-HEAD": {
+      "expect": "green",
+      "reason": "A new head of the same PR is a new question.",
+      "greenSince": "2026-12-23 LAND-OVERLAP-ASKS-ONCE"
+    },
+    "land/LAND-OVERLAP-ASKS-ONCE-PEER-LEAVES": {
+      "expect": "green",
+      "reason": "The car that overlapped leaves while the questions are asked: the rest are still asked one at a time.",
+      "greenSince": "2026-12-23 LAND-OVERLAP-ASKS-ONCE"
+    },
+    "land/LAND-OVERLAP-ASKS-ONCE-OWN-AND-ROOTS": {
+      "expect": "green",
+      "reason": "A file of the PR and a file it only reads are two questions about the same two commits.",
+      "greenSince": "2026-12-23 LAND-OVERLAP-ASKS-ONCE"
+    }
+  }
+}

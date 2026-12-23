@@ -16,7 +16,7 @@ import { loadPrFactsCachePolicy, prFactsCacheRulesHash, signingCache } from './s
 const PRS = [101, 102, 103, 104];
 const H = (n: number) => String(n).padStart(40, 'a');
 
-function world(refreshTicks = 6, shape: { scenes?: () => ReadonlyMap<string, string>; epoch?: () => string | null; body?: (pr: number) => string | null; files?: (pr: number) => string[] } = {}) {
+function world(refreshTicks = 6, shape: { scenes?: () => ReadonlyMap<string, string>; epoch?: () => string | null; body?: (pr: number) => string | null; files?: (pr: number) => string[]; ruling?: (pr: number) => string; exit?: (pr: number) => number | null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'jb-sign-cache-'));
   const land = join(root, 'land.jsonl');
   const review = stageLedgerPath(root, 'review');
@@ -31,12 +31,16 @@ function world(refreshTicks = 6, shape: { scenes?: () => ReadonlyMap<string, str
   /** One tick process: a fresh cache instance over the same butler home. */
   const tick = () => {
     const cache = signingCache(root, pr => indexLandLedger(land).generation(pr), row => outcomes.push(`${row.phase}:${row.outcome}:${row.pr}`),
-      { file: join(root, 'sign-cache.json'), epoch: shape.epoch ?? (() => 'rules-1'), inactiveRefreshTicks: refreshTicks, ...(shape.scenes ? { scenes: shape.scenes } : {}) });
+      { file: join(root, 'sign-cache.json'), epoch: shape.epoch ?? (() => 'rules-1'), inactiveRefreshTicks: refreshTicks, ruling: shape.ruling ?? (() => ''), ...(shape.scenes ? { scenes: shape.scenes } : {}) });
     const deps: CollectorDeps = {
       signingCache: cache, merged: new Map(PRS.map(pr => [pr, 'm'.repeat(40)])), cacheDir: root,
       landedHead: pr => indexLandLedger(land).landedHead(pr),
       prMeta: pr => ({ head: heads.get(pr)!, files: shape.files?.(pr) ?? ['src/x.ts'], title: `T${pr}`, body: shape.body?.(pr) ?? null, headRef: null }),
-      receipt: (pr, head) => { reads.push(pr); return { head, dir: `PREGATE-GREEN/${pr}`, focusedFiles: 1, focused: { pass: 1, fail: 0 }, focusedExit: 0 }; },
+      receipt: (pr, head) => {
+        reads.push(pr);
+        const exit = shape.exit ? shape.exit(pr) : 0;
+        return exit === null ? null : { head, dir: `PREGATE-${exit ? 'RED' : 'GREEN'}/${pr}`, focusedFiles: 1, focused: { pass: 1, fail: exit }, focusedExit: exit };
+      },
       security: () => security,
       budget: { budgetMs: 1_000_000, hardBudgetMs: 10_000_000, carryMaxMs: 3 * 3_600_000, clock: () => clock.t },
     };
@@ -116,6 +120,37 @@ describe('JUDGE-CACHE-MISS-UNCHANGED-HEAD', () => {
     expect(perPass).toEqual([[], [], PRS, [], []]);
   });
 
+  test('a new ruling reads its own PR again in the next tick and no other', () => {
+    const rows = new Map<number, string>();
+    const w = world(1000, { ruling: pr => rows.get(pr) ?? '' });
+    collectPrFacts(PRS, w.tick().deps);
+    for (const said of ['EDGE and PROOF-OK', 'EDGE and PROOF-OK and PROOF-OPEN']) {
+      rows.set(103, said);
+      let mark = w.outcomes.length;
+      collectPrFacts(PRS, w.tick().deps);
+      expect(freshReads(w.outcomes, mark)).toEqual([103]);
+      mark = w.outcomes.length;
+      collectPrFacts(PRS, w.tick().deps);
+      expect(freshReads(w.outcomes, mark)).toEqual([]);
+    }
+  });
+
+  test('a first receipt and a new answer after a failing one are read in the next tick, and no other PR is', () => {
+    const exits = new Map<number, number | null>([[101, null], [102, 1], [103, null], [104, 0]]);
+    const w = world(1000, { exit: pr => exits.get(pr)! });
+    collectPrFacts(PRS, w.tick().deps);
+    let mark = w.outcomes.length;
+    collectPrFacts(PRS, w.tick().deps);
+    expect(freshReads(w.outcomes, mark)).toEqual([]);
+    exits.set(101, 0); exits.set(102, 0);
+    const t = w.tick();
+    expect(PRS.map(pr => t.cache.tier(pr, t.deps))).toEqual(['active', 'active', 'reuse', 'reuse']);
+    mark = w.outcomes.length;
+    const view = collectPrFacts(PRS, t.deps);
+    expect(freshReads(w.outcomes, mark).sort()).toEqual([101, 102]);
+    expect([101, 102].map(pr => view.get(pr)?.receipt?.focusedExit)).toEqual([0, 0]);
+  });
+
   test('a different rule epoch drops the persisted rows', () => {
     const w = world();
     collectPrFacts(PRS, w.tick().deps);
@@ -169,6 +204,16 @@ describe('JUDGE-CACHE-MISS-UNCHANGED-HEAD', () => {
     expect(prFactsCacheRulesHash(a)).toBe(prFactsCacheRulesHash(b)!);
     expect(prFactsCacheRulesHash(a)).not.toBe(prFactsCacheRulesHash(c)!);
     expect(prFactsCacheRulesHash(mkdtempSync(join(tmpdir(), 'jb-rules-none-')))).toBeNull();
+  });
+
+  test('a rule that no PR fact reads keeps the collected facts', () => {
+    const hash = (judging: string) => {
+      const dir = mkdtempSync(join(tmpdir(), 'jb-rules-live-')); mkdirSync(join(dir, 'graphs/policies'), { recursive: true });
+      writeFileSync(join(dir, 'graphs/policies/judging.yaml'), judging); writeFileSync(join(dir, 'graphs/policies/judge-standards.yaml'), 'y: [1]\n');
+      return prFactsCacheRulesHash(dir)!;
+    };
+    expect(hash('x: 1\nlive_proof: { kinds: [mac] }\n')).toBe(hash('x: 1\nlive_proof: { kinds: [mac], device_kinds: [mac] }\n'));
+    expect(hash('x: 1\nlive_proof: { kinds: [mac] }\n')).not.toBe(hash('x: 2\nlive_proof: { kinds: [mac] }\n'));
   });
 
   test('the refresh interval is a judging.yaml policy value', () => {

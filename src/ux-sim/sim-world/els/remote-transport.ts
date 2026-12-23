@@ -34,14 +34,15 @@ function remoteHost(n: number, mark: (kind: string, data?: Record<string, unknow
     workdir: `/sim/seats/${seat}`, startedAt: 1, build: { sha: OLD, source: 'installed' } }));
   const asked = new Set<string>();
   let now = 0;
-  const localPanes: UpdatePane[] = seats.map((seat, i) => ({ address: `${REMOTE}:w1/t${i}/p${i}`, host: REMOTE, reach: 'local', seat: null, state: 'working',
+  let localPanes: UpdatePane[] = seats.map((seat, i) => ({ address: `${REMOTE}:w1/t${i}/p${i}`, host: REMOTE, reach: 'local', seat: null, state: 'working',
     cwd: `/sim/seats/${seat}`, pid: 500 + i, kind: 'eln', build: { sha: OLD, age: 'unknown' } }));
   return {
     seats,
     /** What the parent's listing shows: the same panes, seatless, no pid (the HTTP read window). */
     listed: (): UpdatePane[] => localPanes.map(({ pid: _pid, ...pane }) => ({ ...pane, reach: 'up' })),
-    child: () => updateAllElsTabs({
+    child: (onlyTabs?: readonly string[]) => updateAllElsTabs({
       sender: () => 'RES-INFRA', expectedDesired: DESIRED, localOnly: true,
+      ...(onlyTabs ? { onlyTabs } : {}),
       target: () => ({ desired: DESIRED, installed: DESIRED }),
       list: async () => ({ hosts: [{ name: REMOTE, reach: 'local' }], panes: localPanes }),
       seats: () => rows,
@@ -55,6 +56,14 @@ function remoteHost(n: number, mark: (kind: string, data?: Record<string, unknow
       },
       now: () => now, timeoutMs: 5_000,
     }),
+    completeTurn: () => {
+      rows = rows.map(row => row.seat && asked.has(row.seat) && row.build?.sha === OLD
+        ? { ...row, id: `tui:${row.ownerPid + 100}`, ownerPid: row.ownerPid + 100, startedAt: 2, build: { sha: DESIRED, source: 'installed' } } : row);
+      localPanes = localPanes.map((pane, i) => {
+        const row = rows[i];
+        return row ? { ...pane, pid: row.ownerPid, state: 'idle', build: { sha: row.build?.sha ?? DESIRED, age: 'current' } } : pane;
+      });
+    },
   };
 }
 
@@ -66,7 +75,7 @@ function simIncidentIo(stateRoot: string): IncidentIo {
 
 const seatlessMigrate: SimWorldScenario = {
   id: 'E-REMOTE-SEATLESS-MIGRATE',
-  title: 'seatless remote eln tabs are folder-named on the remote child, migrated in the same session and accepted by the parent; herdr is skipped',
+  title: 'seatless remote eln tabs are folder-named on the remote child, migrated in the next wave and accepted by the parent; herdr is skipped',
   async run(ctx) {
     const n = 1 + Math.floor(ctx.random() * 3);
     const events: string[] = [];
@@ -74,29 +83,37 @@ const seatlessMigrate: SimWorldScenario = {
     const host = remoteHost(n, mark);
     const herdrPane: UpdatePane = { address: 'herdr:w1A/t1/p1', host: 'herdr', reach: 'up', state: 'working', cwd: '/sim/seats/OP' };
     let herdrCalls = 0;
-    const parent = await updateAllElsTabs({
+    const runParentWave = () => updateAllElsTabs({
       sender: () => 'OP', expectedDesired: DESIRED,
       target: () => ({ desired: DESIRED, installed: DESIRED }),
       list: async () => ({ hosts: [{ name: 'hosta', reach: 'local' }, { name: REMOTE, reach: 'up' }, { name: 'herdr', reach: 'up' }], panes: [...host.listed(), herdrPane] }),
       seats: () => [], migrate: async () => { throw new Error('remote tabs must not use the parent ledger'); },
       remoteUpdate: async (h, panes, desired) => {
         if (h.name === 'herdr') { herdrCalls++; throw new Error('registered host missing from listing snapshot'); }
-        const receipt = await host.child();
+        const onlyTabs = panes.map(p => p.address.slice(p.address.indexOf(':') + 1));
+        const receipt = await host.child(onlyTabs);
         mark('child-receipt', { ok: receipt.ok, rows: receipt.rows });
         // the SSH parent's own translation of the child's rows (the product function, not a copy)
         const translated = translateRemoteRows(h.name, panes, receipt.rows);
-        return { result: receipt.ok ? 'updated' : 'failed', detail: `${OLD.slice(0, 12)}→${desired.slice(0, 12)}; SSH simulated`, panes: translated };
+        const result = translated.some(r => r.result === 'failed') ? 'failed'
+          : translated.some(r => r.result === 'waiting') ? 'waiting' : 'updated';
+        return { result: receipt.ok ? result : 'failed', detail: `${OLD.slice(0, 12)}→${desired.slice(0, 12)}; SSH simulated`, panes: translated };
       },
       sleep: async () => {}, now: () => 0,
     });
-    ctx.recorder.event('els-remote-seatless-result', { ok: parent.ok, rows: parent.rows, herdrCalls, n });
-    const remoteRows = parent.rows.filter(row => row.tab.startsWith(`${REMOTE}:w`));
+    const wave1 = await runParentWave();
+    host.completeTurn();
+    const wave2 = await runParentWave();
+    ctx.recorder.event('els-remote-seatless-result', { ok: wave2.ok, wave1Ok: wave1.ok, wave1Rows: wave1.rows, rows: wave2.rows, herdrCalls, n });
+    const w1Remote = wave1.rows.filter(row => row.tab.startsWith(`${REMOTE}:w`));
+    const remoteRows = wave2.rows.filter(row => row.tab.startsWith(`${REMOTE}:w`));
+    const deferred = w1Remote.length === n && w1Remote.every(row => row.result === 'waiting' && row.seat.startsWith('HAND-'));
     const named = remoteRows.map(row => row.seat).join(',') === host.seats.join(',');
     const updated = remoteRows.length === n && remoteRows.every(row => row.result === 'updated');
-    const herdrSkipped = herdrCalls === 0 && parent.rows.some(row => row.tab === herdrPane.address && row.result === 'skipped') && !parent.rows.some(row => row.tab === 'herdr:*');
-    return parent.ok && named && updated && herdrSkipped ? { ok: true } : {
+    const herdrSkipped = herdrCalls === 0 && wave2.rows.some(row => row.tab === herdrPane.address && row.result === 'skipped') && !wave2.rows.some(row => row.tab === 'herdr:*');
+    return wave2.ok && deferred && named && updated && herdrSkipped ? { ok: true } : {
       ok: false, reason: 'remote seatless tab not migrated, renamed or herdr counted as a failed host',
-      diff: JSON.stringify({ ok: parent.ok, rows: parent.rows, herdrCalls }),
+      diff: JSON.stringify({ wave1, wave2, herdrCalls }),
     };
   },
 };

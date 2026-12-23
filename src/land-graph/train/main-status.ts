@@ -13,13 +13,20 @@ export function recordFastMain(root: string, head: string, parent: string) {
   if (sha.test(head) && sha.test(parent)) writeJsonAtomic(edge(root, head), { parent });
 }
 
-function fastPath(root: string, head: string, ancestor: string) {
+/** `head` and the commits that fast landings link it to, newest first. Stops at `until`. */
+export function fastAncestors(root: string, head: string, until?: string): Set<string> {
   const path = new Set<string>();
   while (sha.test(head) && !path.has(head)) {
     path.add(head);
-    if (head === ancestor) return path;
+    if (head === until) break;
     head = readJson<{ parent: string }>(edge(root, head))?.parent ?? '';
   }
+  return path;
+}
+
+function fastPath(root: string, head: string, ancestor: string) {
+  const path = fastAncestors(root, head, ancestor);
+  return path.has(ancestor) ? path : undefined;
 }
 
 export function mainStatus(root: string, now: Date, head: string) {

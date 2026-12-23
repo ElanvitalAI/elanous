@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-ONE-BAD-PR-KEEPS-TRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A post-check unreadable PR is removed and the survivors are rebuilt and checked."
+    }
+  }
+}

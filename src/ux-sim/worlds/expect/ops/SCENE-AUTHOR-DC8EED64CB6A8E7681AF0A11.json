@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SCENE-AUTHOR-DC8EED64CB6A8E7681AF0A11": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The recovery unit is replaced after failure and harvested with an open PR."
+    }
+  }
+}

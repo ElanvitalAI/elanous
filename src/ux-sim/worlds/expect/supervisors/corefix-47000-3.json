@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-47000-3": {
+      "expect": "green",
+      "greenSince": "COREFIX-47000",
+      "reason": "The production board shows the ledger total after reopening."
+    }
+  }
+}

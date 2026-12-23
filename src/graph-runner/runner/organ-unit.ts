@@ -29,6 +29,7 @@ import { parseGraphTemplateYaml } from '../../self-implement/graph-yaml.js';
 import type { ResolvedGraphUnit } from '../../self-implement/graph-unit-resolver.js';
 import type { InProcessHandler, InProcessHandlerContext } from '../in-process-registry.js';
 import { DecisionLedger } from '../../decisions/decision-ledger.js';
+import { designOrganExit, designOrganLink } from './design-organ-output.js';
 
 export const ORGAN_CALL_PREFIX = 'organ:';
 
@@ -247,14 +248,29 @@ export function createOrganUnitHandler(opts: OrganUnitHandlerOptions = {}): InPr
     const left = new Set(r.note?.unitsLeft ?? units.map(u => u.id));
     // the generation is recorded only when the organ's own memory note names it (no note = no observed generation)
     const generation = r.note ? r.note.generation : null;
-    return {
-      ok: true,
+    const baseOutput = {
+      ok: true as const,
       outcome: exit,
       result: { package: last?.package ?? null, packageOutcome: last?.outcome ?? null, checks: last?.checks ?? [],
         remaining: units.filter(u => left.has(u.id)) },
       evidence: { organ: spec.id, organRun: generation === null ? null : `organ:${spec.id}#g${generation}`, generation, dissolved: r.dissolved, delivered: r.delivered,
         reason: r.note?.reason ?? (ruled === 'done' && !last ? 'no aggregate@1 package' : null), unitsDone: r.note?.unitsDone ?? [], unitsLeft: [...left], taskElans: r.note?.taskElans ?? 0,
         budget: spec.budget, asks: r.asks.length },
+    };
+    // A caller that opens the drafts asks for the link (`context.design_link: true`); one that reads the drafts themselves does not.
+    const asked = isMap(ctx.input) && isMap(ctx.input.context) && ctx.input.context.design_link === true;
+    const designLink = designOrganLink(baseOutput);
+    if (!asked && !designLink) return baseOutput;
+    const designExit = asked ? designOrganExit(baseOutput) : exit;
+    return {
+      ...baseOutput,
+      outcome: designExit,
+      result: { ...baseOutput.result, ...(designLink ? { designLink } : {}) },
+      evidence: {
+        ...baseOutput.evidence,
+        reason: baseOutput.evidence.reason ?? (designExit === 'failed' && exit === 'done' ? 'no valid design board or frame reference' : null),
+        ...(designLink ? { designLink } : {}),
+      },
     };
   };
 }

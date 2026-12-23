@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-FACTS-META-WITHOUT-GITHUB": {
+      "expect": "green",
+      "greenSince": "JUDGE-FACTS-META-WITHOUT-GITHUB",
+      "reason": "The landing inventory preserves complete metadata; after removal, the judge publishes only matching local pull heads even when GitHub refuses. Missing or mismatched metadata remains unsigned."
+    }
+  }
+}

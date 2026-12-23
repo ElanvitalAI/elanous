@@ -39,6 +39,8 @@ facts:
   # gh pr view --json mergeable,mergeStateStatus,state
   conflict_mergeable: [CONFLICTING]
   behind_merge_states: [DIRTY, BEHIND]
+  # A review that saved no merge fact is measured again with local git, at most this many heads per direction tick (about 0.1 s each).
+  merge_reads_per_tick: 10
   closed_states: [CLOSED, MERGED]
   # Case-insensitive regular expressions on the r1 core claim — an environment / flaky failure, not a defect of the change.
   env_markers: ['flaky', '불안정', '간헐', '환경 (문제|의존|탓)', 'infra(structure)? (error|failure)', 'runner (died|lost|timeout)', '러너 (끊|사망|시간 초과)',
@@ -50,6 +52,8 @@ rounds:
   direction_by: 3
   mostly_closed: 0.8
   stall_after: 2
+  # Repairs one direction tick may request. The rest wait for the next tick; the desk starts one only when a host has room.
+  repairs_per_tick: 2
 
 # Direction choices for `eln self review-direction <pr> <choice> --reason <text>` — continue (up to the round cap) or a course.
 direction_choices: [continue, re-pregate, smart-merge, fleet-repair, core-edge-split, close, prerequisite]
@@ -59,6 +63,7 @@ notify:
   stalled_to: RUN-DOCTOR
   candidate_to: OP
   fallback_to: TC
+  repair_to: RUN-DOCTOR   # open findings at the check desk, when no hand wrote the PR: one mail per PR and day (PR-FIX-MAIL-REACHES-REPAIR)
   from: review-rounds
 
 prerequisite:

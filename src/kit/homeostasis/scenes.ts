@@ -251,7 +251,7 @@ const S4: DailyRegressionScenario['run'] = async ctx => {
   const kit = fakeKit(['host-a', 'host-b', 'host-c']); kit.disk = { 'host-a': 40, 'host-b': 100, 'host-c': 95 }; kit.relief = { 'host-b': 98, 'host-c': 60 };
   const r = runPlaybook('graphs/loop-agents/guardian/homeostasis/disk-pressure.yaml', 'K-GUARDIAN-DUTY-DISK', kit.ports, runOpts('RUN-DOCTOR', 'disk-pressure'));
   x.raw('trail', r.trail.join(' '));
-  x.eq('trail', r.trail, ['host-a:recipe=ok', 'host-a:measure=recovered', 'host-a:include=skip', 'host-a:done', 'host-b:recipe=ok', 'host-b:measure=pressure', 'host-b:relieve=done', 'host-b:after=low', 'host-b:exclude=done', 'host-b:done', 'host-c:recipe=ok', 'host-c:measure=pressure', 'host-c:relieve=done', 'host-c:after=ok', 'host-c:done']);
+  x.eq('trail', r.trail, ['host-a:recipe=ok', 'host-a:measure=recovered', 'host-a:include=skip', 'host-a:review=skip', 'host-a:done', 'host-b:recipe=ok', 'host-b:measure=pressure', 'host-b:relieve=done', 'host-b:after=low', 'host-b:exclude=done', 'host-b:review=held', 'host-b:done', 'host-c:recipe=ok', 'host-c:measure=pressure', 'host-c:relieve=done', 'host-c:after=ok', 'host-c:review=skip', 'host-c:done']);
   x.eq('excluded', kit.state.excluded, ['host-b']);
   x.eq('health', kit.health, { 'host-a': 'healthy', 'host-b': 'unhealthy', 'host-c': 'healthy' });
   x.eq('doors (#42812 gc · salvage inside)', kit.doors, ['host-b: hand workspace gc --apply', 'host-b: hand workspace gc --worktrees --apply', 'host-c: hand workspace gc --apply', 'host-c: hand workspace gc --worktrees --apply']);
@@ -794,7 +794,7 @@ const RX2: DailyRegressionScenario['run'] = async ctx => {
   x.eq('restart-tick re-ticks the prescribed agent', kit.reticks, ['dsp']);
   x.eq('reaped exactly the matching pid', kit.reaped, ['host-b:4242']);
   x.eq('mismatching pid left alive', 4343 in kit.procs, true);
-  x.eq('load: host-b held out · host-a untouched', [kit.health['host-b'], kit.health['host-a']], ['unhealthy', 'healthy']);
+  x.eq('load: a busy host is not closed', [kit.health['host-b'], kit.health['host-a']], ['healthy', 'healthy']);
   x.eq('only allow-listed product doors ran', kit.doors, ['host-a: nexus restart', 'host-a: git worktree prune']);
   x.eq('every prescription consumed once', kit.consumed.map(c => String(c.finding)), ['P-1', 'P-2', 'L-1', 'S-1', 'S-2', 'G-1', 'G-2', 'A-1', 'H-1']);
   x.eq('reach hold on a host outside the fleet view → no write · consumed executed:false (no target · the auditor re-routes)', [kit.consumed.find(c => c.finding === 'H-1')?.executed, String(kit.consumed.find(c => c.finding === 'H-1')?.trail).includes('no-target:host-z')], [false, true]);

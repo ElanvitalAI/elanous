@@ -31,6 +31,31 @@ export function registerButlerCommands(loop: Command): void {
         console.log(JSON.stringify(await liveFarmIntake(stateRoot(), process.cwd(), await Bun.stdin.text())));
       } catch { console.error('Farm receipt intake failed; check receipt schema, identity, and intake lock'); process.exitCode = 1; }
     });
+  b.command('finding-proof').description('Prove one core finding: a cell scene passes on main and turns red when only its fix lines (a patch on stdin) are undone')
+    .requiredOption('--release <version>').requiredOption('--cell <id>').requiredOption('--pr <number>').requiredOption('--landed <commit>')
+    .requiredOption('--finding <number>', 'position among the fixed core findings of the landed review, from 1 (among the open ones with --repair)').requiredOption('--scene <world/id>')
+    .option('--repair <number>', 'the later pull request that fixed an open finding').option('--repair-landed <commit>', 'the landed commit of that repair')
+    .option('--maker <brain>', 'a brain that wrote the repair, as the mission record names it (repeatable); another brain is asked whether the finding is gone', (value: string, all: string[]) => [...all, value], [] as string[])
+    .action(async (o: { release: string; cell: string; pr: string; landed: string; finding: string; scene: string; repair?: string; repairLanded?: string; maker: string[] }) => {
+      try {
+        if (!o.repair !== !o.repairLanded || !o.repair !== !o.maker.length) throw new Error('--repair, --repair-landed and --maker go together');
+        const { liveFindingProof } = await import('../kit/requirement-judge/finding-proof-live.js');
+        const result = await liveFindingProof(stateRoot(), { version: o.release, cell: o.cell, pr: Number(o.pr), landed: o.landed, finding: Number(o.finding), scene: o.scene, undo: await Bun.stdin.text(),
+          ...(o.repair && o.repairLanded ? { repair: { pr: Number(o.repair), landed: o.repairLanded, makers: o.maker } } : {}) });
+        console.log(JSON.stringify(result));
+        if ('refused' in result) process.exitCode = 1;
+      } catch (e) { console.error(`finding-proof: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+    });
+  b.command('device-receipt').description('Record one run on a real device or a server, failures included, and print the evidence line for its cell')
+    .requiredOption('--cell <id>').requiredOption('--kind <kind>', 'mac, windows or server').requiredOption('--device <id>', 'the device the run was on')
+    .requiredOption('--build <version>', 'the installed build that ran').requiredOption('--log <file>', 'the log of the run; a copy is kept with the receipt')
+    .option('--failed', 'the run failed; the count of runs in a row starts again')
+    .action(async (o: { cell: string; kind: string; device: string; build: string; log: string; failed?: boolean }) => {
+      try {
+        const { writeDeviceReceipt } = await import('../kit/requirement-judge/live-proof.js');
+        console.log(writeDeviceReceipt({ ...o, passed: !o.failed, at: new Date() }));
+      } catch (e) { console.error(`device-receipt: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+    });
   b.command('tick').description('One wake: observe → judge vs done-when → act → verify → report, then voice turns for waiting mail — alias of `eln loop agent judge-butler tick` (the shared v3 door · JUDGE-BUTLER-V3-LISTED)')
     .option('--json').action(async (o: { json?: boolean }) => {
       try {
@@ -39,6 +64,10 @@ export function registerButlerCommands(loop: Command): void {
         out(r.summary, !!o.json, r.text);
       } catch (e) { console.error(`judge-butler tick: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
     });
+  b.command('facts').description('Read the pull request facts the last tick asked for (the tick starts this by itself)').action(async () => {
+    try { console.log(JSON.stringify(await (await import('../kit/pr-facts/live-reader.js')).liveFactsReader(stateRoot()))); }
+    catch (e) { console.error(`judge-butler facts: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+  });
   b.command('voice').description('els channel voice adapter (PR #40331): one JSON line {loop,from,channel,text,refs,messageId} on stdin → one JSON line {text,evidence[],actions[]} on stdout · register: els channel voice judge-butler -- eln loop butler voice')
     .action(async () => {
       let reply: { text: string; evidence: readonly string[]; actions: readonly string[] };

@@ -24,6 +24,7 @@ export type { DocumentGroundingMatch, PersistentGroundingEvidenceItem } from './
 import { groundPersistently, type PersistentGroundingDeps } from '../skills/tools/persistent-grounding.js';
 import type { LLMUsage } from '../prompt-cache/types.js';
 import { llmUsageCostFields } from '../budget/llm-cost.js';
+import { withGitLimiter } from '../harness/git-limiter.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -294,7 +295,7 @@ export async function searchRepositoryDocumentsWithMatches(terms: string[], limi
   const excerpts = new Map<string, string>();
   await Promise.all(terms.map(async (term) => {
     try {
-      const { stdout } = await execFileAsync('git', ['grep', '-n', '-i', '-I', '-e', term, '--', ...paths], { ...(cwd ? { cwd } : {}), encoding: 'utf-8', maxBuffer: 8_000_000 });
+      const { stdout } = await withGitLimiter('grep', () => execFileAsync('git', ['grep', '-n', '-i', '-I', '-e', term, '--', ...paths], { ...(cwd ? { cwd } : {}), encoding: 'utf-8', maxBuffer: 8_000_000 }));
       for (const row of stdout.split('\n').filter(Boolean)) {
         const first = row.indexOf(':');
         const second = row.indexOf(':', first + 1);
@@ -338,12 +339,14 @@ async function searchRepository(terms: string[], limit: number, cwd: string | un
   // 13개 동시(OP 06:3x 실측)를 만들었다. git grep=현재 워킹트리 파일 검색(history 아님)·
   // gitignore/바이너리 자동 제외. 호출자가 코드와 문서를 분리한다.
   const termGrepStartedAt = Date.now();
+  const runGitGrep = <T>(fn: () => Promise<T>): Promise<T> =>
+    Number.isFinite(termGrepConcurrency) ? withGitLimiter('grep', fn) : fn();
   const perTerm = await mapWithConcurrency(uniqueTerms, termGrepConcurrency, async (t) => {
     try {
       // -c: file:count. -i 무시·-I 바이너리제외. term 하나씩(어느 term 이 걸렸는지 추적).
-      const { stdout } = await execFileImpl('git', ['grep', '-c', '-i', '-I', '-e', t, '--', ...paths], { ...(cwd ? { cwd } : {}), encoding: 'utf-8', maxBuffer: 8_000_000 });
+      const { stdout } = await runGitGrep(() => execFileImpl('git', ['grep', '-c', '-i', '-I', '-e', t, '--', ...paths], { ...(cwd ? { cwd } : {}), encoding: 'utf-8', maxBuffer: 8_000_000 }));
       const rows = stdout.split('\n').filter(Boolean);
-      const commonRows = commonPaths === paths ? rows : await execFileImpl('git', ['grep', '-c', '-i', '-I', '-e', t, '--', ...commonPaths], { ...(cwd ? { cwd } : {}), encoding: 'utf-8', maxBuffer: 8_000_000 })
+      const commonRows = commonPaths === paths ? rows : await runGitGrep(() => execFileImpl('git', ['grep', '-c', '-i', '-I', '-e', t, '--', ...commonPaths], { ...(cwd ? { cwd } : {}), encoding: 'utf-8', maxBuffer: 8_000_000 }))
         .then(({ stdout }) => stdout.split('\n').filter(Boolean))
         .catch(() => [] as string[]);
       return { t, rows, commonCount: commonRows.length };

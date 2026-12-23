@@ -24,7 +24,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export function vmRosterPolicyPath(repo = resolve(HERE, '..', '..')): string { return join(repo, 'graphs', 'policies', 'vm-roster.yaml'); }
 
 export interface VmRosterPolicy {
-  ownerlessMin: number; idleMin: number; sampleMin: number;
+  ownerlessMin: number; idleMin: number; sampleMin: number; unknownNoticeMin: number; unknownDecideMin: number;
   cpuBusyRatio: number; workProcesses: string[];
   cost: { warnAtRatio: number; warnSeverity: string }; protect: string[]; keepReasonPrefix: string;
   incident: { owner: string; coordinator: string; severity: string };
@@ -52,6 +52,7 @@ export function parseVmRosterPolicy(raw: string): VmRosterPolicy {
   if (!d || typeof d !== 'object') throw new Error('vm-roster policy: not a mapping');
   return {
     ownerlessMin: num(d.timing, 'ownerless_min', 'timing'), idleMin: num(d.timing, 'idle_min', 'timing'), sampleMin: num(d.timing, 'sample_min', 'timing'),
+    unknownNoticeMin: num(d.timing, 'unknown_notice_min', 'timing'), unknownDecideMin: num(d.timing, 'unknown_decide_min', 'timing'),
     cpuBusyRatio: num(d.work_signal, 'cpu_busy_ratio', 'work_signal'), workProcesses: strList(d.work_signal?.processes, 'work_signal.processes'),
     cost: { warnAtRatio: num(d.cost, 'warn_at_ratio', 'cost'), warnSeverity: str(d.cost, 'warn_severity', 'cost') }, protect: strList(d.protect, 'protect'),
     keepReasonPrefix: str(d as Record<string, unknown>, 'keep_reason_prefix', 'root'),
@@ -78,8 +79,9 @@ interface RosterProbeFailure {
   affectedHosts: string[];
 }
 export interface Decision { host: string; act: 'stop' | 'warn' | 'wait' | 'none' | 'lease'; kind: string; why: string }
-type HostState = { unownedSince?: string; idleSince?: string };
+type HostState = { unownedSince?: string; idleSince?: string; /** ssh silent since · notices the incident ledger took (written by the stop node) */ unknownSince?: string; unknownTold?: number };
 
+const UNKNOWN_NOTICES = ['unknown', 'unknown-decide'] as const;
 export const LIVE_STATES = ['running', 'pending', 'staging', 'provisioning'] as const;
 const isLive = (s: string) => (LIVE_STATES as readonly string[]).includes(s);
 const minutes = (a: Date, b: Date) => (a.getTime() - b.getTime()) / 60_000;
@@ -97,17 +99,36 @@ export function leaseByHost(leases: readonly Lease[], now: Date): Map<string, Le
   return by;
 }
 
-/** Pure judgement — the roster rules (policy-driven). Mutates `state` (per-host clocks) and returns the decisions. */
-export function judgeRoster(vms: readonly VmRow[], leases: readonly Lease[], state: Record<string, HostState>, pol: VmRosterPolicy, now: Date): Decision[] {
+/** Pure judgement — the roster rules (policy-driven). Mutates `state` (per-host clocks) and returns the decisions.
+ *  `unread` = hosts whose cloud did not answer this time: not in `vms`, yet not gone — their clocks stay. */
+export function judgeRoster(vms: readonly VmRow[], leases: readonly Lease[], state: Record<string, HostState>, pol: VmRosterPolicy, now: Date, unread: ReadonlySet<string> = new Set()): Decision[] {
   const L = leaseByHost(leases, now); const out: Decision[] = []; const live = new Set<string>();
   const protectedHost = (v: VmRow) => v.protect || pol.protect.includes(v.host) || pol.protect.includes(v.name);
   for (const v of vms) {
     if (!isLive(v.status) || protectedHost(v)) continue;
     const h = v.host; live.add(h); const hs = (state[h] ??= {});
+    // The guardian started it and its own graph stops it. The host table lists none of those (12-22: eight serving workers, one incident each).
+    if (!v.inMap && v.guardianHost) { out.push({ host: h, act: 'none', kind: 'guardian-worker', why: `started and tracked by the guardian as ${v.guardianHost}` }); continue; }
     if (!v.inMap) { out.push({ host: h, act: 'warn', kind: 'not-in-map', why: `표 밖 running VM (${v.provider} ${v.name} ${v.type}) — 자동 정지 대상 아님 · 수호자 확인` }); continue; }
     if (v.provider === 'azure') continue; // windows hosts: cost samples only (no ssh work signal)
     // a running VM under a keep-off tag: the tag is stale or the hold was broken — say so every window, decide nothing by it
     if (v.keepOff) out.push({ host: h, act: 'warn', kind: 'stale-keep-off', why: `running with cloud tag elanous-keep-off=${v.keepOff} — 낡은 태그(지우기) 또는 깨진 hold(끄기) · 사람이 정한다` });
+    // busy null = ssh did not answer. That is not «no work»: no verdict, and the silent time is not counted as idle afterwards.
+    if (v.busy === null) {
+      const since = ts(hs.unknownSince) ?? now; hs.unknownSince = since.toISOString(); const age = minutes(now, since);
+      const told = hs.unknownTold ?? 0;
+      // one notice at a time, in order: a long gap between runs does not skip the first one, and one not taken by the ledger is due again
+      const step = Math.min(told + 1, age >= pol.unknownDecideMin ? 2 : age >= pol.unknownNoticeMin ? 1 : 0);
+      const due = step > told;
+      out.push({ host: h, act: due ? 'warn' : 'none', kind: due ? UNKNOWN_NOTICES[step - 1]! : 'unknown-wait',
+        why: `ssh 응답 없음 ${Math.round(age)}분(${v.signal ?? '-'}) — 일이 있는지 모름, 끄지 않음${age >= pol.unknownDecideMin ? ' · 사람 결정 필요: 그대로 둘지, 고칠지, 끌지' : ''}` });
+      continue;
+    }
+    const silent = ts(hs.unknownSince);
+    if (silent) {
+      for (const k of ['unownedSince', 'idleSince'] as const) { const t = ts(hs[k]); if (t) hs[k] = new Date(t.getTime() + now.getTime() - silent.getTime()).toISOString(); }
+      delete hs.unknownSince; delete hs.unknownTold;
+    }
     const l = L.get(h);
     if (!l) {
       const first = ts(hs.unownedSince) ?? now; hs.unownedSince = first.toISOString(); const age = minutes(now, first);
@@ -132,7 +153,7 @@ export function judgeRoster(vms: readonly VmRow[], leases: readonly Lease[], sta
     const first = ts(hs.idleSince) ?? now; hs.idleSince = first.toISOString(); const age = minutes(now, first);
     out.push({ host: h, act: age >= pol.idleMin ? 'stop' : 'wait', kind: 'idle', why: `일감 신호 0 ${Math.round(age)}/${pol.idleMin}분 (${v.signal ?? '-'})` });
   }
-  for (const h of Object.keys(state)) if (!live.has(h)) delete state[h];
+  for (const h of Object.keys(state)) if (!live.has(h) && !unread.has(h)) delete state[h];
   return out;
 }
 
@@ -205,20 +226,20 @@ export function rosterCollect(d: RosterDeps): Out {
   // not the instance identity. GCP uses the resource name as its instance ID.
   type Worker = Pick<import('./spot-workers').SpotWorker, 'host' | 'provider' | 'instanceId' | 'hourlyUsd' | 'endedAt'>;
   const fleet = rj<{ workers?: Worker[] }>(join(d.root, 'spot-workers', 'fleet.json'), {});
-  const quotes = new Map((fleet.workers ?? []).filter(w => w.instanceId && !w.endedAt &&
-    Number.isFinite(w.hourlyUsd) && w.hourlyUsd > 0).map(w => [w.provider + '/' + w.instanceId, w]));
+  const owned = new Map((fleet.workers ?? []).filter(w => w.instanceId && !w.endedAt).map(w => [w.provider + '/' + w.instanceId, w]));
   const vms: VmRow[] = [];
   for (const l of r.stdout.split('\n')) {
     if (!l.trim()) continue;
     const f = l.split('\t');
     if (f[0] === '#probe-failed') { failed.add(f[1] || '?'); continue; }
     const [provider, name, status, type, keepOffTag, instanceId] = f;
-    const worker = quotes.get(provider + '/' + (provider === 'gcp' ? name : instanceId));
+    const worker = owned.get(provider + '/' + (provider === 'gcp' ? name : instanceId));
     const t = table.get(`${provider}\t${name}`);
     const keepOff = keepOffTag && keepOffTag !== 'None' ? keepOffTag : null;
     vms.push({ host: t?.host ?? name, provider, name, status, type, inMap: Boolean(t), protect: Boolean(t?.protect),
       ...(worker ? { guardianHost: worker.host } : {}),
-      hourlyUsd: worker?.hourlyUsd ?? rateOf(d.seatState, type, t?.os ?? (provider === 'azure' ? 'windows' : 'linux')), ...(keepOff ? { keepOff } : {}) });
+      // Whose machine it is does not depend on its price: a worker without a quote is priced from the rate table.
+      hourlyUsd: worker && Number.isFinite(worker.hourlyUsd) && worker.hourlyUsd > 0 ? worker.hourlyUsd : rateOf(d.seatState, type, t?.os ?? (provider === 'azure' ? 'windows' : 'linux')), ...(keepOff ? { keepOff } : {}) });
   }
   const probeFailed = [...failed];
   const mapped = [...table.values()];
@@ -251,6 +272,9 @@ export function rosterCollect(d: RosterDeps): Out {
   }
   // A failed provider can have emitted partial rows before its failure marker.
   const confirmed = vms.filter(vm => !failed.has(vm.provider));
+  if (d.live && d.incident?.resolve) {
+    for (const v of confirmed) if (v.guardianHost) d.incident.resolve(`vm-roster-warn:${v.host}:not-in-map`, `the guardian started it and tracks it as ${v.guardianHost}`, d.now);
+  }
   for (const v of confirmed) {
     const prot = v.protect || d.policy.protect.includes(v.host) || d.policy.protect.includes(v.name);
     if (isLive(v.status) && !prot && v.inMap && v.provider !== 'azure') {
@@ -265,10 +289,19 @@ export function rosterCollect(d: RosterDeps): Out {
 }
 
 export function rosterJudge(d: RosterDeps): Out {
-  const snap = rj<{ ts: string; vms: VmRow[] } | null>(join(dir(d), 'snapshot.json'), null);
+  const snap = rj<{ ts: string; vms: VmRow[]; probeIncidents?: Array<{ affectedHosts?: string[] }> } | null>(join(dir(d), 'snapshot.json'), null);
   if (!snap) return { outcome: 'fail', why: 'no snapshot' };
   const state = rj<Record<string, HostState>>(join(dir(d), 'watch-state.json'), {});
-  const decisions = judgeRoster(snap.vms, d.leases(), state, d.policy, d.now);
+  const told = Object.keys(state).filter(h => state[h]!.unknownTold);
+  const decisions = judgeRoster(snap.vms, d.leases(), state, d.policy, d.now, new Set((snap.probeIncidents ?? []).flatMap(p => p.affectedHosts ?? [])));
+  // A notice is due to be closed until the ledger closed it. A host silent again keeps its open notice.
+  const duePath = join(dir(d), 'unknown-close.json');
+  const due = new Set([...rj<string[]>(duePath, []), ...told.filter(h => !state[h]?.unknownTold)]);
+  if (due.size) {
+    const close = d.live ? d.incident?.resolve?.bind(d.incident) : undefined;
+    for (const h of due) if (!state[h]?.unknownSince && close && UNKNOWN_NOTICES.map(kind => close(`vm-roster-warn:${h}:${kind}`, 'the host answers again or is gone', d.now)).every(r => r !== 'refused')) due.delete(h);
+    wj(duePath, [...due]);
+  }
   wj(join(dir(d), 'watch-state.json'), state);
   wj(join(dir(d), 'decisions.json'), { ts: d.now.toISOString(), decisions });
   return { outcome: decisions.some(x => x.act === 'stop' || x.act === 'warn' || x.act === 'lease') ? 'stop' : 'none', n: decisions.length };
@@ -290,7 +323,15 @@ export function rosterStop(d: RosterDeps): Out {
       if (x.kind === 'manual-start') raise(`vm-roster-warn:${x.host}:manual-start`, `[CLOUD-VM-ROSTER] ${x.host} 손으로 켜짐(임대 없음) → ${result} · 유휴 ${d.policy.idleMin}분이면 정지 · 앞으로는 eln res lease start/adopt 로 켠다`);
       results.push({ host: x.host, kind: x.kind, result }); continue;
     }
-    if (x.act === 'warn') { raise(`vm-roster-warn:${x.host}:${x.kind}`, `[CLOUD-VM-ROSTER] ${x.host} ${x.why}`); results.push({ host: x.host, kind: x.kind, result: 'warned' }); continue; }
+    if (x.act === 'warn') {
+      const got = raise(`vm-roster-warn:${x.host}:${x.kind}`, `[CLOUD-VM-ROSTER] ${x.host} ${x.why}`); const taken = got !== 'refused' && got !== 'no-incident-door';
+      const step = (UNKNOWN_NOTICES as readonly string[]).indexOf(x.kind) + 1;
+      if (taken && step) {
+        const p = join(dir(d), 'watch-state.json'); const state = rj<Record<string, HostState>>(p, {});
+        if (state[x.host]?.unknownSince) { state[x.host]!.unknownTold = step; wj(p, state); }
+      }
+      results.push({ host: x.host, kind: x.kind, result: taken ? 'warned' : `not-delivered(${got})` }); continue;
+    }
     if (d.policy.protect.includes(x.host)) { results.push({ host: x.host, kind: x.kind, result: 'refused-protect' }); continue; }
     // OD-STOP-ONE-DOOR: the guardian step-down is the stop door for the on-demand workers it keeps — say so, never stop
     const held = (d.stepdownHold ?? liveStepdownHold)(d.root, x.host);
@@ -354,14 +395,21 @@ export function rosterReport(d: RosterDeps): Out {
   const near = `vm-roster-cap-near:${day}`;
   // The last report remembers the notice it left open, so a graph that was down for days still closes it.
   let notice = rj<{ capNotice?: string | null } | null>(join(dir(d), 'last-report.json'), null)?.capNotice ?? null;
-  if (d.live && notice && notice !== near) { d.incident?.resolve?.(notice, 'that day is over', d.now); notice = null; }
+  if (d.live && notice && notice !== near && d.incident?.resolve) {
+    d.incident.resolve(notice, 'that day is over', d.now);
+    notice = null;
+  }
   if (total >= cap * d.policy.cost.warnAtRatio && total <= cap && d.live) {
-    notice = near;
-    capIncident = d.incident?.raise({ key: near, owner: d.policy.incident.owner, coordinator: d.policy.incident.coordinator, severity: d.policy.cost.warnSeverity,
-      detail: `Cloud cost is near the approved daily cap · ${text}`, by: 'graph:vm-roster', refs: ['graphs/policies/vm-roster.yaml'] }, d.now) ?? 'no-incident-door';
+    const raised = d.incident?.raise({ key: near, owner: d.policy.incident.owner, coordinator: d.policy.incident.coordinator, severity: d.policy.cost.warnSeverity,
+      detail: `Cloud cost is near the approved daily cap · ${text}`, by: 'graph:vm-roster', refs: ['graphs/policies/vm-roster.yaml'] }, d.now);
+    capIncident = raised ?? 'no-incident-door';
+    if (raised !== undefined) notice = near;
   }
   if (total > cap && d.live) {
-    d.incident?.resolve?.(near, 'the cap itself is passed: its own incident is open', d.now); notice = null;
+    if (d.incident?.resolve) {
+      d.incident.resolve(near, 'the cap itself is passed: its own incident is open', d.now);
+      if (notice === near) notice = null;
+    }
     capIncident = d.incident?.raise({ key: `vm-roster-cap:${day}`, owner: d.policy.incident.owner, coordinator: d.policy.incident.coordinator,
       severity: d.policy.incident.severity, detail: `[CLOUD-VM-ROSTER 사건] 일 한도 초과 · ${text}`, by: 'graph:vm-roster', refs: ['graphs/policies/vm-roster.yaml'] }, d.now) ?? 'no-incident-door';
   }

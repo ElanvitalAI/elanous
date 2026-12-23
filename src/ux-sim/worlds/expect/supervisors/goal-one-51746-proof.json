@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-51746-PROOF": {
+      "expect": "green",
+      "reason": "GOAL-ONE-51746-PROOF: undoConcept merges panel fields so concept picture reverts while subsequent fit edit is preserved.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

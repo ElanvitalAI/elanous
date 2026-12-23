@@ -11,7 +11,8 @@
  *    is GitHub's merged head AND must equal the fetched pull ref — anything else stays unread.
  * 세 얼굴: 관측 = desk event `facts-local` / 판단 근거 = pull ref ⊕ PR meta ⊕ judging.yaml / 수복과 인계 = an unread PR is retried next tick.
  */
-import { mkdirSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
 import { collectPrFacts, type CollectorDeps, type PrMeta } from '../../judge-butler/collector.js';
@@ -93,7 +94,25 @@ export function collectLocalFacts(d: LocalFactsDeps, asked: Iterable<number>) {
     for (let i = 0; i < batch.length && (i === 0 || hasTime()); i += chunk) d.store.withLock('sign-cache', () => {
       const { cache, sources: live } = d.open();
       collectPrFacts(batch.slice(i, i + chunk), { ...live, signingCache: cache, deferMissingMeta: true, prMeta: () => null,
-        ownChange: mirror.ownChange,
+        ownChange: (pr, head) => {
+          if (!Number.isSafeInteger(pr) || pr <= 0 || !SHA40.test(head)) return null;
+          const repoKey = createHash('sha256').update(d.repo).digest('hex');
+          const dir = join(dirname(d.metaFile), 'own-change', repoKey);
+          const file = join(dir, `${pr}-${head}.json`);
+          try {
+            const row = JSON.parse(readFileSync(file, 'utf8'));
+            if (Date.now() - statSync(file).mtimeMs <= 30 * 86_400_000 && row?.version === 1 && row.pr === pr && row.head === head && typeof row.text === 'string') return row.text;
+          } catch { /* missing or broken cache is retried */ }
+          const text = mirror.ownChange(pr, head);
+          if (typeof text !== 'string') return null;
+          try {
+            mkdirSync(dir, { recursive: true });
+            // A text nobody made again for 30 days is dropped; it is read from git when it is asked for.
+            for (const old of readdirSync(dir)) if (Date.now() - statSync(join(dir, old)).mtimeMs > 30 * 86_400_000) rmSync(join(dir, old), { force: true });
+            writeTickRecord(file, { version: 1, pr, head, text });
+          } catch { /* retry after a failed cache write */ }
+          return text;
+        },
         receiptDelta: (pr, old, head) => {
           const delta = mirror.delta(pr, old, head);
           return delta && receiptDeltaVerdict({ receiptHead: old, head, ...delta });

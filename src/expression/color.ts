@@ -12,6 +12,9 @@
 
 import { supportsColor } from 'chalk';
 import { debug } from '../debug/log.js';
+import { HEX_RE, hexToRgb } from './hex.js';
+
+export { hexToRgb } from './hex.js';
 
 export interface AdaptiveColor {
   /** Hex (`#rrggbb` / `#rgb`) used when the terminal supports 24-bit. */
@@ -24,7 +27,6 @@ export interface AdaptiveColor {
 
 export type ColorProfile = 'mono' | 'ansi16' | 'ansi256' | 'truecolor';
 
-const HEX_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
 /** Detect the richest profile this terminal supports.
  *
@@ -169,19 +171,6 @@ export function wrapAnsi16Bg(n: number): (text: string) => string {
 }
 
 // ── Internal helpers ────────────────────────────────────────────────
-
-export function hexToRgb(hex: string): { r: number; g: number; b: number } | null {
-  if (typeof hex !== 'string') return null;
-  const m = HEX_RE.exec(hex.trim());
-  if (!m) return null;
-  let body = hex.trim().slice(1);
-  if (body.length === 3) body = body.split('').map((ch) => ch + ch).join('');
-  return {
-    r: parseInt(body.slice(0, 2), 16),
-    g: parseInt(body.slice(2, 4), 16),
-    b: parseInt(body.slice(4, 6), 16),
-  };
-}
 
 /** xterm-256 nearest. Cube spans 16..231 with five canonical breakpoints
  *  per channel (0, 95, 135, 175, 215, 255); grayscale ramp 232..255

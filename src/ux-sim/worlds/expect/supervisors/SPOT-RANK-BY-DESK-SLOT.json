@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-RANK-BY-DESK-SLOT": {
+      "expect": "green",
+      "greenSince": "2026-12-22 SPOT-RANK-BY-DESK-SLOT",
+      "reason": "Spot offers rank by hourly price divided by deskHostSlots and 0-slot sizes never launch for gate/test."
+    }
+  }
+}

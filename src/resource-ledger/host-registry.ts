@@ -18,7 +18,7 @@
 // 세 얼굴: 관측 = `eln world host ls|show|proposals` ⊕ `eln world host reconcile --json` · 판단 근거 = graphs/policies/host-registry.yaml ⊕
 //          the folded row ⊕ the provider census · 수복과 인계 = retire moves every consumer (tag selectors drop the host); drift →
 //          proposal or safe self-heal; a failed act → escalate_to (OP door → 대표 Telegram).
-import { loadHostTagSchema, tagError, type HostTagSchema } from '../kit/resource-facts/host-tags.js';
+import { effectiveTags, loadHostTagSchema, tagError, type HostTagSchema } from '../kit/resource-facts/host-tags.js';
 import { checkKnobWrite } from '../kit/resource-facts/cap-knobs.js';
 import type { HostFact } from '../kit/resource-facts/types.js';
 import type { WorldActorFields, WorldHostProposalEvent, WorldLedgerEvent } from './world-ledger-events.js';
@@ -38,6 +38,7 @@ export interface HostWrite {
   readonly kind?: 'host' | 'vm';
   readonly addTags?: readonly string[];
   readonly removeTags?: readonly string[];
+  readonly roles?: readonly string[];
   /** GUARDIAN-only fields. */
   readonly health?: string;
   readonly lastHeartbeatAt?: string;
@@ -64,6 +65,7 @@ export interface HostRow {
   readonly kind: 'host' | 'vm';
   readonly registered: boolean;
   readonly tags: readonly string[];
+  readonly roles?: readonly string[];
   readonly state: string;
   readonly health: string | null;
   readonly registryHealthRevision?: number;
@@ -88,6 +90,7 @@ export function hostRowOf(actors: readonly Pick<WorldActor, 'id' | 'kind' | 'hos
   return {
     host, kind: a.kind as 'host' | 'vm', registered: a.registered,
     tags: Array.isArray(m.tags) ? (m.tags as unknown[]).filter((t): t is string => typeof t === 'string') : [],
+    ...(Array.isArray(m.roles) ? { roles: (m.roles as unknown[]).filter((r): r is string => typeof r === 'string') } : {}),
     state: typeof m.registryState === 'string' ? m.registryState : 'active',
     health: typeof m.registryHealth === 'string' ? m.registryHealth : null,
     ...(typeof m.registryHealthRevision === 'number' ? { registryHealthRevision: m.registryHealthRevision } : {}),
@@ -148,7 +151,9 @@ export function healthReasonOf(events: readonly { event: string }[], host: strin
 }
 
 const sameRow = (a: HostRow | null, b: HostRow): boolean => !!a && a.registered === b.registered && a.state === b.state && a.health === b.health
-  && JSON.stringify([...a.tags].sort()) === JSON.stringify([...b.tags].sort()) && JSON.stringify(a.guardian) === JSON.stringify(b.guardian);
+  && JSON.stringify([...a.tags].sort()) === JSON.stringify([...b.tags].sort())
+  && JSON.stringify(a.roles ? [...a.roles].sort() : null) === JSON.stringify(b.roles ? [...b.roles].sort() : null)
+  && JSON.stringify(a.guardian) === JSON.stringify(b.guardian);
 
 /** Pure: validate a write against the schema · null = valid. */
 export function validateHostWrite(w: HostWrite, schema: HostTagSchema): string | null {
@@ -198,7 +203,15 @@ export function planHostWrite(current: HostRow | null, w: HostWrite, schema: Hos
   };
   const invalid = validateHostWrite(w, schema);
   if (invalid) return proposal('refused', invalid);
-  if (!isWriter(by, schema.writers)) return proposal('proposed', `${by} is not a registry writer (${schema.writers.join(' · ')}) — recorded as a proposal for GUARDIAN`);
+  if (!isWriter(by, schema.writers)) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const policy = (require('./host-proposals.js') as typeof import('./host-proposals.js')).tryProposalPolicy();
+    if (!policy) return proposal('proposed', 'proposal recorded — guardian policy unavailable; application time and checks are unknown');
+    const applies = isWriter(by, policy.applyFrom);
+    return proposal('proposed', applies
+      ? 'proposal recorded — on a guardian pulse, subject to queue and expiry, automatically applied without human judgment after validation, availability and active-work checks (ready also requires a non-failed observation)'
+      : 'proposal recorded — proposer is outside proposals.apply_from; left for CROWN review, not automatically applied');
+  }
   const gf = guardianFieldsIn(w);
   if (gf.length && !isWriter(by, schema.guardianWriters)) return proposal('refused', `${gf.join(' · ')} ${gf.length > 1 ? 'are' : 'is'} written by GUARDIAN only`);
   if (w.op !== 'add' && (!current || !current.registered)) return proposal('refused', `${w.host} is not in the registry — add it first`);
@@ -221,15 +234,22 @@ export function planHostWrite(current: HostRow | null, w: HostWrite, schema: Hos
   // The ledger lock orders even multiple health changes in one millisecond.
   const changedHealth = health !== null && health !== (current?.health ?? null);
   const revision = changedHealth ? (current?.registryHealthRevision ?? 0) + 1 : current?.registryHealthRevision;
+  let roles = current?.roles ? [...current.roles] : undefined;
+  if (w.roles !== undefined) roles = [...w.roles];
+  else if (roles) {
+    const roleSet = new Set(roles);
+    for (const t of w.removeTags ?? []) if (t.startsWith('role:')) roleSet.delete(t.slice(5));
+    roles = [...roleSet];
+  }
   const after: HostRow = { host: w.host,
     ...(revision !== undefined ? { registryHealthRevision: revision } : {}),
-    kind, registered: true, tags: [...tags].sort(), state, health, guardian };
+    kind, registered: true, tags: [...tags].sort(), ...(roles !== undefined ? { roles: [...roles].sort() } : {}), state, health, guardian };
   // HOST-HEALTH-REASON-OPERATOR-HOLD r1: `set --health down --reason 'maintenance …'` on a host already down for a transport reason
   // changes no row field but changes WHY it is down — dropping it as a noop left the transport reason and the probes lifted the hold.
   const reasonMoves = w.health !== undefined && health === current?.health && w.reason.trim() !== (healthReason ?? '').trim();
   if (sameRow(current, after) && !reasonMoves) return { result: 'noop', why: `${w.host} already ${w.op === 'tag' || w.op === 'set' ? 'has that' : state} — nothing written`, events: [], before: current, after };
 
-  const meta: Record<string, unknown> = { tags: after.tags, registryState: state, registryOp: w.op, registryReason: w.reason.trim(), registryBy: by, ...guardian };
+  const meta: Record<string, unknown> = { tags: after.tags, ...(after.roles !== undefined ? { roles: after.roles } : {}), registryState: state, registryOp: w.op, registryReason: w.reason.trim(), registryBy: by, ...guardian };
   if (health !== null) meta.registryHealth = health;
   // HOST-READINESS-GATE (OP 12-19 «전환 시각보다 새로운 측정만 유효»): the moment the health changed — a readiness verdict measured
   // before it says nothing about the machine after it (kit/host-readiness readinessBlocks voids it)
@@ -250,7 +270,9 @@ export function planHostWrite(current: HostRow | null, w: HostWrite, schema: Hos
 }
 
 // ── live write ──
-export interface WriteDeps { readonly guard?: (row: HostRow | null) => boolean; readonly ledgerPath?: string; readonly now?: Date; readonly schema?: HostTagSchema }
+export interface WriteDeps {
+  /** Asked under the ledger lock with the row as it is now and the reason of its newest write. */
+  readonly guard?: (row: HostRow | null, reason: string | null) => boolean; readonly ledgerPath?: string; readonly now?: Date; readonly schema?: HostTagSchema; readonly proposalSafety?: boolean; readonly proposalKey?: string; readonly leaseDeps?: import('../secret/static-lease.js').StaticLeaseDeps }
 
 /** Apply one write to the live ledger (one lock · one append, or none on noop). Never throws on refusal — returns the plan. */
 export function writeHost(w: HostWrite, deps: WriteDeps = {}): HostWritePlan {
@@ -294,16 +316,37 @@ function applyHostWrite(w: HostWrite, deps: WriteDeps, serviceProvider?: string,
   const now = deps.now ?? new Date();
   const path = deps.ledgerPath ?? r.resourceLedgerPath();
   const schema = deps.schema ?? loadHostTagSchema();
+  // The lease lock spans the registry commit: an issuer cannot pass the old policy during retirement.
+  const leases = (w.op === 'retire' || w.op === 'rm') ? require('../secret/static-lease.js') as typeof import('../secret/static-lease.js') : undefined;
+  const releaseLeases = leases?.lockStaticLeases(deps.leaseDeps);
+  try {
   // Read · plan · append under one ledger lock: two concurrent tag writes never plan from the same stale row.
   let plan = null as HostWritePlan | null;
+  let leasePending = false;
+  let cleanupReady = false;
   r.recordWorldEventsWith(path, events => {
-    const current = hostRowOf(wr.foldWorld(events, now).actors, w.host);
-    if (deps.guard && !deps.guard(current)) {
+    const actors = wr.foldWorld(events, now).actors, current = hostRowOf(actors, w.host);
+    const marker = deps.proposalKey ? `${deps.proposalKey}:written` : null;
+    if (marker && events.some(e => e.event === 'world-host-cognition' && e.changeKey === marker)) {
+      plan = { result: 'noop', why: `${w.host} proposal was already applied`, before: current, after: current, events: [] };
+      return [];
+    }
+    const reason = actors.find(a => current && a.id === hostActorId(current.kind, w.host))?.meta?.registryReason;
+    if (deps.guard && !deps.guard(current, typeof reason === 'string' ? reason : null)) {
       plan = { result: 'noop', why: 'Registry changed since observation', before: current, after: current, events: [] };
       return [];
     }
     if (serviceProvider && w.op === 'retire' && (!current?.registered || current.state !== 'active' || !current.tags.includes('role:service'))) {
       plan = { result: 'noop', why: `${w.host} has no registered service row`, before: current, after: current, events: [] };
+      // A stop may have committed before remote revocation failed or the process stopped. Retry only this provider's service row.
+      if (leases && current?.registered && current.state !== 'active' && current.tags.includes('role:service')) {
+        if (current.kind !== 'vm' || !current.tags.includes(`cloud:${serviceProvider}`)
+            || current.tags.some(tag => tag.startsWith('cloud:') && tag !== `cloud:${serviceProvider}`)) {
+          throw new Error(`${w.host} is not confirmed as this provider's service host`);
+        }
+        leases.removeRetiredHostStaticLeases(w.host, deps.leaseDeps);
+        cleanupReady = true;
+      }
       return [];
     }
     if (serviceProvider && current && (current.kind !== 'vm'
@@ -314,6 +357,43 @@ function applyHostWrite(w: HostWrite, deps: WriteDeps, serviceProvider?: string,
       ? { ...w, op: 'restore' as const }
       : w;
     plan = planHostWrite(current, write, schema, now.toISOString(), write.health !== undefined ? healthReasonOf(events, w.host) : null, confirmed);
+    if (deps.proposalSafety && current && plan.result === 'applied' && plan.after) {
+      const after = plan.after;
+      const beforeTags = effectiveTags(current.tags, [], schema);
+      const afterTags = effectiveTags(after.tags, [], schema);
+      const unavailable = after.state !== 'active' || (current.health === 'ready' && after.health !== 'ready');
+      const gone = beforeTags.filter(t => t.startsWith('role:') && (unavailable || !afterTags.includes(t)));
+      // Use the same purpose-to-role mapping as placement, including explicit eligibility overrides.
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const route = require('../kit/resource-facts/route.js') as typeof import('../kit/resource-facts/route.js');
+      const serves = (row: HostRow, purpose: typeof route.ROUTE_PURPOSES[number]): boolean => {
+        if (row.state !== 'active') return false;
+        const cap = row.guardian.capacity as Record<string, unknown> | undefined;
+        if (cap?.[`eligible.${purpose}`] === 0) return false;
+        if (cap?.[`eligible.${purpose}`] === 1) return true;
+        const tags = effectiveTags(row.tags, [], schema);
+        const selected = schema.purposeTags[purpose];
+        return selected ? tags.includes(selected) : route.servesPurpose(tags.filter(t => t.startsWith('role:')).map(t => t.slice(5)), purpose);
+      };
+      const lostPurposes = route.ROUTE_PURPOSES.filter(purpose => serves(current, purpose) && (unavailable || !serves(after, purpose)));
+      const takesOut = gone.length > 0 || lostPurposes.length > 0 || (current.state === 'active' && after.state !== 'active')
+        || (current.health === 'ready' && after.health !== 'ready');
+      if (takesOut) {
+        const work = [
+          ...r.activeResourceLeases(events).filter(l => l.host === w.host).map(l => l.id),
+          ...r.guardianHostLeaseRecords(events).filter(l => l.state === 'active' && l.request.host === w.host).map(l => l.leaseId),
+          ...r.slotLeaseRecords(events).filter(l => l.state === 'active' && l.host === w.host).map(l => l.leaseId),
+        ];
+        const rows = wr.foldWorld(events, now).actors.filter(a => (a.kind === 'host' || a.kind === 'vm') && a.host && a.host !== w.host)
+          .map(a => hostRowOf([a], a.host!)).filter((row): row is HostRow => !!row && row.registered && row.state === 'active' && row.health === 'ready');
+        const missing = gone.find(tag => !rows.some(row => effectiveTags(row.tags, [], schema).includes(tag)));
+        const missingPurpose = lostPurposes.find(purpose => !rows.some(row => serves(row, purpose)));
+        const why = work.length ? `${w.host} has active work: ${work.join(', ')}`
+          : missing ? `${w.host} is the last server for ${missing}`
+          : missingPurpose ? `${w.host} is the last server for ${missingPurpose}` : null;
+        if (why) plan = { result: 'refused', why, before: current, after: current, events: [] };
+      }
+    }
     // GUARDIAN-OP-ANSWER-NOT-APPLIED: a non-applied row equal to one written within proposals.dedupe_min appends nothing
     // (12-11: one standing refusal re-appended ~680×/day and buried the proposals GUARDIAN must answer).
     const ev = plan.events[0];
@@ -323,16 +403,34 @@ function applyHostWrite(w: HostWrite, deps: WriteDeps, serviceProvider?: string,
       const pol = hp.tryProposalPolicy();
       const prev = pol ? hp.repeatOf(events, ev, pol.dedupeMin) : null;
       if (prev) { plan = { ...plan, why: `${plan.why} (folded — same row at ${prev.at})`, events: [] }; return []; }
+      // The queue key contains the timestamp. Give distinct proposals created in the same millisecond distinct keys.
+      if (plan.result === 'proposed') {
+        let at = Date.parse(ev.at);
+        const occupied = new Set(events.filter(e => e.event === 'world-host-proposal' && e.by === ev.by && e.host === ev.host && e.op === ev.op).map(e => e.at));
+        while (occupied.has(new Date(at).toISOString())) at++;
+        if (at !== Date.parse(ev.at)) plan = { ...plan, events: [{ ...ev, at: new Date(at).toISOString() }] };
+      }
+    }
+    if (leases && (plan.result === 'applied' || plan.result === 'noop') && plan.after && plan.after.state !== 'active') {
+      leases.removeRetiredHostStaticLeases(w.host, deps.leaseDeps);
+      cleanupReady = true;
+    }
+    if (marker && (plan.result === 'applied' || plan.result === 'noop')) {
+      return [...plan.events, { event: 'world-host-cognition' as const, at: now.toISOString(), by: w.by, host: w.host,
+        changeKey: marker, cognition: `proposal write ${marker}`, action: 'write recorded', result: 'acted' as const }];
     }
     return plan.events;
   });
   if (!plan) throw new Error('host registry: the ledger lock was refused (test-to-production guard?)');
+  if (cleanupReady && leases) leasePending = leases.finishRetiredHostStaticLeases(w.host, deps.leaseDeps);
   const done: HostWritePlan = plan;
   try { // observe: one logs.db row per registry write (applied · noop · proposed · refused)
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('host-registry', done.result, { op: w.op, host: w.host, by: w.by, why: done.why }, { level: done.result === 'refused' ? 'warn' : 'info' });
+    (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('host-registry', done.result, { op: w.op, host: w.host, by: w.by, why: done.why, leasePending }, { level: done.result === 'refused' || leasePending ? 'warn' : 'info' });
   } catch { /* observation never breaks a write */ }
+  if (leasePending) throw new Error(`host ${w.host} retired; static lease revocation pending`);
   return done;
+  } finally { releaseLeases?.(); }
 }
 
 /** Proposal / refusal rows (newest first) — what GUARDIAN reviews. */

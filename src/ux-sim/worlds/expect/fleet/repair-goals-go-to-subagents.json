@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REPAIR-GOALS-GO-TO-SUBAGENTS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "REPAIR-GOALS-GO-TO-SUBAGENTS: a failed review makes a repair goal that a subagent does and HQ pushes to that pull request only; a head that moved is never overwritten and the repair starts again from it; held, security, money, another seat's and conflicting pull requests stay on the heavier body; a closed one gets nothing; one goal for one pull request; a repair that failed goes on in a heavier body."
+    },
+    "fleet/REPAIR-FACTS-READ-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Four waiting repairs cost one read of main and one list of branches."
+    }
+  }
+}

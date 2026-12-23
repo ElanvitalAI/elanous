@@ -2,6 +2,9 @@
 // hand and past the 900 s limit as a scheduled run, 16 of 32 runs in a day. What git was asked is whether an older head's review or RED
 // receipt still stands on this head. That answer is kept here per PR under a fingerprint of all it rests on, and a run that has used its
 // time says so: the answers found so far are on disk and the next run goes on from them.
+// PR-TRIAGE-COUNT-FINISHES (12-23): 70 s gave 44 of 1,101 PRs, and every install that touched a rule dropped them all, so no count ended for 31 h
+// and the run that readies finished drafts never started. A count no longer waits for the last PR: with its time used up it takes the answer
+// given under the older rules, leaves out a PR that has none, and says how many. What acts on an answer re-reads the live gate first.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -10,6 +13,8 @@ import { parse } from 'yaml';
 export interface TriageAnswersPolicy {
   /** the count stops asking after this long (from the start of its process) */
   readonly budgetMs: number;
+  /** the same for the run that acts */
+  readonly runBudgetMs: number;
   /** an answer also rests on main (what a carried GREEN may skip) — older than this it is asked again */
   readonly maxAgeHours: number;
   /** files and folders that hold the rules: an answer given under other text is dropped */
@@ -20,7 +25,7 @@ export function parseTriageAnswersPolicy(text: string): TriageAnswersPolicy {
   const a = (parse(text) as { triage?: { answers?: Record<string, unknown> } } | null)?.triage?.answers;
   const n = (k: string): number => { const v = a?.[k]; if (typeof v !== 'number' || !(v > 0)) throw new Error(`pr-triage policy: invalid triage.answers.${k}`); return v; };
   if (!Array.isArray(a?.rules) || !a.rules.length || !a.rules.every(x => typeof x === 'string' && x)) throw new Error('pr-triage policy: invalid triage.answers.rules');
-  return { budgetMs: n('budget_ms'), maxAgeHours: n('max_age_hours'), rules: a.rules as string[] };
+  return { budgetMs: n('budget_ms'), runBudgetMs: n('run_budget_ms'), maxAgeHours: n('max_age_hours'), rules: a.rules as string[] };
 }
 
 const sha = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 24);
@@ -44,43 +49,51 @@ export function rulesVersion(root: string, paths: readonly string[]): string {
   return sha(paths.flatMap(p => { const [file, name] = p.split('#') as [string, string?]; return name ? [`${p}\0${reached(text(file), name)}`] : files(p).map(f => `${f}\0${text(f)}`); }).join('\0'));
 }
 
-/** Thrown when the time is used up before every open PR has its answers. */
-export class TriagePaused extends Error {
-  constructor(readonly done: number, readonly total: number) { super(`triage paused: ${done} of ${total} open PRs answered`); }
-}
+/** Thrown for one PR: the time is used up and nothing was ever answered about it as it is now. */
+export class TriageUnanswered extends Error {}
 
 /** `unread` = the answer could not be read: it stands only until this count has seen every PR, so the count can get past it. */
-interface Row { key: string; at: number; said: Record<string, unknown>; unread?: true }
+interface Row { key: string; /** what it rests on, without the rules */ rests?: string; at: number; said: Record<string, unknown>; unread?: true }
 
 export class TriageAnswers {
   private readonly rows: Record<string, Row>;
   private readonly used = new Set<string>();
   /** answers computed by this run */
   asked = 0;
-  constructor(private readonly file: string, private readonly o: { readonly rules: string; readonly now: number; readonly maxAgeHours: number; readonly spent?: () => boolean }) {
+  /** answers taken over from older rules or past their age */
+  older = 0;
+  constructor(private readonly file: string, private readonly o: { readonly rules: string; readonly now: number; readonly maxAgeHours: number; readonly spent?: () => boolean; /** this run acts on the answers: an unreadable one is asked again */ readonly acts?: boolean }) {
     let rows: unknown;
     try { rows = JSON.parse(readFileSync(file, 'utf8')); } catch { /* the first run */ }
     this.rows = rows && typeof rows === 'object' && !Array.isArray(rows) ? rows as Record<string, Row> : {};
   }
 
-  /** The answer to `name` for this PR: the kept one while `rests` (all it depends on) is unchanged, else `ask()`. */
+  /** The answer to `name` for this PR: the kept one while `rests` (all it depends on) and the rules are unchanged, else `ask()`. With the time used
+   *  up: the kept one under older rules or past its age, and `TriageUnanswered` when there is none. */
   of<T>(pr: number, name: string, rests: unknown, ask: () => T, keep: (v: T) => boolean = () => true): T {
-    const key = sha(JSON.stringify([this.o.rules, rests])), id = `${pr}:${name}`, row = this.rows[id];
+    const under = sha(JSON.stringify(rests)), key = sha(JSON.stringify([this.o.rules, rests])), id = `${pr}:${name}`, row = this.rows[id];
     this.used.add(id);
     const age = this.o.now - (row?.at ?? 0);
-    if (row?.key === key && (!row.unread || this.o.spent) && age >= 0 && age < this.o.maxAgeHours * 3_600_000 && 'v' in (row.said ?? {})) return row.said.v as T;
+    if (row?.key === key && (!row.unread || (this.o.spent && !this.o.acts)) && age >= 0 && age < this.o.maxAgeHours * 3_600_000 && 'v' in (row.said ?? {})) return row.said.v as T;
+    if (this.spent) {
+      if (row?.rests === under && !row.unread && age >= 0 && 'v' in (row.said ?? {})) { this.older++; return row.said.v as T; }
+      throw new TriageUnanswered(id);
+    }
     const v = ask();
     this.asked++;
-    this.rows[id] = { key, at: this.o.now, said: { v }, ...(keep(v) ? {} : { unread: true as const }) };
+    this.rows[id] = { key, rests: under, at: this.o.now, said: { v }, ...(keep(v) ? {} : { unread: true as const }) };
     return v;
   }
+
+  /** Whose turn it is to be asked: the PR never answered first, then the oldest answer. */
+  askedAt(pr: number): number { return this.rows[`${pr}:review`]?.at ?? 0; }
 
   /** True once the time is used up. The first new answer is always given, so every run gets further. */
   get spent(): boolean { return this.asked > 0 && (this.o.spent?.() ?? false); }
 
-  /** `whole` = every open PR was seen: rows of closed PRs go, and what could not be read is asked again by the next count. */
+  /** `whole` = every open PR was seen: rows of closed PRs go, and what could not be read is asked again by the next count, in its turn. */
   save(whole: boolean): void {
-    if (whole) for (const id of Object.keys(this.rows)) if (!this.used.has(id) || this.rows[id]!.unread) delete this.rows[id];
+    if (whole) for (const id of Object.keys(this.rows)) { if (!this.used.has(id)) delete this.rows[id]; else if (this.rows[id]!.unread) this.rows[id]!.key = ''; }
     mkdirSync(dirname(this.file), { recursive: true });
     const tmp = `${this.file}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(this.rows));

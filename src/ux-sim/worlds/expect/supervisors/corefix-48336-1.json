@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48336-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The real Read tool exposes the shared-root guard paths in the search tool map."
+    }
+  }
+}

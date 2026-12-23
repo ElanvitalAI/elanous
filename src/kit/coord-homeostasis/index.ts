@@ -1,3 +1,4 @@
+import { parseKpiLine, lineHolds } from '../elan-organ/subcoord-watch.js';
 // COORD-PROBE-30M · 연방 항상성 (대표 12-05 08:43 «주요 조율자·슈퍼 엘란을 한 번에 진단 · 30분~1시간 · 한눈 덤프 · 이상하면 바로 깊게 · 가볍게» ·
 // 08:50 «진단과 행동은 나눈다 — 행동 = 수호자 · 진단 = 감독의 감독(엘란)» · 08:51 «위생 = 각 조율자가 정말 살아서 일하나»).
 //
@@ -137,7 +138,8 @@ export function vitalsOf(d: AgentDump, policy: HomeostasisPolicy, now: Date, x: 
   const graceMs = policy.signs.promises.n.overdue_grace_min! * 60_000;
   const held = d.incidents === null ? null : d.incidents.filter(i => i.state !== 'resolved' && i.holder.toUpperCase() === addr && i.owner.toUpperCase() === addr
     && Number.isFinite(Date.parse(i.since)) && now.getTime() - Date.parse(i.since) > graceMs).length;
-  const kpiKnown = d.kpi.lines.length > 0 && d.kpi.lines.every(k => k.ok !== null);
+  const verdicts = d.kpi.lines.map(k => { const parsed = parseKpiLine(k.line); return parsed ? lineHolds(parsed) : k.ok; });
+  const kpiKnown = verdicts.length > 0 && verdicts.every(ok => ok !== null);
   return {
     id: d.identity.id, address: addr, owner: (x.owner ?? d.identity.l0 ?? policy.escalateTo).toUpperCase(), host: d.identity.host,
     liveness: d.identity.liveness, level: d.identity.level,
@@ -145,7 +147,7 @@ export function vitalsOf(d: AgentDump, policy: HomeostasisPolicy, now: Date, x: 
     triggers: d.triggers.length, refused: d.identity.refused,
     unread: d.inbox.unread, oldestUnreadMin: d.inbox.unread ? d.inbox.oldestUnreadMin : null, slaMin: x.slaMin ?? null,
     acted: d.counts.acted + (d.counts.execs - d.counts.execFailed), failed: d.counts.failed + d.counts.execFailed + d.counts.denied,
-    kpiBreached: d.kpi.breached, kpiKnown, kpiAllOk: kpiKnown && d.kpi.lines.every(k => k.ok === true),
+    kpiBreached: d.kpi.breached, kpiKnown, kpiAllOk: kpiKnown && verdicts.every(ok => ok === true),
     overduePromises: x.overduePromises ?? null, heldIncidentsOverdue: held,
     brainFailures: d.voice.failures, brainErrorHits, selfEscalations: d.inbox.sent.filter(m => m.peer.toUpperCase() === addr).length,
   };
@@ -305,7 +307,7 @@ export interface Prescription {
   /** Coordinator prescriptions keep one episode and one GUARDIAN action across review deadlines. */
   readonly rung?: keyof typeof nextRung;
   readonly action: string; readonly restorer: string; readonly deputy: string; readonly openedAt: string; readonly deadline: string;
-  readonly state: 'open' | 'verified' | 'escalated' | 'resolved'; readonly at: string; readonly verifyWhy?: string;
+  readonly state: 'open' | 'verified' | 'self-healed' | 'escalated' | 'resolved'; readonly at: string; readonly verifyWhy?: string;
   /** what GUARDIAN reported for this row (its consumption ledger) — set on the verify step */
   readonly consumed?: { readonly executed: boolean; readonly by: string; readonly trail: readonly string[]; readonly at: string; readonly before?: string | null; readonly after?: string | null };
 }
@@ -427,8 +429,15 @@ export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: Home
     if (ageMin === null) return reading;
     return { ...reading, state: 'warn', why: `미측정 ${Math.floor(ageMin)}분 (기준 ${policy.unknownAlarmMin}분) · ${reading.why}` };
   }
-  const infra = (infraSrc ? infraOf(infraSrc, policy, now, prev.reach) : []).filter(r =>
-    !(r.kind === 'host' && r.cls === 'reach' && policy.infra.classes.reach.prescribe === 'hold-out-of-placement' && retiredHosts.has(r.subject)))
+  const readings = infraSrc ? infraOf(infraSrc, policy, now, prev.reach) : [];
+  const sourceFresh = readings.some(r => r.kind === 'source' && r.state === 'ok');
+  // A fresh termination closes the same placement episode as registry retirement, including its alarm timer.
+  const retired = new Set(retiredHosts);
+  if (infraSrc?.ok && sourceFresh) for (const row of infraSrc.rows) {
+    if (row.kind === 'host' && row.status.toLowerCase() === 'terminated') retired.add(row.id);
+  }
+  const infra = readings.filter(r =>
+    !(r.kind === 'host' && r.cls === 'reach' && policy.infra.classes.reach.prescribe === 'hold-out-of-placement' && retired.has(r.subject)))
     .map(r => assessSignal(`${r.kind}:${r.subject}:${r.cls}`, r));
   const subjectKeys = [...new Set(infra.map(r => `${r.kind}\u0000${r.subject}`))];
   const hosts: HostHealth[] = subjectKeys.map(k => {
@@ -453,7 +462,6 @@ export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: Home
   // what was actually MEASURED this cycle, by finding key (review fix 2): ok · warn · fail · unknown — absent = not measured at all.
   // Only ok/warn heals or clears; unknown / absent (dump row missing · ledger unreadable · host down so its disk is not read) keeps it open.
   // accounts are only listed when bad — an account row read ok this cycle reads as keys ok
-  const sourceFresh = infra.some(r => r.kind === 'source' && r.state === 'ok');
   if (infraSrc?.ok && sourceFresh) for (const r of infraSrc.rows) {
     const key = `account:${r.kind}:${r.id}:keys`;
     if ((r.kind !== 'account' && r.kind !== 'credential') || measured.has(key)) continue;
@@ -477,25 +485,22 @@ export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: Home
     // GUARDIAN's report for this row (its consumption ledger · #42826) — the measurement still decides; the report says who did what
     const c = consumedFor(consumed?.rows ?? [], p);
     const cx = c ? { consumed: { executed: c.executed, by: c.by, trail: c.trail, at: c.at, ...(c.before !== undefined ? { before: c.before, after: c.after ?? null } : {}) } } : {};
-    if (p.kind === 'infra' && p.sign === 'reach' && p.action === 'hold-out-of-placement' && retiredHosts.has(p.host)) {
-      rx.push({ ...p, ...cx, state: 'resolved', at, verifyWhy: 'retired: host registry' });
+    if (p.kind === 'infra' && p.sign === 'reach' && p.action === 'hold-out-of-placement' && retired.has(p.host)) {
+      rx.push({ ...p, ...cx, state: 'resolved', at, verifyWhy: retiredHosts.has(p.host) ? 'retired: host registry' : 'retired: host observation' });
       continue;
     }
     // «no record» only from a complete read — an unreadable ledger or one longer than the tail window says it does not know
     const by = c ? ` · 수호자 ${c.executed ? '집행' : '집행 불가'}: ${trailLine(c)}` : consumed?.complete ? ' · 수호자 소비 기록 없음' : ' · 수호자 소비 기록 모름(원장 못 읽음 · 읽은 범위 밖)';
-    // A confirmed retired host is no longer a placement target; no-target is not a failed restoration.
-    const retiredHost = p.kind === 'infra' && p.sign === 'reach' && p.action === 'hold-out-of-placement' && infraSrc?.ok && sourceFresh
-      && infraSrc.rows.some(r => r.kind === 'host' && r.id === p.host && r.status.toLowerCase() === 'terminated');
-    if (retiredHost) { rx.push({ ...p, ...cx, state: 'resolved', at, verifyWhy: 'retired: host observation' }); continue; }
     // OP-RX-NO-DEPUTY: a deputy prescription for an agent that declares no deputy can never execute («<agent>: no deputy declared») —
     // while its sign still fails it is closed here and the loop below opens a new episode with routing.no_deputy_prescribe
     if (p.kind === 'coord' && !healedNow(key) && prescribedAction(p.action, p.agent, policy, hasDeputy) !== p.action && findingsNow.some(x => x.key === key && x.state === 'fail')) {
       rx.push({ ...p, ...cx, state: 'resolved', at, verifyWhy: `대리 미선언 — ${policy.noDeputyPrescribe} 로 다시 처방${c ? by : ''}` }); continue;
     }
     const f = findingsNow.find(x => x.key === key);
+    const healedState = c?.executed === true ? 'verified' : 'self-healed';
     if (p.state === 'escalated') {
       if (healedNow(key)) {
-        rx.push({ ...p, ...cx, state: 'verified', at, verifyWhy: `${isReroute(p) ? '재배정 뒤 회복' : '기한 넘긴 뒤 회복'}${c ? by : ''}` });
+        rx.push({ ...p, ...cx, state: healedState, at, verifyWhy: `${isReroute(p) ? '재배정 뒤 회복' : '기한 넘긴 뒤 회복'}${c ? by : ''}` });
         continue;
       }
       // After the first card, review once per sign deadline. A late observation never skips a rung.
@@ -507,7 +512,7 @@ export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: Home
       } else escalated[key] = p;
       continue;
     }
-    if (healedNow(key)) { rx.push({ ...p, ...cx, state: 'verified', at, verifyWhy: `${f ? `경고로 내려옴 — ${f.why}` : '징후 정상'}${c ? by : ''}` }); continue; }
+    if (healedNow(key)) { rx.push({ ...p, ...cx, state: healedState, at, verifyWhy: `${f ? `경고로 내려옴 — ${f.why}` : '징후 정상'}${c ? by : ''}` }); continue; }
     // GUARDIAN could not execute it (unsupported playbook) → re-route to escalate_to now, no waiting for the deadline
     if (c && !c.executed) { const row: Prescription = { ...p, ...cx, state: 'escalated', at, verifyWhy: `수호자 집행 불가 — ${trailLine(c)} · 다른 주인 필요` }; rx.push(row); escalated[key] = row; continue; }
     if (!f || measured.get(key) === 'unknown') {   // unknown / not measured this cycle — never «healed» · past the deadline it goes to OP once, saying it could not be verified
@@ -569,7 +574,7 @@ export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: Home
     openMap[f.key] = { since: prior?.since ?? at, state };
   }
   const retiredReachKeys = new Set(policy.infra.classes.reach.prescribe === 'hold-out-of-placement'
-    ? [...retiredHosts].map(host => `host:${host}:reach`) : []);
+    ? [...retired].map(host => `host:${host}:reach`) : []);
   for (const k of retiredReachKeys) delete unknownSince[k];
   // Retirement closes this placement episode, not the host's other unknown findings.
   for (const [k, o] of Object.entries(prev.open)) if (!openMap[k] && !retiredReachKeys.has(k) && measured.get(k) !== 'ok') openMap[k] = o;   // not measured ok → no false «cleared»
@@ -627,11 +632,11 @@ export function homeostasisLine(d: Pick<Diagnosis, 'at' | 'federation'>, max = 5
 
 /** The one COS digest per cycle (null = nothing changed this cycle → no mail). */
 export function digestText(d: Diagnosis, voice: string, page: string | null): string | null {
-  const opened = d.prescriptions.filter(p => p.state === 'open').length; const verified = d.prescriptions.filter(p => p.state === 'verified').length; const escRows = d.outbox.escalations; const esc = escRows.length; const rer = escRows.filter(isReroute).length;
-  if (!d.newFindings.length && !d.worsened.length && !d.cleared.length && !esc && !verified) return null;
+  const opened = d.prescriptions.filter(p => p.state === 'open').length; const verified = d.prescriptions.filter(p => p.state === 'verified').length; const selfHealed = d.prescriptions.filter(p => p.state === 'self-healed').length; const escRows = d.outbox.escalations; const esc = escRows.length; const rer = escRows.filter(isReroute).length;
+  if (!d.newFindings.length && !d.worsened.length && !d.cleared.length && !esc && !verified && !selfHealed) return null;
   return [`[${voice} · 항상성 요약] ${homeostasisLine(d)}`,
     `새 징후 ${d.newFindings.length}${d.newFindings.length ? ` — ${d.newFindings.slice(0, 6).map(f => `${f.address} ${signKo(f)}`).join(' · ')}` : ''} · 나빠짐 ${d.worsened.length} · 회복 ${d.cleared.length}${d.cleared.length ? ` — ${d.cleared.slice(0, 6).join(' · ')}` : ''}`,
-    `처방(수호자 원장) 새로 ${opened} · 검증 닫힘 ${verified} · 기한 넘김 ${esc - rer} · 재배정 ${rer} · 카드 ${d.outbox.cards.length} · 폭풍 ${d.outbox.storms.length}`, ...(page ? [`한 장: ${page}`] : [])].join('\n');
+    `처방(수호자 원장) 새로 ${opened} · 검증 닫힘 ${verified} · Self-healed ${selfHealed} · 기한 넘김 ${esc - rer} · 재배정 ${rer} · 카드 ${d.outbox.cards.length} · 폭풍 ${d.outbox.storms.length}`, ...(page ? [`한 장: ${page}`] : [])].join('\n');
 }
 
 /** An escalation before the deadline = a re-route (GUARDIAN could not execute it) — not an overdue prescription. */
@@ -663,7 +668,7 @@ export function renderHomeostasisMd(d: Diagnosis, view = homeostasisView(d)): st
   const sym: Readonly<Record<SignState, string>> = { ok: '·', warn: '△', fail: '✕', unknown: '?' };
   const cell = (r: { state: SignState; why: string } | undefined): string => (!r ? '' : r.state === 'ok' ? sym.ok : `${sym[r.state]} ${r.why.replace(/\|/gu, '/')}`);
   const health = sortedHealth(d);
-  const out = [`# 연방 항상성 — ${d.at}`, '', `- ${homeostasisLine(d, 20)}`, `- 새 징후 ${d.newFindings.length} · 나빠짐 ${d.worsened.length} · 회복 ${d.cleared.length} · Prescription rows ${view.prescriptionRows.length}`,
+  const out = [`# 연방 항상성 — ${d.at}`, '', `- ${homeostasisLine(d, 20)}`, `- 새 징후 ${d.newFindings.length} · 나빠짐 ${d.worsened.length} · 회복 ${d.cleared.length} · Prescription rows ${view.prescriptionRows.length} · verified ${view.prescriptionRows.filter(p => p.state === 'verified').length} · self-healed ${view.prescriptionRows.filter(p => p.state === 'self-healed').length}`,
     ...(d.unmeasured.length ? [`- 미측정(원천 없음): ${d.unmeasured.map(c => INFRA_KO[c]).join(' · ')}`] : []), '',
     '## Coordinator vital signs', '', '| Address | Sign | State | Evidence | Grade |', '|---|---|---|---|---|'];
   const safe = (text: string): string => text.replace(/\|/gu, '/').replace(/[\r\n]+/gu, ' ');

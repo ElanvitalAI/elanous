@@ -147,6 +147,14 @@ desktop:
   chat_prefix: '[Elanous · {label}]'
 
 verbs:
+  - id: kr-site-handoff
+    label: Report Korean site friction
+    help: Enter certificate, secure-keypad, or security-module to record the obstacle and continue manually
+    via: kr-site-handoff
+    consent: none
+    step: decide
+    needs_input: true
+
   - id: recall
     label: Recall
     help: What Elanous remembers about this page or the selected text

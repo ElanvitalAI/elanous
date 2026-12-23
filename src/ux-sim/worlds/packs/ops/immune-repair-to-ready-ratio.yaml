@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: IMMUNE-REPAIR-TO-READY-RATIO
+    module: src/ux-sim/sim-world/ops/immune-repair-to-ready-ratio.ts

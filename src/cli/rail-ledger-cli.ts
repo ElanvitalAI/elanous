@@ -115,10 +115,14 @@ async function emitLandingRail(args: readonly string[], cwd: string): Promise<bo
 }
 
 export interface RailLedgerCliDeps extends RailSeams {
-  readonly afterHQ?: (root: string, id: string, sha: string) => Promise<void>;
+  readonly afterHQ?: (root: string, id: string, sha: string, over: () => boolean) => Promise<void>;
   readonly afterInstall?: (id: string) => Promise<void>;
   readonly readWorldFacts?: () => ResourceFacts;
   readonly installHost?: (call: HostInstallCall) => Promise<RailInstallOutcome>;
+  readonly prepareHost?: (host: string, sha: string) => Promise<RailInstallOutcome>;
+  /** The release step that runs now (cut or publish), or null. */
+  readonly releaseStep?: () => Promise<string | null>;
+  readonly sleep?: (ms: number) => Promise<void>;
   /** RAIL-INSTALL-FAIL-NO-REASON: report an isolated host's transport failure to the guardian's stream (live = host observation). */
   readonly observeHostFailure?: (host: string, detail: string, rc: number | null) => void;
   /** RAIL-INSTALL-FAIL-NO-REASON r2: raise the «isolated host, not a transport failure» incident (live = kit/incident raise). */
@@ -168,20 +172,24 @@ export interface RailRunOpts {
 export function railLedgerView(opts: { host?: string; json?: boolean; limit?: string }, deps: RailLedgerCliDeps = {}): number {
   const out = deps.out ?? ((l: string) => process.stdout.write(`${l}\n`));
   const { liveRailProjection } = require('../kit/stage-ledger/rail-live.js') as typeof import('../kit/stage-ledger/rail-live.js');
-  const { loadRailPolicy, railKpis, entryLine, lastInstall } = require('../kit/stage-ledger/rail.js') as typeof import('../kit/stage-ledger/rail.js');
+  const { loadRailPolicy, railKpis, entryLine, lastInstall, readRailRows } = require('../kit/stage-ledger/rail.js') as typeof import('../kit/stage-ledger/rail.js');
   const { policy, errors } = loadRailPolicy();
   if (!policy) { (deps.err ?? ((l: string) => process.stderr.write(`${l}\n`)))(`rail ledger: policy refused — ${errors.join(' · ')}`); return 2; }
   const proj = deps.stateRoot ? liveRailProjection({ host: opts.host ?? null }, deps.stateRoot) : liveRailProjection({ host: opts.host ?? null });
   const kpis = railKpis(policy, proj, (deps.now ?? (() => new Date()))());
   const limit = Math.max(1, Number.parseInt(opts.limit ?? '20', 10) || 20);
+  const { lastInterruptions, interruptionLine } = require('../kit/stage-ledger/rail-interruption.js') as typeof import('../kit/stage-ledger/rail-interruption.js');
+  const { liveStateRoot } = require('../kit/stage-ledger/rail-live.js') as typeof import('../kit/stage-ledger/rail-live.js');
+  const interruptions = lastInterruptions(readRailRows(deps.stateRoot ?? liveStateRoot()));
   if (opts.json) {
-    out(JSON.stringify({ stage: 'rail', owner: policy.owner, host: opts.host ?? null, last: proj.last, lastInstall: lastInstall(policy, proj), lastByHost: proj.lastByHost, lastByKind: proj.lastByKind, kpis, entries: proj.entries.slice(-limit) }));
+    out(JSON.stringify({ stage: 'rail', owner: policy.owner, host: opts.host ?? null, last: proj.last, lastInstall: lastInstall(policy, proj), lastByHost: proj.lastByHost, lastByKind: proj.lastByKind, kpis, interruptions, entries: proj.entries.slice(-limit) }));
     return 0;
   }
   out(`${policy.title} · 주인 ${policy.owner} · 원장 ${proj.entries.length}건${opts.host ? ` · 호스트 ${opts.host}` : ''}`);
   out(`KPI ${Object.entries(kpis).map(([k, v]) => `${k}=${v ?? '—'}`).join(' · ')}`);
   for (const e of proj.entries.slice(-limit)) out(entryLine(e));
   if (!proj.entries.length) out('(원장 비어 있음)');
+  for (const r of interruptions) out(interruptionLine(r));
   return 0;
 }
 
@@ -218,7 +226,14 @@ export async function railLedgerRun(
   const stateRoot = deps.stateRoot ?? liveStateRoot();
   const graphRail = env.OPS_GRAPH === 'rail';
   const urgent = graphRail && env.ELANOUS_ACTOR === 'pr.land' ? env.OPS_IN_URGENT_SHA : undefined;
-  const landingRun = (env.ELANOUS_ACTOR === 'graph:rail-on-landing/GUARDIAN' || !!urgent) && !!opts.pinRepo
+  // INSTALL-ANY-TIME: a seat that asks for an install now crosses the release window like an approved landing does.
+  let railPolicy: ReturnType<typeof import('../loops/rail-landing-policy.js').landingPolicy> | undefined;
+  try {
+    const { landingPolicy } = await import('../loops/rail-landing-policy.js');
+    railPolicy = landingPolicy(stateRoot);
+  } catch { /* fail closed in decidedMain when the landing policy cannot be read */ }
+  const asked = graphRail && !(opts.hosts ?? env.RAIL_HOSTS ?? '').trim() && (railPolicy?.ask_now.actors.includes(env.ELANOUS_ACTOR ?? '') ?? false);
+  const landingRun = (env.ELANOUS_ACTOR === 'graph:rail-on-landing/GUARDIAN' || !!urgent || asked) && !!opts.pinRepo
     && opts.pin === undefined && !opts.useDesired && env.RAIL_USE_DESIRED !== '1';
   const emergencyRepairCell = opts.cell ?? env.ELANOUS_EMERGENCY_CELL;
   const freeze = checkIncidentFreeze(
@@ -233,13 +248,20 @@ export async function railLedgerRun(
   let worldInstall: { hosts: string[]; localHost: string; hqHost: string; disposable: ReadonlySet<string>; install: NonNullable<RailLedgerCliDeps['installHost']> } | undefined;
   if (opts.worldHosts) {
     const { resourceFacts } = await import('../kit/resource-facts/facts.js');
-    const { createRailInstallDevice, worldRailTargets } = await import('../kit/stage-ledger/rail-world-install.js');
+    const { createRailInstallDevice, railLeaveOut, worldRailTargets } = await import('../kit/stage-ledger/rail-world-install.js');
     const { readWorldPhase, worldPhaseRailRefusal } = await import('../world-phase/index.js');
     const localHost = deps.host ?? liveHost();
     try {
       // WORLD-PHASE-PRODUCER-MISSING: the refusal names its cause — no world.phase fact (and the producer door) or the phase
       // that forbids rail — instead of one line for both (graph:rail read «no reason given» on 59 of 60 runs since 12-02)
       const phase = deps.railAllowed ? null : (deps.worldPhase ?? (() => readWorldPhase({ root: stateRoot })))();
+      // The cut and the publish take the machine for a few minutes. An install steps aside for exactly that long, by the state of the run.
+      const busy = deps.releaseStep ?? (async () => (await import('../release-loop/release-graph-exec.js')).releaseStepRunning(stateRoot));
+      const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(done => setTimeout(done, ms))); // wait-reason: the cut or the publish holds the machine for minutes; its run state is read again every 10 s
+      for (let waited = 0, step; waited < (railPolicy?.release_step_wait_min ?? 0) * 60_000 && (step = await busy()); waited += 10_000) {
+        if (!waited) (deps.out ?? console.log)(`rail run: waits while the release runs ${step}`);
+        await sleep(10_000); // wait-reason: same wait, bounded by release_step_wait_min
+      }
       // The release cut is pinned. Only a landing validated under the pin lock below may cross this window.
       const releaseLanding = landingRun && phase?.source === 'ledger' && !phase.unreadable && (phase.phase === 'gate-window' || phase.phase === 'publish');
       const refusal = deps.railAllowed ? (deps.railAllowed() ? null : 'current world phase does not allow rail installation')
@@ -249,7 +271,8 @@ export async function railLedgerRun(
         return 78;
       }
       const facts = (deps.readWorldFacts ?? resourceFacts)();
-      const hosts = worldRailTargets(facts, localHost, opts.hosts ?? env.RAIL_HOSTS);
+      const hosts = worldRailTargets(facts, localHost, opts.hosts ?? env.RAIL_HOSTS,
+        host => err(`rail run: left out ${host} — it cannot take an install now; the other hosts go on`), railLeaveOut(deps.stateRoot));
       // RAIL-HQ-NAME: the ledger names HQ «mshq», the machine calls itself something else. Asking for the machine's own name found no HQ in
       // the list, so a rail that installed HQ and missed two spots was a failure and put the old pin back (12-22 17:46).
       const hqHost = facts.hosts.find(h => h.hq)?.host ?? localHost;
@@ -365,7 +388,7 @@ export async function railLedgerRun(
         if (graphRail || landingRun || (actor === 'graph:rail' && env.ELANOUS_WHY === 'rail: regular')) {
           const { decidedMain, LandingDecisionRefusal, landingRefusalOwner } = await import('../loops/rail-landing.js');
           try {
-            normalized = decidedMain(stateRoot, repo, installed ?? '', normalized, urgent, landingRun);
+            normalized = decidedMain(stateRoot, repo, installed ?? '', normalized, urgent, landingRun, +now);
           } catch (error) {
             if (!(error instanceof LandingDecisionRefusal)) {
               err('rail run: cannot verify installed SHA and decided main range');
@@ -467,28 +490,67 @@ export async function railLedgerRun(
         canary.fenceRailInstall(stateRoot, id, sha, launchTimeout);
         fencedRequest = id;
       }
-      const stop = (await import('../loops/rail-council.js')).beginInstallWrites(stateRoot, sha);
-      if (stop) { err('rail run: ' + stop); return { value: 78, rc: 78, outcome: 'refused' as const, detail: stop }; }
+      const { beginInstallWrites, installVeto } = await import('../loops/rail-council.js');
+      const preStop = installVeto(stateRoot, sha);
+      if (preStop) { err('rail run: ' + preStop); return { value: 78, rc: 78, outcome: 'refused' as const, detail: preStop }; }
+      let writeStarted = false;
+      let vetoStop: string | null = null;
+      const gateFirstHostWrite = <T>(invoke: () => Promise<T>): Promise<T> | null => {
+        if (vetoStop) return null;
+        if (writeStarted) return invoke();
+        let started: Promise<T> | undefined;
+        const stop = beginInstallWrites(stateRoot, sha, () => {
+          writeStarted = true;
+          started = invoke();
+        });
+        if (stop) {
+          vetoStop = stop;
+          return null;
+        }
+        return started!;
+      };
       if (worldInstall) {
         const since = Date.now();
         const probe = (await import('../kit/serve-upgrade-watch/index.js')).liveInstallProbe();
         const installEnv = Object.fromEntries(Object.entries({
           ...childEnv, ELANOUS_ACTOR: actor, ELANOUS_STAGE_REQUEST: id,
         }).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
-        let hq = false, worker = false, early: Promise<void> | undefined;
+        // Each remote gets the commit just before its own install, eight at a time: a server that does not answer holds up itself only.
+        const prepare = deps.prepareHost ?? (!deps.installHost && opts.pinRepo
+          ? (host: string, target: string) => import('../kit/stage-ledger/rail-world-install.js').then(m => m.prepareRailSource(host, target, opts.pinRepo!)) : undefined);
+        const remotes = prepare ? worldInstall.hosts.filter(host => host !== worldInstall!.localHost && host !== worldInstall!.hqHost) : [];
+        const sources = new Map(remotes.map(host => [host, Promise.withResolvers<RailInstallOutcome>()]));
+        const queue = [...remotes];
+        for (let lane = 0; lane < 8; lane++) void (async () => {
+          for (let host; (host = queue.shift());)
+            sources.get(host)!.resolve(await prepare!(host, sha).catch(e => ({ ok: false, installedSha: null, detail: String(e) })));
+        })();
+        const got: string[] = []; // grows while the servers install
+        let hq = false, worker = false, settled = false, early: Promise<void> | undefined;
         const results = await Promise.allSettled(worldInstall.hosts.map(async host => {
-          const result = await canary.installingHost(stateRoot, id, host, () => worldInstall.install({ host, sha, env: installEnv }));
+          const ready = await sources.get(host)?.promise;
+          if (ready && !ready.ok) return ready;
+          const result = await canary.installingHost(stateRoot, id, host, async () => {
+            const pending = gateFirstHostWrite(() => worldInstall.install({ host, sha, env: installEnv }));
+            if (!pending) return { ok: false, installedSha: null, detail: vetoStop ?? 'vetoed by the council' };
+            return pending;
+          });
           if (result.ok && result.installedSha === sha) {
             if (host === worldInstall.localHost) hq = true;
-            else worker = true;
+            else { worker = true; got.push(host); }
             if (hq && worker && !early && (deps.afterHQ || !deps.installHost)) {
-              early = import('../worker/fleet-canary.js').then(m => (deps.afterHQ ?? m.probeAfterHQ)(stateRoot,id,sha))
+              early = import('../worker/fleet-canary.js').then(m => deps.afterHQ ? deps.afterHQ(stateRoot,id,sha,() => settled) : m.probeAfterHQ(stateRoot,id,sha,{},() => settled,got))
                 .catch(e => err('HQ preflight deferred to rail harvest: ' + String(e)));
             }
           }
           return result;
         }));
+        settled = true;
         await early;
+        if (vetoStop && !writeStarted) {
+          err('rail run: ' + vetoStop);
+          return { value: 78, rc: 78, outcome: 'refused' as const, detail: vetoStop };
+        }
         const out = deps.out ?? ((line: string) => process.stdout.write(`${line}\n`));
         const failures: { host: string; detail: string; installedSha: string | null; transportRc?: number }[] = [];
         const patches: { host: string; patchPath: string }[] = [];
@@ -514,10 +576,11 @@ export async function railLedgerRun(
             const fulfilled = result.status === 'fulfilled' ? result.value : null;
             failures.push({ host, detail, installedSha: fulfilled?.installedSha ?? null,
               ...(fulfilled?.transportRc !== undefined ? { transportRc: fulfilled.transportRc } : {}) });
-            err(`${host}: install failed (${detail})`);
+            const screenSha = fulfilled?.screenSha;
+            err(`${host}: install failed (${detail}) · 화면=${screenSha?.slice(0, 12) ?? '모름'} · 노랑: 화면은 옛 판이거나 모름`);
           }
         }
-        const verdict = worldInstallVerdict(worldInstall.hosts, worldInstall.hqHost, failures, graphRail);
+        const verdict = worldInstallVerdict(worldInstall.hosts, worldInstall.hqHost, failures, graphRail, worldInstall.disposable);
         const isolated = failures.filter(f => verdict.isolated.some(i => i.host === f.host));
         if (isolated.length) {
           // the isolated hosts leave this rail only. A transport failure (the ssh transport's own 255 · a structured field, never
@@ -553,18 +616,28 @@ export async function railLedgerRun(
           // r1b m1: the failing hosts and why stay in the ledger whatever the verdict (systemic included)
           ...(failures.length ? { failedHosts: failures.map(f => ({ host: f.host, detail: f.detail })) } : {}),
           ...(oldScreens.length ? { oldScreens } : {}),
+          ...(got.length ? { installedHosts: got } : {}), // the canary runs on these only
           ...(isolated.length ? { isolatedHosts: isolated.map(f => ({ host: f.host, detail: f.detail, pinnedSha: sha, installedSha: f.installedSha, ...(worldInstall!.disposable.has(f.host) ? { disposable: true as const } : {}),
             ...(f.transportRc !== undefined ? { transportRc: f.transportRc } : {}) })) } : {}) };
       }
-      const rc = await canary.installingHost(stateRoot, id, deps.host ?? liveHost(),
-        async () => spawn(argv, { ...childEnv, ELANOUS_STAGE_REQUEST: id }));
+      const rc = await canary.installingHost(stateRoot, id, deps.host ?? liveHost(), async () => {
+        const pending = gateFirstHostWrite(async () => spawn(argv, { ...childEnv, ELANOUS_STAGE_REQUEST: id }));
+        return pending ?? 78;
+      });
+      if (vetoStop && !writeStarted) {
+        err('rail run: ' + vetoStop);
+        return { value: 78, rc: 78, outcome: 'refused' as const, detail: vetoStop };
+      }
       return { value: rc, rc, ...(rc === 0 ? { target: sha } : {}), detail: argv.join(' ').slice(0, 300) };
     }, { ...seams, env: childEnv });
 
     const exitCode = r.refused ? 78 : (r.value === null ? 1 : r.value);
     if (exitCode !== 0 && !(graphRail && worldInstall && exitCode === RAIL_PARTIAL_RC) && didPin && opts.rollbackOnFail) {
       const rb = rollbackDesiredSha({ railDir, by: actor, now, lockHeld: true });
-      if (rb.ok) err(`rail run: rolled back DESIRED.json to ${rb.rolledBackTo} (from ${rb.rolledBackFrom ?? 'none'})`);
+      if (rb.ok) {
+        err(`rail run: rolled back DESIRED.json to ${rb.rolledBackTo} (from ${rb.rolledBackFrom ?? 'none'})`);
+        if (rb.rolledBackFrom) (await import('../loops/rail-council.js')).installRolledBack(stateRoot, rb.rolledBackFrom);
+      }
       else err(`rail run: rollback skipped — ${rb.reason}`);
     }
     if (worldVerdict) err(worldVerdict);
@@ -627,18 +700,21 @@ export interface WorldInstallVerdict {
  * RAIL-INSTALL-FAIL-NO-REASON (12-17 09:45): one spot host dying mid-rail (git 255) failed the whole rail — 7/8 hosts installed,
  * DESIRED.json rolled back and the run said only «rolled back DESIRED.json». A failing minority of remote hosts is a host
  * problem: isolate those hosts and go on. The local host failing, or most remotes failing, is a SHA problem: fail (and roll back).
+ * SPOT-LEFT-IS-REPLACED (12-23 14:23): 11 spots whose own source copy had stopped were «most hosts» although every other host had installed:
+ * the pin went back and the build got no canary. A host the cloud may take back at any time says nothing about the build.
  */
-export function worldInstallVerdict(hosts: readonly string[], localHost: string, failures: readonly { host: string; detail: string }[], retryPartial = false): WorldInstallVerdict {
+export function worldInstallVerdict(hosts: readonly string[], localHost: string, failures: readonly { host: string; detail: string }[], retryPartial = false,
+  disposable: ReadonlySet<string> = new Set()): WorldInstallVerdict {
   if (!failures.length) return { systemic: false, isolated: [], line: '' };
   const names = failures.map(f => `${f.host} (${oneLineDetail(f.detail)})`).join(' · ');
   // a fleet with no local host in it (a remote-only selection) fails only when every host failed
   const localFailed = failures.some(f => f.host === localHost);
   const allFailed = failures.length >= hosts.length;
-  const v = partialHostsVerdict({ remoteHosts: hosts.filter(h => h !== localHost), failedRemote: failures.map(f => f.host).filter(h => h !== localHost),
+  const v = partialHostsVerdict({ remoteHosts: hosts.filter(h => h !== localHost && !disposable.has(h)), failedRemote: failures.map(f => f.host).filter(h => h !== localHost),
     localFailed: localFailed || allFailed });
   const installed = hosts.length - failures.length;
   if (v.systemic) return { systemic: true, isolated: [], line: `rail run: install failed — ${allFailed && !localFailed ? 'every host failed' : v.why} · ${installed}/${hosts.length} installed · ${names}` };
-  return { systemic: false, isolated: failures.filter(f => v.isolated.includes(f.host)), line: `rail run: isolated ${failures.length} host(s), ${retryPartial ? 'retry required' : 'rail goes on'} — ${installed}/${hosts.length} installed · ${names}` };
+  return { systemic: false, isolated: [...failures], line: `rail run: isolated ${failures.length} host(s), ${retryPartial ? 'retry required' : 'rail goes on'} — ${installed}/${hosts.length} installed · ${names}` };
 }
 
 export function railDesiredView(opts: { dir?: string; json?: boolean }, deps: Pick<RailLedgerCliDeps, 'out' | 'stateRoot'> = {}): number {
@@ -706,6 +782,10 @@ export function railDesiredRollback(
   if (!res.ok) {
     if (!opts.json) err(`rail rollback: failed — ${res.reason}`);
     return res.reason === 'rail-locked' ? 75 : 2;
+  }
+  if (res.rolledBackFrom) {
+    const { installRolledBack } = require('../loops/rail-council.js') as typeof import('../loops/rail-council.js');
+    installRolledBack(deps.stateRoot ?? liveStateRoot(), res.rolledBackFrom);
   }
   if (!opts.json) out(`rail rollback: ${res.rolledBackTo} (from ${res.rolledBackFrom ?? 'none'}) gen=${res.record.gen}`);
   return 0;

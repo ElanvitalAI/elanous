@@ -1,0 +1,17 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-OVERLAP-ASKS-ONCE-PICK
+    module: src/ux-sim/sim-world/land/land-overlap-asks-once.ts
+  - id: LAND-OVERLAP-ASKS-ONCE-JOINS-MEANWHILE
+    module: src/ux-sim/sim-world/land/land-overlap-asks-once.ts
+  - id: LAND-OVERLAP-ASKS-ONCE-ASKED-AGAIN
+    module: src/ux-sim/sim-world/land/land-overlap-asks-once.ts
+  - id: LAND-OVERLAP-ASKS-ONCE-GIT-DOWN
+    module: src/ux-sim/sim-world/land/land-overlap-asks-once.ts
+  - id: LAND-OVERLAP-ASKS-ONCE-NEW-HEAD
+    module: src/ux-sim/sim-world/land/land-overlap-asks-once.ts
+  - id: LAND-OVERLAP-ASKS-ONCE-PEER-LEAVES
+    module: src/ux-sim/sim-world/land/land-overlap-asks-once.ts
+  - id: LAND-OVERLAP-ASKS-ONCE-OWN-AND-ROOTS
+    module: src/ux-sim/sim-world/land/land-overlap-asks-once.ts

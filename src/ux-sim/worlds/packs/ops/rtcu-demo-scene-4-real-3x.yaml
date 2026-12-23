@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: RTCU-DEMO-SCENE-4-REAL-3X
+    module: src/ux-sim/sim-world/ops/rtcu-demo-scene-4-real-3x.ts

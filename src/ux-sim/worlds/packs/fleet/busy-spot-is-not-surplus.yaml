@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: BUSY-SPOT-IS-NOT-SURPLUS
+    module: src/ux-sim/sim-world/fleet/busy-spot-is-not-surplus.ts

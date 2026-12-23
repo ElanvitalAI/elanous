@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/regate-failure-recovery": {
+      "expect": "green",
+      "reason": "The scene observes the repaired behavior.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/corrupt-ledger-hold": {
+      "expect": "green",
+      "reason": "The scene observes the repaired behavior.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/carrier-runtime-wiring": {
+      "expect": "green",
+      "reason": "The scene observes the repaired behavior.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/old-dated-direct-push": {
+      "expect": "green",
+      "reason": "The scene observes the repaired behavior.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/NETWORK-PREFLIGHT-CHECK-KO-WINHTTP": {
+      "expect": "green",
+      "reason": "The scene observes the repaired behavior.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/S58-006-SCENES": {
+      "expect": "green",
+      "reason": "The scene observes the repaired behavior.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

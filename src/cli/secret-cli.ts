@@ -178,7 +178,8 @@ function resolveDeps(deps: SecretCliDeps) {
 
 /** One value per descriptor: a single trailing newline (from echo/printf pipes) is dropped, nothing else is trimmed. */
 function parsePipedSecretValue(raw: string): string | undefined {
-  const value = raw.replace(/\r?\n$/, '');
+  // Windows PowerShell puts a byte-order mark in front of piped text in a UTF-8 console. It is not part of the value.
+  const value = raw.replace(/^\uFEFF/, '').replace(/\r?\n$/, '');
   if (!value.trim() || value.includes('\0') || /[\r\n]/.test(value)) return undefined;
   return value;
 }

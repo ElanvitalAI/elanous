@@ -15,4 +15,16 @@ symptoms:
   ssh-fallback: { cell: HQ-REMOTE-HANDS-403-SSH-FALLBACK }
   file-watch:   { cell: GUARDIAN-FILE-WATCH-RESTART, owner: GUARDIAN }
   tests-gates:  { cell: HQ-LOCAL-CHECKS-MOVE-OFF }
-  unobserved:   { cell: HQ-OVERLOAD-CAUSE-UNKNOWN }
+  unobserved:   { cell: HQ-OVERLOAD-CAUSE-UNKNOWN, find: true }
+  # `find: true` = the cell asks for the cause of what stayed red, not for a missing act (CEO-TICK-READS-THE-STAGES).
+  cause-search:hq-overload: { cell: HQ-OVERLOAD-CAUSE-UNKNOWN, find: true }
+  cause-search:supply: { cell: STAGE-RED-CAUSE-SUPPLY, find: true }
+  cause-search:hands: { cell: STAGE-RED-CAUSE-HANDS, find: true }
+  cause-search:impl: { cell: STAGE-RED-CAUSE-IMPL, find: true }
+  cause-search:pregate: { cell: STAGE-RED-CAUSE-PREGATE, find: true }
+  cause-search:review: { cell: STAGE-RED-CAUSE-REVIEW, find: true }
+  cause-search:judge: { cell: STAGE-RED-CAUSE-JUDGE, find: true }
+  cause-search:cheap-check: { cell: STAGE-RED-CAUSE-CHEAP-CHECK, find: true }
+  cause-search:train: { cell: STAGE-RED-CAUSE-TRAIN, find: true }
+  cause-search:land: { cell: STAGE-RED-CAUSE-LAND, find: true }
+  cause-search:rail-install: { cell: STAGE-RED-CAUSE-RAIL-INSTALL, find: true }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/UNION-GOES-ON-FROM-THE-COMMIT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "UNION-GOES-ON-FROM-THE-COMMIT: a body is killed after its commit; HQ takes the commit, the next body starts there and the union ends in one PR. What the dead body writes later is not taken, a commit with a security file is not sent up, and a slice of an earlier union is used although main has moved."
+    }
+  }
+}

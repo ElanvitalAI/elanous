@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOALS-FOLLOW-THE-BOARD": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The cut moves cells to the next board; the goals written for them stand there too, and goals without a cell or asked by a person stay as they are."
+    }
+  }
+}

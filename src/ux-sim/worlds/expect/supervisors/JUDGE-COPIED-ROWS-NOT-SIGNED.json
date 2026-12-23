@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-COPIED-ROWS-NOT-SIGNED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A cell whose edge or event three cells share is not signed until it has a row of its own; cells with their own rows are."
+    }
+  }
+}

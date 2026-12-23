@@ -3,7 +3,8 @@ version: 1
 # SPOT-WORK-CHECKPOINT-TO-HQ (0.4.12 P0 · 12-11: 11 spot workers vanished mid-work and their goals and branches were lost).
 # KPI-OWNERS: 수호자(GUARDIAN) — spot work survives a reclaim: every placed preemptible batch's checkpoint refs are on HQ within
 # hq.every_min, a host under a going-away fact within a minute. Policy: graphs/policies/spot-checkpoint.yaml.
-# Node kinds: code (agent · cmd) = pull. Code: src/kit/fleet-conductor/spot-checkpoint-hq.ts · node body graph-nodes.ts nodeCheckpoint.
+# Node kinds: code (agent · cmd) = pull · resume-elsewhere. Code: src/kit/fleet-conductor/spot-checkpoint-hq.ts · node bodies graph-nodes.ts
+# nodePull and nodeResumeElsewhere.
 # Sim: eln sim run fleet/SPOT-WORK-CHECKPOINT-TO-HQ.
 supervisors:
   - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair] }
@@ -31,7 +32,10 @@ entry_node: pull
 terminal_nodes: [done, failed]
 nodes:
   - { node_id: pull, kind: agent, recipe: 'cmd:fleet-conductor-checkpoint', max_visits: 1 }
+  # RECLAIMED-BODY-GOES-ON: the goals of a server that was taken back go on from the copy HQ has · a server that still answers keeps them
+  - { node_id: resume-elsewhere, kind: agent, recipe: 'cmd:fleet-conductor-resume-elsewhere', max_visits: 1 }
   - { node_id: done, kind: gate, max_visits: 1 }
   - { node_id: failed, kind: gate, max_visits: 1 }
 edges:
-  - { from: pull, on: outcome, map: { ok: done, none: done, error: failed } }
+  - { from: pull, on: outcome, map: { ok: resume-elsewhere, none: resume-elsewhere, error: failed } }
+  - { from: resume-elsewhere, on: outcome, map: { ok: done, none: done, error: failed } }

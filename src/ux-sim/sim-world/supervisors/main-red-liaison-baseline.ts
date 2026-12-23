@@ -6,22 +6,26 @@ import { boardGlossary, SHARED_KNOWHOW_PATH, situationPrimer } from '../../../ki
 import { lintLiaisonMap, loadLiaisonMap, readLoopAgentFacts } from '../../../kit/liaison/index.js';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 
-export function runLiaisonBaseline(): { orphans: string[]; tcDomainKpis: string[]; primerShape: boolean; rowsOnce: boolean; noClock: boolean } {
+export function runLiaisonBaseline(): { orphans: string[]; tcDomainKpis: string[]; brdPickableLinked: boolean; primerShape: boolean; rowsOnce: boolean; noClock: boolean } {
   const map = loadLiaisonMap()!;
-  const orphans = lintLiaisonMap({ map, targetKeys: [], orgSeats: [], deadOrForwarded: new Map(), loopAgents: readLoopAgentFacts() }).filter(f => f.code === 'kpi-orphan').map(f => f.message);
+  const loopAgents = readLoopAgentFacts();
+  const orphans = lintLiaisonMap({ map, targetKeys: [], orgSeats: [], deadOrForwarded: new Map(), loopAgents }).filter(f => f.code === 'kpi-orphan').map(f => f.message);
+  const brdDeclared = 'pickable_per_idle' in (loopAgents.find(a => a.address === 'BRD')?.kpis ?? {});
+  const brdPickableLinked = brdDeclared && !orphans.some(m => m.startsWith('BRD:') && m.includes('pickable_per_idle'));
   const tc = map.rnr.domains.get('TC 기술 파이프라인 조율');
   const p = situationPrimer(map);
   const shared = readFileSync(SHARED_KNOWHOW_PATH, 'utf8').trim();
   return {
     orphans,
     tcDomainKpis: [...(tc?.kpis ?? [])].filter(k => k === 'seat_cells_waiting' || k === 'oldest_cell_wait_min').sort(),
+    brdPickableLinked,
     primerShape: p === [shared, `줄(liaison-map situation_board):\n${boardGlossary(map)}`].filter(Boolean).join('\n\n'),
     rowsOnce: (map.board ?? []).every(b => p.split(`- ${b.label}:`).length - 1 === 1),
     noClock: !/\d{2}:\d{2}Z|\d{4}-\d{2}-\d{2}T/u.test(p),
   };
 }
 
-const EXPECTED = { orphans: [] as string[], tcDomainKpis: ['oldest_cell_wait_min', 'seat_cells_waiting'], primerShape: true, rowsOnce: true, noClock: true };
+const EXPECTED = { orphans: [] as string[], tcDomainKpis: ['oldest_cell_wait_min', 'seat_cells_waiting'], brdPickableLinked: true, primerShape: true, rowsOnce: true, noClock: true };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'MAIN-RED-LIAISON-BASELINE',

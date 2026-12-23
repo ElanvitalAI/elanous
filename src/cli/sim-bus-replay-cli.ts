@@ -13,6 +13,41 @@ import {
   type SimThreeEngineId,
 } from '../ux-sim/sim-world/bus-replay.js';
 
+export interface BusRecordOptions { bus?: string; source?: string; out?: string; sceneId?: string; title?: string; json?: boolean }
+
+export function runBusRecord(opts: BusRecordOptions): void {
+  try {
+    if (!opts.bus) throw new Error('sim record requires --bus <from>..<to>');
+    if (!opts.source) throw new Error('sim record --bus requires --source <bus-events.jsonl>');
+    const rawEvents = parseBusEventLog(readFileSync(resolve(opts.source), 'utf8'));
+    const fixture = recordBusWindowToScene({
+      sceneId: opts.sceneId ?? 'BUS-RECORDED-SCENE',
+      ...(opts.title ? { title: opts.title } : {}),
+      window: opts.bus,
+      rawEvents,
+    });
+    if (opts.out) {
+      const outPath = resolve(opts.out);
+      mkdirSync(dirname(outPath), { recursive: true });
+      writeFileSync(outPath, `${JSON.stringify(fixture, null, 2)}\n`, 'utf8');
+    }
+    if (opts.json) {
+      console.log(JSON.stringify(fixture));
+    } else {
+      console.log(JSON.stringify({
+        ok: true,
+        sceneId: fixture.sceneId,
+        events: fixture.events.length,
+        scrubbedCount: fixture.scrubbedCount,
+        out: opts.out ? resolve(opts.out) : null,
+      }));
+    }
+  } catch (error) {
+    console.error(`sim record: ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode = 2;
+  }
+}
+
 export function registerSimBusReplayCommands(sim: Command): void {
   const existingRecord = sim.commands.find((cmd) => cmd.name() === 'record');
   if (!existingRecord) {
@@ -24,40 +59,8 @@ export function registerSimBusReplayCommands(sim: Command): void {
       .option('--scene-id <id>', '장면 ID', 'BUS-RECORDED-SCENE')
       .option('--title <text>', '장면 설명')
       .option('--json', '구조화 JSON 출력')
-      .action((opts: { bus?: string; source?: string; out?: string; sceneId?: string; title?: string; json?: boolean }) => {
-        try {
-          if (!opts.bus) throw new Error('sim record requires --bus <from>..<to>');
-          if (!opts.source) throw new Error('sim record --bus requires --source <bus-events.jsonl>');
-          const rawEvents = parseBusEventLog(readFileSync(resolve(opts.source), 'utf8'));
-          const fixture = recordBusWindowToScene({
-            sceneId: opts.sceneId ?? 'BUS-RECORDED-SCENE',
-            ...(opts.title ? { title: opts.title } : {}),
-            window: opts.bus,
-            rawEvents,
-          });
-          if (opts.out) {
-            const outPath = resolve(opts.out);
-            mkdirSync(dirname(outPath), { recursive: true });
-            writeFileSync(outPath, `${JSON.stringify(fixture, null, 2)}\n`, 'utf8');
-          }
-          if (opts.json) {
-            console.log(JSON.stringify(fixture));
-          } else {
-            console.log(JSON.stringify({
-              ok: true,
-              sceneId: fixture.sceneId,
-              events: fixture.events.length,
-              scrubbedCount: fixture.scrubbedCount,
-              out: opts.out ? resolve(opts.out) : null,
-            }));
-          }
-        } catch (error) {
-          console.error(`sim record: ${error instanceof Error ? error.message : String(error)}`);
-          process.exitCode = 2;
-        }
-      });
+      .action((opts: BusRecordOptions) => runBusRecord(opts));
   }
-
   sim.command('bus-replay <fixture>')
     .description('녹음된 버스 장면을 3엔진(legacy·graph·bus-replay)으로 재생하고 일치를 검증한다')
     .option('--seed <n>', '결정론 시드', '1')

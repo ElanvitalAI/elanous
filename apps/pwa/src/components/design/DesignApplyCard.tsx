@@ -5,8 +5,10 @@ import { requestDesignApply, type DesignApplyAction, type DesignApplyClient, typ
 
 const buttonStyle = 'rounded-md border border-border px-2 py-1 text-sm disabled:opacity-50';
 
-export function DesignApplyCard({ client, boardId, dataEl, properties, disabled, preview }: {
+export function DesignApplyCard({ client, boardId, dataEl, properties, disabled, preview, clearPreview, refreshComputed }: {
   preview?: () => Promise<boolean>;
+  clearPreview?: () => Promise<boolean>;
+  refreshComputed?: () => Promise<string | null>;
   client: DesignApplyClient;
   boardId: string;
   dataEl: string;
@@ -15,6 +17,8 @@ export function DesignApplyCard({ client, boardId, dataEl, properties, disabled,
 }) {
   const [outcome, setOutcome] = useState<{ version: number; result: Extract<DesignApplyResult, { ok: true }> | null; error: string | null; uncertain?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [computed, setComputed] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [approvedId, setApprovedId] = useState<{ version: number; id: string } | null>(null);
   const [applied, setApplied] = useState(false);
   const inFlight = useRef(false);
@@ -92,7 +96,17 @@ export function DesignApplyCard({ client, boardId, dataEl, properties, disabled,
           return;
         }
       }
-      if (action.action === 'status' && !reply.ok) {
+      if (!reply.ok && (action.action === 'apply' || action.action === 'preview') && clearPreview) {
+        const cleared = await clearPreview().catch(() => false);
+        if (current.current.version !== version) return;
+        if (!cleared) {
+          setOutcome({ version, result: null, error: `${reply.reason} The temporary browser preview could not be cleared.` });
+          return;
+        }
+      }
+      if (action.action === 'apply' && !reply.ok && reply.status === 0) {
+        setOutcome({ version, result, uncertain: true, error: 'The apply result is unknown. Check the CSS file before trying again.' });
+      } else if (action.action === 'status' && !reply.ok) {
         setOutcome({ version, result, uncertain: true, error: '승인 결과를 확인할 수 없습니다. 새 골을 만들기 전에 기존 골을 확인하세요.' });
       } else if (reply.ok) {
         if (reply.status === 'approved') {
@@ -108,6 +122,12 @@ export function DesignApplyCard({ client, boardId, dataEl, properties, disabled,
           setApplied(false);
           setApprovedId(null);
           window.sessionStorage?.removeItem(receiptKey);
+        }
+        if (reply.status === 'applied') {
+          const value = refreshComputed ? await refreshComputed().catch(() => null) : null;
+          if (current.current.version !== version) return;
+          setComputed(value);
+          setRefreshError(value ? null : 'CSS was saved, but the linked preview could not be refreshed.');
         }
         setOutcome({ version, result: reply, error: null });
       }
@@ -127,6 +147,8 @@ export function DesignApplyCard({ client, boardId, dataEl, properties, disabled,
           <div className="flex gap-2">
             {outcome?.uncertain && <button type="button" className={buttonStyle} disabled={busy || disabled} data-el="design.canvas.apply.status"
               onClick={() => void send({ action: 'status', id: result.id })}>승인 결과 다시 확인</button>}
+            <button type="button" className={buttonStyle} disabled={busy || disabled || outcome?.uncertain} data-el="design.canvas.apply.write"
+              onClick={() => void send({ action: 'apply', id: result.id })}>Apply CSS</button>
             <button type="button" className={buttonStyle} disabled={busy || disabled || outcome?.uncertain} data-el="design.canvas.apply.approve"
               onClick={() => void send({ action: 'approve', id: result.id })}>승인하고 골 생성</button>
             <button type="button" className={buttonStyle} disabled={busy || disabled || outcome?.uncertain} data-el="design.canvas.apply.reject"
@@ -140,6 +162,7 @@ export function DesignApplyCard({ client, boardId, dataEl, properties, disabled,
       {result?.status === 'approved' && <p className="break-all text-xs" role="status">하니스 골 생성됨 <code>{result.goalFile}</code> · {applied ? 'CSS 적용 확인됨. 변경된 화면을 확인하세요.' : 'CSS는 아직 적용되지 않았습니다. 적용이 확인되면 브라우저가 새로고침됩니다.'}</p>}
       {result?.status === 'approved' && approvedId?.version === version && applied && <button type="button" className={buttonStyle} disabled={busy || disabled}
         onClick={() => void send({ action: 'rollback', id: approvedId.id })}>CSS 조건부 되돌리기</button>}
+      {result?.status === 'applied' && <p role="status">{computed ? `CSS saved. Preview: ${computed}` : refreshError}</p>}
       {result?.status === 'rolled-back' && <p role="status">CSS 되돌림 완료</p>}
       {result?.status === 'rejected' && <p className="text-xs" role="status">변경 거절됨</p>}
       {error && <p className="text-xs text-destructive" role="alert">{error}</p>}

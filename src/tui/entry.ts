@@ -5197,7 +5197,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           // installed → the full-table hourly turn above (fail-safe).
           const [{ createSteward }, { liveStewardAssign, liveStewardDeskSubmit, liveStewardRequests, msgStoreSentLookup }, { watchSeatIdle }] = await Promise.all([
             import('../resource-opt/steward.js'), import('../resource-opt/steward-live.js'), import('../resource-opt/seat-idle-trigger.js')]);
-          const steward = createSteward({ build: (refused) => gatherMatchingTable({ seat: 'OP', refused }), assign: liveStewardAssign('OP'),
+          const steward = createSteward({ build: (refused) => gatherMatchingTable({ seat: 'OP', refused }), assign: liveStewardAssign(),
             // RESOURCE-STEWARD-REQUEST-DEDUPE — the ledger (not this process's memory) decides whether a request was already sent.
             ...liveStewardRequests((mail) => withLedger((store) => store.append(mail)), 'OP', {}, {
               sent: msgStoreSentLookup((sql, args) => withLedger((store) => store.db.query(sql).all(...(args as (string | number)[])) as unknown[])), log: roLog },

@@ -102,7 +102,7 @@ export function bindGraphV2StoreWriteInput(
     || typeof input.collection !== 'string' || !input.collection || input.value === undefined
     || (input.op === 'upsert' && (typeof input.key !== 'string' || !input.key)))
     throw new Error('invalid owner-scoped graph store write');
-  const fields = ['op', 'collection', 'owner', 'key', 'value', 'ownerScoped', 'status'] as const;
+  const fields = ['op', 'collection', 'owner', 'key', 'value', 'ownerScoped', 'status', 'idempotencyKey'] as const;
   const payload = Object.fromEntries(fields.filter(field => Object.hasOwn(input, field)).map(field => [field, input[field]]));
   return { ...payload, __validatedWrite: Object.hasOwn(input, '__validatedWrite')
     ? input.__validatedWrite : structuredClone(payload) };

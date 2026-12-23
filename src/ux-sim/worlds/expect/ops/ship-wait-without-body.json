@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SHIP-WAIT-WITHOUT-BODY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Finished HQ relay mission releases its spot slot and worker process while waiting for host confirmation, then ships once confirmed."
+    },
+    "ops/SHIP-WAIT-WITHOUT-BODY-PROOF-NEVER-CONFIRMED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "When HQ never confirms the host within the wait window, the work is not shipped and the refusal reason is kept."
+    },
+    "ops/SHIP-WAIT-WITHOUT-BODY-PROOF-SENDER-RESTART": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Restarting or racing the shipment sender loses nothing and never ships the same mission twice."
+    },
+    "ops/SHIP-WAITS-NOT-LOST-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A finished mission whose PR HQ cannot open now waits and ships once later; a branch with nothing new ends at once."
+    },
+    "ops/SHIP-QUEUE-ALWAYS-HAS-A-SENDER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Work that comes in as the sender leaves is shipped, a dead sender is replaced on the next status read, an expired wait ends, and a confirmed PR is never called a failure."
+    }
+  }
+}

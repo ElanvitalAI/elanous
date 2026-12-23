@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { EVERY_OPEN_PR } from '../src/git-fs/every-open-pr.js';
 import { readAndRemeasureStoredReds, type ContractRedFreshnessReport, type FreshnessRecord } from './contract-red-freshness.js';
 
 const DISPATCH_TASK_PREFIX = 'Fix the currently red contract test file ';
@@ -124,7 +125,7 @@ function requestFor(file: FreshnessRecord): ExecutorRequest {
 //   그 자리엔 「닿았나」를 묻는 검사가 없어 조용히 잘린 목록을 「전부」로 읽는다.
 //   ⇒ 상한을 «이름 있는 값»으로 두고, 그 값에 «닿았으면» 잘림으로 보고 던진다. 던진 것은
 //     호출 사슬에서 eligibility 'unavailable' 로 실려 preflight 실패가 된다(= 억제 판정을 안 믿는다).
-export const OPEN_PULL_REQUEST_LIST_LIMIT = 200;
+export const OPEN_PULL_REQUEST_LIST_LIMIT = EVERY_OPEN_PR;
 
 export function openPullRequestListArgs(limit: number = OPEN_PULL_REQUEST_LIST_LIMIT): string[] {
   return ['gh', 'pr', 'list', '--state', 'open', '--limit', String(limit), '--json', 'body,state'];

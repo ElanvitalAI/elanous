@@ -1,8 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/BOOTH-PHOTOCRAFT-DICT": { "expect": "green", "reason": "The registry subset preserves rows and plan validation fills defaults.", "greenSince": "2026-12-14" },
-    "desktop/BOOTH-PHOTOCRAFT-DICT-REFUSE": { "expect": "green", "reason": "Clamp notes, plan refusals and dictionary errors report their causes.", "greenSince": "2026-12-14" },
-    "desktop/BOOTH-PHOTOCRAFT-DICT-EVENT": { "expect": "green", "reason": "The synthetic event reaches the real plan handler.", "greenSince": "2026-12-14" }
-  }
-}

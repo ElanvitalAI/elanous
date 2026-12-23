@@ -1,10 +1,10 @@
 // DESKTOP-UI-SCALE (polish goal 12-08) — the desktop window's text and UI size. Every number lives in the `ui_scale`
-// section of graphs/policies/desktop-layout.yaml; this file only parses, clamps, remembers (localStorage) and applies it
+// section of graphs/policies/desktop-ui-scale.yaml; this file only parses, clamps, remembers (localStorage) and applies it
 // as the root font size (Tailwind sizes are rem, so text, spacing and controls grow together). Pure apart from the
 // storage/root handles passed in.
 
 import { parse } from 'yaml';
-import layoutPack from '../../../../graphs/policies/desktop-layout.yaml';
+import scalePack from '../../../../graphs/policies/desktop-ui-scale.yaml';
 
 export interface UiScalePolicy {
   readonly defaultScale: number;
@@ -50,7 +50,7 @@ export function parseUiScalePolicy(raw: unknown): UiScalePolicy {
 
 let cached: UiScalePolicy | null = null;
 export function uiScalePolicy(): UiScalePolicy {
-  cached ??= parseUiScalePolicy(layoutPack);
+  cached ??= parseUiScalePolicy(scalePack);
   return cached;
 }
 

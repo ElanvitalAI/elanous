@@ -3,9 +3,10 @@ import type { Maturity } from './feature-maturity.js';
 /** Canonical CLI command names only. Aliases inherit their command's grade. */
 export const CLI_ROOT_GRADES = {
   auth: 'beta',
+  win: 'beta',
   capsule: 'beta',
   turn: 'beta', pulse: 'beta', brain: 'beta', grant: 'beta', ai: 'beta', phase: 'beta', 'ops-value': 'beta', readiness: 'beta', fail: 'beta', risk: 'beta', coach: 'beta', op: 'beta', preview: 'beta', pty: 'beta', pane: 'beta', side: 'beta', input: 'beta', pr: 'beta', repo: 'beta', role: 'beta', machine: 'beta', image: 'beta', 'agent-env': 'beta', catalog: 'beta', app: 'beta', api: 'beta',
-  cli: 'beta', where: 'stable', bench: 'beta', shadow: 'beta', llm: 'beta', storage: 'beta', leader: 'beta',
+  cli: 'beta', where: 'stable', bench: 'beta', rtcu: 'beta', shadow: 'beta', llm: 'beta', storage: 'beta', leader: 'beta',
   pod: 'beta', browser: 'beta', questions: 'beta', usage: 'stable', runs: 'beta', live: 'beta',
   research: 'beta', release: 'beta', rfc: 'beta', know: 'beta', life: 'beta', freeze: 'beta', incident: 'beta', case: 'beta', herdr: 'beta', flow: 'beta', seat: 'beta', hq: 'beta', steward: 'beta', work: 'beta', fed: 'beta', 'world-phase': 'beta', pipeline: 'beta', qa: 'beta', hold: 'beta', coord: 'beta', context: 'beta', 'model-watch': 'beta', watch: 'beta', room: 'beta', artifacts: 'beta', organs: 'beta', world: 'beta', signal: 'beta', route: 'beta', job: 'beta', hand: 'beta', alloc: 'beta', policy: 'beta', doctor: 'stable',
   control: 'beta', resources: 'beta', train: 'beta', hooks: 'beta', setup: 'stable', start: 'stable',
@@ -27,6 +28,6 @@ export const CLI_ROOT_GRADES = {
   onboarding: 'beta', login: 'stable', session: 'beta', chat: 'stable', repl: 'stable',
   agent: 'stable', elan: 'beta', registry: 'beta', tier: 'stable', local: 'beta', scheduler: 'beta',
   attach: 'beta', wf: 'beta', nexus: 'stable', phone: 'beta', token: 'beta', member: 'beta', members: 'beta',
-  acp: 'beta', voice: 'beta', sim: 'beta', tui: 'system',
+  acp: 'beta', voice: 'beta', sim: 'beta', stage: 'beta', tui: 'system',
   'run-detached': 'system', dogfood: 'system', run: 'system',
 } as const satisfies Record<string, Maturity>;

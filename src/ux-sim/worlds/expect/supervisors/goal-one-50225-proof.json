@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-50225-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "ONE-50225 review findings closed and proven at the real door"
+    }
+  }
+}

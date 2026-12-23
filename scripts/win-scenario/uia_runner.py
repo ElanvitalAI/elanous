@@ -525,7 +525,7 @@ def control_tree(control, depth=0):
                          if c.is_visible()] if depth < 8 else []}
 
 
-def snapshot(window, screen, frame, phase=None, vision=None):
+def snapshot(window, screen, frame, phase=None, vision=None, on_frame=None):
     guard()
     regions = []
     if capture:
@@ -545,11 +545,15 @@ def snapshot(window, screen, frame, phase=None, vision=None):
                 or image.size != (rect.right-rect.left, rect.bottom-rect.top)):
             raise CaptureError("scale-mismatch")
         save_masked(image, regions, (rect.left, rect.top), frame, phase=phase)
+        digest = hashlib.sha256(frame.read_bytes()).hexdigest()
+        if on_frame:
+            on_frame(digest, regions)
         if vision is not None:
             try:
                 vision.update(origin=[rect.left, rect.top], tree=control_tree(window))
             except Exception:
                 pass  # UIA metadata is optional; retain the masked failure frame.
+        return digest, regions
     else:
         if phase:
             phase("capture")
@@ -569,6 +573,8 @@ def failure_snapshot(window, final, vision=None):
     error = []
     phase = ["uia"]
     frame = pending = final.with_suffix(".failure")
+    # Metadata is private to the worker: it may finish after the watchdog returns.
+    worker_vision = {} if vision is not None else None
 
     def set_phase(name):
         phase[0] = name
@@ -583,7 +589,11 @@ def failure_snapshot(window, final, vision=None):
                 screen = Desktop(backend="uia")
                 if window is not None:
                     target, = [w for w in screen.windows(visible_only=True) if w.handle == window.handle]
-                    result.append((*snapshot(target, screen, frame, phase=set_phase, vision=vision), "window"))
+                    def frame_ready(digest, regions):
+                        result.append((digest, regions, "window"))
+
+                    snapshot(target, screen, frame, phase=set_phase, vision=worker_vision,
+                             on_frame=frame_ready)
                     return
                 handle = user32.GetForegroundWindow()
                 if handle:
@@ -614,12 +624,14 @@ def failure_snapshot(window, final, vision=None):
         return None, "capture-failed"
     timed_out = worker.is_alive()
     failed_phase = phase[0]
-    if result and not timed_out:
+    if result:
         try:
             pending.replace(final)
         except OSError:
             pending.unlink(missing_ok=True)
             return None, "save-failed"
+        if not timed_out and vision is not None and worker_vision:
+            vision.update(worker_vision)
         return result[0], None
     # A late writer may still finish into the pending name; it never
     # becomes the step frame and the run exits right after.

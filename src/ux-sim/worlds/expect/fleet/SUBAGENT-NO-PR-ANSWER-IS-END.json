@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SUBAGENT-NO-PR-ANSWER-IS-END": {
+      "expect": "green",
+      "reason": "An honest no-PR answer ending with CHILD_RESULT ... pr=none already true ends without asking again even when tool-cap text appears earlier; an interim last line still continues.",
+      "greenSince": "2026-12-23 SUBAGENT-NO-PR-ANSWER-IS-END"
+    }
+  }
+}

@@ -10,6 +10,7 @@ import { DecisionLedger, type RaiseInput } from '../../decisions/decision-ledger
 import { acquireLockAsync, withFileLockSync } from '../../storage/file-lock.js';
 import { hitlPolicy, tierRef } from '../../work-canvas/hitl.js';
 import { watchPromisePolicy } from './policy.js';
+import { appendMessage, loadSession, sessionRoot } from '../../session/index.js';
 
 type Target = { url: string } | { command: [string, ...string[]] };
 type Condition = { kind: 'changed' } | { kind: 'contains' | 'not-contains'; text: string };
@@ -19,6 +20,7 @@ export type WatchProbe = (target: Target) => Promise<string> | string;
 // every is in minutes. until is an absolute instant.
 interface WatchInput {
   owner: string;
+  sessionId?: string;
   target: Target;
   condition: Condition;
   every: number;
@@ -37,7 +39,7 @@ interface WatchRow extends Omit<WatchInput, 'until'> {
   id: string;
   until: number;
   nextAt: number;
-  status: 'active' | 'fired' | 'handoff' | 'expired';
+  status: 'active' | 'fired' | 'handoff' | 'expired' | 'stopped';
   previous?: string;
   observations?: Observation[];
   pending?: { outcome: Outcome; at: number };
@@ -129,9 +131,32 @@ export function createWatchPromise(deps: {
       const existing = active.find(row => JSON.stringify([row.target, row.condition]) === JSON.stringify([target, condition]));
       if (existing) return receipt(existing);
       if (active.length >= policy.maxActive) throw new Error('Active watch limit reached');
-      const row: WatchRow = { id: randomUUID(), owner: input.owner, target, condition, every, until, nextAt: now + every * minute, status: 'active' };
+      const row: WatchRow = { id: randomUUID(), owner: input.owner, ...(input.sessionId ? { sessionId: input.sessionId } : {}), target, condition, every, until, nextAt: now + every * minute, status: 'active' };
       writeRows(path, [...rows, row], policy.maxObservations);
       return receipt(row);
+    });
+  }
+
+  function ownerPath(owner: string) {
+    if (!/^[a-zA-Z0-9_-]+$/.test(owner)) throw new Error('Invalid watch owner');
+    return join(root, `${owner}.jsonl`);
+  }
+
+  function list(owner: string) {
+    return readRows(ownerPath(owner)).map(({ previous: _previous, pending: _pending, ...row }) => row);
+  }
+
+  function stop(owner: string, target: string) {
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    const path = ownerPath(owner);
+    return withFileLockSync(`${path}.lock`, () => {
+      const rows = readRows(path);
+      const row = rows.find(r => r.status === 'active' && (r.id === target || ('url' in r.target && r.target.url === target)));
+      if (!row) return false;
+      row.status = 'stopped';
+      delete row.pending;
+      writeRows(path, rows, policy.maxObservations);
+      return true;
     });
   }
 
@@ -194,6 +219,21 @@ export function createWatchPromise(deps: {
             let decisionId: string;
             try {
               decisionId = publish(row, row.pending, ledger);
+              if (row.sessionId) {
+                const sessions = deps.stateDir ? join(stateDir, 'sessions') : sessionRoot();
+                const ref = `watch-promise:${row.id}`;
+                withFileLockSync(join(root, `${row.id}.delivery.lock`), () => {
+                  const session = loadSession(row.sessionId!, sessions);
+                  if (!session) throw new Error('Watch chat session no longer exists');
+                  if (!session.messages.some(message => message.toolCallId === ref)) {
+                    const target = 'url' in row.target ? row.target.url : row.target.command[0];
+                    const content = outcome === 'changed'
+                      ? `Your watch changed: ${target}`
+                      : `I could not check ${target}. It may require a login or be unavailable. Please help me access it and start a new watch.`;
+                    appendMessage(row.sessionId!, { role: 'assistant', content, ts: new Date(row.pending!.at).toISOString(), toolCallId: ref }, sessions);
+                  }
+                });
+              }
             } catch {
               counts.cardErrors++;
               debug.log('watch.promise', 'card-write-failed', { id: row.id, owner: row.owner, outcome }, { level: 'warn' });
@@ -213,7 +253,7 @@ export function createWatchPromise(deps: {
     }
   }
 
-  return { record, patrolOnce };
+  return { record, list, stop, patrolOnce };
 }
 
 function publish(row: WatchRow, pending: NonNullable<WatchRow['pending']>, ledger: Pick<DecisionLedger, 'raiseOnce'>): string {
@@ -295,8 +335,8 @@ export function addWatch(targetArg: string, options: { when: string; every?: str
   });
 }
 
-// The existing scheduler invokes this module once per tick.
-if (import.meta.main) {
+// The existing scheduler invokes this module once per tick. No top-level await: the chat tools load this module with require().
+async function main(): Promise<void> {
   const policy = watchPromisePolicy();
   switch (process.argv[2]) {
     case 'install': {
@@ -322,3 +362,5 @@ if (import.meta.main) {
       throw new Error('Usage: bun src/kit/watch-promise/index.ts <install|tick>');
   }
 }
+
+if (import.meta.main) void main().catch((error: unknown) => { console.error(error); process.exitCode = 1; });

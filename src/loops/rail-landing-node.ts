@@ -1,7 +1,7 @@
 import { lagKey, railStage } from '../kit/elan-organ/rail-install.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DecisionLedger, fitsScqa } from '../decisions/decision-ledger.js';
+import { DecisionLedger, fitsScqa, type DecisionEntry } from '../decisions/decision-ledger.js';
 import { defaultMsgStorePath, openMsgStore } from '../msg/msg-store.js';
 import { raise, type IncidentIo } from '../kit/incident/index.js';
 import { liveIncidentIo, msgStoreMail } from '../kit/incident/live.js';
@@ -9,36 +9,61 @@ import { loadRailPolicy, projectRail, readRailRows } from '../kit/stage-ledger/r
 import { withFileLockSync } from '../storage/file-lock.js';
 import { appendTriggerEvent, triggerEventLedgerPath } from './trigger-events.js';
 import { liveRailInputs, railUnknownDueAt } from './trigger-facts.js';
-import { actor, askedRange, decisions, greenRange, inspectLanding, landingFacts, railWhy, receipts, riskSummary, rows, verdict, type Landing } from './rail-landing.js';
+import { actor, askedRange, decisions, greenRange, inspectLanding, landingFacts, newHeld, railWhy, receipts, riskSummary, rows, safePrefix, verdict, type Landing } from './rail-landing.js';
+import type { Held } from './rail-held.js';
 import { landingPolicy } from './rail-landing-policy.js';
-import { approvalGap, unreadDefaults } from './rail-council.js';
+import { approvalGap, unreadDefaults, withCouncilLock } from './rail-council.js';
+import { canaryReason, installedCanary } from '../worker/fleet-canary-ledger.js';
 import type { TriggerRunInput } from './trigger-registry.js';
 
 function council(root: string, l: Landing, now: Date, ledger: DecisionLedger, repo: string) {
   const p = landingPolicy(), c = p.council;
+  // RAIL-WAITS-FOR-GREEN-CANARY: silence approves only on top of a build whose canary is green. Otherwise the question stays open for a seat.
+  const base = l.pair.split('..')[0]!, canary = installedCanary(root, base, +now), unproven = ['running', 'not-green'].includes(canary);
   const ref = 'rail-install:' + l.batch;
+  const security = inspectLanding(repo, ...l.pair.split('..') as [string, string]).risks.includes('security4');
+  const previous = security ? ledger.list({ status: 'all' }).find(entry => entry.refs?.includes(ref)) : undefined;
+  const invalid = previous?.status !== 'open' && previous?.choice === 'a' &&
+    (previous.decidedBy?.kind === 'auto' && previous.decidedBy.agent === actor || !!approvalGap(previous, inspectLanding(repo, ...l.pair.split('..') as [string, string]).riskFiles ?? []));
+  const cardRef = invalid ? `${ref}:retry:${previous!.id}` : previous?.refs?.find(r => r.startsWith(`${ref}:retry:`)) ?? ref;
   const dueAt = new Date(+now + c.deadline_min * 60_000).toISOString();
   // RAIL-CARD-FITS: ten risky files made a 364-character line, the ledger refused the card, and no install could be asked for (12-22 15:07).
   const head = 'Risk classes ' + l.risks.join(', ') + ' · ', note = unreadNote(root, now), files = riskSummary(repo, l);
   const card = ledger.raiseOnce({
-    title: 'Install risky operations changes ' + l.shas[0]!.slice(0, 12), category: 'scope',
-    raisedBy: { agent: p.owner }, refs: [ref, 'tier:delegated'], dueAt, // the council seats answer; without a tier the card also rings the CEO's phone
+    title: (canary === 'running' ? 'Canary still running · install ' : unproven ? 'No green canary · install ' : 'Install risky operations changes ') + l.shas[0]!.slice(0, 12), category: 'scope',
+    raisedBy: { agent: p.owner }, refs: [...new Set([ref, cardRef, 'tier:delegated'])], dueAt, // the council seats answer; without a tier the card also rings the CEO's phone
     scqa: { s: 'Pending operations range ' + l.pair, c: head + riskSummary(repo, l, text => fitsScqa(head + text + note)) + note,
-      q: 'Should the council allow installation?', a: 'Default at deadline is ' + c.default },
+      q: 'Should the council allow installation?', a: unproven ? `The mandatory canary of ${base.slice(0, 12)} is not green, so there is no default. A seat must answer.` : security ? 'Wait for an answer; ask again at each deadline' : 'Default at deadline is ' + c.default },
     options: [{ key: 'a', label: 'Install', consequence: 'Run the update rail' },
       { key: 'b', label: 'Reject', consequence: 'Hold this operations batch' }],
-    recommendation: { option: c.default === 'install' ? 'a' : 'b', why: 'Landing policy deadline default' },
+    recommendation: { option: c.default === 'install' && !unproven && !security ? 'a' : 'b', why: unproven ? 'Read why the canary is not green first' : security ? 'Security files require an answer' : 'Landing policy deadline default' },
     ...(files ? { pendingQuestion: 'Files to read before an approval: ' + files } : {}),
-  }, ref);
+  }, cardRef);
+  // A later change to an already-asked security file supersedes the old question,
+  // including a revert: its replacement has its own deadline and reminder key.
+  const prefix = base + '..';
+  const old = rows(receipts(root)).filter(r => r.card && r.batch?.startsWith(prefix)).at(-1);
+  if (security && old?.card && old.card !== card.id && old.batch !== l.batch) {
+    const boundary = l.shas.indexOf(old.batch.slice(prefix.length));
+    const older = new Set((l.securityChanges ?? []).filter(c => l.shas.indexOf(c.sha) >= boundary).flatMap(c => c.files));
+    const changed = boundary >= 0 && (l.securityChanges ?? []).some(c => l.shas.indexOf(c.sha) < boundary && c.files.some(f => older.has(f)));
+    if (changed && ledger.show(old.card).status === 'open') ledger.withdraw(old.card, 'Superseded by a new security install question.');
+  }
   if (card.status === 'open') {
     const store = openMsgStore(defaultMsgStorePath(root));
     try {
       for (const to of c.members) store.appendWithProvenance({ from: p.owner, to, kind: 'request',
-        body: `🚨 Council ${card.id} · ${card.title} · ${head}${files}${note} · decide a (install) or b (reject) by ${card.dueAt}, default ${c.default} · eln decisions decide ${card.id} a --auto --agent <seat> --delegation "<why you may answer>" --note "<every file above, once read>"`
+        body: `🚨 Council ${card.id} · ${card.title} · ${head}${files}${note} · decide a (install) or b (reject) by ${card.dueAt}, ${unproven ? 'no default (no green canary), an answer is required' : security ? 'an answer is required' : `default ${c.default}`} · eln decisions decide ${card.id} a --auto --agent <seat> --delegation "<why you may answer>" --note "<every file above, once read>"`
           + ` · a note that misses a file is not counted · stop it: eln rail veto ${card.id} --seat <seat> --why "<reason>"` },
-        `${ref}:${to}`);
+        `${cardRef}:${to}`);
+      if (security && +now >= Date.parse(card.dueAt!)) {
+        const count = Math.floor((+now - Date.parse(card.dueAt!)) / (c.deadline_min * 60_000)) + 1;
+        for (let n = 1; n <= count; n++) store.appendWithProvenance({ from: p.owner, to: p.handoff, kind: 'request',
+          body: `🚨 Security install question reminder ${n}: ${card.id} still needs an answer. No installation is authorized. ${files}` }, `${cardRef}:reminder:${n}`);
+      }
     } finally { store.close(); }
-    if (+now < Date.parse(card.dueAt!)) return { card: card.id };
+    if (security || +now < Date.parse(card.dueAt!)) return { card: card.id };
+    if (unproven) return unanswered(root, l, card, ref, now, ledger, security);
     ledger.decide(card.id, c.default === 'install' ? 'a' : 'b', { kind: 'auto', agent: actor, delegation: ref });
   }
   const answer = ledger.show(card.id);
@@ -47,13 +72,40 @@ function council(root: string, l: Landing, now: Date, ledger: DecisionLedger, re
   if (gap) { // closed by an answer that does not count: the deadline default still applies
     const by = answer.decidedBy?.kind === 'auto' ? answer.decidedBy.agent : p.owner;
     const store = openMsgStore(defaultMsgStorePath(root));
-    try { store.appendWithProvenance({ from: p.owner, to: c.members.includes(by) ? by : p.handoff, kind: 'request',
+    try { store.appendWithProvenance({ from: p.owner, to: by, kind: 'request',
       body: `Your approval of ${card.id} is not counted: ${gap}. The default (${c.default}) applies at ${card.dueAt}. To stop it: eln rail veto ${card.id} --seat <seat> --why "<reason>"` }, `${ref}:gap`); }
     finally { store.close(); }
     if (+now < Date.parse(card.dueAt!)) return { card: card.id };
+    if (unproven) return unanswered(root, l, card, ref, now, ledger, security);
     return { card: card.id, decision: c.default === 'install' ? 'council-timeout-default' : 'reject' };
   }
   return { card: card.id, decision: answer.choice !== 'a' ? 'reject' : timeout ? 'council-timeout-default' : 'council-approve' };
+}
+
+/** The deadline passed on a build without a green canary. Silence installs nothing at first and the handoff seat is told. After
+ *  `release_after_min` more the release seat decides, or hands over the cause and what to do: the question is never left waiting. */
+function unanswered(root: string, l: Landing, card: DecisionEntry, ref: string, now: Date, ledger: DecisionLedger, security: boolean): { card: string; decision?: string } {
+  const p = landingPolicy(root), base = l.pair.split('..')[0]!, by = p.council.release_seat;
+  const tell = (body: string, key: string) => {
+    const store = openMsgStore(defaultMsgStorePath(root));
+    try { store.appendWithProvenance({ from: p.owner, to: p.handoff, kind: 'request', body }, ref + key); } finally { store.close(); }
+    return { card: card.id };
+  };
+  if (security || +now < Date.parse(card.dueAt!) + p.council.release_after_min * 60_000 || installedCanary(root, base, +now) !== 'not-green')
+    return tell(`🚨 ${card.id} waits for you: the installed build ${base.slice(0, 12)} has no green canary, so its deadline installs nothing. Decide a (install) or b (reject).${security ? '' : ` After ${p.council.release_after_min} more minutes ${by} decides.`}`, ':canary');
+  const { why, cause } = canaryReason(root, base);
+  if (cause !== 'environment') return tell(`🚨 ${card.id}: ${by} holds the next build. The canary of ${base.slice(0, 12)} ${cause === 'regression' ? 'found a defect' : 'ended for a reason that is not known to be the servers\''} (${why}). Next: ${cause === 'regression' ? 'land its repair' : 'find out why'}, or read the range and answer a if the repair is in it: ${l.pair}`, ':release');
+  const note = `Nobody answered. The canary of ${base.slice(0, 12)} did not measure the build (${why}), so the next build goes on and has its own canary.`;
+  // A card closed by an answer that does not count cannot carry this one: the decision gets a card of its own, so that it is always on record.
+  const own = card.status === 'open' ? card : ledger.raiseOnce({ title: 'No green canary · ' + by + ' decides ' + l.shas[0]!.slice(0, 12), category: 'scope',
+    raisedBy: { agent: by }, refs: [ref + ':release', 'tier:delegated'], dueAt: now.toISOString(),
+    scqa: { s: 'Pending operations range ' + l.pair, c: `The answer to ${card.id} did not count`, q: 'Should the next build install?', a: 'The canary did not measure the build' },
+    options: [{ key: 'a', label: 'Install', consequence: 'Run the update rail' }, { key: 'b', label: 'Reject', consequence: 'Hold this operations batch' }],
+    recommendation: { option: 'a', why: 'The canary did not measure the build' } }, ref + ':release');
+  if (own.status === 'open') ledger.decide(own.id, 'a', { kind: 'auto', agent: by, delegation: ref }, note);
+  else if (own.choice !== 'a' || own.decidedBy?.kind !== 'auto' || own.decidedBy.agent !== by || !own.note) return { card: own.id }; // closed by somebody else
+  tell(`${own.id}: ${by} installs. ${note}`, ':release');
+  return { card: own.id, decision: 'release-decided' };
 }
 
 /** A question that cannot be written stops every risky install without a trace. The second failure in a row is told to the handoff seat, once per installed base. */
@@ -68,9 +120,17 @@ function cardFailed(root: string, row: { at: string; pair?: string }, error: unk
   finally { store.close(); }
 }
 
+/** One line to the handoff seat when the wait begins (without 🚨 its inbox parks machine mail for a digest). The key makes a second one impossible. */
+function tellHeld(root: string, held: Held, l: Landing) {
+  const p = landingPolicy(root), store = openMsgStore(defaultMsgStorePath(root));
+  try { store.appendWithProvenance({ from: p.owner, to: p.handoff, kind: 'request',
+    body: `🚨 The next install waits: ${held.text}. ${l.shas.length} landed changes are not on HQ, and a GREEN build is ready.` }, 'rail-held:' + held.key); }
+  finally { store.close(); }
+}
+
 const unreadNote = (root: string, now: Date) => {
   const { unread, asked } = unreadDefaults(root, now);
-  return asked ? ` · ${unread} of the last ${asked} questions in 30 days were installed by default with nobody reading` : '';
+  return ` · ${unread} of the last ${asked} questions in 30 days were installed by default with nobody reading`;
 };
 
 export function runLanding(input: TriggerRunInput, now = new Date(), info?: { commit?: string; installedAt?: string }, io?: IncidentIo) {
@@ -78,7 +138,7 @@ export function runLanding(input: TriggerRunInput, now = new Date(), info?: { co
   const { stateRoot: root, seatState } = input.vars;
   mkdirSync(join(root, 'loops'), { recursive: true });
   return withFileLockSync(receipts(root) + '.lock', () => {
-    const inputs = liveRailInputs(seatState, info);
+    const inputs = liveRailInputs(seatState, info, root, now);
     const due = railUnknownDueAt(root, !!inputs.installedSha && !inputs.mainSha, now);
     if (due && +now >= Date.parse(due)) {
       const { owner } = landingPolicy();
@@ -93,14 +153,20 @@ export function runLanding(input: TriggerRunInput, now = new Date(), info?: { co
     }
     const l = inputs.landing;
     const repo = join(seatState, '../repo.git');
-    const asked = l && askedRange(root, l);
-    const q = l && asked === l && l.risks.length ? greenRange(root, repo, l) : asked;
+    const asked = l && askedRange(root, l, undefined, +now);
+    // A failed or unmeasured canary of the installed build is a risk of its own: the council is asked, nothing installs by itself.
+    const unproven = !!l && installedCanary(root, l.pair.split('..')[0]!, +now) === 'not-green';
+    // Approved or asked, a range ends at a GREEN commit: an unmeasured tip gets no approval that could wait on the shelf.
+    const range = l && asked === l ? greenRange(root, repo, l, +now) : asked;
+    const q = range && unproven ? { ...range, risks: [...range.risks, 'canary-not-green'] } : range;
     if (!l && !inputs.mainSha?.startsWith(inputs.installedSha || '?')) throw new Error('Cannot recheck landing');
     const f = l && landingFacts(l, now, root, inputs.lastRailAt);
     const urgent = f?.['rail.urgent'] as string | undefined;
     const recovery = f?.['rail.recovery'];
     const node = f?.['rail.blocker'];
-    const row = { urgent, recovery, node, reason: urgent ? 'leverage' : undefined,
+    const held = l && newHeld(root, l, +now, undefined, inputs.lastRailAt);
+    if (held) tellHeld(root, held, inputs.landing!);
+    const row = { ...(held ? { held: held.key } : {}), urgent, recovery, node, reason: urgent ? 'leverage' : undefined, dueWhy: f?.['rail.dueWhy'],
       window: input.window, at: now.toISOString(), pair: (q ?? l)?.pair, batch: (q ?? l)?.batch, lag: !!f?.['rail.lagDue'] };
     let result: { decision?: string; card?: string } = {};
     if (l && f) {
@@ -124,23 +190,38 @@ export function runLanding(input: TriggerRunInput, now = new Date(), info?: { co
           detail: `Operations install lag ${f['rail.opsLagMin']} min · ${l.pair} · last rail ${last?.outcome ?? 'unknown'} rc ${last?.rc ?? 'unknown'}` }, now);
         if (raised.outcome === 'refused') throw new Error(raised.error);
       }
-      const prior = q ? verdict(root, q) : undefined;
-      if (f['rail.docsOnly']) result = { decision: 'skipped-docs-only' };
-      if (q && f['rail.installPending'] && +now >= Date.parse(String(f['rail.opsDueAt']))) {
-        try {
-          result = prior ? { decision: prior } : q.risks.length ? council(root, q, now, new DecisionLedger({ stateDir: root, now: () => now,
-            releaseRoot: join(root, 'release'), repoRoot: repo }), repo) : { decision: 'auto' };
-        } catch (error) { cardFailed(root, row, error); throw error; }
-      }
-      // Make the authorization durable before the event becomes visible to another tick.
-      if (result.decision && !prior) appendFileSync(decisions(root), JSON.stringify({ ...row, ...result }) + '\n');
-      if (recovery === 'retry' || (result.decision && f['rail.installPending'] && result.decision !== 'reject')) {
-        const path = triggerEventLedgerPath(root), id = urgent ? 'rail-' + urgent + (recovery ? '-retry' : '') : 'rail-' + (q ?? l).batch;
-        if (!existsSync(path) || !readFileSync(path, 'utf8').includes(JSON.stringify(id))) {
-          const why = urgent ? railWhy(urgent, !!recovery) : 'ops landing ' + (q ?? l).shas.slice(0, 40).map(s => s.slice(0, 12)).join(' ');
-          appendTriggerEvent(path, 'rail.now', { actor, why, ...(urgent ? { recovery_key: why } : {}) }, now, id);
+      withCouncilLock(root, () => {
+        const prior = q ? verdict(root, q) : undefined;
+        if (f['rail.docsOnly']) result = { decision: 'skipped-docs-only' };
+        if (q && f['rail.installPending'] && +now >= Date.parse(String(f['rail.opsDueAt']))) {
+          try {
+            result = prior ? { decision: prior } : q.risks.length ? council(root, q, now, new DecisionLedger({ stateDir: root, now: () => now,
+              releaseRoot: join(root, 'release'), repoRoot: repo }), repo) : { decision: 'auto' };
+          } catch (error) { cardFailed(root, row, error); throw error; }
         }
-      }
+        // The end of the asked range goes first: its answer comes within minutes, and an install of a part of it right before made two installs
+        // in a row (12-23 18:05). Only a question past its deadline lets the part before the risky commit go alone.
+        if (q && result.card && !result.decision && q.risks.includes('security4')
+          && +now >= Date.parse(new DecisionLedger({ stateDir: root }).show(result.card).dueAt!)) {
+          const safe = safePrefix(root, repo, q, +now);
+          const safeVerdict = safe && verdict(root, safe);
+          if (safe && safeVerdict !== 'reject' && safeVerdict !== 'skipped-docs-only') {
+            if (!safeVerdict) appendFileSync(decisions(root), JSON.stringify({ ...row, pair: safe.pair, batch: safe.batch, decision: 'auto' }) + '\n');
+            const path = triggerEventLedgerPath(root), id = 'rail-' + safe.batch;
+            if (!existsSync(path) || !readFileSync(path, 'utf8').includes(JSON.stringify(id)))
+              appendTriggerEvent(path, 'rail.now', { actor, why: 'ops landing ' + safe.shas.slice(0, 40).map(s => s.slice(0, 12)).join(' ') }, now, id);
+          }
+        }
+        // Make the authorization durable before the event becomes visible to another tick.
+        if (result.decision && !prior) appendFileSync(decisions(root), JSON.stringify({ ...row, ...result }) + '\n');
+        if (recovery === 'retry' || (result.decision && f['rail.installPending'] && result.decision !== 'reject')) {
+          const path = triggerEventLedgerPath(root), id = urgent ? 'rail-' + urgent + (recovery ? '-retry' : '') : 'rail-' + (q ?? l).batch;
+          if (!existsSync(path) || !readFileSync(path, 'utf8').includes(JSON.stringify(id))) {
+            const why = urgent ? railWhy(urgent, !!recovery) : 'ops landing ' + (q ?? l).shas.slice(0, 40).map(s => s.slice(0, 12)).join(' ');
+            appendTriggerEvent(path, 'rail.now', { actor, why, ...(urgent ? { recovery_key: why } : {}) }, now, id);
+          }
+        }
+      });
     }
     const authorized = urgent && !!result.decision && result.decision !== 'reject';
     appendFileSync(receipts(root), JSON.stringify({ ...row, card: result.card, authorized, delivered: !!result.decision }) + '\n');

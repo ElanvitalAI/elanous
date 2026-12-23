@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/CRED-RENEW-GRAPH": {
+      "expect": "green",
+      "reason": "Expired credential renews through the live graph; refusal hands off and dry run cannot renew.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

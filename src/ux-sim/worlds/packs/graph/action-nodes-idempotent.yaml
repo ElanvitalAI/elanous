@@ -1,0 +1,29 @@
+schema: 1
+world: graph
+scenarios:
+  - id: ACTION-NODES-IDEMPOTENT
+    module: src/ux-sim/sim-world/graph/action-nodes-idempotent.ts
+fixture:
+  owner: member-a
+  runId: action-publish
+  graphId: action-idempotent
+  actionNode: action
+  prepareNode: prepare
+  nexusUrl: http://nexus.example.test
+  sessionToken: aps_synthetic-action-session
+  listenAddress: 127.0.0.1
+  sessionKey: synthetic-app-session-key-for-action-replay
+  notify:
+    text: Ready
+  manuscript:
+    file: manuscript.md
+    text: "# Ready\n\nThe manuscript is ready."
+    style: business
+  app:
+    manifest:
+      apiVersion: elanous.app/v0
+      slug: replay-app
+      title: Replay app
+      frontend: { kind: static-export, out: out }
+      roles: { public: { via: public-read }, owner: { via: nexus-session } }
+    html: "<!doctype html><html><body>Ready</body></html>"

@@ -61,7 +61,7 @@ if (process.argv.includes('--reproduce-heal')) {
     ]);
     const logsCfg = cfgMod.getUserConfig().logs;
     storeMod.setLogInstanceName(logsCfg.instanceName);
-    const off = storeMod.registerLogStoreSink((s) => dbgMod.debug.registerSink(s), 'autopilot', logsCfg.retention);
+    const off = storeMod.registerLogStoreSink((s) => dbgMod.debug.registerSink(s), 'autopilot', storeMod.LOG_RETENTION_DEFAULTS);
     if (off) process.on('exit', off);
   } catch { /* fail-soft */ }
   const store = new TaskStore();

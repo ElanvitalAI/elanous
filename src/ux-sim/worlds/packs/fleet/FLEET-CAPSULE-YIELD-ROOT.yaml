@@ -1,0 +1,4 @@
+schema: 1
+world: fleet
+scenarios:
+  - { id: FLEET-CAPSULE-YIELD-ROOT, module: src/ux-sim/sim-world/fleet/FLEET-CAPSULE-YIELD-ROOT.ts }

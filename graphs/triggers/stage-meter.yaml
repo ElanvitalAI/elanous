@@ -10,7 +10,7 @@ supervisors:
 loop:
   title: TC 단계 계기판 — 착지/h · 초록/h · 단계 대기 측정 한 줄
   managed_by: trigger-registry
-  description: "5분 주기: 단계 숫자(착지/h · 초록/h · 대기 · pregate · 리뷰 · 열차)를 한 번 재서 stage-meter/observations.jsonl 에 한 줄 — 카운슬·정체 감지·지형·OP 계기판이 읽는다"
+  description: "5분 주기: 단계 숫자(착지/h · 초록/h · 대기 · pregate · 리뷰 · 열차)를 한 번 재서 stage-meter/observations.jsonl 에 한 줄 — 카운슬·정체 감지·지형·OP 계기판이 읽는다 · 상황판 situation.json 이 12분 넘게 묵으면 다시 쓴다(BRD 가 읽는다)"
   owner: TC
   absorbs: [bottleneck-doctor]
   trigger:
@@ -26,7 +26,10 @@ entry_node: measure
 terminal_nodes: [done, failed]
 nodes:
   - { node_id: measure, kind: observe, recipe: 'cmd:stage-meter-node', input: { operation: measure }, max_visits: 1 }
+  # situation.json had no scheduled writer after op-pulse retired (12-18); BRD refuses it after 30 min. Own node = own time limit.
+  - { node_id: situation, kind: observe, recipe: 'cmd:stage-meter-node', input: { operation: situation, refresh_min: 12 }, max_visits: 1 }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
 edges:
-  - { from: measure, on: outcome, map: { ok: done, fail: failed, error: failed } }
+  - { from: measure, on: outcome, map: { ok: situation, fail: failed, error: failed } }
+  - { from: situation, on: outcome, map: { ok: done, fail: failed, error: failed } }

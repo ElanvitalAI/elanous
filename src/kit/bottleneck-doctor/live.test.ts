@@ -26,8 +26,8 @@ function diagnose(metrics: Facts['metrics']) {
   }, config).prescription;
 }
 
-test('00:16Z: a stopped review loop with empty waiting outranks the land deficit', () => {
-  const health = reviewHealth(0, 11, null, config.policy);
+test('A stopped review loop with waiting work outranks the land deficit', () => {
+  const health = reviewHealth(1, 11, null, config.policy);
   expect(diagnose({ review_tick_health: health, review_held_prs: 4, greens_per_hour: 0,
     lands_per_hour: 1, train_stall_min: 31, land_queue_depth: 79, green_receipts_per_hour: 4 })?.metric).toBe('review_tick_health');
 });
@@ -38,12 +38,15 @@ test('16:xxZ: aged test-run backlog outranks ready supply without idle hands', (
   expect(rx?.metric).toBe('test_run_oldest_wait');
 });
 
-test('review health measures tick age and backoff independently of the review load', () => {
+test('Only a gap with demand or a long backoff triggers review recovery', () => {
   expect(reviewHealth(null, null, 600, config.policy)).toBe(1);
   const health = reviewHealth(0, 0.41, 0, config.policy);
   expect(health).toBe(0);
   expect(diagnose({ review_tick_health: health, review_held_prs: 22 })?.metric).toBe('review_held_prs');
-  expect(reviewHealth(0, 10, 0, config.policy)).toBe(0);
+  expect(reviewHealth(1, 10, 0, config.policy)).toBe(0);
+  expect(reviewHealth(0, 19, 0, config.policy)).toBe(0);
+  expect(reviewHealth(null, 19, null, config.policy)).toBeNull();
+  expect(reviewHealth(0, 19, 600, config.policy)).toBe(1);
   expect(reviewHealth(0, null, null, config.policy)).toBeNull();
 });
 

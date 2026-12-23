@@ -1,4 +1,4 @@
-import { Document, isMap, isSeq, parse as parseYaml } from 'yaml';
+import { Document, isMap, isSeq, parse as parseYaml, parseDocument } from 'yaml';
 import { GRAPH_LAYOUT_API_VERSION, parseGraphLayoutYaml, stringifyGraphLayoutYaml, type GraphLayoutFile } from '../../../../../src/graph-v2/layout-file';
 import type { GraphValidationResponse } from '../../nexus/client';
 import {
@@ -230,6 +230,27 @@ export function addNode(
   return { graph: { ...graph, entry: graph.entry ?? id, nodes: [...graph.nodes, node] }, id };
 }
 
+/** The design palette card uses the existing gen-job capability, not a new runner kind. */
+export function designGenCard(provider?: { installed: boolean; costWords?: string | null }): { label: string; cost: string; connect: string | null } {
+  return { label: 'Design', cost: provider?.costWords?.trim() || 'cost not told', connect: provider?.installed ? null : 'Connect a design provider' };
+}
+
+export function addDesignGenNode(graph: CanvasGraph, input: { x?: number; y?: number; flow?: CanvasFlow; options?: Record<string, unknown> } = {}): { graph: CanvasGraph; id: string } {
+  if (!graph.source && graph.nodes.length === 0 && graph.edges.length === 0) {
+    const id = nextNodeId(graph, 'extract');
+    const yaml = new Document({ apiVersion: 'elanous.dev/graph/v2', graph: { id: graph.graphId, version: '1.0.0', layer: 'flow', purpose: 'Generate a design' }, entry: id,
+      nodes: [{ id, type: 'extract', requires: 'gen-job.generate@1', with: { provider: 'design', options: input.options ?? {}, result: 'mediaRef' } }],
+      edges: [{ from: id, on: 'outcome', map: { ok: 'done', fail: 'failed' } }], terminal: ['done', 'failed'] }).toString();
+    const loaded = fromYaml(yaml);
+    const at = input.x !== undefined && input.y !== undefined ? { x: input.x, y: input.y } : nextNodePosition(graph, input.flow);
+    return { id, graph: { ...loaded, nodes: loaded.nodes.map(node => ({ ...node, ...at })) } };
+  }
+  const added = addNode(graph, { kind: 'extract', recipe: 'none', ...input });
+  return { ...added, graph: { ...added.graph, nodes: added.graph.nodes.map(node => node.id === added.id
+    ? { ...node, extra: { requires: 'gen-job.generate@1', with: { provider: 'design', options: input.options ?? {}, result: 'mediaRef' } } }
+    : node) } };
+}
+
 export function moveNode(graph: CanvasGraph, id: string, x: number, y: number): CanvasGraph {
   return { ...graph, nodes: graph.nodes.map((node) => node.id === id ? { ...node, x, y } : node) };
 }
@@ -315,7 +336,7 @@ export function setTerminal(graph: CanvasGraph, id: string, terminal: boolean): 
 /** Declared end nodes, in the order they were marked — the loader needs at least one. */
 export function terminalNodes(graph: CanvasGraph): string[] {
   const known = new Set(graph.nodes.map((node) => node.id));
-  return graph.terminals.filter((id) => known.has(id));
+  return graph.terminals.filter((id) => graph.source?.v2 || known.has(id));
 }
 
 /** The `fail` route of a node (the outcome map entry the run-graph editor already uses). */
@@ -343,7 +364,22 @@ export function toYaml(graph: CanvasGraph): string {
   if (graph.source && graph.source.semantic === semanticSnapshot(graph)) return graph.source.yaml;
   // v2 is read (and re-laid out) here; writing a semantic v2 edit is the diff writer's job (CANVAS-EDIT-DIFF) —
   // refuse instead of emitting a v1 skeleton over a v2 graph.
-  if (graph.source?.v2) throw new Error('graph/v2 의미 편집 저장은 아직 지원하지 않습니다 (CANVAS-EDIT-DIFF) — 좌표만 저장됩니다');
+  if (graph.source?.v2) {
+    const original = fromYaml(graph.source.yaml);
+    const existing = new Set(original.nodes.map(node => node.id));
+    const added = graph.nodes.filter(node => !existing.has(node.id));
+    const before = { ...graph, nodes: graph.nodes.filter(node => existing.has(node.id)), entry: original.entry };
+    if (added.length && semanticSnapshot(before) === semanticSnapshot(original)
+        && added.every(node => node.kind === 'extract' && node.extra?.requires === 'gen-job.generate@1')) {
+      const doc = parseDocument(graph.source.yaml);
+      const nodes = doc.get('nodes');
+      if (!isSeq(nodes)) throw new Error('Graph nodes are not a list');
+      for (const node of added) nodes.add(doc.createNode({ id: node.id, type: node.kind, ...node.extra }));
+      if (!original.entry && graph.entry) doc.set('entry', graph.entry);
+      return doc.toString();
+    }
+    throw new Error('graph/v2 의미 편집 저장은 아직 지원하지 않습니다 (CANVAS-EDIT-DIFF) — 좌표만 저장됩니다');
+  }
   const skeleton = new Document({
     graph_id: graph.graphId,
     version: typeof graph.extra?.version === 'number' ? graph.extra.version : 1,
@@ -404,14 +440,14 @@ export function validateGraph(graph: CanvasGraph, kinds?: readonly string[]): { 
   for (const node of graph.nodes) {
     if (!node.id.trim() || /\s/.test(node.id)) push('노드 id 는 비우거나 공백을 넣을 수 없습니다', { nodeId: node.id });
     if ((seen.get(node.id) ?? 0) > 1) push(`노드 id «${node.id}» 가 겹칩니다`, { nodeId: node.id });
-    if (kinds && !kinds.includes(node.kind)) push(`팔레트에 없는 kind 입니다: ${node.kind}`, { nodeId: node.id });
+    if (kinds && !kinds.includes(node.kind) && !(graph.source?.v2 && node.kind === 'extract' && node.extra?.requires === 'gen-job.generate@1')) push(`팔레트에 없는 kind 입니다: ${node.kind}`, { nodeId: node.id });
     if (!node.recipe.trim()) push('recipe 가 비었습니다', { nodeId: node.id });
     if (!Number.isInteger(node.maxVisits) || node.maxVisits < 1) push('max_visits 는 1 이상의 정수여야 합니다', { nodeId: node.id });
   }
   const known = new Set(graph.nodes.map((node) => node.id));
   graph.edges.forEach((edge, index) => {
     if (!known.has(edge.from)) push(`간선 출발 «${edge.from}» 은 없는 노드입니다`, { edgeIndex: index });
-    if (!known.has(edge.to)) push(`간선 도착 «${edge.to}» 은 없는 노드입니다`, { edgeIndex: index, ...(known.has(edge.from) ? { nodeId: edge.from } : {}) });
+    if (!known.has(edge.to) && !(graph.source?.v2 && graph.terminals.includes(edge.to))) push(`간선 도착 «${edge.to}» 은 없는 노드입니다`, { edgeIndex: index, ...(known.has(edge.from) ? { nodeId: edge.from } : {}) });
   });
   for (const id of known) {
     const out = graph.edges.filter((edge) => edge.from === id);
@@ -465,7 +501,7 @@ export function fromYaml(text: string, layoutSource?: string): CanvasGraph {
     return [{
       id,
       kind: typeof (v2 ? n.type : n.kind) === 'string' ? (v2 ? n.type : n.kind) as string : '',
-      recipe: typeof n.recipe === 'string' ? n.recipe : '',
+      recipe: typeof n.recipe === 'string' ? n.recipe : v2 ? 'none' : '',
       maxVisits: typeof n.max_visits === 'number' ? n.max_visits : 1,
       x: 0, y: 0,
       ...extrasOf(n, v2 ? ['id', 'type', 'recipe', 'max_visits'] : ['node_id', 'kind', 'recipe', 'max_visits']),
@@ -496,7 +532,7 @@ export function fromYaml(text: string, layoutSource?: string): CanvasGraph {
     }
   }
   const known = new Set(nodes.map((node) => node.id));
-  const terminals = (Array.isArray(raw.terminal_nodes) ? raw.terminal_nodes : []).filter((id): id is string => typeof id === 'string' && known.has(id));
+  const terminals = (Array.isArray(v2 ? raw.terminal : raw.terminal_nodes) ? (v2 ? raw.terminal : raw.terminal_nodes) as unknown[] : []).filter((id): id is string => typeof id === 'string' && (v2 || known.has(id)));
   const graph: CanvasGraph = {
     graphId: typeof raw.graph_id === 'string' ? raw.graph_id
       : v2 && typeof (raw.graph as { id?: unknown } | null)?.id === 'string' ? (raw.graph as { id: string }).id : 'my-graph',

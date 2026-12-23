@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HOST-WORK-COUNTED-TOGETHER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 HOST-WORK-COUNTED-TOGETHER",
+      "reason": "Four checks or four missions just placed leave room on a 14-core server. Both together do not. Work the reading already shows, or work on another server, is not added."
+    }
+  }
+}

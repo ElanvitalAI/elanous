@@ -7,3 +7,5 @@ scenarios:
     module: src/ux-sim/sim-world/supervisors/review-loop-tick-ceiling.ts
   - id: REVIEW-LOOP-TICK-CEILING-EVENT
     module: src/ux-sim/sim-world/supervisors/review-loop-tick-ceiling.ts
+  - id: REVIEW-LOOP-TICK-CEILING-PHASE
+    module: src/ux-sim/sim-world/supervisors/review-loop-tick-ceiling.ts

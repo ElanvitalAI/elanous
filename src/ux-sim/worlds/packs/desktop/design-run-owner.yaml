@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESIGN-RUN-OWNER
+    module: src/ux-sim/sim-world/desktop/design-run-owner.ts

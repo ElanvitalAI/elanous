@@ -1,4 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - { id: BROWSER-REOPEN-CLOSED-TAB, module: src/ux-sim/sim-world/desktop/browser-reopen-closed-tab.ts }

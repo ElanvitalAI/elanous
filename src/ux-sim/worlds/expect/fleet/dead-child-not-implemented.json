@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/DEAD-CHILD-NOT-IMPLEMENTED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A child that died before its first step is no work, and its goal goes once to another brain."
+    },
+    "fleet/DEAD-CHILD-LEFT-WORK": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A change made before the end still counts."
+    }
+  }
+}

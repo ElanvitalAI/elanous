@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-97F3B4A70EC83C3C7335-13-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-FAIL-STRUCT-97F3B4A70EC83C3C7335-13-PROOF",
+      "reason": "Individual landings and parked cars do not generate false stall reports; a real stall still does."
+    }
+  }
+}

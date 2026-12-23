@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/TRAIN-INDIVIDUAL-HOST-SLOT-RESERVE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Eight individual checks respect measured host capacity while cached probes are reused."
+    }
+  }
+}

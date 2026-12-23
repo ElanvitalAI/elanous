@@ -1,0 +1,53 @@
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { runHandWtAge, sweepHandDisk, type HandWtAgeDeps } from '../../../kit/reap/hand-wt-age.js';
+import { readResourceLedger } from '../../../resource-ledger/resource-ledger.js';
+import { foldWorld } from '../../../resource-ledger/world-registry.js';
+import type { SimWorldScenario } from '../types.js';
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'GUARDIAN-HOST-HYGIENE-CONTINUOUS',
+  title: 'Reclaim idle completed work and release a disk reservation in the same sweep',
+  async run(ctx) {
+    const home = realpathSync(ctx.universeRoot);
+    const root = join(home, 'hands');
+    const stateRoot = join(home, 'state');
+    const store = join(stateRoot, 'agent-missions');
+    const batch = join(home, 'fleet-work', 'batch');
+    const tree = (name: string) => join(batch, name);
+    mkdirSync(store, { recursive: true });
+    for (const name of ['done', 'running', 'unknown']) mkdirSync(join(tree(name), '.git'), { recursive: true });
+    const now = new Date(Date.now() + 24 * 3600_000);
+    for (const name of ['done', 'running']) writeFileSync(join(store, name + '.json'), JSON.stringify({
+      cwd: tree(name), status: name === 'done' ? 'completed' : 'running', updatedAt: new Date(Date.now() + 1000).toISOString(),
+    }));
+    let free = 16 * 1024;
+    const deps: HandWtAgeDeps = {
+      now: () => now, freeMb: () => free, busyPaths: () => [],
+      git: args => ({ status: 0, stdout: ['remote', 'rev-parse', 'ls-remote'].includes(args[0]!) ? 'saved\n' : '' }),
+      removeDir: dir => { rmSync(dir, { recursive: true }); free += 15 * 1024; return true; },
+    };
+    const path = join(home, 'ledger.jsonl');
+    const actor = { id: 'vm:worker', kind: 'vm' as const };
+    const options = { path, actorOf: () => actor, isLocal: () => false };
+    const prior = runHandWtAge({ root, homeDir: home, stateRoot, apply: true }, { ...deps, busyPaths: () => [batch, tree('done'), tree('running'), tree('unknown')] });
+    sweepHandDisk(['worker'], { ...options, now: new Date(now.getTime() - 1000), ask: () => ({
+      schema: 'hand-wt-age-answer/1', root, last: prior, freeMbNow: free, running: false, started: true,
+    }) });
+    const initial = foldWorld(readResourceLedger(path), now).actors.find(a => a.id === actor.id)?.meta;
+    const last = runHandWtAge({ root, homeDir: home, stateRoot, apply: true }, deps);
+    const result = sweepHandDisk(['worker'], { ...options, now, ask: () => ({
+      schema: 'hand-wt-age-answer/1', root, last, freeMbNow: free, running: false, started: true,
+    }) })?.[0];
+    const after = foldWorld(readResourceLedger(path), now).actors.find(a => a.id === actor.id)?.meta;
+    const observed = { initial, result, after, kept: last.kept, removed: last.removed.length,
+      done: existsSync(tree('done')), running: existsSync(tree('running')), unknown: existsSync(tree('unknown')) };
+    ctx.recorder.event('hygiene-sweep', observed);
+    if (initial?.health !== 'reserved' || result?.change !== 'released' || after?.health !== 'healthy' || after.diskHold !== null
+      || observed.done || !observed.running || !observed.unknown || last.kept['mission-running'] !== 1
+      || last.kept['mission-status-unreadable'] !== 1 || last.removed.length !== 1) {
+      return { ok: false, reason: 'hygiene-sweep', diff: JSON.stringify(observed) };
+    }
+    return { ok: true };
+  },
+}];

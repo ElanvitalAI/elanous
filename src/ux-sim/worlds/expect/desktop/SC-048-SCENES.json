@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SC-048-SCENES": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Runs the chat, umbrella map and safety, and guided tour and safety scenarios."
+    }
+  }
+}

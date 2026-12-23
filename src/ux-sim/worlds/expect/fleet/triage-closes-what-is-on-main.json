@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/TRIAGE-CLOSES-WHAT-IS-ON-MAIN": {
+      "expect": "green",
+      "greenSince": "TRIAGE-CLOSES-WHAT-IS-ON-MAIN",
+      "reason": "A conflicting PR whose lines are all on main is closed with the commit that brought them, one of three equal PRs stays, and half-landed, money and customer PRs stay open."
+    }
+  }
+}

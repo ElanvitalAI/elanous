@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/CLAUDE-ACCOUNT-SWITCH-IDENTITY-ISOLATION":{"expect":"green","greenSince":"2026-12-18","reason":"Synthetic CLI events exercise account identity isolation and supply deduplication."}}}

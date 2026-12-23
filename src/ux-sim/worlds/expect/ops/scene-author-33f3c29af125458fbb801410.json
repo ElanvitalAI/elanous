@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SCENE-AUTHOR-33F3C29AF125458FBB801410": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The train shard excludes hosts below the RAM floor."
+    }
+  }
+}

@@ -1,7 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/PAVILION-BRAND-PANEL": { "expect": "green", "reason": "Project kit, background-only prompt, local copy, booth assignment and print PNG.", "greenSince": "2026-12-14" },
-    "desktop/PAVILION-BRAND-PANEL-EDGES": { "expect": "green", "reason": "Font fallback, safe-area warning and failed-engine output refusal.", "greenSince": "2026-12-14" }
-  }
-}

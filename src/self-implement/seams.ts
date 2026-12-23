@@ -28,6 +28,7 @@ import { promisify } from 'node:util';
 import { configuredWorktreeRoot, getUserConfig, resolveActiveProvider, resolveRoleLlm } from '../user-config.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { addHarnessQueue } from '../harness/harness-queue.js';
+import { withGitLimiterForArgv } from '../harness/git-limiter.js';
 import { readFollowUpMode } from './follow-up-goals.js';
 import { getProviderForConfig, NoLlmProviderAvailableError } from '../llm.js';
 import { lookupLlmTierSpec } from '../model-tier/llm-tier-map.js';
@@ -38,6 +39,9 @@ import { recordHarnessWorktreeGoalMetadata, recordHarnessWorktreeProvenance, typ
 import { runGitCommand } from '../git-fs/runner.js';
 import { BENCH_LABEL, BENCH_LOG_CATEGORY, benchIdFromBase, parseBenchArmBranch } from '../bench/bench.js';
 import { provisionDerivedUniverse } from '../instance/provision.js';
+import { acpModelForTier } from '../llm/acp-llm/backends.js';
+import { supervisorBrainGone } from './supervisor-brain.js';
+import { PAID_FALLBACK_ENV } from '../kit/resource-facts/paid-provider.js';
 import { BRAIN_NAMES, capsuleProvenance, RELAY_PIN_NAMES } from '../worker/fleet-capsule-brain.js';
 import { CAPSULE_CODEX_PATH_ENV_KEYS } from '../agent/identity-env.js';
 import { defaultRunCmd, type RunCmd, DEFAULT_GATE_STEPS, runIntegrityGate, type GateResult, type GateStepName } from '../autopilot/build/integrity-gate.js';
@@ -87,7 +91,7 @@ import { GoalRunStore, type GoalPriorRuns } from './goal-run-store.js';
 import { addedExportedFunctionParameters, removedExportedSymbols, requiredExportFieldsAdded } from '../../scripts/ci-typecheck-changed.js';
 import { TSC_HEAP_MB, assessTypecheckExecution, classifyTypecheckErrors, diffTypecheckDiagnostics, promotedConsumersFromDiff, readTestTypecheckBaseline, resolveTypecheckConfig, type MissingTypecheckGateConfig, type ResolvedTypecheckConfig, type TypecheckError, type TypecheckExecutionResult, type TypecheckNoInspectionReason } from '../typecheck-ratchet.js';
 import { loadFleetPoolPolicy } from '../worker/fleet-pool.js';
-import { withTscSlot } from '../kit/tsc-radius/live.js';
+import { hostCheckGb, withTscSlot } from '../kit/tsc-radius/live.js';
 import { nestCapReached, childNestEnv, nestInfo } from '../agent/nest-depth.js';
 import { harnessBoundaryEnv, harnessBoundaryRequestsEnv, harnessBoundaryResponsesEnv, harnessSpaceEnv, getHarnessSpace, normalizeSpaceId, getHarnessRunId, resolveRunIdentity } from '../harness/harness-space.js';
 import { debug } from '../debug/log.js';
@@ -270,10 +274,11 @@ export function createSelfImplementControlBrain(opts: Omit<LlmControlBrainOpts, 
   //   brain 을 돌려준다 — 생성 시점에 throw 하면 implement seam 전체가 자식을 띄우기도 전에 죽는다
   //   (0.2.23 게이트 회귀 · 자식 LLM 은 따로 정해질 수 있다). provider 결정은 decide 시점 streamLLM 이 다시 한다.
   //   ⛔ 다른 오류(예: provider 충돌)는 그대로 던진다.
+  const onCallError = opts.onCallError ?? ((error: unknown): void => { const gone = supervisorBrainGone(error); if (gone) throw gone; });
   const deferred = (error: unknown): ReturnType<typeof createLlmControlBrain> => {
     if (!(error instanceof NoLlmProviderAvailableError)) throw error;
     debug.log('self-implement', 'brain.model', { provider: null, model: opts.model ?? null, source: 'unresolved-deferred' }, { level: 'warn' });
-    return createLlmControlBrain({ ...opts, systemHint: SELF_IMPLEMENT_COMPLETION_REPORT_HINT });
+    return createLlmControlBrain({ ...opts, onCallError, systemHint: SELF_IMPLEMENT_COMPLETION_REPORT_HINT });
   };
   let role: ReturnType<typeof resolveRoleLlm>;
   try {
@@ -292,11 +297,13 @@ export function createSelfImplementControlBrain(opts: Omit<LlmControlBrainOpts, 
   } catch (error) {
     return deferred(error);
   }
-  const budget = !opts.model && !explicit ? lookupLlmTierSpec(provider, 'budget') : undefined;
-  const model = opts.model ?? (explicit ? role.model : budget!.model);
-  const source = opts.model ? 'caller' : explicit ? role.source : 'tier-budget';
+  // A body whose own brain is a subscription ref (hq:agy · agy:…) is supervised by it, not by the paid ladder of the provider named beside it.
+  const own = !opts.model && !explicit ? acpModelForTier(getUserConfig().llm?.model, 'budget') : null;
+  const budget = !opts.model && !explicit && !own ? lookupLlmTierSpec(provider, 'budget') : undefined;
+  const model = opts.model ?? (explicit ? role.model : own ?? budget!.model);
+  const source = opts.model ? 'caller' : explicit ? role.source : own ? 'own-subscription' : 'tier-budget';
   debug.log('self-implement', 'brain.model', { provider, model, source });
-  return createLlmControlBrain({ ...opts, model, provider,
+  return createLlmControlBrain({ ...opts, model, provider, onCallError,
     ...(budget?.reasoningLevel ? { reasoningLevel: budget.reasoningLevel } : {}),
     systemHint: SELF_IMPLEMENT_COMPLETION_REPORT_HINT });
 }
@@ -408,9 +415,9 @@ const execFileAsync = promisify(execFile);
  *  그 국소 stall 을 제거한다(초대형 diff 방어). maxBuffer 는 diff 절단 방지로 넉넉히. */
 async function gitAsync(cwd: string, argv: string[]): Promise<{ ok: boolean; out: string }> {
   try {
-    const { stdout, stderr } = await execFileAsync('git', argv, {
+    const { stdout, stderr } = await withGitLimiterForArgv(['git', ...argv], () => execFileAsync('git', argv, {
       cwd, encoding: 'utf8', timeout: GIT_TIMEOUT, maxBuffer: 64 * 1024 * 1024,
-    });
+    }));
     return { ok: true, out: `${stdout ?? ''}${stderr ?? ''}` };
   } catch (e) {
     const err = e as { stdout?: string; stderr?: string };
@@ -446,6 +453,10 @@ export function assertBaseBranchOnOrigin(cwd: string, base: string | undefined):
   const resolvedBase = base === DEFAULT_BRANCH_WORKTREE_BASE ? resolveDefaultBranchBase(cwd) ?? base : base;
   if (!resolvedBase) return resolvedBase;
   if (branchName(defaultBranchRef(cwd) ?? '') === branchName(resolvedBase)) return branchName(resolvedBase);
+  // DRAFT-PR-BASE-IS-A-BRANCH: a fleet body starts at the exact commit HQ sent, and a pull request opens against a branch. Work that started
+  // at a commit opens against the default branch (12-23: no draft for it, so 76 minutes of work began again from nothing).
+  const main = defaultBranchRef(cwd);
+  if (main && /^[0-9a-f]{40}$/.test(resolvedBase) && git(cwd, ['merge-base', resolvedBase, main]).ok) return branchName(main);
   const remote = git(cwd, ['ls-remote', '--exit-code', '--heads', 'origin', branchName(resolvedBase)]);
   if (!remote.ok) {
     throw new Error(`base 브랜치 ${branchName(resolvedBase)} 가 origin 에 없다 — 먼저 push 하거나 origin 브랜치를 base 로 지정하라`);
@@ -554,6 +565,25 @@ export function commitTitles(cwd: string): string[] {
   return log.ok
     ? log.out.split('\n').map((title) => title.trim()).filter(Boolean)
     : [];
+}
+
+/** REPAIR-REVIEW-FROM-START: a repair works on a pull request that is already there. On 2026-12-23 the review of a right repair read the whole
+ *  pull request as the body's work and asked to delete its test. The body did, and no later round could pass. The review gets what this run
+ *  changed, and the names of what was there before. Null: not a repair, or its start is not known, and the review reads the whole request. */
+export function repairReviewScope(cwd: string, env: Readonly<Record<string, string | undefined>>): { diff: string; note: string } | null {
+  const marker = env.ELANOUS_ELAN_BODY && env.TMPDIR && join(env.TMPDIR, 'repair-gate.json');
+  if (!marker || !existsSync(marker)) return null;
+  const { base, start } = JSON.parse(readFileSync(marker, 'utf8')) as { base?: string; start?: string };
+  if (!/^[a-f0-9]{40,64}$/.test(start ?? '') || !/^[a-f0-9]{40,64}$/.test(base ?? '')) return null;
+  // A merge of main during the run is not the run's work, so the newest main counts and the marker's base only when there is none.
+  const main = prOwnChangedFiles(cwd), own = main.files ? main : prOwnChangedFiles(cwd, gitAt(cwd), base);
+  const before = git(cwd, ['diff', '--name-only', '--no-renames', '-z', `${base}...${start}`]);
+  if (!own.files || !before.ok) return null;
+  const given = before.stdout.split('\0').filter(Boolean), files = [...new Set([...own.files, ...given])];
+  const diff = git(cwd, ['diff', '--no-color', start!, '--', ...files]);
+  if (!diff.ok) return null;
+  const names = given.slice(0, 12).join(', ') + (given.length > 12 ? ` and ${given.length - 12} more` : '');
+  return { diff: diff.stdout, note: `This run repairs an open pull request. The diff is only what this run changed. These files were in the pull request before the run: ${names}. The run did not add them. Do not ask to remove one of them. A test among them that this diff deletes is a must-fix.` };
 }
 
 /** worktree 의 미커밋 변경 diff(untracked 포함) — 하니스 Review critique(PR 개설 前)·품질 리뷰용.
@@ -716,9 +746,51 @@ export function commitWorktree(cwd: string, message: string): { ok: boolean; out
   return commit;
 }
 
+// Scene registrations are resolved from the repair worktree, never from the supervising checkout.
+export async function runRepairScenes(cwd: string, changed: string[], capMs: number, started: number, run: RunCmd, base: string) {
+  const fail = (log: string) => ({ passed: false, testStepExecuted: false, log });
+  const { discoverSimWorldIds } = await import('../ux-sim/sim-world/world-registry.js');
+  const { loadSimWorldPack } = await import('../ux-sim/sim-world/pack-loader.js');
+  const root = join(cwd, 'src/ux-sim/worlds');
+  const selected: Array<{ world: string; id: string }> = [];
+  const covered = new Set<string>();
+  try {
+    for (const world of discoverSimWorldIds(root)) {
+      const sources = new Map<string, string>();
+      const pack = loadSimWorldPack(world, root, (id, source) => sources.set(id, relative(cwd, source)));
+      for (const scene of pack.scenarios) {
+        const expectation = `src/ux-sim/worlds/expect/${world}/${scene.id}.json`;
+        if (changed.includes(scene.module) || changed.includes(sources.get(scene.id) ?? '') || changed.includes(expectation)) {
+          selected.push({ world, id: scene.id });
+          covered.add(expectation);
+          covered.add(scene.module);
+          const source = sources.get(scene.id);
+          if (source) covered.add(source);
+        }
+      }
+    }
+  } catch (error) {
+    return fail(`Repair scene inventory unavailable: ${String(error)}`);
+  }
+  if (!selected.length) return fail('No focused repair tests found');
+  const uncovered = changed.filter(path => !covered.has(path));
+  if (uncovered.length) return fail(`No focused repair tests found for: ${uncovered.join(', ')}`);
+  let executed = false;
+  const logs: string[] = [];
+  for (const scene of selected) {
+    const remaining = capMs - (Date.now() - started);
+    if (remaining <= 0) return { ...fail('Repair test wallclock exhausted during scene execution'), testStepExecuted: executed };
+    const result = await run('bun', ['bin/elanous.mjs', '--test', 'sim', 'world', 'run', scene.world, '--only', scene.id, '--seed', '1'], cwd, remaining);
+    executed = true;
+    logs.push(`${result.stdout}${result.stderr}`);
+    if (result.code !== 0 || result.timedOut) return { ...fail(logs.join('\n')), testStepExecuted: true };
+  }
+  return { passed: true, testStepExecuted: true, log: logs.join('\n'), scopeReason: 'repair-focused', measuredFileCount: changed.length, comparisonBase: base };
+}
+
 // A repair already has a PR. Its pre-push hook checks changed types and the PR runs pregate.
 // Keep a single test invocation here so baseline replays cannot restart the wallclock.
-async function repairGate(cwd: string, marker: string, run: RunCmd = defaultRunCmd) {
+export async function repairGate(cwd: string, marker: string, run: RunCmd = defaultRunCmd) {
   const started = Date.now();
   const { base, capMs: requested } = JSON.parse(readFileSync(marker, 'utf8'));
   const fail = (log: string) => ({ passed: false, testStepExecuted: false, log });
@@ -743,7 +815,7 @@ async function repairGate(cwd: string, marker: string, run: RunCmd = defaultRunC
   const testArgs = [...focused].sort().map(t => './' + t);
   const remaining = capMs - (Date.now() - started);
   debug.log('self-implement', 'gate.repair', { capMs, remaining, testArgs, base: delta.mergeBase });
-  if (!testArgs.length) return fail('No focused repair tests found');
+  if (!testArgs.length) return runRepairScenes(cwd, delta.files, capMs, started, run, delta.mergeBase);
   if (remaining <= 0) return fail('Repair test wallclock exhausted during selection');
   const result = await runIntegrityGate(cwd, { steps: ['test'], testArgs,
     runCmd: (cmd, args, dir) => run(cmd, args, dir, remaining) });
@@ -779,7 +851,7 @@ export function runChildTypecheck(cwd: string, cmd: string, args: string[]): Typ
   const result = withTscSlot('affected', 'child-harness', () => {
     const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 180_000, maxBuffer: 32 * 1024 * 1024, env });
     return { out: `${r.stdout ?? ''}${r.stderr ?? ''}`, status: r.status, signal: r.signal, error: r.error, durationMs: Date.now() - startedAt };
-  }, log, 'tsc', 'required', { reservationGb: budgetMb / 1024 });
+  }, log, 'tsc', 'required', { reservationGb: hostCheckGb() ?? budgetMb / 1024 }); // where bodies hold seats, a check takes its own size beside them
   return 'refused' in result
     ? { out: '', status: null, signal: null, error: new Error(`TSC slot refused: ${result.refused}`), durationMs: Date.now() - startedAt }
     : result;
@@ -1174,6 +1246,10 @@ export interface DefaultSeamsOptions {
    *  agent-substrate·staged 하니스와 동일 엔진) 배선. 미주입 시 reviewDiff 미노출(gate 통과=바로 병합결정·
    *  리뷰 스킵). dev-harness 의 llmReview 와 동일 형태(streamLLM 래퍼). */
   llmReview?: (prompt: string) => Promise<string>;
+  /** The brain of the preparation calls (goal elaboration · rework classification) — the brain door's, not the reviewer's. Absent = llmReview. */
+  prepareLLM?: (prompt: string) => Promise<string>;
+  /** The brain of the between-round judgments (rework budget · diagnosis · escalation triage) of a run pinned to one brain. Absent = llmReview. The diff review never uses it. */
+  judgmentLLM?: (prompt: string) => Promise<string>;
   /** ACP transport seam for test-universe rework judgment. */
   reworkAcp?: import('../kit/authoring-llm/index.js').AuthoringAcpDeps;
   /** Optional independent reviewer for reviewDiff only; other judgment calls retain llmReview. */
@@ -1665,6 +1741,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
     return { runId, ordinal };
   };
   const reworkJudge = async (prompt: string): Promise<string> => {
+    if (o.judgmentLLM) return o.judgmentLLM(prompt);
     try {
       return await o.llmReview!(prompt);
     } catch (error) {
@@ -2054,7 +2131,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       const brainEnv: Record<string, string> = {};
       if (capsuleRoot) {
         for (const key of [
-          ...BRAIN_NAMES, ...RELAY_PIN_NAMES,
+          ...BRAIN_NAMES, ...RELAY_PIN_NAMES, PAID_FALLBACK_ENV,
           'ELANOUS_CAPSULE_PROD_DISPATCH',
           'ELANOUS_REMOTE_CODEX_ACCESS_ONLY',
           'ELANOUS_SIM_UNIVERSE', 'ELANOUS_UX_SIM_RUN_ID',
@@ -2072,7 +2149,11 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       } : o.childEnv;
       // A repair starts on an existing PR diff. Only changes since this launch count on a capped exit.
       const startHead = git(cwd, ['rev-parse', '--verify', 'HEAD']);
-      const measureChanges = (transcript: string) => {
+      const treeNow = () => [['rev-parse', 'HEAD'], ['status', '--porcelain', ...NOT_OUR_OWN_LEAVINGS], ['diff', 'HEAD', ...NOT_OUR_OWN_LEAVINGS]].map(a => git(cwd, a).out).join('\n');
+      const startTree = treeNow();
+      const measureChanges = (transcript: string, dead: boolean) => {
+        // DEAD-CHILD-NOT-IMPLEMENTED: a child that went down before its first tool call changed nothing, whatever the tree held before it.
+        if (dead && startHead.ok && treeNow() === startTree) return false;
         if (!retryMultiplier && !exhaustedBudget(transcript)) return worktreeHasChanges(cwd, harnessSeededPaths ?? []);
         if (!startHead.ok || !startHead.stdout.trim()) throw Error('missing start HEAD');
         const paths = [...NOT_OUR_OWN_LEAVINGS, ...(harnessSeededPaths ?? []).map(p => `:(exclude)${p}`)];
@@ -2083,7 +2164,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       };
       // Measurement happens after child exit. Its failures must never trigger a transport fallback.
       const childChanged = (transcript: string, timedOut: boolean, reached: boolean, toolCalls: number) => {
-        try { return measureChanges(transcript); }
+        try { return measureChanges(transcript, !timedOut && !reached && toolCalls === 0); }
         catch (error) {
           return {
             ok: false, summary: `Unable to measure implementation changes: ${String(error)}`,
@@ -2195,11 +2276,11 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
             const report = buildImplementReport(res.transcript, { ...(bootReason ? { bootReason } : {}), changed, toolCalls: res.toolCalls, reached: res.reachedCompletion, timedOut: res.timedOut, ...(res.ptyId ? { ptyId: res.ptyId } : {}) });
             const exitTag = formatImplementExitTag({ ...exitFacts, reached: res.reachedCompletion });
             return {
-              ok: changed && !res.timedOut,
+              ok: changed && !res.timedOut && !res.supervisorGone,
               ...(completionDisposition ? { completionDisposition } : {}),
               // ★ I-9 — 두 갈래가 **같은 조립기**를 쓴다(갈래마다 짜면 한쪽만 정직해진다).
               ...report,
-              summary: `${!changed && exhaustedBudget(res.transcript) ? budgetMarker + ' ' : ''}${report.summary}${exitTag ? ` [${exitTag}]` : ''}`,
+              summary: `${res.supervisorGone ? `${res.supervisorGone}\n\n` : ''}${!changed && exhaustedBudget(res.transcript) ? budgetMarker + ' ' : ''}${report.summary}${exitTag ? ` [${exitTag}]` : ''}`,
               toolCalls: res.toolCalls,
               terminalStatus: { reached: res.reachedCompletion, changed, toolCalls: res.toolCalls, timedOut: res.timedOut },
             };
@@ -3087,7 +3168,10 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       //    그래서 `diffOutsideClaims[].result`(*"깨뜨려서 검증"* 의 출력을 나르는 셋째 칸)가 **한쪽에서만
       //    빠져도 컴파일이 통과**했다(런타임은 흐르는데 타입이 모르는 상태).
       reviewDiff: async (cwd: string, ctx?: ReviewDiffContext) => {
-        const diff = await (o.reviewScopeDiff ?? reviewScopeDiff)(cwd, 'origin/main', ctx?.runId);   // ★ JDG-T2 — 미커밋분만이 아니라 PR 이 담을 전부
+        const whole = await (o.reviewScopeDiff ?? reviewScopeDiff)(cwd, 'origin/main', ctx?.runId);   // ★ JDG-T2 — 미커밋분만이 아니라 PR 이 담을 전부
+        const repair = whole === REVIEW_SCOPE_UNMEASURABLE ? null : repairReviewScope(cwd, o.repairGateEnv ?? process.env);
+        const diff = repair?.diff ?? whole;
+        if (repair) debug.log('self-implement', 'review.repair-scope', { chars: diff.length, wholeChars: whole.length, ...(ctx?.runId ? { runId: ctx.runId } : {}) });
         if (diff === REVIEW_SCOPE_UNMEASURABLE) {
           debug.log('self-implement', 'review.done', {
             verdict: 'fail', reviewed: false, reason: 'unmeasurable-scope',
@@ -3127,6 +3211,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
         const intentInput = toReviewIntentInput(ctx);
         const phaseIntent = intentInput ? buildReviewIntent(intentInput) : 'self-implement 변경 리뷰';
         const evidenceNote = [
+          repair?.note, // first: the prompt keeps the head of these notes
           ctx?.gateEvidenceNote,
           ...(ctx?.goalDocumentPath ? [`Harness-authored goal document path (not child-authored): ${ctx.goalDocumentPath}`] : []),
         ].filter((note): note is string => Boolean(note?.trim())).join('\n') || undefined;
@@ -3198,9 +3283,9 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       //   고칠지(방향)"로 1스텝 진단. 사람이 하던 외부 진단을 내부화 → fixing agent 가 raw 재시도 아닌 근본
       //   소화(C1 Bug2 "replace it with" 자기모순류를 스스로 진단). llmReview(동일 LLM 래퍼) 재사용·fail-soft.
       judgmentCallLLM: async ({ prompt }) => reworkJudge(prompt),
-      classifyCallLLM: async ({ prompt }) => o.llmReview!(prompt),
+      classifyCallLLM: async ({ prompt }) => (o.prepareLLM ?? o.llmReview!)(prompt),
       // E1 GOAL-ELABORATE-ON-ARRIVAL — 착수 구체화 카드 작성·판정(같은 LLM 래퍼 · 실패는 카드 없이 진행).
-      elaborateCallLLM: async ({ prompt, systemPrompt }) => o.llmReview!(systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt),
+      elaborateCallLLM: async ({ prompt, systemPrompt }) => (o.prepareLLM ?? o.llmReview!)(systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt),
       diagnose: async ({ runId, note, kind, round, goal, history, supervisorDecisionHistory = [], judgePredictionAccuracy: predictionAccuracy, effectiveMax, priorRuns, reviewFindingTelemetry, refutations = [], refutationRound, purpose = 'budget' }: DefaultSeamsDiagnoseInput): Promise<string> => {
         const goalDigest = supervisorGoalDigest(goal, 3000);
         const predictionAccuracyForPrompt = predictionAccuracy
@@ -3353,7 +3438,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
             '이전 라운드 이력:', tailWithOmissionMarker(history.map((item, index) => `[${index + 1}] ${item}`).join('\n'), 2400),
           ].join('\n');
           try {
-            const out = await (o.recoveryLLM ?? o.llmReview!)(prompt);
+            const out = await (o.recoveryLLM ?? o.judgmentLLM ?? o.llmReview!)(prompt);
             const judgement = out.trim().startsWith('TRIAGE:') ? out.slice(0, 2500) : '';
             debug.log('self-implement', 'diagnose.done', { runId, kind, round, purpose, chars: judgement.length, goalChars: goal.length, digestChars: goalDigest.text.length });
             return judgement;

@@ -35,7 +35,7 @@ test('publish hold signals route measured auto-approval to a human before the fa
     runId: 'publish-hold-simulation',
     input: { version: '0.3.7', previousVersion: '0.3.6' },
     outputs: {
-      gate: { outcome: 'ok', introduced: [] },
+      gate: { outcome: 'ok', verdict: 'pass', introduced: [] }, // an «ok» without a verdict is unmeasured (auto-approve-node.ts)
       prepare: { outcome: 'ok', out, candidate: join(out, 'dist', 'elanous.tgz'), commit: 'a'.repeat(40) },
       upgrade: { outcome: 'ok' },
       tui: { outcome: 'ok', regress: { pass: 7, fail: 0,
@@ -202,12 +202,22 @@ test('release simulation runs the real release graph with injected node outcomes
     expect(result.cases.find((item) => item.id === 'baseline-full-graph')).toMatchObject({
       checks: { events: true }, injectedEvidence: { eventTrace: { pass: true, matched: 2, missing: [] } },
     });
+    // One trace across the owner approval: a listener that joined before the pause still hears every node after it.
+    const wholeRun = result.cases.find((item) => item.id === 'baseline-full-graph')!;
+    const approval = wholeRun.path.indexOf('approve-win-signed-upload');
+    expect(approval).toBeGreaterThan(0);
+    const afterApproval = wholeRun.path.slice(approval + 1);
+    expect(afterApproval.length).toBeGreaterThan(0);
+    const heard = wholeRun.ledgerEvents.filter((row) => row.event === 'node-start' && row.observedBy === 'GraphEventBus').map((row) => row.nodeId);
+    expect(afterApproval.filter((nodeId) => !heard.includes(nodeId))).toEqual([]);
     expect(result.cases.find((item) => item.id === 'gate-attribution-incomplete')).toMatchObject({
-      pass: true, status: 'failed', path: ['version-release', 'traffic-cut-start', 'cutoff', 'pre-gate-join', 'gate', 'gate-triage', 'traffic-failed-restore', 'failed'],
-      injectedEvidence: { actualGateTriage: { gate: { outcome: 'error', introduced: [] }, triage: { outcome: 'ok', classification: 'unmeasured' } } },
+      pass: true, status: 'awaiting-approval', path: ['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown',
+        'traffic-cut-start', 'cutoff', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep',
+        'gate', 'cloud-leave-error', 'gate-triage', 'gate-heal-decision'],
+      injectedEvidence: { actualGateTriage: { gate: { outcome: 'error', introduced: [] }, triage: { outcome: 'fail', classification: 'unmeasured' } } },
     });
     const threeRegressions = result.cases.find((item) => item.id === 'gate-three-new-regressions')!;
-    expect(threeRegressions).toMatchObject({ pass: true, status: 'failed', checks: { adaptiveRepair: true },
+    expect(threeRegressions).toMatchObject({ pass: true, status: 'awaiting-approval', checks: { adaptiveRepair: true },
       injectedEvidence: { adaptiveRepair: { disposition: 'append-repair-and-resume', appendCount: 1 } } });
     expect(threeRegressions.path.filter((nodeId) => nodeId === 'gate')).toHaveLength(2);
     expect(threeRegressions.path.some((nodeId, index, path) => /^gate-repair-[a-f0-9]{12}$/.test(nodeId)
@@ -309,10 +319,10 @@ test('release simulation runs the real release graph with injected node outcomes
     }, injectedEvidence: {
       invalidWaiverRejected: true, invalidAttemptUnchanged: true, movedTipWaiverRefused: true, movedTipAttemptUnchanged: true,
       regateFailed: true, regatePartial: { requested: true, applied: false, auto: true },
-      gateRuns: 2, sameTipWaiver: true, acceptedIssuesOk: true, notesOk: true, releaseTailOk: true,
+      gateRuns: 2, sameTipWaiver: true, acceptedIssuesOk: true, notesOk: true, releaseTailOk: true, deliveryErrors: [],
     } });
     const measuredRegression = result.cases.find((item) => item.id === 'gate-measured-regression-adaptive-repair')!;
-    expect(measuredRegression).toMatchObject({ pass: true, status: 'failed', checks: { adaptiveRepair: true }, injectedEvidence: {
+    expect(measuredRegression).toMatchObject({ pass: true, status: 'awaiting-approval', checks: { adaptiveRepair: true }, injectedEvidence: {
       actualGateTriage: { triage: { classification: 'regression', adaptiveHeal: { disposition: { action: 'append-repair-and-resume' } } } },
       adaptiveRepair: { disposition: 'append-repair-and-resume', appendCount: 1 },
     } });
@@ -419,7 +429,20 @@ test('release simulation runs the real release graph with injected node outcomes
     expect(eventRegression.cases.find((item) => item.id === 'cut-tip-moved-after-resume')?.checks)
       .toMatchObject({ status: true, events: false });
     const unattributedGate = result.cases.find((item) => item.id === 'gate-attribution-incomplete')!;
-    expect(unattributedGate.path).toContain('traffic-failed-restore');
+    // #35810 moved the terminal failure behind the owner decision; prove both halves of that boundary.
+    for (const id of ['gate-attribution-incomplete', 'gate-three-new-regressions', 'gate-host-occupied',
+      'gate-measured-regression-adaptive-repair']) {
+      const gateCase = result.cases.find((item) => item.id === id)!;
+      expect(gateCase.path.at(-1), id).toBe('gate-heal-decision');
+      expect(gateCase.path, id).not.toContain('traffic-failed-restore');
+      expect(gateCase.path, id).not.toContain('failed');
+      const rejected = gateCase.injectedEvidence.rejectedHeal as { pendingNode: string; status: string; path: string[]; dispatchedNodes: string[] };
+      expect(rejected, id).toMatchObject({ pendingNode: 'gate-heal-decision', status: 'failed' });
+      expect(rejected.path.slice(-2), id).toEqual(['traffic-failed-restore', 'failed']);
+      expect(rejected.path, id).not.toContain('publish');
+      expect(rejected.path, id).not.toContain('npm-publish');
+      expect(rejected.dispatchedNodes.every((node) => rejected.path.includes(node)), id).toBe(true);
+    }
     const unattributedRun = JSON.parse(readFileSync(unattributedGate.statePath, 'utf8')) as {
       nodes: Array<{ nodeId: string; output?: string }>;
     };

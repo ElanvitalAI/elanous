@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-02242DCE78E3490DE767-172-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FAIL-STRUCT-02242DCE78E3490DE767-172",
+      "reason": "Two native Codex login observations keep one warning row routed to GUARDIAN with exactly one handoff mail, no new cell, and a stale heal proof refused. With the GUARDIAN routing disabled the same scene goes red."
+    }
+  }
+}

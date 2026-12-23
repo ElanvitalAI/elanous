@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
+import { runGhCliWithResult, runGhCliWithResultAsync } from '../../git-fs/gh-cli.js';
+import { gitPushTimeoutMs } from '../../git-fs/push-policy.js';
 import { gitAt } from '../../git-fs/smart-run.js';
 import { opsNumber } from '../../kit/ops-values/reader.js';
 
@@ -23,22 +24,28 @@ const keyOf = (p: Repair) => /^<!-- main-repair:([a-f0-9]{24}) -->\s*$/m.exec(p.
 const order = (a: Repair, b: Repair) => Number(a.draft) - Number(b.draft) || a.number - b.number;
 export const repairCap = (root?: string) => opsNumber('main-red.yaml#open_repair_cap', root);
 
-export function repairIo(cwd: string, title?: string) {
+const OPEN_REPAIRS = ['api', '--paginate', 'repos/{owner}/{repo}/pulls?base=main&state=open&per_page=100', '--jq',
+  '.[] | select(.head.repo.id == .base.repo.id and (.head.ref | startswith("fleet/main-red-"))) | {number,branch:.head.ref,head:.head.sha,draft,body:(.body // "")} | @json'] as const;
+const repairRows = (raw: string): Repair[] => raw ? raw.split('\n').map(line => JSON.parse(line)) : [];
+
+export function repairIo(cwd: string, title?: string, run = gitAt(cwd)) {
   const gh = (...args: string[]) => {
     const r = runGhCliWithResult(args, { cwd });
     if (!r.ok) throw Error(r.stderr.toString() || 'Repair PR request failed');
     return r.stdout.toString().trim();
   };
   const git = (...args: string[]) => {
-    const r = gitAt(cwd)(args);
+    // A push waits for the pre-push checks, which take longer than one git read may.
+    const r = run(args, args[0] === 'push' ? { timeoutMs: gitPushTimeoutMs() } : {});
     if (r.status !== 0) throw Error(r.stderr || 'Repair push failed');
     return r.stdout.trim();
   };
   return {
-    open(): Repair[] {
-      const raw = gh('api', '--paginate', 'repos/{owner}/{repo}/pulls?base=main&state=open&per_page=100', '--jq',
-        '.[] | select(.head.repo.id == .base.repo.id and (.head.ref | startswith("fleet/main-red-"))) | {number,branch:.head.ref,head:.head.sha,draft,body:(.body // "")} | @json');
-      return raw ? raw.split('\n').map(line => JSON.parse(line)) : [];
+    open(): Repair[] { return repairRows(gh(...OPEN_REPAIRS)); },
+    async openAhead(): Promise<Repair[]> {
+      const r = await runGhCliWithResultAsync([...OPEN_REPAIRS], { cwd });
+      if (!r.ok) throw Error(r.stderr.toString() || 'Repair PR request failed');
+      return repairRows(r.stdout.toString().trim());
     },
     check(p: Repair) {
       const path = 'repos/{owner}/{repo}/pulls/' + p.number;
@@ -56,7 +63,7 @@ export function repairIo(cwd: string, title?: string) {
         this.check(prior);
         git('fetch', 'origin', 'refs/heads/' + branch);
         if (git('rev-parse', 'FETCH_HEAD') !== prior.head) throw Error('Repair head moved');
-        if (gitAt(cwd)(['merge-base', '--is-ancestor', prior.head, 'HEAD']).status !== 0)
+        if (run(['merge-base', '--is-ancestor', prior.head, 'HEAD']).status !== 0)
           git('rebase', '--onto', prior.head, 'origin/main');
       }
       git('push', 'origin', 'HEAD:refs/heads/' + branch);
@@ -71,7 +78,7 @@ export function repairIo(cwd: string, title?: string) {
     },
   };
 }
-type Io = ReturnType<typeof repairIo>;
+type Io = Omit<ReturnType<typeof repairIo>, 'openAhead'>;
 
 export function publishRepair(key: string, body: string, io: Io, cap: number) {
   if (!/^[a-f0-9]{24}$/.test(key)) throw Error('Invalid repair key');

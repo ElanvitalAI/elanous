@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-NOT-READY-REPLACE-AGE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 SPOT-NOT-READY-REPLACE-AGE",
+      "reason": "Repeated not-ready sweeps preserve notReadySince across half-life refreshes until replace_after_min (15m), and returning to ready clears it."
+    }
+  }
+}

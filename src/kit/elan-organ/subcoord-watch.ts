@@ -126,11 +126,14 @@ export function liveSubTick(stateRoot: string, address: string, now: Date, live?
   let unanswered = cad.unansweredEventAgeMin;
   if (cad.cadence === 'event' && o.marks) {
     let all: Record<string, UnansweredMark> = {};
-    try { all = JSON.parse(readFileSync(o.marks, 'utf8')) as Record<string, UnansweredMark>; } catch { /* first read */ }
+    let readable = true;
+    // no file yet, or one that is not JSON = start over · a file that is there but could not be read is not ours to empty
+    try { all = JSON.parse(readFileSync(o.marks, 'utf8')) as Record<string, UnansweredMark>; }
+    catch (e) { readable = e instanceof SyntaxError || (e as NodeJS.ErrnoException).code === 'ENOENT'; }
     const m = firstUnanswered(all[id], lastTickMs, cad.newestInputMs ?? null);
     if (m) all[id] = m; else delete all[id];
     unanswered = m ? Math.max(0, (now.getTime() - m.firstMs) / MIN_MS) : null;
-    try { mkdirSync(dirname(o.marks), { recursive: true }); const tmp = `${o.marks}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(all)); renameSync(tmp, o.marks); } catch { /* the next read starts from the newest mtime */ }
+    if (readable) try { mkdirSync(dirname(o.marks), { recursive: true }); const tmp = `${o.marks}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(all)); renameSync(tmp, o.marks); } catch { /* the next read starts from the newest mtime */ }
   }
   const lv = live ? live(address) : undefined;
   // no tick file: an event sub is judged on its unanswered input (r1 m4) · a clock sub has no tick of its own to be late against (a body
@@ -240,7 +243,7 @@ export function subWatchStep(o: { spec: OrganSpec; now: Date; rxFile: string; po
     if (st.cells[key]) return;
     if (budget <= 0) { hold({ key, what: 'cell', cellId, title, body }); return; }
     // r1b m-e: no cell door / a refusing door → the cell stays carried (next tick again) — it leaves the carry only when filed
-    if (!o.mail?.fileGoal) { hold({ key, what: 'cell', cellId, title, body }); return; }
+    if (!o.mail?.fileGoal || o.mail.fileRoom?.() === false) { hold({ key, what: 'cell', cellId, title, body }); return; }
     budget -= 1;
     let got: string | null = null;
     try { got = o.mail.fileGoal(cellId, title, self, `ledger:${o.spec.id}:subcoord:${key}`, body, `${title} — the sub-coordinator reads its own line and the phase ledger (TC-SUBCOORD-WATCH)`); } catch { got = null; }

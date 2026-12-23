@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-B4C024D60EC355ABECFB-224-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-RECOVERY-B4C024D60EC355ABECFB-224",
+      "reason": "APP-TRY-CHANGE drift protection holds at the real AppTryChangeManager entry point, and failed recovery re-places pinned and harvests its open PR."
+    }
+  }
+}

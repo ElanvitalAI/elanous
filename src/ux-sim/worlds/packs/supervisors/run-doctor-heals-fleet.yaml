@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RUN-DOCTOR-HEALS-THE-FLEET
+    module: src/ux-sim/sim-world/supervisors/run-doctor-heals-fleet.ts
+  - id: RUN-DOCTOR-ACTS-BEFORE-IT-SWEEPS
+    module: src/ux-sim/sim-world/supervisors/run-doctor-heals-fleet.ts
+  - id: OBSERVE-LATE-ANSWER-STILL-ACTS
+    module: src/ux-sim/sim-world/supervisors/run-doctor-heals-fleet.ts
+  - id: RUN-DOCTOR-NO-THIRD-SAME-TRY
+    module: src/ux-sim/sim-world/supervisors/run-doctor-heals-fleet.ts
+  - id: RUN-DOCTOR-SLOW-HANDS-DO-NOT-HIDE-THE-FLEET
+    module: src/ux-sim/sim-world/supervisors/run-doctor-heals-fleet.ts

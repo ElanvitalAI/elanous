@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-17",
       "reason": "Real graph identity nodes carry only unchanged changes and fail closed on unmeasured HOLDs."
+    },
+    "land/GUARD-READS-CARRIED-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The last guard reads a passed check by the train's own rule: it stands over a main that moved elsewhere, and not over one that touched the change, a foreign main, another head or an old receipt."
     }
   }
 }

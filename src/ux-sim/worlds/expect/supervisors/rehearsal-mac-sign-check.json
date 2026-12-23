@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REHEARSAL-MAC-SIGN-CHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Rehearsal mac-sign-check writes a sanitized failure receipt and tickRelease records the safe refusal reason in the rehearsal receipt row."
+    }
+  }
+}

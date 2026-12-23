@@ -122,7 +122,7 @@ export function withOpsValues(file: string, doc: unknown, opts: { stateRoot?: st
   if (opts.requiredKey && r.unreadable) return undefined;
   if (!r.rows.length && !reg.keys.some(k => k.file === file && requiresMoneyApproval(k))) return doc;
   const out = applyOverlay(reg, file, doc, r.rows, (opts.now == null ? Date.now() : typeof opts.now === 'number' ? opts.now : opts.now.getTime()));
-  if (out.notes.length) { try { logDiagnostic('ops-values', 'overlay-skipped', { file, notes: out.notes.slice(0, 5) }, { level: 'warn' }); } catch { /* */ } }
+  if (out.notes.length) { try { logDiagnostic('ops-values', out.notes.every(n => n.startsWith('cut to ')) ? 'overlay-cut' : 'overlay-skipped', { file, notes: out.notes.slice(0, 5) }, { level: 'warn' }); } catch { /* */ } }
   if (r.rows.length && !opts.readonly) recordReader(stateRoot, file, r.rev, out.applied.length);
   if (opts.requiredKey && out.notes.some(note => note.startsWith(opts.requiredKey!))) return undefined;
   return out.doc;

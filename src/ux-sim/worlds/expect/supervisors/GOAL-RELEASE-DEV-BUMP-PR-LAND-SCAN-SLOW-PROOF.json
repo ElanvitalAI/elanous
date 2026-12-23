@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RELEASE-DEV-BUMP-PR-LAND-SCAN-SLOW-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-RELEASE-DEV-BUMP-PR-LAND-SCAN-SLOW-PROOF",
+      "reason": "Only a verified held dev bump avoids the per-PR forecast scan."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-024C589AEDDD1DF9975F-1344": {
+      "expect": "green",
+      "reason": "One frozen host outage stays at one incident through 265 observations; the unfenced negative control counts 265.",
+      "greenSince": "2026-12-23 FAIL-STRUCT-024C589AEDDD1DF9975F-1344"
+    }
+  }
+}

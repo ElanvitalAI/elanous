@@ -113,10 +113,12 @@ describe('TRAIN-REVIEW-SELF-DISPATCH', () => {
     expect(recorded.map(d => d.state)).toEqual(['asked']);
     expect(r.verdict).toBe('none');
     expect(r.findings[0]!.startsWith(`${REVIEWER_SUPPLY_EMPTY}:`)).toBe(true);
-    // the loop sees the head: no reviewer → one waiver card, no review
+    // the loop sees the head: no reviewer → no waiver card, stays held/waiting
     const p = planReviewTick({ now: at(1), waits: waitsOf(io, at(1)), state: emptyReviewLoopState(), runStates: new Map(), hasResult: () => false, free: 4,
       decide: () => ({ reviewer: null, line: 'reviewer=none' }), policy });
-    expect(p.steps.map(s => s.action)).toEqual(['waiver-card']);
+    expect(p.steps.map(s => s.action)).toEqual([]);
+    expect(p.waiting).toBe(1);
+    expect(p.held.map(h => h.pr)).toEqual([43150]);
   });
 
   test('wiring: a clearing admission → PASS, no ask · a FAIL admission → FAIL, no ask · unreadable PR → none, no ask', () => {

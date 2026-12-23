@@ -26,6 +26,7 @@ import type { LLMToolSpec } from '../llm/tool-spec.js';
 // mission text 를 첫 user block 으로 보내므로 system context 는 thin).
 // MB-6 polish 시 mission-type-aware system prompt 추가 후보.
 
+import { acpModelForTier } from '../llm/acp-llm/backends.js';
 import { runCoreTurn } from '../core-turn/run-core-turn.js';
 import type { CoreTurnDispatchTool, CoreTurnStopReason } from '../core-turn/types.js';
 import {
@@ -168,6 +169,8 @@ export class ElanousBuiltinTurnRunner implements LlmTurnRunner {
       result = await runCoreTurn({
         sessionId: this.options.sessionId,
         ...(userText !== undefined ? { userText } : {}),
+        // DIR-ROUTE-PIN-COORD — autopilot drives its own turns: a machine origin.
+        turnOrigin: 'machine',
         messages: this.messages,
         tools: this.options.tools,
         dispatchTool: this.options.dispatchTool,
@@ -253,6 +256,8 @@ export class ElanousBuiltinTurnRunner implements LlmTurnRunner {
         { enabled: true, applyNuance: ar.applyNuance === true },
       );
       if (!route) return undefined;
+      const own = acpModelForTier(cfg.llm.model, route.tier); // a subscription ref keeps its route
+      if (own) return own;
       logRouterDecision({
         tier: route.tier,
         model: route.model,

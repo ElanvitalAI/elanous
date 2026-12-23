@@ -2,6 +2,7 @@ import { syncParentDirectory } from '../../platform/durable-dir.js';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
+import { actionKey } from './action-receipt.js';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { withPrivateFileLock } from '../../nexus/api/private-file-lock.js';
 import { emptyGraphCapabilityRegistry, registerGraphCapabilityContract, registerGraphCapabilityProviderDeclaration,
@@ -10,7 +11,7 @@ import { emptyGraphCapabilityRegistry, registerGraphCapabilityContract, register
 const COLLECTIONS = ['scraps', 'briefings', 'design-packs', 'suggestions', 'member-app-slots'] as const;
 type Collection = typeof COLLECTIONS[number];
 type Row = Record<string, unknown>;
-type JournalRow = { collection: Collection; key: string; value: Row };
+type JournalRow = { collection: Collection; key: string; value: Row; idempotencyKey?: string };
 const MEMBER_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
 const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
@@ -87,7 +88,8 @@ function readJournal(path: string): JournalRow[] {
       const value = object(row?.value);
       if (!row || !validCollection(row.collection) || !validString(row.key) || !value)
         throw new Error('member graph store journal contains invalid record');
-      return { collection: row.collection, key: row.key, value };
+      return { collection: row.collection, key: row.key, value,
+        ...(typeof row.idempotencyKey === 'string' ? { idempotencyKey: row.idempotencyKey } : {}) };
     });
   } finally { closeSync(fd); }
 }
@@ -160,12 +162,21 @@ export function createMemberStoreProvider(options: MemberStoreOptions, access: '
       return failure('store key mismatch');
     let value: Row | null = null;
     let key: string | undefined;
+    let idempotencyKey: string | undefined;
+    let hasExplicitIdempotencyKey = false;
     if (op === 'create' || op === 'upsert') {
+      if (query.idempotencyKey !== undefined && (typeof query.idempotencyKey !== 'string' || !query.idempotencyKey.trim()))
+        return failure('invalid store idempotency key');
+      hasExplicitIdempotencyKey = typeof query.idempotencyKey === 'string';
       value = safeValue(query.value);
       if (!value || !validValue(collection, value) || value.owner !== undefined && value.owner !== owner)
         return failure('invalid owner-scoped store value');
+      idempotencyKey = actionKey('store', {
+        owner, collection, op, requestedKey, value, status: query.status,
+        ...(hasExplicitIdempotencyKey ? { requestId: query.idempotencyKey } : {}),
+      });
       key = validString(requestedKey) ? requestedKey : collection === 'scraps'
-        ? validString(value.id) ? value.id : `scrap-${createHash('sha256').update(`${context.graphId}:${context.runId}:${context.nodeId}`).digest('hex').slice(0, 32)}`
+        ? validString(value.id) ? value.id : `scrap-${idempotencyKey}`
         : value.id as string;
       if (!validString(key) || (collection === 'suggestions' || collection === 'member-app-slots') && value.id !== key ||
         collection === 'design-packs' && value.briefingId !== key) return failure('store key/value mismatch');
@@ -191,9 +202,25 @@ export function createMemberStoreProvider(options: MemberStoreOptions, access: '
           return { ok: true, outcome: 'done', result: found,
             evidence: { owner, key: requestedKey, ...(collection === 'suggestions' ? { suggestion: found } : {}) } };
         }
+        const receipt = (stored: Row) => ({
+          ok: true as const, outcome: 'done' as const, result: stored,
+          evidence: { owner, key, stored: true, idempotencyKey, effectId: key },
+        });
+        // ACTION-NODES-IDEMPOTENT (Terra must) — when the caller supplies a per-logical-write idempotencyKey, any prior
+        // matching row replays its receipt without reverting a newer value (A→B, delayed retry of A). Without an
+        // explicit key, replay only when the LATEST row matches so upsert A→B→A still writes A again.
+        let prior: JournalRow | undefined;
+        for (let i = rows.length - 1; i >= 0; i--) {
+          const row = rows[i]!;
+          if (row.collection === collection && row.key === key && (!hasExplicitIdempotencyKey || row.idempotencyKey === idempotencyKey)) {
+            prior = row;
+            break;
+          }
+        }
+        if (prior && prior.idempotencyKey === idempotencyKey) return receipt(prior.value);
         if (op === 'create' && items.has(key!)) return failure('owner-scoped store key already exists');
-        appendJournal(path, { collection, key: key!, value: value! }, options.syncParent ?? syncParentDirectory);
-        return { ok: true, outcome: 'done', result: value!, evidence: { owner, key, stored: true } };
+        appendJournal(path, { collection, key: key!, value: value!, idempotencyKey }, options.syncParent ?? syncParentDirectory);
+        return receipt(value!);
       }, 'graph.member-store', true);
     } catch { return failure('member store unavailable'); }
   };

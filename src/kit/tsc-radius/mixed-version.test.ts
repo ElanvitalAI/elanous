@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { acquireSlot, liveEntries, type SlotEntry } from './index.js';
+import { acquireSlot, liveEntries, SLOT_KINDS, type SlotEntry, type SlotKind } from './index.js';
 import { fileSlotPorts, loadTscRadiusPolicy } from './live.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,7 +21,8 @@ test('legacy writer removes a protected dead owner and can admit another compile
     // The old acquireSlot writes this filtered list under the same lock before admission.
     expect(ports.lock()).toBe(true);
     try {
-      const legacyLive = ports.read().filter((e) => ports.alive(e.pid) && ports.now() - e.startedAt < policy.leaseSec[e.kind] * 1000);
+      const isSlotKind = (k: string): k is SlotKind => (SLOT_KINDS as readonly string[]).includes(k);
+      const legacyLive = ports.read().filter((e) => ports.alive(e.pid) && isSlotKind(e.kind) && ports.now() - e.startedAt < policy.leaseSec[e.kind] * 1000);
       expect(legacyLive).toEqual([]);
       ports.write(legacyLive);
     } finally { ports.unlock(); }

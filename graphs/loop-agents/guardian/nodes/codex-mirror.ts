@@ -21,6 +21,8 @@ import { elanousCliArgv } from '../../../../src/instance/cli-bin.js';
 import { hostsByTag, loadHostTagSchema, resourceFacts, type HostTagSchema, type ResourceFacts } from '../../../../src/kit/resource-facts/index.js';
 import type { StaticLeaseResult } from '../../../../src/secret/static-lease.js';
 import { defaultSpotHost } from '../../../../src/secret/static-lease.js';
+import { dropEndedLeaseHostsLive } from '../../../../src/secret/lease-allow-list.js';
+import { getElanousConfigDir } from '../../../../src/elanous-config-dir.js';
 import { autopsyStep } from './organs.js';
 
 export const TOPIC = 'codex-mirror';
@@ -40,6 +42,8 @@ export interface NodeDeps {
   push: (host: string) => { rc: number; line: string };
   /** Renew every allow-listed relay lease. Throws when the renewal could not be read. */
   renewRelay: () => RelayLeaseRow[];
+  /** Take the machines that ended out of the lease allow list → their names. */
+  dropEnded?: () => string[];
 }
 
 const runPath = (root: string) => join(root, 'host-registry', 'codex-mirror', 'run.json');
@@ -72,11 +76,13 @@ export function runNode(step: string, d: NodeDeps): Record<string, unknown> {
   }
   // BRAIN-RELAY-LEASE-RENEW: first in the graph, so a failed codex push never costs the hosts their relay. Judged at the end.
   if (step === 'relay-renew') {
+    let dropped: string[] = [], dropError: string | undefined;
+    try { dropped = d.dropEnded?.() ?? []; } catch (e) { dropError = (e as Error).message.slice(0, 300); } // the list stays as it was
     let relay: RelayRun;
     try { relay = { at: d.now().toISOString(), rows: d.renewRelay() }; }
     catch (e) { relay = { at: d.now().toISOString(), rows: [], error: (e as Error).message.slice(0, 300) }; }
     writeJson(relayPath(d.stateRoot), relay);
-    return { outcome: 'ok', relay: relay.rows, ...(relay.error ? { error: relay.error } : {}) };
+    return { outcome: 'ok', relay: relay.rows, ...(dropped.length ? { dropped } : {}), ...(dropError ? { dropError } : {}), ...(relay.error ? { error: relay.error } : {}) };
   }
   if (step === 'relay-verify') {
     const bad = relayBad(readRelay(d.stateRoot));
@@ -133,6 +139,7 @@ export function liveDeps(): NodeDeps {
       const out = `${r.stdout ?? ''}${r.stderr ?? ''}`.split('\n').map(s => s.trim()).filter(Boolean);
       return { rc: r.status ?? 1, line: (out.find(l => /설치 완료|codex=|실패|error/iu.test(l)) ?? out[0] ?? '').slice(0, 300) };
     },
+    dropEnded: () => dropEndedLeaseHostsLive(getElanousConfigDir()),
     renewRelay: () => {
       const [cmd, ...pre] = elanousCliArgv();
       const r = spawnSync(cmd!, [...pre, 'secret', 'lease', 'brain-relay', '--renew', '--allowed', '--json'], { encoding: 'utf8', timeout: 180_000, env: process.env });

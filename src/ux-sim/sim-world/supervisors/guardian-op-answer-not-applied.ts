@@ -61,13 +61,14 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
     const reB = w({ op: 'set', host: 'host-b', by: 'OP', health: 'ready', reason: 'maint 5/5' }, 12);
     recordHostObservations([hostObservation({ host: 'host-b', signal: 'ssh', ok: true, source: 'sim', by: 'GUARDIAN', at: at(13).toISOString() })], ledger);
     const r3 = pass(14);
-    // supersede by the same fields only ⊕ the per-tick cap (1 here): tag#1 superseded by tag#2 · the set is not swallowed
+    // Different tags remain pending independently; the per-tick cap serves them in order.
     w({ op: 'add', host: 'host-c', by: 'GUARDIAN' }, 30); w({ op: 'set', host: 'host-c', by: 'GUARDIAN', health: 'sanitizing' }, 30);
     w({ op: 'tag', host: 'host-c', by: 'OP', addTags: ['os:linux'], reason: 'tag 1' }, 31);
     w({ op: 'set', host: 'host-c', by: 'OP', health: 'ready', reason: 'ready' }, 32);
     w({ op: 'tag', host: 'host-c', by: 'OP', addTags: ['os:macos'], reason: 'tag 2' }, 33);
     const capped = pass(34, { ...policy, consumePerTick: 1 }).answered.map(a => `${a.proposal.op}:${a.proposal.reason}:${a.verdict}`);
     const next = pass(35, { ...policy, consumePerTick: 1 }).answered.map(a => `${a.proposal.op}:${a.proposal.reason}:${a.verdict}`);
+    const last = pass(36, { ...policy, consumePerTick: 1 }).answered.map(a => `${a.proposal.op}:${a.proposal.reason}:${a.verdict}`);
     // the ghost: the guardian's own write for a host never registered, repeated every tick
     const ghost = Array.from({ length: 10 }, (_, i) => w({ op: 'set', host: 'ghost-1', by: 'GUARDIAN', health: 'down', reason: 'host-health: transport failures' }, 20 + i));
     const ghostRows = readResourceLedger(ledger).filter(e => e.event === 'world-host-proposal' && (e as { host?: string }).host === 'ghost-1').length;
@@ -77,14 +78,14 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
       cognition: cognition.length, mailsToOp: afterFirst.mailsToOp, secondPassAnswered: r2.answered.length,
       ghostResults: [...new Set(ghost.map(g => g.result))], ghostRows,
       reProposal: { result: reB.result, written: reB.events.length, answered: r3.answered.map(a => a.verdict), hostB: health('host-b') },
-      capped, next, hostC: health('host-c'),
+      capped, next, last, hostC: health('host-c'),
     };
     ctx.recorder.event('sup:guardian-op-answer-not-applied', obs);
     const want = {
       verdicts: { 'OP:host-a:tag': 'expired', 'reconcile-proposal(sim):host-a:restore': 'left-for-crown', 'OP:host-a:set': 'applied', 'OP:host-b:set': 'refused' },
       hostA: 'ready', hostB: 'sanitizing', cognition: 4, mailsToOp: 3, secondPassAnswered: 0, ghostResults: ['refused'], ghostRows: 1,
       reProposal: { result: 'proposed', written: 1, answered: ['applied'], hostB: 'ready' },
-      capped: ['tag:tag 1:superseded', 'set:ready:applied'], next: ['tag:tag 2:applied'], hostC: 'ready',
+      capped: ['tag:tag 1:applied'], next: ['set:ready:applied'], last: ['tag:tag 2:applied'], hostC: 'ready',
     };
     const { seed: _s, ...got } = obs;
     if (JSON.stringify(got) !== JSON.stringify(want)) return fail('guardian-proposals-mismatch', { got, want });

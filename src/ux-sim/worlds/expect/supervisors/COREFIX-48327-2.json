@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48327-2": { "expect": "green", "reason": "Legacy external retries remain eligible for placement.", "greenSince": "2026-12-23" }
+  }
+}

@@ -12,7 +12,8 @@
  *   bun scripts/ratchets/always-ratchets.ts --json      # structured policy + resolved files
  *   bun scripts/ratchets/always-ratchets.ts --per-test-timeout-ms  # bun --timeout for the suite (pregate-light.yaml)
  */
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, posix, resolve } from 'node:path';
 
 export const ALWAYS_RATCHETS_POLICY_PATH = 'graphs/policies/always-ratchets.yaml';
@@ -214,6 +215,36 @@ export function resolveAlwaysRatchetTests(repoRoot: string, patterns?: readonly 
   return resolved;
 }
 
+// The worker has already merged the train into its pinned main. Read that tree,
+// including every car, even when only the lead PR number reached the worker.
+function combinedTests(root: string, base?: string, head?: string): string[] {
+  if (!base || !head || ![base, head].every(v => /^[a-f0-9]{40}$/i.test(v))) throw new Error('missing train revisions');
+  if (base === head) return []; // bare-main diagnostic probe
+  const files = execFileSync('git', ['diff', '--no-renames', '--name-only', '-z', base, 'HEAD', '--'],
+    { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
+  if (!files.length) throw new Error('empty combined diff');
+  const groups = Bun.YAML.parse(readFileSync(join(root, 'graphs/policies/land-train-suites.yaml'), 'utf8'));
+  const list = (x: unknown): x is string[] => Array.isArray(x) && x.length > 0 && x.every(v => typeof v === 'string' && v.trim());
+  if (!Array.isArray(groups) || !groups.length) throw new Error('empty train suite policy');
+  const selected = new Set<string>();
+  for (const group of groups) {
+    if (!list(group?.inputs) || !list(group?.tests)) throw new Error('invalid train suite group');
+    if (group.inputs.some((pattern: string) => {
+      const glob = new Bun.Glob(pattern);
+      return files.some(file => glob.match(file));
+    })) for (const test of group.tests) selected.add(test);
+  }
+  // Supervisor modules also have focused tests outside the shared policy suites.
+  for (const file of files) {
+    if (!file.startsWith('src/ux-sim/sim-world/supervisors/') || !file.endsWith('.ts')) continue;
+    const stem = file.replace(/(?:\.sim)?(?:\.test)?\.ts$/, '');
+    for (const test of [stem + '.test.ts', stem + '.sim.test.ts']) {
+      if (existsSync(join(root, test))) selected.add(test);
+    }
+  }
+  return resolveAlwaysRatchetTests(root, [...selected]);
+}
+
 export function runAlwaysRatchetsCli(
   argv: readonly string[],
   repoRoot = resolve(import.meta.dir, '../..'),
@@ -232,7 +263,8 @@ export function runAlwaysRatchetsCli(
     }
     const tests = resolveAlwaysRatchetTests(repoRoot, patterns);
     if (mode === '--list') {
-      for (const t of tests) io.log(t);
+      const extra = argv[1] === '--combined' ? combinedTests(repoRoot, argv[2], argv[3]) : [];
+      for (const t of new Set([...tests, ...extra])) io.log(t);
       return 0;
     }
     if (mode === '--json') {

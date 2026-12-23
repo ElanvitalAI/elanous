@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-SPOT-DIRECT-TO-HQ-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-SPOT-DIRECT-TO-HQ-PROOF.ts }

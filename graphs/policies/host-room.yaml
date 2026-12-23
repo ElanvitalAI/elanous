@@ -1,0 +1,28 @@
+# HOST-ROOM-HEALS (CEO 12-23 04:47: a server short of room is noticed, taken in and brought back without a person).
+# Reader: src/guardian/host-room.ts, one node of the heal-agent graph. Change a number with `eln ops-value set host-room.yaml#…`.
+# act = take in one case and list what could go · less = no new disk-heavy work · stop = no new work. act alone never refuses work.
+# DISK-LADDER-ONE-TABLE: these are the only disk lines. Finished fleet folders go from act on (they went only under 20 GB, below stop, so on
+# 12-23 six servers stood between 20 and 30 GB refusing work) and a fixed server's disk grows under less (machine-lifecycle.yaml).
+classes:
+  local: { act_gb: 200, less_gb: 100, stop_gb: 50 }
+  fixed: { act_gb: 60, less_gb: 40, stop_gb: 30 }
+  spot:  { act_gb: 40, less_gb: 25, stop_gb: 25 }   # nothing is grown or deep-cleaned on a spot
+small_disk_share: 0.25      # a disk so small that this share of it is under act_gb: act there instead · less and stop stay, a job needs the same room anywhere
+release_ratio: 1.1          # a stage ends only this far above its line, so a host does not flap
+# macOS keeps old pages in swap after the shortage ends, so swap alone never refuses work: free memory must be short too.
+swap: { act_ratio: 0.5, less_free_gb: 16 }   # swap used as a share of RAM · 12-23: a machine out of memory 0.75, a working one 0.11
+less_stops: [pregate, full-gate, tsc, test-run, ta-launch, cheap-check]
+hold_min: 60                # a hold nobody renews ends by itself
+ask_after_min: 30           # still short this long after the list: one request to delete, to the person who may say yes
+leftover_after_h: 24        # a check folder untouched this long is on the list
+probe_ms: 20000
+# HAND-DISK-SWEEP-CALLED: since #48802 nothing started the pass that removes finished fleet and hand folders (`eln hand workspace gc
+# --worktrees`), so every fixed server filled up on 12-23. 0 = HEAL only asks a short host what that pass would remove. 1 = HEAL starts it there.
+clean: 0
+clean_host: ""              # while clean is 0: the one host HEAL starts it on anyway, to try it there first
+list_every_min: 60          # the list is a slow read (68 s on a full server): one host a pass, each host at most this often
+list_ms: 110000
+# OLD-TEST-FOLDERS-GO: tests that were cut off leave their folders in /tmp and /var/tmp (12-23: 38,000 on nine servers). What may go stands in
+# macrophage-hygiene.yaml `test_folders`. "" = nowhere · a host name = there only · "*" = every cloud server that stays.
+test_folders_host: ""
+test_folders_every_min: 120

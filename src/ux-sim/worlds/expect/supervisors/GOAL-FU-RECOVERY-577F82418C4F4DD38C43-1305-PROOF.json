@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-577F82418C4F4DD38C43-1305-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-RECOVERY-577F82418C4F4DD38C43-1305",
+      "reason": "A first capsule that dies before any commit is replaced: the same goal is placed again with its file pin, and the retry is harvested while its pull request is still open."
+    }
+  }
+}

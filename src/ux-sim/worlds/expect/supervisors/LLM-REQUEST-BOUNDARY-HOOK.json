@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LLM-REQUEST-BOUNDARY-HOOK": {
+      "expect": "green",
+      "greenSince": "2026-12-18 LLM-REQUEST-BOUNDARY-HOOK",
+      "reason": "Each wire attempt starts after trim or backoff. SSE refusal, HTTP retry and a failed continuation close once."
+    }
+  }
+}

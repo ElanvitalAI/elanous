@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: OPENROUTER-USAGE-ORDINARY-KEY
+    module: src/ux-sim/sim-world/supervisors/openrouter-usage-ordinary-key.ts

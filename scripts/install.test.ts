@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { catalogCommands } from './lib/install-test-catalog.js';
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, symlinkSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -14,6 +15,8 @@ import { packPwaOutput } from './lib/pack-pwa-output.js';
 import { knownGithubCaller } from '../test/known-github-caller.js';
 
 knownGithubCaller();
+// The private Bun of a released copy is a real download; install-own-bun.test.ts covers it with a local release.
+process.env.ELANOUS_OWN_BUN ??= '0';
 
 // Real Bun/CLI subprocesses can exceed Bun's 5 s test default under gate-pod load (spawn limit plus headroom).
 setDefaultTimeout(60_000);
@@ -256,10 +259,7 @@ function run(args: string[], env: ReturnType<typeof setup> = setup(), path = hos
   return { ...env, result, fakeBunCalls, fakeBunEnvCalls, fakeBinCalls };
 }
 
-function requiredFromCatalog(tier: string): string[] {
-  const lines = readFileSync(join(repoRoot, 'catalog/external-commands.yaml'), 'utf8').split('\n');
-  return lines.flatMap((line, index) => line.includes(`tier: ${tier}`) ? [lines[index - 1]?.match(/name:\s*(\S+)/)?.[1] ?? ''] : []).filter(Boolean).sort();
-}
+const requiredFromCatalog = (tier: string) => catalogCommands(join(repoRoot, 'catalog/external-commands.yaml'), tier);
 
 function spawnHelper(prefix: string): string {
   return join(prefix, 'current', 'node_modules', 'node-pty', 'prebuilds', 'darwin-arm64', 'spawn-helper');
@@ -1110,6 +1110,17 @@ exec /usr/bin/stat "$@"
     const portable = (source: string) => !source.includes('mktemp -t');
     expect(portable(readFileSync(installer, 'utf8'))).toBe(true);
     expect(portable('#!/bin/sh\nmktemp -t elanous\n')).toBe(false);
+  });
+
+  test('the catalog is read by its fields, and one that names no required command is red', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'install-catalog-')), 'commands.yaml');
+    writeFileSync(file, 'commands:\n  - tier: required\n    probe: path   # tier: optional\n    name: bun\n  - name: jq\n    tier: optional\n');
+    expect(catalogCommands(file, 'required')).toEqual(['bun']);
+    for (const text of ['', 'commands: []\n', 'commands:\n  - name: jq\n    tier: optional\n', 'commands:\n  - tier: required\n']) {
+      writeFileSync(file, text);
+      expect(() => catalogCommands(file, 'required')).toThrow('required');
+    }
+    rmSync(dirname(file), { recursive: true });
   });
 
   test('the installer command set exactly matches the catalog runtime-required entries', () => {

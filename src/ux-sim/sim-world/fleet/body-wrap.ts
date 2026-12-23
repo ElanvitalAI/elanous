@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { loadFleetConductorPolicy, nodePlace, runConductorNode, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { setOpsValue } from '../../../kit/ops-values/live.js';
 import { bodyWrapLive, markFolder, restoreFolder, runBodyWrap, wrapLaunchEnv, WRAP_STEPS, type WrapAct, type WrapRow, type WrapStep } from '../../../worker/body-wrap.js';
 import type { SimWorldScenario } from '../types.js';
@@ -40,6 +41,28 @@ async function walk(stops: Stop | readonly Stop[], o: { acts?: WrapAct[]; heals?
   return { ...r, rows, asks, undone, repaired: rows.filter(x => x.step === 'repair').map(x => `${x.code}:${x.why}`) };
 }
 const passed = async (stops: readonly Stop[], acts?: WrapAct[]) => (await Promise.all(stops.map(async s => (await walk(s, { acts })).ok ? [s.id] : []))).flat();
+/** One placing of four goals over hosts that all have a mission door. `lightHosts`: so many of them, the last ones, take subagents. */
+async function placeNamed(root: string, name: string, only: string, o: { hosts?: number; light?: boolean; share?: number; live?: string; ceiling?: string; security?: string; tags?: string[]; lightHosts?: number; rows?: Record<string, object>; atOnce?: string } = {}) {
+  const { hosts = 4, light = true, live = '1', ceiling = '3' } = o, share = o.share ?? 0;
+  const state = join(root, name), dir = join(state, 'loop-agents', 'fleet-conductor'), now = new Date('2026-12-23T00:00:00.000Z'), ids = ['A', 'B', 'C', 'D'], loaded = loadFleetConductorPolicy();
+  mkdirSync(dir, { recursive: true });
+  for (const [key, value] of [['body-wrap.yaml#live', live], ['body-wrap.yaml#only_goal', only], ...(o.atOnce ? [['body-wrap.yaml#next_at_once', o.atOnce] as const] : []), ...(light ? [['capsule-isolation.yaml#capsule.isolation.max_subagent_level', ceiling] as const] : [])] as const) { const r = await setOpsValue({ key, value, by: 'OP', why: 'sim', untilMs: Date.now() + 60_000 }, { stateRoot: state }); assert.ok(r.ok, r.error); }
+  // Missions did better on this class of host, as in the fleet of 12-23: the plan sends every goal to a mission.
+  writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ pregates: {}, goals: Object.fromEntries(ids.map(id => [id, { id, title: `${id} \`src/worker/body-wrap.ts\``, done: 'the part is made', version: 'sim', kind: 'implement', world: 'fleet',
+    priority: 'P0', route: 'goal', why: '', status: 'verified', at: now.toISOString(), attempts: 0, triedHosts: [], goal: 'Make the part in src/worker/body-wrap.ts, shown by src/worker/body-wrap.test.ts', isolationTags: o.tags ?? ['verb:make'], files: [`src/worker/${id}.ts`],
+      ...(o.security === id ? { contract: { core: [{ id: 'C1', claim: 'a key', security4: 'secret', proof: { kind: 'sim', ref: 'x', status: 'new' } }] } } : {}), ...o.rows?.[id] }])),
+  batches: Object.fromEntries(([['mission', 50], ['capsule', 6]] as const).map(([path, good]) => { const old = Array.from({ length: 100 }, (_, i) => `${path}-${i}`); return [path, { id: path, host: 'old', at: now.toISOString(), finishedAt: now.toISOString(), state: 'harvested', account: null,
+    goals: old, executionPath: path, hostClass: 'local', goalKinds: Object.fromEntries(old.map(o => [o, 'implement'])), produced: Object.fromEntries(old.slice(0, good).map((o, i) => [o, `pr:${path === 'mission' ? 1 : 2}${i + 1}`])) }]; })) }));
+  const walks: string[] = [], missions: string[] = [], subagents: string[] = [];
+  const ports: Partial<ConductorPorts> = { hosts: () => ids.slice(0, hosts).map(i => `pad-${i}`), missionAvailable: () => ({ door: 'native', why: 'sim' }), accountPin: () => ({ account: null, why: 'sim' }), mail: () => true,
+    ...(light ? { batchHost: (hostname: string) => Number(hostname.at(-1)!.charCodeAt(0)) - 65 < hosts - (o.lightHosts ?? hosts) ? null : { hostname, totalRamMb: 65536, freeRamMb: 65536, cpus: 32 } } : {}),
+    launch: (_host, _batch, goals, env, kind) => { (kind === 'subagent' ? subagents : walks).push(...goals.map(g => `${g.id}${bodyWrapLive(g.id!, env) ? '' : ' unwrapped'}`)); return { ok: true, detail: 'sim' }; },
+    launchMission: (...sent: unknown[]) => { missions.push(ids.find(id => JSON.stringify(sent).includes(`"id":"${id}"`)) ?? '?'); return { ok: true, id: `m${missions.length}` } as never; } };
+  const d = { dir, now, runId: name, ports: ports as ConductorPorts, policy: { ...loaded, placement: { ...loaded.placement, batchGoalsUnmeasured: 1 }, yield: { ...loaded.yield, explorationShare: 0, subagentShare: share } } };
+  await runConductorNode('execution', d as never); nodePlace(d as never);
+  return { walks: walks.sort().join(), missions: missions.length, ...(light ? { subagents: subagents.map(s => share ? s[0] : s).sort().join() } : {}),
+    ...(o.lightHosts === 0 ? { waits: (JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')) as { goals: Record<string, { wait?: { code: string } }> }).goals.A!.wait?.code } : {}) };
+}
 const scene = (id: string, title: string, body: (root: string) => Promise<Record<string, unknown> | void>): SimWorldScenario => ({ id, title, async run(ctx) {
   try { ctx.recorder.event('body-wrap', (await body(ctx.universeRoot)) ?? {}); return { ok: true as const }; }
   catch (error) { return { ok: false as const, reason: 'the walk differs', diff: String(error).slice(0, 1500) }; }
@@ -77,10 +100,37 @@ export const simWorldScenarios: SimWorldScenario[] = [
     const seen = [told('A')];
     await set('live', '1'); seen.push(told('A'));
     await set('only_goal', 'A'); seen.push(told('A'), told('B'), told('A', 'B'));
+    await set('only_goal', 'A, C'); seen.push(told('A', 'B', 'C'));
+    // The name may carry the body it is for; the bodies are sent the names alone, as an older build compares nothing else.
+    await set('only_goal', 'A:subagent, C'); seen.push(told('A', 'B', 'C')); assert.equal(wrapLaunchEnv(['A'], root).ELANOUS_CAPSULE_BODY_WRAP, 'A,C');
     await set('only_goal', 'all'); seen.push(told('B'));
     await set('live', '0'); seen.push(told('A'));
-    assert.deepEqual(seen, ['', '', 'A', '', 'A', 'B', '']);
+    assert.deepEqual(seen, ['', '', 'A', '', 'A', 'A,C', 'A,C', 'B', '']);
     assert.equal(bodyWrapLive('', { ELANOUS_CAPSULE_BODY_WRAP: '' }), false);
+  }),
+  scene('BODY-WRAP-NAMED-NO-MISSION', 'The conductor sends the named goals to a child harness that walks, although every host has a mission door; the others stay missions, and «all» moves none', async root => {
+    const place = (name: string, only: string, hosts = 4, light = false) => placeNamed(root, name, only, { hosts, light, share: light ? 1 : 0 });
+   const got = [await place('two', 'A,C'), await place('gone', 'Z'), await place('every', 'all'), await place('last', 'D', 1), await place('light', 'B', 4, true)];
+    assert.deepEqual(got,
+      [{ walks: 'A,C', missions: 2 }, { walks: '', missions: 4 }, { walks: '', missions: 4 }, { walks: 'D', missions: 0 }, { walks: 'B', missions: 0, subagents: 'A,C,D' }], JSON.stringify(got));
+  }),
+  scene('BODY-WRAP-NAMES-THE-BODY', 'A goal named with «:subagent» goes to a subagent that walks although its share is 0; a named security class, or a ceiling that allows no writing subagent, keeps it on a child harness that walks', async root => {
+    const got = [await placeNamed(root, 'asked', 'A:subagent,C'), await placeNamed(root, 'secret', 'A:subagent', { security: 'A' }), await placeNamed(root, 'ceiling', 'A:subagent', { ceiling: '1' }), await placeNamed(root, 'off', 'A:subagent', { live: '0' }),
+      // A large goal is drawn by its size only when nobody asked. One host of four takes subagents, and it is the last: A waits for it, and each host before it, with room for one goal, takes the goal behind A.
+      await placeNamed(root, 'large', 'A:subagent', { tags: ['verb:make', 'size:large'] }), await placeNamed(root, 'one-host', 'A:subagent', { lightHosts: 1 }), await placeNamed(root, 'no-host', 'A:subagent', { lightHosts: 0 })];
+    assert.deepEqual(got, [{ subagents: 'A', walks: 'C', missions: 2 }, { subagents: '', walks: 'A', missions: 3 }, { subagents: '', walks: 'A', missions: 3 }, { subagents: '', walks: '', missions: 4 },
+      { subagents: 'A', walks: '', missions: 3 }, { subagents: 'A', walks: '', missions: 3 }, { subagents: '', walks: '', missions: 3, waits: 'body-environment' }], JSON.stringify(got));
+  }),
+  scene('GRAPH-CANARY-GOES-ON', 'With «next» the conductor names goals by itself, as many at once as the operating value says: the first in rank goes to a subagent that walks. A named goal comes first, one that runs keeps the turn, and a goal without a seat gives it to the next', async root => {
+    const hour = 3_600_000, ago = (h: number) => new Date(Date.parse('2026-12-23T00:00:00.000Z') - h * hour).toISOString();
+    const got = [await placeNamed(root, 'next', 'next'), await placeNamed(root, 'gone', 'Z:subagent,next'), await placeNamed(root, 'named', 'C:subagent,next'), await placeNamed(root, 'runs', 'next', { rows: { A: { status: 'placed', walks: true } } }),
+      await placeNamed(root, 'ran', 'next', { rows: { A: { status: 'done', walks: true } } }), await placeNamed(root, 'kept', 'next', { rows: { B: { walkAsked: ago(0.2) } } }), await placeNamed(root, 'no-seat', 'next', { rows: { A: { walkAsked: ago(1) } } }),
+      await placeNamed(root, 'again', 'next', { rows: { A: { walkAsked: ago(4) } } }), await placeNamed(root, 'tried', 'next', { rows: { A: { attempts: 1 } } }), await placeNamed(root, 'secret', 'next', { security: 'A' }), await placeNamed(root, 'off', 'next', { live: '0' }),
+      await placeNamed(root, 'three', 'next', { atOnce: '3' }), await placeNamed(root, 'two-left', 'next', { atOnce: '3', rows: { A: { status: 'placed', walks: true } } }),
+      // A waits for another goal (now, and an hour ago), then A found no seat in one round and in two.
+      ...await Promise.all([0.1, 1].map(h => placeNamed(root, `behind-${h}`, 'next', { rows: { A: { wait: { since: ago(9), at: ago(h), code: 'same-failure', why: 'sim' } } } }))),
+      ...await Promise.all([0, 1].map(n => placeNamed(root, `missed-${n}`, 'next', { rows: { A: { walkAsked: ago(0.2), walkMissed: n } } })))];
+    assert.deepEqual(got.map(g => [g.subagents, g.walks, g.missions]), [['A', '', 3], ['A', '', 3], ['C', '', 3], ['', '', 3], ['B', '', 2], ['B', '', 3], ['B', '', 3], ['A', '', 3], ['B', '', 3], ['B', '', 3], ['', '', 4], ['A,B,C', '', 1], ['B,C', '', 1], ['B', '', 3], ['A', '', 3], ['A', '', 3], ['B', '', 3]], JSON.stringify(got));
   }),
   scene('BODY-WRAP-FOLDER-BACK', 'An undone repair leaves the files as they were, unfinished ones too, and keeps what it wrote under a ref', async root => {
     const dir = join(root, 'folder'), put = (f: string, text: string) => writeFileSync(join(dir, f), text), read = (f: string) => existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8') : null;

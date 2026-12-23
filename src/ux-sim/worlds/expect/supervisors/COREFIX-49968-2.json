@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49968-2": {
+      "expect": "green",
+      "reason": "Unused internal symbols officeRecipes and walkOfficeClone are not exported from installer-walk while runOfficeQaFarm remains intact.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

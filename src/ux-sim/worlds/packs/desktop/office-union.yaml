@@ -1,0 +1,35 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: OFFICE-UNION-INSTALL-L1
+    module: src/ux-sim/sim-world/desktop/office-union.ts
+  - id: OFFICE-UNION-INSTALL-HOST-LOSS
+    module: src/ux-sim/sim-world/desktop/office-union.ts
+  - id: OFFICE-UNION-INSTALL-SECURE-DESKTOP
+    module: src/ux-sim/sim-world/desktop/office-union.ts
+  - id: OFFICE-UNION-RELAY-L1
+    module: src/ux-sim/sim-world/desktop/office-union.ts
+  - id: OFFICE-UNION-RELAY-APPROVAL-TIMEOUT
+    module: src/ux-sim/sim-world/desktop/office-union.ts
+  - id: OFFICE-UNION-RELAY-STALE-HEAD
+    module: src/ux-sim/sim-world/desktop/office-union.ts
+  - id: OFFICE-UNION-HELPDESK-L1
+    module: src/ux-sim/sim-world/desktop/office-union.ts
+  - id: OFFICE-UNION-HELPDESK-STOP-LATCH
+    module: src/ux-sim/sim-world/desktop/office-union.ts
+  - id: OFFICE-UNION-HELPDESK-REPAIR-FAILED
+    module: src/ux-sim/sim-world/desktop/office-union.ts
+  - id: OFFICE-UNION-QA-L1
+    module: src/ux-sim/sim-world/desktop/office-union.ts
+  - id: OFFICE-UNION-QA-CLONE-UNAVAILABLE
+    module: src/ux-sim/sim-world/desktop/office-union.ts
+  - id: OFFICE-UNION-QA-DIRTY-CLONE
+    module: src/ux-sim/sim-world/desktop/office-union.ts
+  - id: OFFICE-UNION-DEMO-L1
+    module: src/ux-sim/sim-world/desktop/office-union.ts
+  - id: OFFICE-UNION-DEMO-HOST-LOSS
+    module: src/ux-sim/sim-world/desktop/office-union.ts
+  - id: OFFICE-UNION-DEMO-STOP-LATCH
+    module: src/ux-sim/sim-world/desktop/office-union.ts
+  - id: GOAL-OFFICE-SIM-PACK-FIVE-SCENES-PROOF
+    module: src/ux-sim/sim-world/desktop/office-union.ts

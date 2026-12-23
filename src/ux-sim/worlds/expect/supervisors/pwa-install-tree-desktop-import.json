@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PWA-INSTALL-TREE-DESKTOP-IMPORT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Nexus builds the installed PWA and emits its static export without a module parse failure."
+    }
+  }
+}

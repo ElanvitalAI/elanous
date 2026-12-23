@@ -146,3 +146,24 @@ test('surface events still count toward elanous next to eln sessions', () => {
   const scan = scanDirectiveSources({ ...roots(root), surfaceDb, sessionRoots: [store] });
   expect(Object.values(scan.perSource.elanous)).toEqual([2, 2]);
 });
+
+test('indexes legacy Telegram origin and PWA sourceKind turns without authors', () => {
+  const root = mkdtempSync(join(tmpdir(), 'utter-legacy-'));
+  const store = join(root, 'sessions'); mkdirSync(store);
+  writeFileSync(join(store, 'index.json'), JSON.stringify([
+    { id: 'tg', origin: 'telegram' }, { id: 'web', sourceKind: 'pwa' },
+    { id: 'bot', origin: 'harness', sourceKind: 'pwa' },
+  ]));
+  for (const id of ['tg', 'web', 'bot']) write(join(store, `${id}.jsonl`), [{ role: 'user', content: `Human instruction ${id}`, ts: '2026-11-25T00:00:00Z' }]);
+  const opts = { ...roots(root), sessionRoots: [store], stateDir: join(root, 'state'), repoRoot: join(root, 'absent'), codenames: {}, sessionLabels: {} };
+  const index = new DirectiveIndex(opts);
+  try {
+    // An earlier parser recorded EOF without recognizing these legacy channels.
+    for (const id of ['tg', 'web']) index.db.run("INSERT INTO positions(source_file, offset, context, size, mtime_ms) VALUES (?, 9999, '{}', 1, 1)", [join(store, `${id}.jsonl`)]);
+    index.sync();
+    expect(index.search('', { limit: 100 }).map(r => [r.agent, r.text]).sort()).toEqual([
+      ['pwa', 'Human instruction web'], ['telegram', 'Human instruction tg'],
+    ]);
+    expect(index.sync().added).toBe(0);
+  } finally { index.close(); }
+});

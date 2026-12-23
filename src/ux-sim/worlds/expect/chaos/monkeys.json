@@ -77,9 +77,9 @@
       "greenSince": "2026-12-09"
     },
     "chaos/doctor_disk-full": {
-      "expect": "red",
-      "reason": "수호자 맥박이 probe.diskFreeMb 를 화재 사건으로 읽지 않는다(디스크 200MB 에도 사건 0) — host-baseline 디스크 항목 → fire comp 필요",
-      "redReason": "no-detect"
+      "expect": "green",
+      "reason": "Guardian routes away and confirms measured recovery in 18 simulated minutes on both injections.",
+      "greenSince": "2026-12-22"
     },
     "chaos/doctor_mirror-zero-bytes": {
       "expect": "green",

@@ -39,7 +39,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       ctx.recorder.event('re-placed', { first, again, rows: rows.length, count: rows[0]?.count });
       if (first !== TICKET_HASH + '-0' || again !== first || rows.length !== 1 || rows[0]!.count !== 2)
         return simWorldFailure('ticket not pinned', `first=${first} again=${again} rows=${rows.length}`);
-      return { ok: true };
+      // The synthetic checks above say nothing about the original incident. HQ must
+      // supply its inbox row/test name, a main run, and the re-placement receipt.
+      ctx.recorder.event('original-ticket-evidence', {
+        ticket: '4AF7B08528A3297D2DB0-110',
+        status: 'unknown',
+        missing: 'HQ original inbox row and test name, main test result, and re-placement ID',
+      });
+      return simWorldFailure('original ticket reproduction and re-placement are unverified', 'original ticket evidence missing');
     },
   },
 ];

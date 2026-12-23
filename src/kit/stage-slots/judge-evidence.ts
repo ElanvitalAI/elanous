@@ -12,10 +12,10 @@ export function judgeEvidenceStart(root: string) {
 }
 export function judgeEvidenceDemand(root: string, now: number, current?: { jobs: readonly Job[]; factsWaiting: readonly { id: string; waitsOn?: readonly number[] }[] }) {
   const value = (key: string) => opsNumber('stage-slots.yaml#judge_evidence.' + key, root);
-  const jobs = (current?.jobs ?? fileDeskStore(join(root, 'gate-desk')).list()).filter(j => judgeKind(j.kind));
+  const jobs = (current?.jobs ?? fileDeskStore(join(root, 'gate-desk')).open()).filter(j => judgeKind(j.kind));
   const queued = jobs.filter(j => j.status === 'queued');
   const busyJobs = jobs.filter(j => j.status === 'running').length;
-  let tick: { at?: string; queue?: Waiting[]; notSigned?: Waiting[] } = {};
+  let tick: { at?: string; queue?: Waiting[]; notSigned?: Waiting[]; queueUnread?: number } = {};
   try { tick = JSON.parse(readFileSync(join(root, 'loop-agents/judge-butler/last-tick.json'), 'utf8')) ?? {}; }
   catch { /* Desk work remains demand even without a butler snapshot. */ }
   const signalAgeMin = (now - Date.parse(tick.at ?? '')) / 60_000;
@@ -42,7 +42,8 @@ export function judgeEvidenceDemand(root: string, now: number, current?: { jobs:
   const pressure = Math.min(1, Math.max(1 / Math.max(1, value('cells_per_body')), (waitP50Min ?? 0) / Math.max(1, value('wait_target_min'))));
   const floor = queued.length || busyJobs ? judgeEvidenceStart(root) : 0;
   const cap = Math.max(floor, Math.min(value('max_bodies'), Math.ceil(queueDepth * pressure)));
-  return { queueDepth, waitingCells: cells.size, queuedJobs: queued.length, busyJobs, signalAgeMin: queued.length || busyJobs || current ? 0 : signalAgeMin,
+  // `wholeQueue`: the butler's own tick was read. Without it only the desk's part is known, and that is not the queue.
+  return { queueDepth, wholeQueue: fresh ? queueDepth + (tick.queueUnread ?? 0) : null, waitingCells: cells.size, queuedJobs: queued.length, busyJobs, signalAgeMin: queued.length || busyJobs || current ? 0 : signalAgeMin,
     waitMinutes, waitP50Min, oldestAgeMin: waitMinutes.at(-1) ?? null,
     cap, requestedCap: cap, uncelled, kpi: { waitPerSlot: queueDepth / Math.max(1, cap) } };
 }

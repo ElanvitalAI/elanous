@@ -31,7 +31,7 @@ test('JSONL store isolates two members and persists their events across a store 
   expect(await firstStore.query({ memberId: 'member-bob', type: 'board.card' })).toEqual([bob]);
   expect((await createJsonlMemberEventStore(root).scan({ type: 'board.card' })).map(event => event.cardId).sort()).toEqual(['alice-card', 'bob-card', 'timed-card']);
   expect(await firstStore.query({ memberId: 'member-alice', type: 'board.card', since: '2026-11-09T09:00:00.000Z' })).toEqual([aliceTimed]);
-  expect(firstStore.query({ memberId: 'member-alice', type: 'board.card', since: 'not-a-time' })).rejects.toThrow('since must be an ISO timestamp');
+  await expect(firstStore.query({ memberId: 'member-alice', type: 'board.card', since: 'not-a-time' })).rejects.toThrow('since must be an ISO timestamp');
   unsubscribe();
 
   const restarted = createJsonlMemberEventStore(root);

@@ -9,7 +9,7 @@ import { registerWorkCommands } from '../../cli/work-cli.js';
 import { collectCommandEntrances } from '../../self-dev/entrance-inventory.js';
 import { runSimWorlds } from '../../ux-sim/sim-world/kernel.js';
 import { simWorldScenarios as organActionProofScenarios } from '../../ux-sim/sim-world/supervisors/GOAL-ORGAN-ACTION-COMMANDS-EXIST-PROOF.js';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -173,4 +173,43 @@ fi
   const act = (verb: string) => runProfileCommand(local, { cmd: 'run', argv: ['eln', 'msg', verb, '401810'] }, ports, ctx);
   expect((await act('thread'))?.status).toBe('refused');
   expect((await act('conversation'))?.line).toContain('conversation install ran msg conversation 401810');
+});
+
+test('an unchanged launcher follows its own current link across upgrades', async () => {
+  const prefix = mkdtempSync(join(tmpdir(), 'eln-prefix-'));
+  tempDirs.push(prefix);
+  const bin = join(prefix, 'bin');
+  mkdirSync(bin);
+  const current = join(prefix, 'current');
+  const launcher = join(bin, 'eln');
+  writeFileSync(launcher, '#!/bin/sh\nexec /bin/cat "' + current + '/inventory.json"\n');
+  chmodSync(launcher, 0o755);
+  for (const verb of ['thread', 'conversation']) {
+    const root = new Command();
+    root.command('msg').command(verb);
+    const version = join(prefix, 'versions', verb);
+    mkdirSync(version, { recursive: true });
+    writeFileSync(join(version, 'inventory.json'), JSON.stringify({ entrances: collectCommandEntrances(root) }));
+  }
+  process.env.PATH = bin + ':' + savedPath;
+  const live = agentRightsFor('steward-mail')!;
+  symlinkSync('versions/thread', current);
+  expect(profilePrompt(live)).toContain('eln msg thread <id>');
+  unlinkSync(current);
+  symlinkSync('versions/conversation', current);
+  const calls: string[][] = [];
+  const ports: ProfilePorts = {
+    hosts: () => [], realPath: x => x, backup: () => null, writeFile() {}, ledger() {},
+    exec(args) { calls.push([...args]); return { rc: 0, out: 'ok' }; },
+  };
+  const result = await runProfileCommand(live, { cmd: 'run', argv: ['eln', 'msg', 'thread', '401810'] }, ports, ctx);
+  expect(calls).toEqual([['eln', 'self', 'entrances', '--json']]);
+  expect(result?.status).toBe('refused');
+  expect(profilePrompt(live)).toContain('eln msg {conversation}');
+});
+
+test('a group with its entire subtree missing cannot authorize arbitrary verbs', () => {
+  const partial = [{ path: ['msg'], aliases: [], options: [] }];
+  expect(vocabularyGap(partial, ['msg', 'read', '401810'])).toContain('vocabulary gap');
+  expect(commandSource(() => 'v1', () => partial)('eln', 1000)).toEqual([]);
 });

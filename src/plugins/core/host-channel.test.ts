@@ -54,7 +54,7 @@ test('undeclared connector fails activation and leaves registry untouched', asyn
   plugin(root, 'undeclared-provider', []);
   const host = new PluginHost(hooks, null, { userDir: root, packsDir: join(root, 'packs') });
   await host.discover();
-  expect(host.activate('undeclared-provider')).rejects.toThrow('must be declared');
+  await expect(host.activate('undeclared-provider')).rejects.toThrow('must be declared');
   expect(normalizeOutbound(raw)?.channels.map(ch => ch.type)).toEqual(['telegram']);
 });
 

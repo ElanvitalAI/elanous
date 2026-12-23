@@ -1,0 +1,12 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: LLM-REQUEST-BOUNDARY-HOOK, module: src/ux-sim/sim-world/supervisors/LLM-REQUEST-BOUNDARY-HOOK.ts }
+fixture:
+  chat: https://boundary.invalid/v1/chat/completions
+  responses: /backend-api/codex/responses
+  maxChars: 100000
+  waitMs: 150
+  minGapMs: 125 # allow for timer resolution
+  retryStatus: 429
+  terminalStatus: 403

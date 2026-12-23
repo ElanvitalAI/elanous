@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: DESKTOP-SIDE-PANEL-WORK
-    module: src/ux-sim/sim-world/desktop/desktop-side-panel-work.ts

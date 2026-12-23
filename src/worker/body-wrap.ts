@@ -12,13 +12,13 @@ import { runtimeRoot } from '../instance/cli-bin.js';
 import { policiesDir, withOpsValues } from '../kit/ops-values/reader.js';
 import type { GraphEdgeSpec, GraphNodeSpec } from '../self-implement/graph-yaml.js';
 
-export const WRAP_STEPS = ['pick', 'place', 'prepare', 'start', 'work', 'commit', 'push', 'pr'] as const;
+export const WRAP_STEPS = ['pick', 'place', 'prepare', 'author', 'start', 'work', 'check', 'commit', 'push', 'pr'] as const;
 export type WrapStep = (typeof WRAP_STEPS)[number];
-export type WrapAct = 'body' | 'retry' | 'seat' | 'prepare' | 'continue' | 'evidence' | 'collect' | 'up';
-const ACTS: readonly string[] = ['body', 'retry', 'seat', 'prepare', 'continue', 'evidence', 'collect', 'up'] satisfies WrapAct[];
-export interface WrapReason { readonly code: string; readonly act: WrapAct; readonly step?: readonly WrapStep[]; readonly match: RegExp }
-export interface WrapPolicy { readonly maxSame: number; readonly maxRepairs: number; readonly repairWallMs: number; readonly wallMs: number; readonly maxTurns: number; readonly reasons: readonly WrapReason[] }
-export interface WrapRefusal { readonly step: WrapStep; readonly code: string; readonly act: WrapAct; readonly words: string }
+export type WrapAct = 'body' | 'retry' | 'seat' | 'prepare' | 'continue' | 'evidence' | 'collect' | 'author' | 'up';
+const ACTS: readonly string[] = ['body', 'retry', 'seat', 'prepare', 'continue', 'evidence', 'collect', 'author', 'up'] satisfies WrapAct[];
+export interface WrapReason { readonly code: string; readonly act: WrapAct; readonly step?: readonly WrapStep[]; readonly maxSame?: number; readonly match: RegExp }
+export interface WrapPolicy { readonly maxSame: number; readonly maxRepairs: number; readonly repairWallMs: number; readonly wallMs: number; readonly maxTurns: number; readonly checkRunMs: number; readonly authorMs: number; readonly authorBigFiles: number; readonly reasons: readonly WrapReason[] }
+export interface WrapRefusal { readonly step: WrapStep; readonly code: string; readonly act: WrapAct; readonly words: string; readonly maxSame?: number }
 /** Which limit ended the repairs. It says the value was reached, not that the repair cannot work: the numbers of the policy are set from it. */
 export type WrapLimit = 'same' | 'repairs' | 'minutes' | 'turns';
 export interface WrapRow { readonly step: string; readonly outcome: string; readonly code?: string; readonly why?: string; readonly limit?: WrapLimit }
@@ -35,10 +35,37 @@ export interface WrapPorts {
   /** Put the folder back as it was before the last repair (what the repair left is kept under a ref). false = it is not back. */
   undo?(): Promise<boolean>;
   record(row: WrapRow): void;
+  /** The change is not the one the check node passed. */
+  unchecked?(): boolean;
+  /** Optional work item checked at `pick` for evidence and updated by the `evidence` node. */
+  goal?: WrapGoalItem;
+  /** Optional ports to search files and records when `pick` refuses with `no-evidence`. */
+  evidence?: WrapEvidencePorts;
+  /** Called when the `evidence` node attaches files or records to `goal`. */
+  onGoalUpdated?(item: WrapGoalItem): void;
   /** What is known of a step that passed (a host, a commit, a PR). `before` = it was done before this walk, which did not judge it. */
   fact?(name: WrapStep): { readonly before?: boolean; readonly why: string } | undefined;
 }
-export interface WrapResult { readonly ok: boolean; readonly refusal?: WrapRefusal; readonly why: string; readonly limit?: WrapLimit; readonly repairs: number; readonly run: GraphRunState }
+export interface WrapGoalItem {
+  readonly id: string;
+  readonly title?: string;
+  readonly done?: string;
+  goal?: string;
+  files?: readonly string[];
+  readonly body?: string;
+  record?: { readonly line?: string; readonly evidence?: string; readonly ref?: string; readonly head?: string };
+}
+export interface WrapEvidencePorts {
+  findFiles?(goal: WrapGoalItem): Promise<readonly string[]> | readonly string[];
+  findRecords?(goal: WrapGoalItem): Promise<readonly string[]> | readonly string[];
+}
+export interface WrapEvidenceResult {
+  readonly found: boolean;
+  readonly item: WrapGoalItem;
+  readonly files: readonly string[];
+  readonly records: readonly string[];
+}
+export interface WrapResult { readonly ok: boolean; readonly refusal?: WrapRefusal; readonly why: string; /** The graph itself failed: it decided nothing about the body. */ readonly broken?: boolean; readonly limit?: WrapLimit; readonly repairs: number; readonly run: GraphRunState }
 
 type Git = (args: string[]) => string;
 export interface FolderMark { readonly head: string; readonly index: string; readonly tree: string }
@@ -64,27 +91,94 @@ export function restoreFolder(git: Git, mark: FolderMark, ref: string): boolean 
   return back.head === mark.head && back.tree === mark.tree;
 }
 
-/** HQ decides at launch and tells the body: a pad has no copy of the ledger. `only_goal` keeps the first real runs to one goal: the batch
- *  carries its name, and each body of the batch compares its own. */
+/** HQ decides at launch and tells the body: a pad has no copy of the ledger. `only_goal` keeps the first real runs to the
+ *  goals it names, with a comma between them: the batch carries the names, and each body of the batch compares its own. */
 export const WRAP_ENV = 'ELANOUS_CAPSULE_BODY_WRAP';
-export function wrapLaunchEnv(goals: readonly string[], stateRoot?: string): Record<string, string> {
-  const p = withOpsValues('body-wrap.yaml', parse(readFileSync(join(policiesDir(), 'body-wrap.yaml'), 'utf8')), { stateRoot }) as { live?: unknown; only_goal?: unknown };
-  return p.live === 1 && (p.only_goal === 'all' || goals.some(g => g === p.only_goal)) ? { [WRAP_ENV]: String(p.only_goal) } : {};
+export function wrapLaunchEnv(goals: readonly string[], stateRoot?: string, picked: readonly string[] = []): Record<string, string> {
+  const p = wrapSwitch(stateRoot), names = [...p.names.map(n => n.goal), ...picked].join(',');
+  return p.live && (names === 'all' || goals.some(g => named(names, g))) ? { [WRAP_ENV]: names } : {};
 }
-export const bodyWrapLive = (goal: string, env: Readonly<Record<string, string | undefined>>): boolean => env[WRAP_ENV] === 'all' || (!!goal && env[WRAP_ENV] === goal);
+/** `only_goal` as it stands now. `CELL:subagent` asks for the lighter body, `CELL@<commit>` names the oldest installed version that has what the
+ *  goal needs; a body on an older build compares names only, so it is sent the names. */
+function wrapSwitch(stateRoot?: string): { live: boolean; next: number; names: { goal: string; subagent: boolean; from?: string }[] } {
+  const p = withOpsValues('body-wrap.yaml', parse(readFileSync(join(policiesDir(), 'body-wrap.yaml'), 'utf8')), { stateRoot }) as { live?: unknown; only_goal?: unknown; next_at_once?: unknown };
+  const words = String(p.only_goal).split(',').map(n => n.trim()).filter(Boolean);
+  return { live: p.live === 1, next: words.includes('next') ? Number(p.next_at_once) || 1 : 0, names: words.filter(n => n !== 'next').map(n => {
+    const [cell = '', from] = n.split('@'); return { goal: cell.replace(/:subagent$/u, ''), subagent: cell.endsWith(':subagent'), ...(from ? { from } : {}) }; }) };
+}
+/** `next` in `only_goal`: when no named goal waits or runs, the conductor names goals itself, the first in rank that a subagent may do. How many may walk at once; 0 = off. */
+export const wrapPicksNext = (stateRoot?: string): number => { const p = wrapSwitch(stateRoot); return p.live && !p.names.some(n => n.goal === 'all') ? p.next : 0; };
+/** The named goals that are to walk the graph in a subagent. */
+export function wrapSubagents(stateRoot?: string): ReadonlySet<string> {
+  const p = wrapSwitch(stateRoot); return new Set(p.live ? p.names.filter(n => n.subagent && n.goal !== 'all').map(n => n.goal) : []);
+}
+/** The oldest version a named goal may run on. A goal without one runs on the version HQ installed last. */
+export function wrapFloors(stateRoot?: string): ReadonlyMap<string, string> {
+  return new Map(wrapSwitch(stateRoot).names.flatMap(n => n.from ? [[n.goal, n.from] as const] : []));
+}
+const named = (names: string, goal: string): boolean => !!goal && names.split(',').some(n => n.trim() === goal);
+export const bodyWrapLive = (goal: string, env: Readonly<Record<string, string | undefined>>): boolean => env[WRAP_ENV] === 'all' || named(env[WRAP_ENV] ?? '', goal);
+/** This goal is named, not taken in by `all`: it goes to the body that walks the graph. A native mission has no such walk. */
+export const bodyWrapNamed = (goal: string, env: Readonly<Record<string, string | undefined>>): boolean => env[WRAP_ENV] !== 'all' && bodyWrapLive(goal, env);
 export function loadWrapPolicy(text = readFileSync(join(policiesDir(), 'body-wrap.yaml'), 'utf8')): WrapPolicy {
   const p = parse(text), count = (key: string) => { const v = p?.[key]; if (!Number.isInteger(v) || v < 1) throw new Error(`Invalid body-wrap ${key}`); return v as number; };
   if (!Array.isArray(p?.reasons) || !p.reasons.length) throw new Error('Invalid body-wrap reasons');
-  return { maxSame: count('max_same'), maxRepairs: count('max_repairs'), repairWallMs: count('repair_wall_min') * 60_000, wallMs: count('repairs_wall_min') * 60_000, maxTurns: count('repairs_turns'),
-    reasons: (p.reasons as { code: string; act: WrapAct; step?: WrapStep[]; match: string }[]).map(r => {
+  return { maxSame: count('max_same'), maxRepairs: count('max_repairs'), repairWallMs: count('repair_wall_min') * 60_000, wallMs: count('repairs_wall_min') * 60_000, maxTurns: count('repairs_turns'), checkRunMs: count('check_run_min') * 60_000, authorMs: count('author_wall_min') * 60_000, authorBigFiles: count('author_big_files'),
+    reasons: (p.reasons as { code: string; act: WrapAct; step?: WrapStep[]; max_same?: unknown; match: string }[]).map(r => {
       if (!r.code || !ACTS.includes(r.act) || r.step?.some(s => !WRAP_STEPS.includes(s))) throw new Error(`Invalid body-wrap reason ${r.code}`);
-      return { ...r, match: new RegExp(r.match, 'mu') };
+      if (r.max_same !== undefined && (!Number.isInteger(r.max_same) || (r.max_same as number) < 1)) throw new Error(`Invalid body-wrap max_same for ${r.code}`);
+      const { max_same, ...rest } = r;
+      return { ...rest, ...(typeof max_same === 'number' ? { maxSame: max_same } : {}), match: new RegExp(r.match, 'mu') };
     }) };
 }
 
 export function readRefusal(step: WrapStep, words: string, policy = loadWrapPolicy()): WrapRefusal {
   const hit = policy.reasons.find(r => (!r.step || r.step.includes(step)) && r.match.test(words));
-  return { step, code: hit?.code ?? 'unknown', act: hit?.act ?? 'up', words };
+  return { step, code: hit?.code ?? 'unknown', act: hit?.act ?? 'up', words, ...(hit?.maxSame !== undefined ? { maxSame: hit.maxSame } : {}) };
+}
+
+const MISSING_EVIDENCE_RE = /(details|record|evidence)[^\n]{0,120}(missing|not present|absent)/iu;
+const FILE_EVIDENCE_RE = /(?:^|[\s(`'"])(?:[\w.-]+\/)*[\w.-]+\.(?:ts|tsx|js|mjs|cjs|yaml|yml|json|md|sh|py)\b/u;
+const REF_EVIDENCE_RE = /#\d{3,6}\b/u;
+const SECTION_EVIDENCE_RE = /^(?:Cell body|Failure record|Files #|Evidence files:|Evidence records:|## (?:바꿀 파일|CONTRACT|What is wrong)|evidence:|reproduce:)/mu;
+
+/** True when a work item already carries concrete evidence (files, body, failure record, or detailed goal text). */
+export function hasGoalEvidence(item: WrapGoalItem): boolean {
+  if (item.files && item.files.length > 0) return true;
+  if (item.body && item.body.trim().length > 0) return true;
+  if (item.record && (item.record.evidence?.trim() || item.record.ref?.trim() || item.record.line?.trim())) return true;
+  const text = (item.goal ?? '').trim();
+  if (!text || MISSING_EVIDENCE_RE.test(text)) return false;
+  return FILE_EVIDENCE_RE.test(text) || REF_EVIDENCE_RE.test(text) || SECTION_EVIDENCE_RE.test(text) || text.length >= 40;
+}
+
+/** Attach found files and records to a work item without mutating when nothing was found. */
+export function attachGoalEvidence(item: WrapGoalItem, rawFiles: readonly string[], rawRecords: readonly string[]): WrapEvidenceResult {
+  const files = [...new Set(rawFiles.map(f => f.trim()).filter(Boolean))];
+  const records = [...new Set(rawRecords.map(r => r.trim()).filter(Boolean))];
+  if (!files.length && !records.length) return { found: false, item, files: [], records: [] };
+  const mergedFiles = files.length ? [...new Set([...(item.files ?? []), ...files])] : item.files;
+  const sections = [
+    item.goal?.trim() || '',
+    files.length ? `Evidence files: ${files.join(', ')}` : '',
+    records.length ? `Evidence records:\n${records.join('\n')}` : '',
+  ].filter(Boolean);
+  const updated: WrapGoalItem = {
+    ...item,
+    ...(mergedFiles ? { files: mergedFiles } : {}),
+    ...(records.length ? { record: { ...item.record, evidence: [item.record?.evidence, ...records].filter(Boolean).join('\n') } } : {}),
+    goal: sections.join('\n\n'),
+  };
+  return { found: true, item: updated, files, records };
+}
+
+/** Search files and records for a work item and attach what is found. */
+export async function collectGoalEvidence(item: WrapGoalItem, ports: WrapEvidencePorts): Promise<WrapEvidenceResult> {
+  let files: readonly string[] = [];
+  let records: readonly string[] = [];
+  try { files = (await ports.findFiles?.(item)) ?? []; } catch { files = []; }
+  try { records = (await ports.findRecords?.(item)) ?? []; } catch { records = []; }
+  return attachGoalEvidence(item, files, records);
 }
 /** The errors a refusal names, without run times and positions, so a moved line is still the same error. */
 export function errorsOf(words: string): string[] {
@@ -104,7 +198,10 @@ export async function runBodyWrap(ports: WrapPorts, policy = loadWrapPolicy(), s
     return { ok: true, outcome, result: row };
   };
   const step = (name: WrapStep): InProcessHandler => async () => {
-    const words = await ports.step(name);
+    let words = await ports.step(name);
+    if (words === null && name === 'pick' && ports.goal && !hasGoalEvidence(ports.goal)) {
+      words = `evidence missing for ${ports.goal.id}`;
+    }
     const last = tried?.refusal.step === name ? tried : undefined;
     if (words === null) { if (last) { history.push(`${last.refusal.code}: repaired`); tried = undefined; }
       const fact = ports.fact?.(name);
@@ -124,10 +221,11 @@ export async function runBodyWrap(ports: WrapPorts, policy = loadWrapPolicy(), s
   const handlers: Record<string, InProcessHandler> = {
     ...Object.fromEntries(WRAP_STEPS.map(s => [`wrap-${s}`, step(s)])),
     'wrap-decide': async ctx => {
-      const { code, act } = refusal!, key = `${refusal!.step}/${code}`, same = counts.get(key) ?? 0, turns = ports.turns?.() ?? repairs;
+      const { code, act, maxSame } = refusal!, key = `${refusal!.step}/${code}`, same = counts.get(key) ?? 0, turns = ports.turns?.() ?? repairs;
       since ||= now();
       const no = act === 'up' ? `${code} is for a person` : !ports.acts.includes(act) ? `this host has no «${act}» repair` : null;
-      limit = no ? undefined : same >= policy.maxSame ? 'same' : repairs >= policy.maxRepairs ? 'repairs' : left() <= 0 ? 'minutes' : turns >= policy.maxTurns ? 'turns' : undefined;
+      const sameLimit = maxSame ?? policy.maxSame;
+      limit = no ? undefined : same >= sameLimit ? 'same' : repairs >= policy.maxRepairs ? 'repairs' : left() <= 0 ? 'minutes' : turns >= policy.maxTurns ? 'turns' : undefined;
       const stop = no ?? (limit && `limit reached: ${{ same: `«${act}» ${same} times for ${code}`, repairs: `${repairs} repairs`, minutes: `${policy.wallMs / 60_000} minutes`, turns: `${turns} body turns` }[limit]}`);
       if (stop) { why = `${stop}${history.length ? ` · tried: ${history.join(' · ')}` : ''}`; return say('decide', limit ? 'limit' : 'up', { code, why, ...(limit ? { limit } : {}) }); }
       counts.set(key, same + 1); repairs++;
@@ -135,10 +233,28 @@ export async function runBodyWrap(ports: WrapPorts, policy = loadWrapPolicy(), s
       return say('decide', 'repair', { code, why: act });
     },
     'wrap-repair': async () => {
-      const asked = refusal!, could = await ports.repair(asked, [asked.words, ...(history.length ? [`Tried before: ${history.join(' · ')}. Do something else.`] : [])].join('\n'), Math.min(policy.repairWallMs, Math.max(1, left())));
+      const asked = refusal!;
+      let could: string | null, ran = true;
+      if (asked.act === 'evidence' && ports.goal && ports.evidence) {
+        const gathered = await collectGoalEvidence(ports.goal, ports.evidence);
+        if (gathered.found) {
+          Object.assign(ports.goal, gathered.item);
+          ports.onGoalUpdated?.(gathered.item);
+          could = `attached ${gathered.files.length} file(s), ${gathered.records.length} record(s)`;
+        } else {
+          could = 'no evidence found';
+        }
+      } else {
+        could = await ports.repair(asked, [asked.words, ...(history.length ? [`Tried before: ${history.join(' · ')}. Do something else.`] : [])].join('\n'), Math.min(policy.repairWallMs, Math.max(1, left())));
+        ran = could === null;
+      }
       tried = { refusal: asked, outcome: could ?? asked.act };
-      back = asked.step === 'pr' ? 'push' : asked.step;
-      return say('repair', 'ok', { code: asked.code, why: could ?? asked.act });
+      // A repair after the check may have changed what was checked: then the change goes through the check again.
+      // The walk goes on either way, but a repair that could not run is not written down as done.
+      const said = () => ({ ...say('repair', ran ? 'ok' : 'failed', { code: asked.code, why: could ?? asked.act }), outcome: 'ok' });
+      if (asked.act === 'author') { back = 'author'; return said(); }
+      back = ['commit', 'push', 'pr'].includes(asked.step) && ports.unchecked?.() ? 'check' : asked.step === 'pr' ? 'push' : asked.step;
+      return said();
     },
     'wrap-again': async () => ({ ok: true, outcome: back, result: { back } }),
   };
@@ -150,7 +266,7 @@ export async function runBodyWrap(ports: WrapPorts, policy = loadWrapPolicy(), s
       entryNodeId: nodeId, returnTo: 'again', failureTo: 'up', reason: `${refusal!.step} refused: ${refusal!.code}` });
   };
   const { runGraph } = await import('../graph-runner/runner.js');
-  const run = await runGraph(join(runtimeRoot(), 'graphs/goal-flow/body-wrap.yaml'), { input: {}, quiet: true, deps: { inProcessHandlers: handlers, dispatchGraphSubscription: append }, ...(signal ? { signal } : {}) });
-  const ok = run.path.at(-1) === 'done';
-  return { ok, ...(ok || !refusal ? {} : { refusal }), ...(limit ? { limit } : {}), why: ok ? history.join(' · ') : why || run.reason || String(run.path.at(-1)), repairs, run };
+  const run = await runGraph(join(runtimeRoot(), 'graphs/goal-flow/body-wrap.yaml'), { input: {}, quiet: true, deps: { startedBy: 'body', inProcessHandlers: handlers, dispatchGraphSubscription: append }, ...(signal ? { signal } : {}) });
+  const ok = run.path.at(-1) === 'done', broken = !ok && run.path.at(-1) !== 'up' && !signal?.aborted;
+  return { ok, ...(broken ? { broken } : {}), ...(ok || !refusal ? {} : { refusal }), ...(limit ? { limit } : {}), why: ok ? history.join(' · ') : why || run.reason || String(run.path.at(-1)), repairs, run };
 }

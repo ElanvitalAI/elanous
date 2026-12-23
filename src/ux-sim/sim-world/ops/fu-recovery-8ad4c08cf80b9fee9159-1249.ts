@@ -57,11 +57,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const broken = open();
       crash();
       assert.equal(core.closeTab(broken.tabId).exitCode, 0);
-      assert.equal(patrol().failures.length, 1);
-      patrol();
-      assert.deepEqual(failures(universeRoot).map(f => [f.line, f.by, f.ref, f.count]),
-        [['Body hand-tab: failed', 'RUN-DOCTOR', 'worker:worker-' + broken.id, 1]]);
-      recorder.event('hand-tab-recovery', { closed: closed.failures.length, crashes: failures(universeRoot).length });
+      assert.equal(store.getWorker('worker-' + broken.id)?.actualState, 'failed');
+      const afterCrash = patrol();
+      assert.equal(afterCrash.observed, 4);
+      assert.equal(afterCrash.failures.length, 0);
+      assert.deepEqual(failures(universeRoot).map(f => f.line), []);
+      recorder.event('hand-tab-recovery', {
+        closed: closed.failures.length,
+        brokenState: store.getWorker('worker-' + broken.id)?.actualState,
+        crashes: failures(universeRoot).length,
+      });
       return { ok: true };
     } finally { store.close(); }
   },

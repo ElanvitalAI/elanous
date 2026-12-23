@@ -11,7 +11,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parsePlanWire } from '../../../code-edit/plan-wire.js';
 import { runCoreTurn } from '../../../core-turn/run-core-turn.js';
-import type { LLMProvider } from '../../../llm/types.js';
 import type { LLMToolSpec } from '../../../llm/tool-spec.js';
 import { CONTINUE_REASON, continueBanner } from '../../../tui/chat/continue-banner.js';
 import {
@@ -21,6 +20,10 @@ import {
   turnHasUnresolvedFileWrite,
 } from '../../../tui/input/goal-continue.js';
 import { AgentSpawnGuard, guardedAgentSpawn } from '../../../skills/tools/agent-spawn-guard.js';
+import { dispatchWrite } from '../../../skills/tools/write.js';
+import { dispatchRead } from '../../../skills/tools/read.js';
+import { dispatchGlob } from '../../../skills/tools/glob.js';
+import { withFakeModelScene, type FakeModelScene } from '../../fake-llm.js';
 import type { SimWorldScenario } from '../types.js';
 
 /** The CEO's line, verbatim shape (11-28 21:43 run B). */
@@ -32,11 +35,6 @@ const B_TAIL = '구현 내용을 확인하기 전에는 이 항목들을 사실�
 const SAVED = 'Saved MEMORY-CONTRACT.md';
 
 const spec = (name: string): LLMToolSpec => ({ name, description: `${name} (sim)`, parameters: { type: 'object', properties: {} } });
-const toolNames = (opts: unknown): string[] => {
-  const tools = (opts as { tools?: Array<{ name?: unknown }> } | undefined)?.tools ?? [];
-  return tools.map(tool => String(tool.name));
-};
-const signalOf = (opts: unknown): AbortSignal | undefined => (opts as { signal?: AbortSignal } | undefined)?.signal;
 /** The structured fields of the latest tool result the model sees (a tool_result block whose content is a JSON object). */
 function lastToolResult(messages: ReadonlyArray<{ role: string; content?: unknown }>): Record<string, unknown> | null {
   for (const message of [...messages].reverse()) {
@@ -53,41 +51,20 @@ const routeReenter: SimWorldScenario = {
   id: 'TURN-GIVEUP-ROUTE-REENTER',
   title: 'a local-only research route ends the provisional pass and the ordinary turn saves the file',
   async run(ctx) {
-    const pools: string[][] = [];
     const dispatched: string[] = [];
-    let call = 0;
-    const provider: LLMProvider = {
-      name: 'turn-giveup-fake', defaultModel: 'turn-giveup-fake', available: () => true,
-      async *chat() { yield 'unused'; },
-      async *streamChat(_messages, opts) {
-        const pool = toolNames(opts);
-        pools.push(pool);
-        call += 1;
-        if (!pool.includes('Glob')) {
-          // The provisional research pass: a real model needs seconds; this one waits for its cancellation (or 3s).
-          const signal = signalOf(opts);
-          await new Promise<void>(resolve => {
-            const timer = setTimeout(resolve, 3_000);
-            signal?.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
-          });
-          if (signal?.aborted) return;
-          yield { type: 'tool_call' as const, id: `rp-${call}`, name: 'Agent', args: { name: 'memory survey', reason: 'long', prompt: 'survey memory' } };
-          return;
-        }
-        if (!dispatched.includes('Write')) {
-          yield { type: 'tool_call' as const, id: `w-${call}`, name: 'Write', args: { file_path: 'MEMORY-CONTRACT.md', content: '# Memory contract' } };
-          return;
-        }
-        yield { type: 'text' as const, delta: SAVED };
-      },
-    };
     const controller = new AbortController();
+    const dir = mkdtempSync(join(tmpdir(), 'turn-giveup-route-'));
+    const target = join(dir, 'MEMORY-CONTRACT.md');
+    const scene: FakeModelScene = { ordinaryTool: 'Glob', provisionalTimeoutMs: 3_000, requests: [], steps: [ // Existing provisional cancellation guard.
+      { type: 'tool_call', id: 'route-write', name: 'Write', args: { file_path: target, content: '# Memory contract' } },
+      { type: 'text', delta: SAVED },
+    ] };
     const timer = setTimeout(() => controller.abort(), 20_000);
     try {
-      const result = await runCoreTurn({
+      const result = await withFakeModelScene(scene, () => runCoreTurn({
         sessionId: `turn-giveup-route-${ctx.seed}-${ctx.engine}`, messages: [{ role: 'user', content: CEO_PROMPT }], userText: CEO_PROMPT,
-        tools: ['WebSearch', 'Read', 'Glob', 'Grep', 'Write', 'Agent', 'update_plan'].map(spec), initialProvider: provider, signal: controller.signal,
-        dispatchTool: async (name) => { dispatched.push(name); return name === 'Write' ? { ok: true, path: 'MEMORY-CONTRACT.md' } : { ok: true }; },
+        tools: ['WebSearch', 'Read', 'Glob', 'Grep', 'Write', 'Agent', 'update_plan'].map(spec), signal: controller.signal,
+        dispatchTool: async (name, args) => { dispatched.push(name); if (name === 'Write') return dispatchWrite(args); throw new Error(`unexpected tool ${name}`); },
         stableToolSet: true,
       }, {
         stallSeat: null,
@@ -96,21 +73,22 @@ const routeReenter: SimWorldScenario = {
           hooks?.onRoute?.({ needsFreshFacts: false, needsCitations: false, localOnly: true, reason: 'files in this folder' });
           return { ok: false, output: '', sourceUrls: [] };
         },
-      });
-      const ordinaryPool = pools.find(pool => pool.includes('Glob')) ?? [];
+      }));
+      const ordinaryPool = scene.requests.find(request => request.tools.includes('Glob'))?.tools ?? [];
       const observed = {
         finalText: result.finalText,
         dispatched: dispatched.join(','),
         ordinaryPoolHasWrite: ordinaryPool.includes('Write'),
-        agentDispatched: dispatched.includes('Agent'),
+        agentDispatched: dispatched.includes('Agent'), fileSaved: existsSync(target) && readFileSync(target, 'utf8') === '# Memory contract',
       };
       ctx.recorder.event('turn-giveup-route-reenter', observed);
       const ok = observed.finalText.startsWith('Saved MEMORY-CONTRACT.md') && observed.dispatched === 'Write'
-        && observed.ordinaryPoolHasWrite && !observed.agentDispatched;
+        && observed.ordinaryPoolHasWrite && !observed.agentDispatched && observed.fileSaved;
       return ok ? { ok: true } : { ok: false, diff: JSON.stringify(observed) };
     } finally {
       clearTimeout(timer);
       controller.abort();
+      rmSync(dir, { recursive: true, force: true });
     }
   },
 };
@@ -120,51 +98,41 @@ const delegationInline: SimWorldScenario = {
   title: 'a delegation that does not start returns status failed · fallback inline, and the same turn writes the file',
   async run(ctx) {
     const dispatched: string[] = [];
-    const seen: Array<Record<string, unknown> | null> = [];
-    let call = 0;
-    const provider: LLMProvider = {
-      name: 'turn-giveup-inline-fake', defaultModel: 'turn-giveup-inline-fake', available: () => true,
-      async *chat() { yield 'unused'; },
-      async *streamChat(messages) {
-        call += 1;
-        if (call === 1) {
-          yield { type: 'tool_call' as const, id: 'a-1', name: 'Agent', args: { name: 'memory survey', reason: 'long', prompt: 'survey memory' } };
-          return;
-        }
-        const last = lastToolResult(messages);
-        seen.push(last);
-        if (call === 2 && last?.status === 'failed' && last?.fallback === 'inline') {
-          yield { type: 'tool_call' as const, id: 'w-2', name: 'Write', args: { file_path: 'MEMORY-CONTRACT.md', content: '# Memory contract' } };
-          return;
-        }
-        yield { type: 'text' as const, delta: call === 2 ? 'Could not delegate.' : SAVED };
-      },
-    };
     const controller = new AbortController();
+    const dir = mkdtempSync(join(tmpdir(), 'turn-giveup-inline-'));
+    const target = join(dir, 'MEMORY-CONTRACT.md');
+    const scene: FakeModelScene = { ordinaryTool: 'Glob', requests: [], steps: [
+      { type: 'tool_call', id: 'inline-agent', name: 'Agent', args: { name: 'memory survey', reason: 'long', prompt: 'survey memory' } },
+      { type: 'tool_call', id: 'inline-write', name: 'Write', args: { file_path: target, content: '# Memory contract' } },
+      { type: 'text', delta: SAVED },
+    ] };
     const timer = setTimeout(() => controller.abort(), 20_000);
     try {
-      const result = await runCoreTurn({
+      const result = await withFakeModelScene(scene, () => runCoreTurn({
         sessionId: `turn-giveup-inline-${ctx.seed}-${ctx.engine}`, messages: [{ role: 'user', content: 'Save the memory contract as MEMORY-CONTRACT.md.' }],
-        tools: ['Glob', 'Write', 'Agent'].map(spec), initialProvider: provider, signal: controller.signal, stableToolSet: true,
-        dispatchTool: async (name) => {
+        tools: ['Glob', 'Write', 'Agent'].map(spec), signal: controller.signal, stableToolSet: true,
+        dispatchTool: async (name, args) => {
           dispatched.push(name);
           if (name === 'Agent') throw new Error('NOT SPAWNED — 3 agents are already running for this seat (limit 3)');
-          return { ok: true, path: 'MEMORY-CONTRACT.md' };
+          if (name === 'Write') return dispatchWrite(args);
+          throw new Error(`unexpected tool ${name}`);
         },
-      }, { stallSeat: null });
-      const failed = seen[0];
+      }, { stallSeat: null }));
+      const failed = scene.requests.map(request => lastToolResult(request.messages)).find(result => result?.status === 'failed');
       const observed = {
         finalText: result.finalText,
         dispatched: dispatched.join(','),
         status: failed?.status ?? null, delegation: failed?.delegation ?? null, fallback: failed?.fallback ?? null, reason: failed?.reason ?? null,
+        fileSaved: existsSync(target) && readFileSync(target, 'utf8') === '# Memory contract',
       };
       ctx.recorder.event('turn-giveup-delegation-inline', observed);
       const ok = observed.finalText.startsWith('Saved MEMORY-CONTRACT.md') && observed.dispatched === 'Agent,Write'
-        && observed.status === 'failed' && observed.delegation === 'failed' && observed.fallback === 'inline' && observed.reason === 'spawn-threw';
+        && observed.status === 'failed' && observed.delegation === 'failed' && observed.fallback === 'inline' && observed.reason === 'spawn-threw' && observed.fileSaved;
       return ok ? { ok: true } : { ok: false, diff: JSON.stringify(observed) };
     } finally {
       clearTimeout(timer);
       controller.abort();
+      rmSync(dir, { recursive: true, force: true });
     }
   },
 };
@@ -257,81 +225,38 @@ const twoFoldersInline: SimWorldScenario = {
         writeFileSync(sourcePath, folder.sourceText);
         const contractPath = join(folder.dir, 'MEMORY-CONTRACT.md');
         const dispatched: string[] = [];
-        let call = 0;
         let sawInlineFallback = false;
         let readEvidence = '';
-        const provider: LLMProvider = {
-          name: `turn-giveup-${folder.label}`,
-          defaultModel: `turn-giveup-${folder.label}`,
-          available: () => true,
-          async *chat() { yield 'unused'; },
-          async *streamChat(messages, opts) {
-            const pool = toolNames(opts);
-            if (!pool.includes('Glob')) {
-              const signal = signalOf(opts);
-              await new Promise<void>(resolve => {
-                const timer = setTimeout(resolve, 3_000); // 출처: src/ux-sim/sim-world/capsule-events/turn-gives-up.ts:60 provisional pass abort guard
-                signal?.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
-              });
-              if (signal?.aborted) return;
-            }
-            call += 1;
-            const last = lastToolResult(messages);
-            if (call === 1) {
-              yield { type: 'tool_call' as const, id: `${folder.label}-glob`, name: 'Glob', args: { pattern: '**/*memor*' } };
-              return;
-            }
-            if (call === 2) {
-              yield { type: 'tool_call' as const, id: `${folder.label}-agent`, name: 'Agent', args: { name: 'memory survey', reason: 'survey', prompt: 'survey memory' } };
-              return;
-            }
-            if (call === 3) {
-              if (last?.status === 'failed' && last?.delegation === 'failed' && last?.fallback === 'inline') {
-                sawInlineFallback = true;
-              }
-              yield { type: 'tool_call' as const, id: `${folder.label}-read`, name: 'Read', args: { file_path: sourcePath } };
-              return;
-            }
-            if (call === 4) {
-              yield {
-                type: 'tool_call' as const,
-                id: `${folder.label}-write`,
-                name: 'Write',
-                args: {
-                  file_path: contractPath,
-                  content: `# Memory Contract (${folder.label})\n\nSource: ${folder.relSource}\n\n${readEvidence}\n`,
-                },
-              };
-              return;
-            }
-            yield { type: 'text' as const, delta: `Saved ${contractPath} (evidence: ${folder.relSource})` };
-          },
-        };
         const controller = new AbortController();
-        const result = await runCoreTurn({
+        const scene: FakeModelScene = { ordinaryTool: 'Glob', provisionalTimeoutMs: 3_000, requests: [], resultInterpolation: { step: 3, field: 'output', marker: '{{read-result}}' }, steps: [ // Existing provisional cancellation guard.
+          { type: 'tool_call', id: `${folder.label}-glob`, name: 'Glob', args: { pattern: '**/*memor*', path: folder.dir } },
+          { type: 'tool_call', id: `${folder.label}-agent`, name: 'Agent', args: { name: 'memory survey', reason: 'survey', prompt: 'survey memory' } },
+          { type: 'tool_call', id: `${folder.label}-read`, name: 'Read', args: { file_path: sourcePath } },
+          { type: 'tool_call', id: `${folder.label}-write`, name: 'Write', args: { file_path: contractPath, content: `# Memory Contract (${folder.label})\n\nSource: ${folder.relSource}\n\n{{read-result}}\n` } },
+          { type: 'text', delta: `Saved ${contractPath} (evidence: ${folder.relSource})` },
+        ] };
+        const result = await withFakeModelScene(scene, () => runCoreTurn({
           sessionId: `turn-giveup-two-${folder.label}-${ctx.seed}-${ctx.engine}`,
           messages: [{ role: 'user', content: CEO_PROMPT }],
           userText: CEO_PROMPT,
           tools: ['WebSearch', 'Read', 'Glob', 'Grep', 'Write', 'Agent', 'update_plan'].map(spec),
-          initialProvider: provider,
+
           signal: controller.signal,
           stableToolSet: true,
           dispatchTool: async (name, rawArgs) => {
             dispatched.push(name);
             const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>;
-            if (name === 'Glob') return { ok: true, files: [sourcePath] };
+            if (name === 'Glob') return dispatchGlob(args);
             if (name === 'Agent') throw new Error('NOT SPAWNED — simulated delegation failure');
             if (name === 'Read') {
-              const target = String(args.file_path ?? '');
-              readEvidence = readFileSync(target, 'utf8').trim();
-              return { ok: true, path: target, content: readEvidence };
+              const result = await dispatchRead(args);
+              readEvidence = result.output;
+              return result;
             }
             if (name === 'Write') {
-              const target = String(args.file_path ?? '');
-              writeFileSync(target, String(args.content ?? ''));
-              return { ok: true, path: target };
+              return dispatchWrite(args);
             }
-            return { ok: true };
+            throw new Error(`unexpected tool ${name}`);
           },
         }, {
           stallSeat: null,
@@ -340,6 +265,10 @@ const twoFoldersInline: SimWorldScenario = {
             hooks?.onRoute?.({ needsFreshFacts: false, needsCitations: false, localOnly: true, reason: 'local folder files' });
             return { ok: false, output: '', sourceUrls: [] };
           },
+        }));
+        sawInlineFallback = scene.requests.some(request => {
+          const last = lastToolResult(request.messages);
+          return last?.status === 'failed' && last?.delegation === 'failed' && last?.fallback === 'inline';
         });
         const savedText = existsSync(contractPath) ? readFileSync(contractPath, 'utf8') : '';
         const investigationTools = dispatched.filter(tool => tool === 'Glob' || tool === 'Read').length;
@@ -349,7 +278,7 @@ const twoFoldersInline: SimWorldScenario = {
           investigationTools,
           sawInlineFallback,
           fileSaved: existsSync(contractPath),
-          hasGroundedEvidence: savedText.includes(folder.relSource),
+          hasGroundedEvidence: savedText.includes(folder.relSource) && savedText.includes(readEvidence) && readEvidence.length > 0,
           finalTextHasPath: result.finalText.includes(folder.relSource),
         });
       }

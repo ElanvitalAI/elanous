@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SERVER-HAS-THE-SANDBOX
+    module: src/ux-sim/sim-world/fleet/server-has-the-sandbox.ts

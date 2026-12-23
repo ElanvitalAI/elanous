@@ -1,5 +1,0 @@
-schema: 1
-world: ops
-scenarios:
-  - id: ATELIER-PSD-EXPORT
-    module: src/ux-sim/sim-world/ops/atelier-psd-export.ts

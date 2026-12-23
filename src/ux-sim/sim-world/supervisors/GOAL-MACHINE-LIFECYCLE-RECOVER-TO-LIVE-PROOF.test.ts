@@ -23,7 +23,7 @@ function scene() {
     status: 0, startMs: ms, endMs: ms, stderr: '', stdout: [
       'os=Linux', 'arch=aarch64', 'bun=1.3.4', 'node=v26.0.0', 'git=git version 2.43.0', 'tailnet=ok',
       'repo=/work', 'modules=/work', 'native=ok', 'disk_free_kb=209715200', 'mem_total_kb=33554432',
-      'root_free_kb=209715200', 'data_disk=ok', 'tailnet_name=ok', 'remote_peer=ok', 'gate_mirror=ok', 'pty_spawn=ok', 'gate_runtime=ok', 'work_tree=true', 'git_name=sim', 'git_email=sim@example.invalid',
+      'root_free_kb=209715200', 'data_disk=ok', 'tailnet_name=ok', 'tailnet_addrs=192.0.2.1', 'remote_peer=ok', 'gate_mirror=ok', 'pty_spawn=ok', 'gate_runtime=ok', 'work_tree=true', 'git_name=sim', 'git_email=sim@example.invalid',
       'epoch=' + epoch, 'head_epoch=' + epoch,
     ].join('\n'),
   }) };
@@ -62,7 +62,7 @@ test('fixed repair → later pass → live → load-scored placement', async () 
   } finally { close(); }
 }, 30000);
 
-for (const passes of [true, false]) test('failed verification without sweep membership → ' + (passes ? 'live' : 'bounded retirement'), async () => {
+for (const passes of [true, false]) test('failed verification without sweep membership → ' + (passes ? 'live' : 'checked again later, never deleted'), async () => {
   const { d, host, w, hosts, tick, set, file, close } = scene();
   try {
     await set('recovery_min', 1);
@@ -81,14 +81,14 @@ for (const passes of [true, false]) test('failed verification without sweep memb
       expect(w.calls).not.toContain('terminate:' + host);
     }
     d.now = new Date(Date.parse(at) + 60000);
-    expect((await tick()).failed).toEqual([]);
+    expect((await tick()).failed).toEqual(passes ? [] : [host]);
     if (passes) {
       expect(hosts().find(h => h.host === host)?.registryHealth).toBe('ready');
       expect(w.fleet().workers[0]?.state).toBe('ready');
       expect(readFileSync(file, 'utf8')).toContain('"step":"live","outcome":"salvage"');
     } else {
-      expect(w.calls).toContain('terminate:' + host);
-      expect(w.fleet().workers[0]?.endedAt).toBeTruthy();
+      expect(w.calls).not.toContain('terminate:' + host);
+      expect(w.fleet().workers[0]?.endedAt).toBeUndefined();
     }
     expect((await tick()).plan).toEqual([]);
   } finally { close(); }

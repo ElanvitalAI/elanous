@@ -718,6 +718,7 @@ export class FirstRunSetup {
   private kitMode: KitMode = 'user';
   private disposed = false;
   private listeners = new Set<(v: SetupView) => void>();
+  private endings: (() => void)[] = [];
 
   constructor(private readonly deps: SetupDeps) {
     this.policy = deps.policy ?? firstRunPolicy();
@@ -1104,8 +1105,12 @@ export class FirstRunSetup {
     this.changed();
   }
 
+  /** Runs once when this setup is over or another one takes its place. */
+  onDispose(listener: () => void): void { this.endings.push(listener); }
+
   dispose(): void {
     this.disposed = true;
+    for (const end of this.endings.splice(0)) end();
     this.signIn?.stop();
     this.answerKeys(false);
     this.answerAccount(false);

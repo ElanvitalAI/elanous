@@ -53,9 +53,10 @@ export async function runShortcutsPopup(seed: number, record: (event: string, da
     v.paneFrame(`[screen ${size.cols}x${size.rows - 2} cursor=(row 0, col 0, visible true)]\n${Array.from({ length: size.rows - 2 }, (_, row) => `${seed}:${row} pane line`).join('\n')}`);
     record('shortcuts.size', size);
 
-    // 1 · the status line says how to find it
+    // 1 · the status line says how to find it (wide terminals lead with «? shortcuts»; narrow ≤100 cols keep «? help» per #40090)
     const status = (await v.emulated()).rows.at(-1)!.text;
-    if (!status.includes('? shortcuts')) fail(`status line has no «? shortcuts»: ${JSON.stringify(status)}`);
+    const expectedHint = size.cols > 100 ? '? shortcuts' : '? help';
+    if (!status.includes(expectedHint)) fail(`status line has no «${expectedHint}»: ${JSON.stringify(status)}`);
 
     // 2 · ctrl+b ? opens the popup, focused, tab keys first
     v.press('\u0002?'); await settle();

@@ -17,7 +17,7 @@ import { isStatusJson, spawnTailnetStatus } from '../kit/tailnet-status.js';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { Database } from 'bun:sqlite';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import defaults from '../../graphs/policies/hq-dr-failover-door.yaml';
@@ -90,6 +90,7 @@ export interface DoorPorts {
   getMe?: GetMe;
   send(text: string): Promise<{ sent: boolean; messageId?: number; why?: string }>;     // the DR telegram channel
   readText(path: string): string;                                   // every file read of the door (throws when missing) — tests count them
+  suffix?(): string;                                                // the random part of a set-aside name (a test forces the same one twice)
 }
 
 export const homeIn = (home: string, rel: string): string => isAbsolute(rel) ? rel : rel.startsWith('~/') ? join(home, rel.slice(2)) : join(home, rel);
@@ -413,7 +414,32 @@ export async function withDoorLock(c: Ctx, what: string, fn: () => Promise<numbe
 }
 
 export function readRequest(c: Ctx): DoorRequest | null {
-  try { return JSON.parse(c.ports.readText(stateFile(c, c.dp.files.request))) as DoorRequest; } catch { return null; }
+  // DR-REQUEST-EVIDENCE-KEPT: JSON.parse accepts {} and [] — without a shape check they pass as a DoorRequest and
+  // sail through the door as a «valid» empty request. A request that is not a real request is unreadable evidence.
+  try {
+    const raw: unknown = JSON.parse(c.ports.readText(stateFile(c, c.dp.files.request)));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const r = raw as Partial<DoorRequest>;
+    if (typeof r.id !== 'string' || !r.id || typeof r.expiresAt !== 'number' || !Number.isFinite(r.expiresAt)
+      || typeof r.holder !== 'string' || !r.holder || typeof r.generation !== 'number' || !Number.isFinite(r.generation)
+      || typeof r.target !== 'string' || !r.target) return null;
+    return raw as DoorRequest;
+  } catch { return null; }
+}
+/** COREFIX-51918: an unreadable request file is evidence. It moves to a name no other file has: the name is taken first (create-only), and
+ *  only then does the file move onto it. A name that is already used costs one more try, never the earlier file. Null = it did not move. */
+function setAsideRequest(c: Ctx): string | null {
+  const suffix = c.ports.suffix ?? (() => randomBytes(3).toString('hex'));
+  for (let left = 5; left > 0; left--) { // not-policy: tries of a random name, not a wait
+    const aside = `failover-request.unreadable-${kst(c.ports.now()).compact}-${suffix()}.json`;
+    const to = stateFile(c, aside);
+    try { closeSync(openSync(to, 'wx', 0o600)); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'EEXIST') continue; return null; }
+    try { renameSync(stateFile(c, c.dp.files.request), to); return aside; } catch {
+      try { unlinkSync(to); } catch { /* an empty name is no evidence */ }
+      return null;
+    }
+  }
+  return null;
 }
 function archiveRequest(c: Ctx, r: DoorRequest, outcome: string): void {
   try { renameSync(stateFile(c, c.dp.files.request), stateFile(c, `failover-request.${r.id}.${outcome}.json`)); } catch { /* already gone */ }
@@ -457,6 +483,13 @@ export async function doorRequest(c: Ctx, o: DoorObservation, reason: string, op
   if (!j.open) { c.out(`request refused: ${j.guards.filter((g) => !g.ok).map((g) => g.id).join(', ')} — no card sent`); return 3; }
   const pending = readRequest(c);
   if (pending && pending.expiresAt > o.at) { c.out(`request refused: ${pending.id} is still pending (expires ${kst(pending.expiresAt).hm})`); return 3; }
+  // COREFIX-51918: «not readable» is not «no request». The file there is set aside before a new one is written over it.
+  if (!pending && existsSync(stateFile(c, c.dp.files.request))) {
+    const aside = setAsideRequest(c);
+    ledger(c, { action: 'request-unreadable', setAside: aside });
+    if (!aside) { c.out(`request refused: ${c.dp.files.request} is unreadable and could not be set aside — no card sent`); return 3; }
+    c.out(`an unreadable request was set aside as ${aside}`);
+  }
   const id = `FOV-${kst(o.at).compact}-${randomBytes(3).toString('hex')}`;   // unique per request: an old card's YES never matches a new one
   const req: DoorRequest = { id, createdAt: o.at, expiresAt: o.at + c.dp.requestTtlMin * 60, reason, holder: o.lease!.holder, generation: o.lease!.generation as number, target: o.target,
     ...(planned ? { planned: true } : {}), ...(opts.by ? { by: opts.by } : {}) };
@@ -490,12 +523,10 @@ export async function doorTick(c: Ctx, observe: () => DoorObservation): Promise<
       c.out(`tick: no request · decision ${latest?.id ?? '-'} · ledger ${history(c)}`);
       return 0;
     }
-    const aside = `failover-request.unreadable-${kst(c.ports.now()).compact}.json`;
-    let moved = true;
-    try { renameSync(path, stateFile(c, aside)); } catch { moved = false; }
-    ledger(c, { action: 'request-unreadable', setAside: moved ? aside : null });
-    await c.ports.send(`⚠️ Cloud move request unreadable (${c.dp.files.request}) — nothing moved · ${moved ? `set aside as ${aside} · ` : ''}send a new request if the move is still wanted`);
-    c.out(`tick: request unreadable — nothing moved${moved ? ` · set aside as ${aside}` : ''}`);
+    const aside = setAsideRequest(c);
+    ledger(c, { action: 'request-unreadable', setAside: aside });
+    await c.ports.send(`⚠️ Cloud move request unreadable (${c.dp.files.request}) — nothing moved · ${aside ? `set aside as ${aside} · ` : ''}send a new request if the move is still wanted`);
+    c.out(`tick: request unreadable — nothing moved${aside ? ` · set aside as ${aside}` : ''}`);
     return 1;
   }
   // Expiry first, whatever the answer: a request at or past its expiry never moves anything (a late approval = a new card).

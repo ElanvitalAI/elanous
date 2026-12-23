@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/MIRROR-KEEPS-ITS-BASE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 MIRROR-KEEPS-ITS-BASE",
+      "reason": "The standby mirror copies its t2 base once per t2 generation and working copy, then writes only what t1 changed. No copy shares a file with t2 or the other copy, and a damaged database is refused before it replaces the good mirror."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/IDLE-SPOT-WHILE-WORK-WAITS": {
+      "expect": "green",
+      "reason": "When a ready spot gets no first work while work waits, launches continue, its row is published again at warn_min with one repair request, and launches rest only when no work waits.",
+      "greenSince": "2026-12-23 IDLE-SPOT-WHILE-WORK-WAITS"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-BOARD-FROM-PROMPT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Home client creates four linked validated frames through the route; a clarification renders one card and saves no board."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: WATCH-CLOSES-WHAT-HAS-PASSED
+    module: src/ux-sim/sim-world/supervisors/WATCH-CLOSES-WHAT-HAS-PASSED.ts

@@ -208,8 +208,8 @@ export async function desktopHomeBody(deps: DesktopHomeDeps): Promise<DesktopHom
   let graphKindUsage: DesktopHomeBody['graphKindUsage'];
   if (deps.stateRoot) {
     try {
-      const { listGraphRuns } = await import('../../graph-runner/runner.js');
-      const ledger = listGraphRuns(deps.stateRoot);
+      const { sampleGraphRuns } = await import('../../graph-runner/runner.js');
+      const ledger = sampleGraphRuns(deps.stateRoot);
       graphKindUsage = { unreadable: ledger.unreadable, runs: ledger.runs.flatMap(run => run.kindUsage ? [{ graphId: run.graphId, runId: run.runId, kindUsage: run.kindUsage, kindDistribution: run.kindDistribution }] : []) };
     } catch {
       graphKindUsage = { unreadable: 0, runs: [], error: 'graph run source unavailable' };

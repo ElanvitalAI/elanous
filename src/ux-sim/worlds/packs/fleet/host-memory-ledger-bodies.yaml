@@ -1,0 +1,23 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: HOST-MEMORY-LEDGER-BODIES
+    module: src/ux-sim/sim-world/fleet/host-memory-ledger-bodies.ts
+  - id: HOST-MEMORY-LEDGER-BODIES-CHECK-INSIDE
+    module: src/ux-sim/sim-world/fleet/host-memory-ledger-bodies.ts
+  - id: HOST-MEMORY-LEDGER-BODIES-DEAD-OWNER
+    module: src/ux-sim/sim-world/fleet/host-memory-ledger-bodies.ts
+  - id: HOST-MEMORY-LEDGER-BODIES-TIME-OVER
+    module: src/ux-sim/sim-world/fleet/host-memory-ledger-bodies.ts
+  - id: HOST-MEMORY-LEDGER-BODIES-NO-LEDGER
+    module: src/ux-sim/sim-world/fleet/host-memory-ledger-bodies.ts
+  - id: HOST-MEMORY-LEDGER-BODIES-LARGE-GOAL
+    module: src/ux-sim/sim-world/fleet/host-memory-ledger-bodies.ts
+  - id: HOST-MEMORY-LEDGER-BODIES-KNOB
+    module: src/ux-sim/sim-world/fleet/host-memory-ledger-bodies.ts
+  - id: HOST-MEMORY-LEDGER-BODIES-STOP-REFUSED
+    module: src/ux-sim/sim-world/fleet/host-memory-ledger-bodies.ts
+  - id: HOST-MEMORY-LEDGER-BODIES-NEXT-SERVER
+    module: src/ux-sim/sim-world/fleet/host-memory-ledger-bodies.ts
+  - id: HOST-MEMORY-LEDGER-BODIES-MEASURED
+    module: src/ux-sim/sim-world/fleet/host-memory-ledger-bodies.ts

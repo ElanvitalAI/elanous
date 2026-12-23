@@ -318,15 +318,14 @@ export function worldActorLines(text: string): string[] {
 /**
  * DSP-OBSERVE-HOT-PATH (12-15 06:5x · DSP observe 252.6 s of a 300 s tick): every federation build re-derives the host registry,
  * and this read split ⊕ JSON-parsed the whole 150 MB world ledger each time (≈1.5 s CPU a call at HQ load 60 · the stuck-hands
- * read built a federation per hand pane). The world-actor rows now come from the process's tail-cached ledger snapshot
- * (readResourceLedgerShared — the same file resourceFacts just read · only appended bytes are parsed); it holds every row of a
- * readable ledger as written, in file order. A ledger the strict reader refuses (a malformed row) falls back to the tolerant
+ * read built a federation per hand pane). The world-actor rows now come from the kind reader (readResourceLedgerKinds · only appended
+ * bytes are read · the other rows are never held); every world-actor row of a readable ledger as written, in file order. A ledger the strict reader refuses (a malformed row) falls back to the tolerant
  * scan of the world-actor lines — the old answer, partial lines skipped.
  */
 function worldActorRows(ledgerPath: string): readonly WorldActorRow[] {
   try {
-    const { readResourceLedgerShared } = require('../resource-ledger/resource-ledger.js') as typeof import('../resource-ledger/resource-ledger.js');
-    return (readResourceLedgerShared(ledgerPath) as unknown as readonly WorldActorRow[]).filter((row) => row.event === 'world-actor');
+    const { readResourceLedgerKinds } = require('../resource-ledger/kind-reader.js') as typeof import('../resource-ledger/kind-reader.js');
+    return readResourceLedgerKinds(['world-actor'], ledgerPath) as unknown as readonly WorldActorRow[];
   } catch {
     const rows: WorldActorRow[] = [];
     try {

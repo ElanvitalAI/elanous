@@ -14,8 +14,28 @@ export function createTrainCheck(ports: TrainCheckPorts, policySource: LandTrain
   const history = ports.history?.() ?? [];
   // TRAIN-PREEXISTING-RED-EXCLUDE: a shard red on a bundle that main itself failed is main's red, never the host's streak
   const attributed = mainRedCommits(history);
-  const shardTrail: { shard: string; host: string; verdict: string; commit?: string }[] = history.filter((r) => r.event === 'train.shard')
-    .map((r) => ({ shard: String(r.shard), host: String(r.host), verdict: String(r.verdict), ...(typeof r.commit === 'string' ? { commit: r.commit } : {}) }));
+  const shardTrail: { shard: string; host: string; verdict: string; commit?: string; main?: string; infra?: boolean; cars?: string }[] = history.filter((r) => r.event === 'train.shard')
+    .map((r) => ({ shard: String(r.shard), host: String(r.host), verdict: String(r.verdict), ...(typeof r.commit === 'string' ? { commit: r.commit } : {}), ...(typeof r.main === 'string' ? { main: r.main } : {}), ...(typeof r.carsKey === 'string' ? { cars: r.carsKey } : {}), ...(r.infra ? { infra: true } : {}) }));
+  const carsKey = (cars: readonly Car[]) => JSON.stringify(cars.map((c) => [c.pr, c.head]).sort((a, b) => Number(a[0]) - Number(b[0])));
+  const disproved = new Set(history.filter(r => r.event === 'train.shard-red-disproved' && typeof r.redKey === 'string').map(r => String(r.redKey)));
+  /** FU-RECOVERY-B1676FA4DB22B685901D-86 (12-21: tsc on car 49250 red on spot-aws-12211826-e8413691 · green on msb1 and another spot
+   *  host → «Host environment suspected»): a car red that another host measures green for the same commit or cars was the red
+   *  host's, so it counts as one shard-health failure on that host (two in the bench window = quarantine ⊕ a GUARDIAN Rx). */
+  const disprove = (kind: string, green: string, commit: string, main: string, cars: readonly Car[]) => {
+    const key = carsKey(cars);
+    for (const x of shardTrail) {
+      if (x.shard !== kind || x.verdict !== 'red' || x.infra || !x.host || x.host === green || x.host === 'carried') continue;
+      if (x.commit !== commit && !(x.main === main && x.cars && x.cars === key)) continue;
+      if (x.commit && attributed.has(x.commit)) continue;
+      const once = JSON.stringify([kind, x.host, x.main && x.cars ? [x.main, x.cars] : x.commit]);
+      if (disproved.has(once)) continue;
+      disproved.add(once);
+      const detail = `red disproved by green on ${green}`;
+      ports.ledger({ event: 'train.shard-red-disproved', shard: kind, host: x.host, green, commit, cars: head(cars), redKey: once });
+      try { ports.shards?.health?.fail(x.host, kind, detail); }
+      catch (error) { ports.ledger({ event: 'train.shard-health-error', host: x.host, detail: String(error) }); }
+    }
+  };
   /** the last n shard verdicts of this kind on this host (the current one included once pushed) are all red */
   const hostRedStreak = (kind: string, host: string, n: number): boolean => {
     if (n <= 0) return false;
@@ -45,7 +65,7 @@ export function createTrainCheck(ports: TrainCheckPorts, policySource: LandTrain
     if (!all.length) return { verdict: 'unmeasured', detail: 'no pool host', signature: 'pool:empty' };
     const rows = await Promise.all(kinds.map(async (kind, i) => {
       // LAND-NO-SPIN (a): the same cars (same PR-own diff) on a main whose change since the verdict misses its deps = that verdict.
-      const hit = (() => { try { return allowCarry ? ports.shardCarry?.lookup(kind, main, cars, ports.now()) ?? null : null; } catch { return null; } })();
+      const hit = (() => { try { return allowCarry && kind !== 'gates' ? ports.shardCarry?.lookup(kind, main, cars, ports.now()) ?? null : null; } catch { return null; } })();
       // A carried red lacks the complete test names. A baseline pass only applies to its exact main.
       if (hit && !(hit.row.verdict === 'red' && infraRedOf(hit.row.detail, policy)) && !(kind === 'ratchet' && (hit.row.verdict === 'red' ||
           (hit.row.detail.includes('preexisting-only') && hit.row.main !== main)))) {
@@ -82,7 +102,10 @@ export function createTrainCheck(ports: TrainCheckPorts, policySource: LandTrain
           gates ? pool.filter(h => !excluded.has(h.host)).map(h => h.host) : undefined, excluded);
         const name = result.measuredHost ?? target.host;
         const infra = result.infra || (result.verdict !== 'green' && infraRedOf(`${result.detail} ${result.signature ?? ''}`, policy));
-        const fault = !!name && !signal?.aborted && !isPlacementHold(kind, result)
+        // a host that was only full is tried again soon and is not counted against its health
+        const full = !!name && !!result.slotsFull && !signal?.aborted;
+        if (full) { excluded.add(name); remember(key, name, ports.now() - ttl + Math.min(ttl, (health?.slotFullMin ?? ttl / 60_000) * 60_000)); }
+        const fault = !full && !!name && !signal?.aborted && !isPlacementHold(kind, result)
           && !['ratchet:no-gate-host', kind + ':no-eligible-host'].includes(result.signature ?? '')
           && (result.verdict === 'unmeasured' || result.verdict === 'preempted' || !!infra);
         if (!signal?.aborted) for (const prior of result.priorUnmeasured ?? []) {
@@ -103,7 +126,7 @@ export function createTrainCheck(ports: TrainCheckPorts, policySource: LandTrain
       let r: ShardResult & { hostFault?: boolean } = await run(host);
       host = placed(host, r);
       if (signal?.aborted) return { kind, host, r: cancelled };
-      ports.ledger({ event: 'train.shard', shard: kind, host: host.host, spot: host.spot, verdict: r.verdict, hostFault: r.hostFault, infra: r.infra, commit, detail: r.detail.slice(0, 200) });
+      ports.ledger({ event: 'train.shard', shard: kind, host: host.host, spot: host.spot, verdict: r.verdict, hostFault: r.hostFault, infra: r.infra, commit, main, carsKey: carsKey(cars), detail: r.detail.slice(0, 200) });
       // TRAIN-BUNDLE-FIRST: a red that is a host / infra fact (policy check.infra_red: a signal kill · a timeout · ssh · disk) is no
       // verdict on a car → unmeasured, re-hosted below · a red on a host whose last shards of this kind were all red is confirmed on
       // another host before it splits the train (12-07: ratchet@msb1 red 69 of 138 vs 29 of 87 on aws2).
@@ -115,10 +138,19 @@ export function createTrainCheck(ports: TrainCheckPorts, policySource: LandTrain
         return { kind, host, r: { verdict: 'unmeasured', infra: true, detail: 'No independent retry host' } as ShardResult };
       }
       const infra = r.infra;
-      shardTrail.push({ shard: kind, host: host.host, verdict: r.verdict, commit });
+      shardTrail.push({ shard: kind, host: host.host, verdict: r.verdict, commit, main, cars: carsKey(cars), ...(infra ? { infra: true } : {}) });
       // #43689 review: the streak counts the current red (host_red_streak 2 = this red ⊕ the one before it)
       const streak = r.verdict === 'red' && !infra && hostRedStreak(kind, host.host, (policy.check.hostRedStreak ?? 0));
-      if (infra) { ports.ledger({ event: 'train.shard-infra-red', shard: kind, host: host.host, commit, pattern: infraRedOf(r.detail, policy) ?? 'full output', cars: head(cars) }); r = { verdict: 'unmeasured', detail: `Infrastructure failure: ${r.detail}`.slice(0, 400) }; }
+      if (infra) {
+        const pattern = infraRedOf(r.detail, policy) ?? 'full output';
+        const isNativeModule = /node-pty|pty\\.node|ERR_DLOPEN_FAILED|NODE_MODULE_VERSION|native.*(?:module|binding)|Cannot find module .*\\.node/u.test(`${pattern} ${r.detail}`);
+        ports.ledger({
+          event: 'train.shard-infra-red', shard: kind, host: host.host, commit, pattern,
+          ...(isNativeModule ? { reason: 'host/native-module' } : {}),
+          cars: head(cars),
+        });
+        r = { verdict: 'unmeasured', detail: `Infrastructure failure: ${r.detail}`.slice(0, 400) };
+      }
       // #43689 review: a streaky host's red that no other host can confirm is unmeasured (the serve parks repeated unmeasured cars and
       // cards once) — never a car verdict from the one host that reds everything
       if (streak && !pool.some((h) => h.host !== host.host)) {
@@ -133,7 +165,8 @@ export function createTrainCheck(ports: TrainCheckPorts, policySource: LandTrain
           const c2: ShardResult = confirmedHost.host === host.host
             ? { verdict: 'unmeasured', detail: 'No independent host to confirm the red shard', signature: `${kind}:no-independent-host` } : confirmation;
           if (signal?.aborted) return { kind, host: confirmedHost, r: cancelled };
-          shardTrail.push({ shard: kind, host: confirmedHost.host, verdict: c2.verdict, commit });
+          shardTrail.push({ shard: kind, host: confirmedHost.host, verdict: c2.verdict, commit, main, cars: carsKey(cars), ...(c2.infra ? { infra: true } : {}) });
+          ports.ledger({ event: 'train.shard', shard: kind, host: confirmedHost.host, verdict: c2.verdict, commit, main, carsKey: carsKey(cars), infra: c2.infra });
           ports.ledger({ event: 'train.shard-confirm', shard: kind, from: host.host, to: confirmedHost.host, commit, verdict: c2.verdict, cars: head(cars), detail: c2.detail.slice(0, 200) });
           // the other host decides: red again = the cars' red · green = the first host's red was the host's · unmeasured = unmeasured
           // (#43689 review: an infra red there is unmeasured too, never a car red)
@@ -179,7 +212,8 @@ export function createTrainCheck(ports: TrainCheckPorts, policySource: LandTrain
       }
       if ((retryInfra || r.infra) && r.verdict !== 'green' && r.verdict !== 'red')
         return { kind, host, r: { ...r, verdict: 'unmeasured' as const, infra: true } };
-      try { if (r.verdict !== 'preempted') ports.shardCarry?.record(kind, main, commit, cars, { verdict: r.verdict, detail: r.detail }, ports.now()); } catch { /* observation only */ }
+      if (r.verdict === 'green' && host.host && !signal?.aborted) disprove(kind, host.host, commit, main, cars);
+      try { if (r.verdict !== 'preempted' && kind !== 'gates') ports.shardCarry?.record(kind, main, commit, cars, { verdict: r.verdict, detail: r.detail }, ports.now()); } catch { /* observation only */ }
       return { kind, host, r };
     }));
     const missing = rows.find(x => x.r.signature === 'ratchet:no-gate-host' || isPlacementHold(x.kind, x.r));

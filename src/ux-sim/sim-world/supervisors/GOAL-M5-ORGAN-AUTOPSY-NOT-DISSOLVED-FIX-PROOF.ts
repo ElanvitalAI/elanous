@@ -12,7 +12,7 @@ const cases = [
   ['GOAL-M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX-PROOF', 'Rapid serial completions reach the last unit'],
   ['GOAL-M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX-PROOF-BUSY', 'Capacity loss after rapid completions preserves unfinished work at wall expiry'],
   ['GOAL-M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX-PROOF-OWNER', 'Repeated owner deferral cannot mask wall expiry'],
-  ['GOAL-M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX-PROOF-IDLE', 'Repeated owner deferral cannot mask idle expiry'],
+  ['GOAL-M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX-PROOF-IDLE', 'Owner deferral past the idle mark waits for the wall budget'],
 ] as const;
 
 export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(([id, title]) => ({
@@ -66,7 +66,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(([id, ti
     if (defer) assert.ok(asks > 1);
     const notes = readOrganMemory(root, spec.id);
     assert.equal(notes.length, 1);
-    assert.equal(notes[0]!.reason, idle ? 'idle 1m' : busy || defer ? 'wall budget 1m' : 'goal met — every unit done');
+    assert.equal(notes[0]!.reason, idle ? 'wall budget 2m' : busy || defer ? 'wall budget 1m' : 'goal met — every unit done');
     assert.deepEqual(notes[0]!.unitsLeft, busy || defer ? [String(count - 1)] : []);
     return { ok: true };
   },

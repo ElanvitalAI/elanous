@@ -17,7 +17,7 @@ import { debug } from '../debug/log.js';
 import { agyGroupOf } from '../kit/resource-facts/llm-agy-group.js';
 import { readLlmPackRaw } from '../kit/resource-facts/llm-pack-reader.js';
 import { HandLoopDetector } from './hand-loop-detect.js';
-import { noteAcpUpdate, startHandTurnClock, systemHandTurnClock, type HandTurnClock, type HandTurnClockHandle, type HandTurnEndReason, type HandTurnSummary } from './hand-turn-clock.js';
+import { loadHandTurnLimits, noteAcpUpdate, startHandTurnClock, systemHandTurnClock, type HandTurnClock, type HandTurnClockHandle, type HandTurnEndReason, type HandTurnSummary } from './hand-turn-clock.js';
 
 /** `agy acp` — standard ACP over stdio. Not added to ACP_BACKENDS: this is a
  *  mission hand, not a chat-selectable agent. Billing env (GEMINI_API_KEY …)
@@ -107,7 +107,8 @@ export async function runAcpHandTurn(opts: AcpHandTurnOpts): Promise<AcpHandTurn
   const clockNow = (): number => opts.clock ? opts.clock.now() : opts.now ? opts.now().getTime() : Date.now();
   const timerClock = opts.clock ?? systemHandTurnClock;
   const startedAt = clockNow();
-  const detector = new HandLoopDetector();
+  // agy asks every 2-3 seconds how its own background command stands: five times the same question ended 8 of 16 runs in 10 seconds (12-23)
+  const detector = new HandLoopDetector({ now: clockNow, waitMs: loadHandTurnLimits().noProgressMs });
   let rejectLoop: (error: Error) => void = () => {};
   const loop = new Promise<never>((_, reject) => { rejectLoop = reject; });
   loop.catch(() => {});

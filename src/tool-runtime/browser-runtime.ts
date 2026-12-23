@@ -71,6 +71,24 @@ function observeBrowserAction(data: Record<string, unknown>, explicitRunId?: str
   } catch { /* browser action observation is fail-soft */ }
 }
 
+// Failed plain reads require a person before opening the same address in the same run. A run without a name is told apart by its
+// session or its stop signal. A call with none of these cannot be told apart, so it shares one memory: asking once too often is
+// better than opening without asking. Nothing is dropped to save room, a run that is still going could need it; an entry is one address.
+let namedReads = new Map<string, Set<string>>();
+let unnamedReads = new WeakMap<object, Set<string>>();
+function refusedReads(runId: string | undefined, ctx: ToolRuntimeContext | undefined): Set<string> {
+  const name = runId ? `run:${runId}` : ctx?.parentSessionId ? `session:${ctx.parentSessionId}` : ctx?.signal ? null : '';
+  let reads = name === null ? unnamedReads.get(ctx!.signal!) : namedReads.get(name);
+  if (reads) return reads;
+  reads = new Set();
+  if (name === null) unnamedReads.set(ctx!.signal!, reads);
+  else namedReads.set(name, reads);
+  return reads;
+}
+function addressOf(url: string): string {
+  try { return new URL(url.trim()).href; } catch { return url.trim(); }
+}
+
 let singletonClient: CdpClient | null = null;
 let singletonPromise: Promise<CdpClient | null> | null = null;
 
@@ -148,6 +166,8 @@ export function _resetBrowserRuntimeDepsForTest(): void {
   if (idleTimer) clearTimeout(idleTimer);
   idleTimer = null;
   deps = DEFAULT_DEPS;
+  namedReads = new Map();
+  unnamedReads = new WeakMap();
   attachedControlSignalBus = null;
 }
 
@@ -226,6 +246,17 @@ export async function dispatchBrowserNavigate(args: BrowserNavigateArgs, ctx?: T
   const runId = ctx?.runId || getHarnessRunId() || undefined;
   const url = String(args.url ?? '').trim();
   const input = args.input;
+  if (refusedReads(runId, ctx).has(addressOf(url))) {
+    let approved = false;
+    try {
+      approved = (await requestConfirmation({
+        prompt: `Open ${url} in the browser after the plain read failed?`,
+        ...(ctx?.confirmChannels ? { channels: ctx.confirmChannels } : {}),
+        onTimeout: () => false,
+      })).answer === true;
+    } catch { /* confirmation failure is denial */ }
+    if (!approved) return { output: '# BrowserNavigate: browser opening was not approved. No browser was opened.', finalUrl: '', title: '', loadMs: 0 };
+  }
   // Input is never an implicit side effect of navigation. Approval is scoped
   // to this URL, selector and text, before connecting or dispatching CDP.
   if (input !== undefined) {
@@ -463,12 +494,17 @@ export async function dispatchBrowserRead(args: BrowserReadArgs, ctx?: ToolRunti
     try {
       if (mode !== 'text' || selector) throw new Error('URL reads support text mode without selector. For rendered page inspection, explicitly navigate first and omit url.');
       const result = await dispatchWebFetch({ url: args.url }, { fetchImpl: deps.fetchImpl, signal: ctx?.signal });
+      if (!result.output.trim() || !(/^(text\/)|json|xml|javascript|yaml/i.test(result.contentType))) {
+        throw new Error('The plain read returned no readable text.');
+      }
       const text = result.output.slice(0, maxChars);
       const truncated = result.output.length > maxChars;
+      refusedReads(runId, ctx).delete(addressOf(args.url));
       observeBrowserAction({ ...observed, ok: true, returnedChars: text.length, truncated }, runId);
       return { output: text, mode, text, truncated: truncated || undefined, transport: 'fetch', ok: true };
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
+      refusedReads(runId, ctx).add(addressOf(args.url));
       observeBrowserAction({ ...observed, ok: false, error }, runId);
       return { output: `# BrowserRead: fetch failed\n${error}\nNo browser was opened.`, mode, transport: 'fetch', ok: false };
     }

@@ -5,10 +5,11 @@ import { processTuiLogTag } from '../debug/tui-log-tag.js';
 import { noteLlmRoute } from '../llm/fallback-active.js';
 
 // Declared in the LLM type leaf (CHAIN-CUT-3); re-exported here unchanged.
-import type { LlmCallSelectionSource } from '../llm/types.js';
+import type { LlmCallSelectionSource, LLMRequestHooks } from '../llm/types.js';
 export type { LlmCallSelectionSource } from '../llm/types.js';
 export type LlmCallBilling = 'subscription' | 'credits' | 'apikey';
 export interface LlmCallContext {
+  requestHooks?: LLMRequestHooks;
   provider?: string;
   model?: string;
   sessionId?: string;
@@ -40,7 +41,15 @@ export function llmNetworkSend(
 
 /** Observe non-fetch transports (including SDKs) at their actual invocation, preserving their native result type. */
 export function llmObserveSend<T>(url: string | URL, fields: LlmCallContext, send: () => T): T {
-  return observeSend(url, fields, send, 'llm.call', 'attempt');
+  return observeSend(url, fields, () => {
+    notifyRequest(fields.requestHooks, 'onRequestSent');
+    return send();
+  }, 'llm.call', 'attempt');
+}
+
+/** A broken observer must neither cause a retry nor replace the transport error. */
+export function notifyRequest(hooks: LLMRequestHooks | undefined, event: keyof LLMRequestHooks): void {
+  try { hooks?.[event]?.(); } catch { /* telemetry only */ }
 }
 
 /** ACP-LLM-PR3-TUI-ROUTE — an LLM call with no HTTP URL that IS the inference (an ACP CLI used as the provider):

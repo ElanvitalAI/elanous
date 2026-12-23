@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-FLEET-NO-PUSH-FOREIGN-PR-HARDEN-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-NO-PUSH-FOREIGN-PR-HARDEN-PROOF.ts }

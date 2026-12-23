@@ -5,6 +5,7 @@
 //   UNMEASURED  measure null and a measure that reads null → one Rx per owner·kpi·day · measured later → verified
 //   POLICY    the repo policy parses · every family keeps its current file
 import { describe, expect, test } from 'bun:test';
+import { organId } from '../../loop-agent/organ-id.js';
 import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';

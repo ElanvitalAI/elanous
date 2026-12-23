@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-51104-PROOF": {
+      "expect": "green",
+      "reason": "An unknown poll and overlapping placement ticks preserve the retry and do not launch a duplicate.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

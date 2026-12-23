@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-COEVO-STORYBOARD-RECIPE-REQUEST-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-COEVO-STORYBOARD-RECIPE-REQUEST-PROOF.ts
+  - id: GOAL-COEVO-STORYBOARD-RECIPE-REQUEST-PROOF-CONCURRENT-IDEMPOTENT
+    module: src/ux-sim/sim-world/supervisors/GOAL-COEVO-STORYBOARD-RECIPE-REQUEST-PROOF.ts
+  - id: GOAL-COEVO-STORYBOARD-RECIPE-REQUEST-PROOF-EMPTY-OVERSIZED
+    module: src/ux-sim/sim-world/supervisors/GOAL-COEVO-STORYBOARD-RECIPE-REQUEST-PROOF.ts

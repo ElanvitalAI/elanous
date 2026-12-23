@@ -20,6 +20,11 @@
       "expect": "green",
       "reason": "L2: the same split came back after its cells landed. The goal does not wait again.",
       "greenSince": "2026-12-22 SPLIT-CARRIED-TO-HQ"
+    },
+    "fleet/GOAL-SPLIT-CARRIED-TO-HQ-PROOF-CONDUCTOR": {
+      "expect": "green",
+      "reason": "12-23 04:30: a body the conductor sent split its goal and kept its seat, waiting for pieces nobody had taken. It hands the split back instead: no board call from the body, HQ writes both cells and the parent waits.",
+      "greenSince": "2026-12-23 SPLIT-FREES-ITS-SEAT"
     }
   }
 }

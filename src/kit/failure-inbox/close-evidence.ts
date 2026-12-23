@@ -4,8 +4,8 @@ import { parse } from 'yaml';
 import type { Failure } from './index.js';
 import { policiesDir } from '../ops-values/reader.js';
 import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
-import { foldWorld } from '../../resource-ledger/world-registry.js';
-import { readResourceLedger, resourceLedgerPath } from '../../resource-ledger/resource-ledger.js';
+import { readWorldView } from '../../resource-ledger/room-view.js';
+import { resourceLedgerPath } from '../../resource-ledger/resource-ledger.js';
 import { ledgerReadState, loadFleetConductorPolicy, readLedger } from '../fleet-conductor/graph-nodes.js';
 import { coverLine } from './detail.js';
 import { loadPipelineCheckPolicy } from '../pipeline-check/index.js';
@@ -66,9 +66,10 @@ export function verifyCleanup(row: Failure, proof: string, rows: Failure[], root
           !p.body.split(/\s+/).includes('failure:' + row.id)) deny();
     } else {
       const replacement = rows.find(r => r.id === ref);
+      const sameBundleKind = row.ref?.startsWith('main-types:') && replacement?.ref?.startsWith('main-types:');
       if (!replacement || replacement.id === row.id || replacement.closed !== undefined || replacement.submitted <= row.submitted ||
-          replacement.kind !== row.kind || replacement.ref !== row.ref || (row.goalId !== undefined && replacement.goalId === row.goalId) ||
-          (row.signature ? replacement.signature !== row.signature : replacement.line !== row.line)) deny();
+          replacement.kind !== row.kind || (!sameBundleKind && replacement.ref !== row.ref) || (row.goalId !== undefined && replacement.goalId === row.goalId) ||
+          (!sameBundleKind && (row.signature ? replacement.signature !== row.signature : replacement.line !== row.line))) deny();
     }
     return;
   }
@@ -76,7 +77,9 @@ export function verifyCleanup(row: Failure, proof: string, rows: Failure[], root
   const merged = /^merged-into (\S+)$/.exec(proof);
   if (merged) {
     const kept = rows.find(r => r.id === merged[1]);
-    if (!kept || kept.id === row.id || kept.closed !== undefined || kept.pendingProof || coversOf(rows, row.id).length || !repairScope(row) || repairScope(kept) !== repairScope(row)) deny();
+    const intoMainTypesBundle = row.ref?.startsWith('main-types:') && !row.goalId && kept?.ref?.startsWith('main-types:') && !!kept.goalId;
+    if (!kept || kept.id === row.id || kept.closed !== undefined || kept.pendingProof || coversOf(rows, row.id).length ||
+        (!intoMainTypesBundle && (!repairScope(row) || repairScope(kept) !== repairScope(row)))) deny();
     // The kept repair must still be able to tell its worker about this case: it was not launched yet, and the list fits its text.
     // A goal read from the board has no goalId on its record, only its name.
     if (readLedger({ dir: conductorDir(root) }).goals[kept!.goalId ?? 'FU-RECOVERY-' + kept!.id]?.status === 'placed') deny();
@@ -85,7 +88,7 @@ export function verifyCleanup(row: Failure, proof: string, rows: Failure[], root
   }
   if (proof === 'subject-gone') {
     if (!['host', 'loop', 'other'].includes(row.kind) || !row.ref) deny();
-    const actors = foldWorld(readResourceLedger(resourceLedgerPath(root)), new Date(now)).actors;
+    const actors = readWorldView(resourceLedgerPath(root), new Date(now)).actors;
     const ref = row.ref!, worker = ref.startsWith('worker:') ? ref.slice(7) : null;
     let host: unknown;
     try { host = JSON.parse(row.evidence ?? '{}').host; } catch { /* no mapping */ }

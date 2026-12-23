@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/MACHINE-LIFECYCLE-SCALE-OUT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Spot facts drive one fixed VM lifecycle for unmet gate or shard demand, keep sufficient room, and refuse provisioning over budget."
+    }
+  }
+}

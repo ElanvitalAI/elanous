@@ -58,9 +58,14 @@ describe('HAND-WORKSPACE kit', () => {
     const work = `${home}/elanous-hq/hands/HAND-A/work`;
     expect(existsSync(`${home}/elanous-hq`)).toBe(false);
     // job: the GATE-DESK launch path (spawnElanousSync) with a cwd nobody made yet.
-    const r = spawnElanousSync(['-c', 'pwd'], { executable: '/bin/sh', cwd: work, env: { PATH: '/usr/bin:/bin', ELANOUS_TRACK: 'HAND-A' }, encoding: 'utf8' });
+    // TEST-UNIVERSE-NO-OPS-ELN redirects installed executables to the tree bin in an isolated universe.
+    // A shell's -c is therefore obsolete here: inject only the child device, keeping the real spawn/workspace path.
+    const probe = `${home}/child-probe.mjs`;
+    writeFileSync(probe, 'console.log(JSON.stringify({ cwd: process.cwd(), state: process.env.ELANOUS_STATE_DIR, args: process.argv.slice(2) }));');
+    const r = spawnElanousSync(['probe'], { executable: 'eln', bin: probe, stateDir: `${home}/state`, cwd: work,
+      env: { PATH: '/usr/bin:/bin', ELANOUS_TRACK: 'HAND-A' }, encoding: 'utf8' });
     expect(r.status).toBe(0);
-    expect(String(r.stdout).trim()).toBe(work);
+    expect(JSON.parse(String(r.stdout))).toEqual({ cwd: work, state: `${home}/state`, args: ['--config-dir', `${home}/state`, 'probe'] });
     expect(existsSync(`${home}/elanous-hq/hands/HAND-A/tmp`)).toBe(true);
     expect(existsSync(`${home}/elanous-hq/hands/HAND-A/logs`)).toBe(true);
     // tui: the els tab path (resolver with ensureDirs · kind tui) from an unsafe cwd (HQ root) moves into the made work folder.

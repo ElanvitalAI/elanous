@@ -100,10 +100,18 @@ export function parseWave(raw: unknown): UpdateWave | null {
   return w as UpdateWave;
 }
 
-interface PendingMigration { id: string; target: string; sender: string }
+export interface PendingMigration {
+  id: string;
+  target: string;
+  sender: string;
+  enqueuedAt?: string;
+  waitReason?: string;
+  waitAt?: string;
+}
 export interface WaveIo {
   pending?(): PendingMigration | null;
-  acknowledge?(id: string): void;
+  notePending?(id: string, waitReason: string, at: string): void;
+  acknowledge?(id: string, reason?: string): void;
   read(): UpdateWave | null;
   write(wave: UpdateWave): void;
 }
@@ -142,10 +150,18 @@ export function fileWaveIo(stateRoot: string): WaveIo & { enqueue(sender: string
     read, pending,
     enqueue(sender: string, target: string) {
       mkdirSync(dirname(path), { recursive: true });
-      withFileLockSync(file + '.lock', () => publish({ id: randomUUID(), pending: 'yes', target, sender }), { breakDeadHolder: true });
+      withFileLockSync(file + '.lock', () => publish({ id: randomUUID(), pending: 'yes', target, sender, enqueuedAt: new Date().toISOString() }), { breakDeadHolder: true });
     },
-    acknowledge(id: string) {
-      withFileLockSync(file + '.lock', () => { if (pending()?.id === id) publish({ pending: 'no' }); }, { breakDeadHolder: true });
+    notePending(id: string, waitReason: string, at: string) {
+      withFileLockSync(file + '.lock', () => {
+        const cur = pending();
+        if (cur?.id === id) publish({ ...cur, waitReason, waitAt: at });
+      }, { breakDeadHolder: true });
+    },
+    acknowledge(id: string, reason?: string) {
+      withFileLockSync(file + '.lock', () => {
+        if (pending()?.id === id) publish({ pending: 'no', id, closedAt: new Date().toISOString(), ...(reason ? { closedReason: reason } : {}) });
+      }, { breakDeadHolder: true });
     },
     write: (wave) => {
       mkdirSync(dirname(path), { recursive: true });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LEVER-STOPS-AFTER-THREE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 LEVER-STOPS-AFTER-THREE",
+      "reason": "A lever that failed three times in a row rests an hour: the row takes the next lever named for that reason, or closes on one open repair goal, and goes to nobody. With the goal door shut the row stays with its owner. After the rest the lever is tried once more."
+    }
+  }
+}

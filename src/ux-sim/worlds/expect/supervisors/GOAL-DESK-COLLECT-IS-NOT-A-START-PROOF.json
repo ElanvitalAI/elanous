@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-DESK-COLLECT-IS-NOT-A-START-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 DESK-COLLECT-IS-NOT-A-START",
+      "reason": "Collecting the results of runs already on a host does not use up the starts it gets in a pass; the start share and the collector ceiling still hold."
+    }
+  }
+}

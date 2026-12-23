@@ -1,5 +1,0 @@
-schema: 1
-world: ops
-scenarios:
-  - id: DOCTOR-REMEDY-CATALOG-ROLLBACK
-    module: src/ux-sim/sim-world/ops/doctor-remedy-catalog.ts

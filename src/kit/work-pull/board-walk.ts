@@ -5,7 +5,7 @@
 // 세 얼굴: 관측 = the result's version · versionReason («fallthrough: 0.3.40 claimable 0») · tried ⊕ one work-next.jsonl
 //          row per board asked · 판단 근거 = workNext per board (rules, no LLM) · 수복과 인계 = an all-empty walk is exit 3
 //          naming every board; a lost race on one board moves to the next candidate, then the next board.
-import { workNext, type BoardCell, type WorkNextDeps, type WorkNextResult } from '../../steward/space/work-next.js';
+import { NETWORK_DOORS, workNext, type BoardCell, type WorkNextDeps, type WorkNextResult } from '../../steward/space/work-next.js';
 
 /** WORK-NEXT-CURRENT-BOARD-FIRST — the boards one pull walks: `versions[0]` = the working board, then the fallthrough
  *  boards in order (kit/work-pull pullBoards); `depsFor` = the board's deps (shared reads across boards are the caller's). */
@@ -65,8 +65,26 @@ export function fenceHeldIds(seatRaw: string, cells: readonly BoardCell[]): stri
 // every real pull probes each board with these deps first, so 88 live leases sat on 22 seats (50 on six seats with no pane ·
 // worktree = the HQ home · head unknown) and 148 of 269 pulls lost «lease-held» to them.
 export function peekDeps(deps: WorkNextDeps): WorkNextDeps {
-  const { record: _r, lend: _l, resume: _s, noteLease: _n, ...rest } = deps;
-  return { ...rest, swap: () => ({ outcome: 'swapped' as const }), ...(deps.setWriter ? { setWriter: () => ({ outcome: 'swapped' as const }) } : {}) };
+  const { record: _r, lend: _l, resume: _s, noteLease: _n, closeObsoleteRepair: _c, claimRecheck: _q, ...rest } = deps; // claimRecheck asks GitHub, and a look claims nothing
+  return {
+    ...rest, swap: () => ({ outcome: 'swapped' as const }), ...(deps.setWriter ? { setWriter: () => ({ outcome: 'swapped' as const }) } : {}),
+    // closeObsoleteRepair writes the board too: a «no write» look settled 64 live cells (12-23). It succeeds on paper where the
+    // pull's own write would, so a look lets go of a hand's obsolete cell exactly like the pull it stands for.
+    ...(deps.lookOnly ? { closeObsoleteRepair: deps.closeObsoleteRepair } : deps.closeObsoleteRepair ? { closeObsoleteRepair: (_cell: BoardCell, pr: number, state: 'merged' | 'closed') => state === 'merged' || deps.closedConfirmed?.(pr) === true } : {}),
+  };
+}
+
+/** WORK-NEXT-PEEK-WRITES — a walk that only looks (`peek` · the resident gate): no write, and no door that can ask GitHub is left on
+ *  the deps, so no wrapper put around them can open one again. A PR whose state only GitHub can tell goes to `unknown`; an obsolete
+ *  repair cell the pull would close goes to `obsolete`. */
+export function lookOnlyDeps(deps: WorkNextDeps, on: { readonly unknown?: (pr: number) => void; readonly obsolete?: (cell: BoardCell) => void } = {}): WorkNextDeps {
+  const offline: { -readonly [K in keyof WorkNextDeps]: WorkNextDeps[K] } = peekDeps(deps);
+  for (const door of NETWORK_DOORS) delete offline[door];
+  return {
+    ...offline, lookOnly: true,
+    ...deps.localReads?.((pr) => on.unknown?.(pr)),
+    ...(deps.closeObsoleteRepair ? { closeObsoleteRepair: (cell: BoardCell) => { on.obsolete?.(cell); return true; } } : {}),
+  };
 }
 
 /**
@@ -88,7 +106,7 @@ export function workNextAcrossBoards(seatRaw: string, boards: WorkNextBoards, op
       // claims, the caller's cells on the other boards all wait: the atomic fence must not count them (12-01 exit-4 loop).
       const walkedExcludes = (): string[] => versions.flatMap((_v, j) => (j === i ? [] : fenceHeldIds(seatRaw, depsAt(j).cells())));
       d = { ...(i === 0 ? base : { ...base, versionReason: fallthroughReason(versions.slice(0, i)) }), boardIndex: i, walkedVersions: versions, ...(versions.length > 1 ? { walkedExcludes } : {}) };
-      if (opts.peek) d = peekDeps(d);
+      if (opts.peek) d = lookOnlyDeps(d);
       made.set(v, d);
     }
     return d;

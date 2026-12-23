@@ -458,8 +458,9 @@ export async function collectFedSources(now: Date = new Date(), opts: { windowMi
     })());
     if (heavy) {
       const hp = req<typeof import('../seat/hand-pool-live.js')>('../seat/hand-pool-live.js');
-      const g = spawnSync('git', ['log', 'origin/main', '--since=48.hours', '--format=%s'], { encoding: 'utf8', timeout: 10_000 });
-      if (g.status === 0) advLandedPrs = [...hp.landedPrsFromSubjects(g.stdout)];
+      const repo = req<typeof import('../loops/throughput-controller-live.js')>('../loops/throughput-controller-live.js').resolveDevRepoRoot();   // a tick stands in the install folder
+      const g = repo ? spawnSync('git', ['log', 'origin/main', '--since=48.hours', '--format=%s'], { cwd: repo, encoding: 'utf8', timeout: 10_000 }) : null;
+      if (g?.status === 0) advLandedPrs = [...hp.landedPrsFromSubjects(g.stdout)];
     }
     const landedPrs = heavy ? (advLandedPrs ? new Set(advLandedPrs) : undefined) : lightLanded;
     const entries = await req<typeof import('../seat/hand-pool-live.js')>('../seat/hand-pool-live.js').liveHandPool({ now: nowMs, ...(rawPanes ? { panes: rawPanes } : {}), ...(landedPrs ? { landedPrs } : {}) });

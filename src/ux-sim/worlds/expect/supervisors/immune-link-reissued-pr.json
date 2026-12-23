@@ -1,0 +1,1 @@
+{"schema": 1, "entries": {"supervisors/immune-link-reissued-pr": {"expect": "green", "greenSince": "2026-12-22", "reason": "Real inbox sweep and close append repair PR links to the failure row; reissue and isolation hold."}}}

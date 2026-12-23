@@ -43,6 +43,7 @@ nodes:
   - { node_id: approve-continue, kind: hitl, recipe: 'approval:continue-publish', max_visits: 1 }
   - { node_id: gate-repair-recovery, kind: hitl, recipe: 'approval:repair-recovery', max_visits: 1 }
   - { node_id: gate-heal-decision, kind: hitl, recipe: 'approval:gate-heal-decision', max_visits: 1 }
+  - { node_id: approve-win-signed-upload, kind: hitl, recipe: 'approval:win-signed-upload', max_visits: 1 }
   - { node_id: publish, kind: git, recipe: 'cmd:publish-command', max_visits: 1, notify: { on: [ok, fail] } }
   - { node_id: npm-publish, kind: git, recipe: 'cmd:npm-publish', max_visits: 1 }
   - { node_id: traffic-npm-published, kind: gate, recipe: 'cmd:traffic-npm-published', max_visits: 1 }

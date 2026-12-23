@@ -11,6 +11,7 @@
 version: 1
 # Most decisions that act (assign · close · exhausted) in one review-waiver run.
 # 2 = after a stall the waiting repairs come back a few at a time (REPAIR-PATH-UNIVERSE-REALPATH).
+# Moved by the ledger, not by a PR: `eln ops-value set review-reject-repair-owner.yaml#per_tick_max <1-4> --by OP --why …`.
 per_tick_max: 2
 # Author classes, first match wins (`branch` / `title` regex — either matching is enough). A PR that matches no class keeps its author's
 # hand: the system never assigns it (E1). grace_min = minutes after the FAIL the author may still answer before the system takes the

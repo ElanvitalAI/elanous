@@ -45,7 +45,7 @@ verdict_carry:
   # Which verdict kinds carry to a head of equal PR-own diff identity (kit/receipt-identity) ⊕ a main the verdict still holds on.
   kinds:
     tsc: true
-    ratchet: true
+    ratchet: false  # The combined suites must measure this tree, even after a same-diff rebase.
     isolation: true
   # Verdicts that carry (an unmeasured / preempted shard never does — it is no verdict).
   verdicts: [green]

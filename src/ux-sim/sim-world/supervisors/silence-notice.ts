@@ -33,15 +33,15 @@ function seedLedger(db: string, seed: number): World {
   const requests: number[] = []; const answered: number[] = [];
   for (let i = 0; i < 5; i++) {
     const cell = i < 3 ? [`cell:SIM-NOTICE-${seed}-${i}`] : [];
-    const m = store.post({ from: 'OP', to: 'TC', body: `work ${i} (seed ${seed})`, kind: 'request', intent: 'request', needsAck: true, ...(cell.length ? { refs: cell } : {}) });
+    const m = store.post({ from: 'OP', to: 'SIM-A', body: `work ${i} (seed ${seed})`, kind: 'request', intent: 'request', needsAck: true, ...(cell.length ? { refs: cell } : {}) });
     requests.push(m.id); if (i < 3) answered.push(m.id);
   }
   const TC: number[] = []; const UX: number[] = [];
-  for (let i = 0; i < 4; i++) TC.push(store.append({ from: 'ORCHESTRATOR', to: 'TC', body: `[행정관 · OP] 칸 SIM-B${i} 이(가) TC-H-${i} 을(를) 기다립니다`, kind: 'steward-exception', intent: 'request', needsAck: true, refs: [`cell:SIM-B${i}`, `blocked-on:TC-H-${i}`, 'steward:OP'] }).id);
-  for (let i = 0; i < 3; i++) TC.push(store.post({ from: 'UX', to: 'TC', body: `fyi ${i}`, kind: 'info', intent: 'request', needsAck: true }).id);
-  for (let i = 0; i < 3; i++) UX.push(store.post({ from: 'TC', to: 'UX', body: `coord ${i}`, kind: 'coord', intent: 'request', needsAck: true }).id);
+  for (let i = 0; i < 4; i++) TC.push(store.append({ from: 'ORCHESTRATOR', to: 'SIM-A', body: `[행정관 · OP] 칸 SIM-B${i} 이(가) TC-H-${i} 을(를) 기다립니다`, kind: 'steward-exception', intent: 'request', needsAck: true, refs: [`cell:SIM-B${i}`, `blocked-on:TC-H-${i}`, 'steward:OP'] }).id);
+  for (let i = 0; i < 3; i++) TC.push(store.post({ from: 'SIM-B', to: 'SIM-A', body: `fyi ${i}`, kind: 'info', intent: 'request', needsAck: true }).id);
+  for (let i = 0; i < 3; i++) UX.push(store.post({ from: 'SIM-A', to: 'SIM-B', body: `coord ${i}`, kind: 'coord', intent: 'request', needsAck: true }).id);
   // the post path today: the same work-block card without an explicit needsAck → the shared notice default
-  const fresh = store.append({ from: 'ORCHESTRATOR', to: 'TC', body: '[행정관 · OP] 칸 SIM-NEW 이(가) TC-H-9 을(를) 기다립니다', kind: 'steward-exception', intent: 'request', refs: ['cell:SIM-NEW', 'blocked-on:TC-H-9', 'steward:OP'] }).id;
+  const fresh = store.append({ from: 'ORCHESTRATOR', to: 'SIM-A', body: '[행정관 · OP] 칸 SIM-NEW 이(가) TC-H-9 을(를) 기다립니다', kind: 'steward-exception', intent: 'request', refs: ['cell:SIM-NEW', 'blocked-on:TC-H-9', 'steward:OP'] }).id;
   return { store, requests, answered, notices: { TC, UX }, fresh };
 }
 
@@ -56,12 +56,17 @@ export const simWorldScenarios: SimWorldScenario[] = [
         const w = seedLedger(db, seed);
         const t0 = Date.now() + (40 + seed) * MIN; // every mail is past the 30-min SLA, all inside the 24 h window
         const cellAnswered = new Set(w.answered.map((_, i) => `SIM-NOTICE-${seed}-${i}`));
-        const history = (cell: string): readonly CellEvent[] => (cellAnswered.has(cell) ? [{ at: new Date(t0 - 10 * MIN).toISOString(), by: 'TC', field: 'evidence', to: 'done in the cell' }] : []);
+        const history = (cell: string): readonly CellEvent[] => (cellAnswered.has(cell) ? [{ at: new Date(t0 - 10 * MIN).toISOString(), by: 'SIM-A', field: 'evidence', to: 'done in the cell' }] : []);
         const rung: Array<[string, number]> = [];
         const deps: SilenceDeps = {
           ...liveDeps(root, 'SILENCE-WATCH', db),
           readers: (_now, addrs) => new Map(addrs.map(a => [a, true] as const)),
           stalled: () => [],
+          // this scene owns mail notices only: main status and the due-order succession cards read live host state, not this ledger
+          mainRed: () => null,
+          releasePhase: () => null,
+          refreshMain: undefined,
+          successionCards: undefined,
           ring: (to, id) => { rung.push([to, id]); return true; },
           post: () => null,
           ledgerAnswer: m => ledgerAnswerFrom(m, history),
@@ -78,26 +83,26 @@ export const simWorldScenarios: SimWorldScenario[] = [
         const r2 = await tick(t0 + 5 * MIN);
         const store = w.store;
         const settled = w.requests.filter(id => store.listReceipts({ messageId: id }).some(r => r.state === 'done'));
-        const closedTC = w.notices.TC.filter(id => store.explicitAck('TC', id) === 'done');
-        const closedUX = w.notices.UX.filter(id => store.explicitAck('UX', id) === 'done');
+        const closedTC = w.notices.TC.filter(id => store.explicitAck('SIM-A', id) === 'done');
+        const closedUX = w.notices.UX.filter(id => store.explicitAck('SIM-B', id) === 'done');
         const open = w.requests.filter(id => !w.answered.includes(id));
         const rows = readJournal(memory.root, t0 - 60 * MIN, t0 + 60 * MIN).filter(r => r.status === 'acted');
         ctx.recorder.event('sup:silence-notice', { seed, engine: ctx.engine, kpi: [r1.kpi, r2.kpi], settled: settled.length, closed: [closedTC.length, closedUX.length], rung, acted: rows.map(r => `${r.action}:${r.target}`) });
         if (r1.kpi !== 5 || r2.kpi !== 2) { store.close(); return fail('kpi', `seed ${seed}/${ctx.engine}: KPI ${r1.kpi} → ${r2.kpi} (want 5 → 2)`); }
         if (JSON.stringify(sortNum(settled)) !== JSON.stringify(sortNum(w.answered))) { store.close(); return fail('settle', `seed ${seed}/${ctx.engine}: settled ${JSON.stringify(settled)} (want the 3 ledger-answered ${JSON.stringify(w.answered)})`); }
         if (closedTC.length !== 7 || closedUX.length !== 3) { store.close(); return fail('close-notice', `seed ${seed}/${ctx.engine}: closed TC ${closedTC.length}/7 · UX ${closedUX.length}/3 · tick1 acted ${JSON.stringify(r1.acted)} · refused ${JSON.stringify(r1.refused)}`); }
-        if (rung.length !== 1 || rung[0]![0] !== 'TC' || !open.includes(rung[0]![1])) { store.close(); return fail('bells', `seed ${seed}/${ctx.engine}: rung ${JSON.stringify(rung)} (want one bell to TC for one of ${JSON.stringify(open)})`); }
+        if (rung.length !== 1 || rung[0]![0] !== 'SIM-A' || !open.includes(rung[0]![1])) { store.close(); return fail('bells', `seed ${seed}/${ctx.engine}: rung ${JSON.stringify(rung)} (want one bell to TC for one of ${JSON.stringify(open)})`); }
         const actedKinds = rows.map(r => `${r.action}:${r.target}`).sort();
-        if (JSON.stringify(actedKinds) !== JSON.stringify(['close-notice:TC', 'close-notice:UX', 'redeliver:TC', 'settle:TC'])) { store.close(); return fail('journal', `seed ${seed}/${ctx.engine}: acted ${JSON.stringify(actedKinds)}`); }
-        const closeRow = rows.find(r => r.action === 'close-notice' && r.target === 'UX');
-        if (!closeRow || closeRow.after !== `closed UX ${w.notices.UX.map(id => `${id}:none`).join(',')}`) { store.close(); return fail('journal-after', `seed ${seed}/${ctx.engine}: close-notice UX after «${closeRow?.after}»`); }
+        if (JSON.stringify(actedKinds) !== JSON.stringify(['close-notice:SIM-A', 'close-notice:SIM-B', 'redeliver:SIM-A', 'settle:SIM-A'])) { store.close(); return fail('journal', `seed ${seed}/${ctx.engine}: acted ${JSON.stringify(actedKinds)}`); }
+        const closeRow = rows.find(r => r.action === 'close-notice' && r.target === 'SIM-B');
+        if (!closeRow || closeRow.after !== `closed SIM-B ${w.notices.UX.map(id => `${id}:none`).join(',')}`) { store.close(); return fail('journal-after', `seed ${seed}/${ctx.engine}: close-notice UX after «${closeRow?.after}»`); }
         // undo: reopen-notice through the body (the L0's voice path) puts the ack row back to «none»; the next tick leaves it open
         const state = memory.readState();
         const undo = await body.actions['reopen-notice']!.run(String(w.notices.UX[0]), { now: new Date(t0 + 6 * MIN), card, state, recall: null, level: 'live', obs: { kpi: 2, subjects: [], facts: [] }, by: 'OP' });
         memory.writeState(state);
-        if (!undo.ok || store.explicitAck('UX', w.notices.UX[0]!) !== null) { store.close(); return fail('undo', `seed ${seed}/${ctx.engine}: reopen-notice ${JSON.stringify(undo)} · ack now ${store.explicitAck('UX', w.notices.UX[0]!)}`); }
+        if (!undo.ok || store.explicitAck('SIM-B', w.notices.UX[0]!) !== null) { store.close(); return fail('undo', `seed ${seed}/${ctx.engine}: reopen-notice ${JSON.stringify(undo)} · ack now ${store.explicitAck('SIM-B', w.notices.UX[0]!)}`); }
         const r3 = await tick(t0 + 70 * MIN);
-        if (store.explicitAck('UX', w.notices.UX[0]!) !== null || r3.kpi !== 2) { store.close(); return fail('reclose', `seed ${seed}/${ctx.engine}: reopened notice ack ${store.explicitAck('UX', w.notices.UX[0]!)} · KPI ${r3.kpi} (want none · 2)`); }
+        if (store.explicitAck('SIM-B', w.notices.UX[0]!) !== null || r3.kpi !== 2) { store.close(); return fail('reclose', `seed ${seed}/${ctx.engine}: reopened notice ack ${store.explicitAck('SIM-B', w.notices.UX[0]!)} · KPI ${r3.kpi} (want none · 2)`); }
         if (rung.length !== 1) { store.close(); return fail('rebell', `seed ${seed}/${ctx.engine}: ${rung.length} bells after 3 ticks (want 1)`); }
         const fresh = store.getMessage(w.fresh);
         store.close();

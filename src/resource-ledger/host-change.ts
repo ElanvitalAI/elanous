@@ -44,6 +44,7 @@ export interface ChangePolicy {
   readonly meterPath: string;
   readonly meterLookbackDays: number;
   readonly auditLookbackH: number;
+  readonly startSettleMin: number;
   readonly sameReportWindowMin: number;
   readonly wakeTopic: string;
 }
@@ -78,6 +79,7 @@ export function parseChangePolicy(yamlText: string): ChangePolicy {
     meterPath: nonEmpty(c.meter_path, 'meter_path'),
     meterLookbackDays: posNum(c.meter_lookback_days, 'meter_lookback_days'),
     auditLookbackH: posNum(c.audit_lookback_h, 'audit_lookback_h'),
+    startSettleMin: posNum(c.start_settle_min, 'start_settle_min'),
     sameReportWindowMin: posNum(c.same_report_window_min, 'same_report_window_min'),
     wakeTopic: nonEmpty(c.wake_topic, 'wake_topic'),
   };
@@ -248,7 +250,7 @@ const RANK: Readonly<Record<PowerChange, number>> = { started: 0, stopped: 1, de
 /** Pure: per subject of a measured provider, the row the reconcile records (none when the last known state already says it). */
 export function detectPowerDrift(input: {
   subjects: readonly PowerSubject[]; instances: readonly CloudInstance[]; measured: readonly string[];
-  events: readonly AnyEvent[]; meter: ReadonlyMap<string, MeterRow>; policy: ChangePolicy;
+  events: readonly AnyEvent[]; meter: ReadonlyMap<string, MeterRow>; policy: ChangePolicy; now?: Date;
 }): PowerDrift[] {
   const out: PowerDrift[] = [];
   for (const s of input.subjects) {
@@ -273,6 +275,9 @@ export function detectPowerDrift(input: {
       }
       continue;
     }
+    // The list of machines is asked for before the records are read, so a machine started meanwhile is not on it (12-23: a spot was taken out of
+    // the registry 2 min after its launch, and its preparation was thrown away). A start this young is judged on the next pass.
+    if (!best && known?.change === 'started' && (input.now ?? new Date()).getTime() - Date.parse(known.at) < input.policy.startSettleMin * 60_000) continue;
     if (!known) {
       if (observed === 'deleted' && !s.registered) continue;
       out.push({ host: s.host, provider: s.provider, observed, known: null, origin: 'baseline', instance: inst,
@@ -522,7 +527,7 @@ export async function reconcilePower(census: { instances: readonly CloudInstance
     const f = rf.resourceFacts({ now });
     return [...f.hosts, ...(f.retiredHosts ?? [])];
   }))();
-  const drift = detectPowerDrift({ subjects: powerSubjects({ rows, meter, schema }), instances: census.instances, measured: census.measured, events, meter, policy });
+  const drift = detectPowerDrift({ subjects: powerSubjects({ rows, meter, schema }), instances: census.instances, measured: census.measured, events, meter, policy, now });
   const audit = deps.audit ?? ((d: PowerDrift) => cloudAuditWho(d, policy, now));
   const report: PowerReport = { drift: [], recorded: [], reactions: [] };
   const inputs: HostChangeInput[] = [];

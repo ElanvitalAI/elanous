@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: TC-NO-DOOR-IMPL-FLEET-LEAD, module: src/ux-sim/sim-world/supervisors/TC-NO-DOOR-IMPL-FLEET-LEAD.ts }

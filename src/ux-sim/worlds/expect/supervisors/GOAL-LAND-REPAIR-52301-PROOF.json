@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52301-PROOF": {
+      "expect": "green",
+      "reason": "The recovery scene follows the current WATCH recipe across a fast landing and an overdue tip.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

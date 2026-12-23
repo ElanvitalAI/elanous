@@ -5,6 +5,19 @@ max_subagent: { key: capsule.isolation.max_subagent_level, min: 0, max: 3 }
 duration: { key: capsule.isolation.long_minutes, min: 1, max: 30 }
 # What one read-only call on an L1 snapshot may return.
 snapshot_tools: { max_lines: 2000, max_chars: 200000, max_columns: 400, timeout_ms: 30000, max_buffer_bytes: 67108864 }
+# Which tools a subagent body holds (SUBAGENT-NO-LIMITS). A folder level gets its file tools from its own view of the folder.
+tools:
+  # Never given, at any level, and refused when called by name:
+  never:
+    - [Agent, AgentOutput, AgentReply, AgentStop, AgentSend, AgentList]   # the fleet places bodies; a body starts no body of its own
+    - [SpawnCodingAgentHeadless, DriveCodingAgentHeadless]                # starts an outside agent on a subscription the brain door did not choose
+    - [browser, RelayShellPrompt, release_change]                         # needs a person's screen or answer
+    - [creative_generate, creative_workflow, creative_soul_id, creative_upload, app_build, app_deploy]   # spends money or publishes
+  # Changes nothing: given at every level, L0 included.
+  reads: [WebSearch, firecrawl, DocsSearch, DirectiveSearch, memory_recall, self_recall, fact_check, context_now, ops_status, logs_query,
+    release_status, ops_seats, decisions_pending, proact_meter, elanous_skills_list]
+  # A shell that stays open for a long command: only where the body has a checkout of its own (L2b).
+  shell: [PtyShellStart, PtyShellPoll, PtyShellSend, PtyShellKill, PtyShellList, PtyShellSnapshot, PtyShellResize, PtyShellScreenshot]
 tags:
   verb:watch: { key: capsule.isolation.floor.verb.watch, min: 0, max: 4 }
   verb:decide: { key: capsule.isolation.floor.verb.decide, min: 0, max: 4 }
@@ -46,11 +59,16 @@ scheduler:
     sim-scene: ['verb:make', 'kind:code']
     cleanup: ['verb:make', 'kind:code']
     main-red: ['verb:make', 'kind:code']
-    review: ['verb:verify']
-    cheap-check: ['verb:verify']
+    # Only a repair whose pull request was read and found fit (light-repair.ts); every other one stays on a mission or a child harness.
+    land-repair: ['verb:make', 'kind:code']
+    # Board cells about reviews and light checks. Their goal is to build the cell, so they need a body that can write and run.
+    review: ['verb:make', 'kind:code']
+    cheap-check: ['verb:make', 'kind:code']
   # What a goal of this kind must name before a subagent may write code for it. Without it the goal goes to a child harness.
   brief:
     implement: [file, test]
+    review: [file, test]
+    cheap-check: [file, test]
     main-red: [test]
   insufficient: 'workspace-tool-refused|workspace-requires-child-harness|command forbidden at level|env change needed|test resource overrun|long-run timeout|snapshot-port-unavailable|pre-push-[\w-]+-red|done without artifact'
   # The next body reads what stopped the lighter one before the goal text.

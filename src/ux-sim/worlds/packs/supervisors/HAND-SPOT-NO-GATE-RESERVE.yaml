@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HAND-SPOT-NO-GATE-RESERVE, module: src/ux-sim/sim-world/supervisors/HAND-SPOT-NO-GATE-RESERVE.ts }

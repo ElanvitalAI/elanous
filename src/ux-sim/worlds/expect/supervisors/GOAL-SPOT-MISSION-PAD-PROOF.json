@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-MISSION-PAD-PROOF": {
+      "expect": "green",
+      "greenSince": "READY-GH-OR-HARVEST",
+      "reason": "A measured GitHub login or HQ harvest path admits a ready native mission; neither path does not."
+    }
+  }
+}

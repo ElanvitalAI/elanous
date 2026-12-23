@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/FAST-LANE-REVIEW-FAIL-BLOCKS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A fast-lane car boards without a review but a same-head core review failure blocks it, including after a prior boarding envelope."
+    }
+  }
+}

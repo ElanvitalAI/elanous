@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFile
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { machineLifecycle, policy, type MachineDoors } from '../../../res-graphs/machine-lifecycle.js';
+import { machineSwitchesOn } from '../ops/machine-switches.js';
 export function scene(paid = true, preemptible = false, ready = true) {
   const root = mkdtempSync(join(tmpdir(), 'machine-sim-'));
   const calls: string[] = [];
@@ -14,7 +15,8 @@ export function scene(paid = true, preemptible = false, ready = true) {
     retire() { calls.push('retired'); }, async deleteDevice() { calls.push('deleted'); },
     async terminate() { calls.push('terminated'); }, async reuse() { calls.push('reuse'); }, escalate(step) { calls.push('fault ' + step); },
   };
-  const tick = (n: number, diskPercent = 96, outcome = 'ready') => machineLifecycle(root, h, { measuredAt: new Date(n).toISOString(), diskPercent, outcome }, doors);
+  const tick = async (n: number, diskPercent = 96, outcome = 'ready') => (await machineSwitchesOn(root),
+    machineLifecycle(root, h, { measuredAt: new Date(n).toISOString(), diskPercent, outcome }, doors));
   const dir = join(root, 'machine-lifecycle');
   const claim = join(dir, h.host + '.json.pending');
   const rows = () => readFileSync(join(dir, 'ledger.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));

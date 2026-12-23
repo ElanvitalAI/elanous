@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PRE-PUSH-HOOK-MAIN-REF-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 PRE-PUSH-HOOK-MAIN-REF",
+      "reason": "A repair capsule with an agy brain pushes a valid repair through the pre-push hook with no origin/main ref (configured-URL fetch into a private ref) and with a non-origin remote, from a cache-repo worktree. A closed PR is refused before launch."
+    }
+  }
+}

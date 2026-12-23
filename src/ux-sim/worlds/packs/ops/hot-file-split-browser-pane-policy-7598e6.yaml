@@ -1,5 +1,0 @@
-schema: 1
-world: ops
-scenarios:
-  - id: HOT-FILE-SPLIT-BROWSER-PANE-POLICY-7598E6
-    module: src/ux-sim/sim-world/ops/hot-file-split-browser-pane-policy-7598e6.ts

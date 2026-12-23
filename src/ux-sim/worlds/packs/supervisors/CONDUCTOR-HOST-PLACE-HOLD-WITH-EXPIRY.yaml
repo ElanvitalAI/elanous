@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: CONDUCTOR-HOST-PLACE-HOLD-WITH-EXPIRY, module: src/ux-sim/sim-world/supervisors/CONDUCTOR-HOST-PLACE-HOLD-WITH-EXPIRY.ts }

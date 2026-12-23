@@ -27,6 +27,7 @@ import { PANES_CACHE_DEFAULT } from './policy.js';
 import { livePullPolicy, pullBoards, readRoster, hasCoordinatorAuthority, rosterRank } from './index.js';
 import { liveSeatRoles } from '../seat-area/index.js';
 import { readWorkPullOpenPrs } from './open-pr-pages.js';
+import type { ClaimRecheckInput } from './claim-recheck-live.js';
 import type { PrFactsState } from './stale-pr-facts.js';
 import { liveIncidentIo, msgStoreMail } from '../incident/live.js';
 import type { IncidentIo } from '../incident/index.js';
@@ -35,6 +36,8 @@ import { detectSupplyHoles, syncSupplyHoleIncidentsWithResolveGuard, type Supply
 type WorkNextCli = typeof import('../../steward/space/work-next-cli.js');
 // work-next-cli imports this module — read it at call time.
 const cli = (): WorkNextCli => require('../../steward/space/work-next-cli.js') as WorkNextCli;
+
+export interface MergedPrs { readonly prs: ReadonlySet<number>; readonly complete: boolean }
 
 /**
  * WORK-NEXT-CURRENT-BOARD-FIRST — the seat-independent reads of one pull, shared by every board it walks and every seat it
@@ -56,8 +59,13 @@ export interface WorkNextContext {
   readonly prFacts?: () => PrFactsState | null;
   /** Why the open-PR facts were unreadable (null = they were read) — the note names it. */
   readonly prFactsError?: () => string | null;
+  /** The newest open PRs, read right before a claim made on an old copy (claim-recheck-live.ts) · absent = GitHub. */
+  readonly newestPrs?: ClaimRecheckInput['newest'];
   /** WIP-GUARD-AUTOPARK — local-only park facts (receipts · verdicts · the open-PR snapshot FILE · local PR refs · no gh). */
   readonly parkFacts: () => ParkFacts | null;
+  /** WORK-NEXT-ONE-MERGE-READ — the PRs origin/main landed, from the shared merge log · `complete` false = a shallow clone's short
+   *  history (a PR it does not name is unknown, not «not landed») · null = unreadable. */
+  readonly mergedPrs?: () => MergedPrs | null;
   readonly cells: (version: string) => readonly BoardCell[];
   /** FLEET-SKIP-CLAIMED-CELLS — each cell's current claim from the board's claim ledger rows (src/kit/cell-busy) · absent = none. */
   readonly claims?: (version: string) => ReadonlyMap<string, CellClaim>;
@@ -82,7 +90,12 @@ export interface WorkNextContextIo {
   readonly readOpenPrs?: () => unknown;
   /** WORK-NEXT-STALE-PR-SNAPSHOT-CLAIMABLE-ZERO — rows ⊕ freshness state (a test universe's snapshot reader); readOpenPrs wins. */
   readonly readWorkPullPrs?: () => { readonly prs: unknown; readonly state: PrFactsState };
+  /** The open PRs from this host's copy only, never a refresh: a copy too old leaves the facts unread (`prFactsError`). */
+  readonly localPrsOnly?: boolean;
+  readonly newestPrs?: ClaimRecheckInput['newest'];
   readonly receipts?: () => WaitFacts['receipts'];
+  /** origin/main's `git log --first-parent` text (`<sha>\t<subject>` lines) and whether the clone is shallow; throws = unreadable. */
+  readonly mergeLog?: () => { readonly log: string; readonly shallow: boolean };
   readonly verdicts?: () => WaitFacts['verdicts'];
   readonly lanes?: (version: string, cells: readonly BoardCell[]) => CellLanes | undefined;
   readonly active?: () => Map<string, number> | null;
@@ -125,7 +138,7 @@ export function liveWorkNextContext(now: number = Date.now(), io: WorkNextContex
     if (openPrs !== undefined) return openPrs;
     try {
       if (io.readOpenPrs) { openPrs = parsePrs(io.readOpenPrs()); prState = { mode: 'fresh', ageSec: 0 }; return openPrs; }
-      const got = io.readWorkPullPrs ? io.readWorkPullPrs() : readWorkPullOpenPrs(resolveGhTarget(undefined, liveGhTargetDeps()), cli().WORK_NEXT_CHILD_TIMEOUT_MS);
+      const got = io.readWorkPullPrs ? io.readWorkPullPrs() : readWorkPullOpenPrs(resolveGhTarget(undefined, liveGhTargetDeps()), cli().WORK_NEXT_CHILD_TIMEOUT_MS, { fileOnly: io.localPrsOnly === true });
       openPrs = parsePrs(got.prs);
       prState = got.state;
       if (prState.mode !== 'fresh') debug.log('pool', 'work-pull-pr-facts-degraded', { ...prState });
@@ -165,6 +178,18 @@ export function liveWorkNextContext(now: number = Date.now(), io: WorkNextContex
     } catch { park = null; }
     return park;
   };
+  // WORK-NEXT-ONE-MERGE-READ — «did PR N land?» was asked with two git children per PR, for every seat and every board (12-23:
+  // 128 children a pull, all of them in the installed package folder, which is no repository, so all of them failed).
+  const mergedPrs = once((): MergedPrs | null => {
+    try {
+      const { defaultGreenTriageGitLog, mergedPrNumbers } = require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js');
+      const read = io.mergeLog ? io.mergeLog() : defaultGreenTriageGitLog();
+      return { prs: mergedPrNumbers(read.log), complete: !read.shallow };
+    } catch (error) {
+      debug.log('pool', 'work-pull-merge-log-unreadable', { error: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
+      return null;
+    }
+  });
   // Per board, read once (claims re-read nothing: swapOwnerIf checks the owner it ranked on).
   const items = new Map<string, readonly BoardCell[]>();
   const claimMaps = new Map<string, ReadonlyMap<string, CellClaim>>();
@@ -223,7 +248,8 @@ export function liveWorkNextContext(now: number = Date.now(), io: WorkNextContex
   let disk: WorkNextDiskSnapshot | undefined;
   return {
     hostDisk: () => (disk ??= liveWorkNextDisk(now)),
-    now, ladder, roles, pull, active: activeOf, openPrs: readOpenPrs, waitFacts, prFacts: () => prState, prFactsError: () => prError, parkFacts, cells, claims, crossVersionStatus, crossVersionStatusFailed: () => crossStatusFailed, lanes, blocks, knownSeats,
+    now, ladder, roles, pull, active: activeOf, openPrs: readOpenPrs, waitFacts, prFacts: () => prState, prFactsError: () => prError, parkFacts, mergedPrs, cells, claims, crossVersionStatus, crossVersionStatusFailed: () => crossStatusFailed, lanes, blocks, knownSeats,
+    ...(io.newestPrs ? { newestPrs: io.newestPrs } : {}),
     priority: () => (priority ??= cli().readPriorityOrder(effectiveInstanceRoot())),
     roster: () => (roster ??= { v: readRoster(effectiveInstanceRoot()) }).v,
     working: () => (working ??= liveWorkingVersion()),

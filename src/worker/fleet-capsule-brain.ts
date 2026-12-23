@@ -1,6 +1,5 @@
 import type { LLMProvider } from '../llm.js';
 import { basename, join } from 'node:path';
-import { LIVE_CAPSULE_BRAIN_REFUSAL } from '../self-implement/implement-budget.js';
 import { normRoot, sameInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 
 /** The brain names a batch brain receipt sets on a capsule child (workdir env.keep) · the HQ relay pin's two more (WORKER-UNIFY §20). */
@@ -32,6 +31,20 @@ export function hasLiveCapsuleBrain(env: Record<string, string | undefined>, hom
       return true;
     }
   } catch { return false; }
+  // Catalog API brains use the same host lease/cache as the supply ping. A
+  // model/provider stamp alone is insufficient: missing or expired keys fail closed.
+  const { loadLlmCatalog } = require('../kit/resource-facts/llm-catalog.js') as typeof import('../kit/resource-facts/llm-catalog.js');
+  const apiRoute = loadLlmCatalog().models.flatMap(model => model.routes).some(route =>
+    route.channel === 'api' && route.provider === env.ELANOUS_LLM_PROVIDER
+    && (route.model === env.ELANOUS_LLM_MODEL || route.modelId === env.ELANOUS_LLM_MODEL));
+  if (apiRoute) {
+    const { providerEnvKey } = require('../llm/provider-credentials.js') as typeof import('../llm/provider-credentials.js');
+    const key = providerEnvKey(env.ELANOUS_LLM_PROVIDER);
+    if (key) {
+      const { keyFromCacheOrEnv } = require('../config.js') as typeof import('../config.js');
+      return Boolean(keyFromCacheOrEnv(key));
+    }
+  }
   try {
     const { loadMix } = require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js');
     const { resolveBrain } = require('../kit/brain-supply/live.js') as typeof import('../kit/brain-supply/live.js');
@@ -111,6 +124,7 @@ export function requireLiveCapsuleBrain(env: Record<string, string | undefined>)
   if (env.ELANOUS_LLM_MODE === 'fake' || env.ELANOUS_TEST_FAKE_LLM === '1'
     || env.ELANOUS_SIM_UNIVERSE === '1' || env.ELANOUS_UX_SIM_RUN_ID?.trim()
     || !hasLiveCapsuleBrain(env)) {
+    const { LIVE_CAPSULE_BRAIN_REFUSAL } = require('../self-implement/implement-budget.js') as typeof import('../self-implement/implement-budget.js');
     throw Object.assign(new Error(`brain: ${LIVE_CAPSULE_BRAIN_REFUSAL}`), { class: 'brain' });
   }
 }
@@ -140,6 +154,7 @@ export function capsuleProvenance(input: CapsuleStage) {
     return { env };
   }
   const { env, configDir } = input;
+  if (env.ELANOUS_SIM_UNIVERSE === '1' || env.ELANOUS_UX_SIM_RUN_ID?.trim()) return;
   if (env.ELANOUS_HARNESS_ENTRANCE !== 'fleet-child-harness' || !configDir?.trim()) return;
   const root = normRoot(configDir);
   if (basename(root) !== '.elanous-test') return;

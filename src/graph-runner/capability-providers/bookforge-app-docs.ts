@@ -1,9 +1,13 @@
 import { spawn } from 'node:child_process';
-import { isAbsolute, resolve } from 'node:path';
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
 import {
   emptyGraphCapabilityRegistry, registerGraphCapabilityContract, registerGraphCapabilityProviderDeclaration,
   type GraphCapabilityRegistry,
 } from '../capabilities.js';
+import { hashContent } from '../../hasher.js';
+import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { actionKey, withActionReceipt } from './action-receipt.js';
 import type { InProcessHandlerContext, InProcessHandlerResult } from '../in-process-registry.js';
 
 const CONTRACT = 'bookforge.app-docs-pdf@1' as const;
@@ -178,7 +182,30 @@ export async function probeBookforgePdf(): Promise<string | null> {
     : run.error?.message ?? (run.stderr.trim() || 'Bookforge dependency check failed');
 }
 
-export function createBookforgePdfRegistry(pluginRoot: string): GraphCapabilityRegistry {
+function manuscriptIdentity(path: string, root = true): unknown {
+  const stat = statSync(path);
+  if (stat.isFile()) return hashContent(readFileSync(path));
+  if (!stat.isDirectory()) throw new Error('Bookforge source is not a regular file or directory');
+  return readdirSync(path).sort()
+    .filter(name => !root || (!['draft', 'final', 'gate-report.json', '.bookforge-render.lock'].includes(name)
+      && !name.startsWith('.bookforge-stage-')))
+    .map(name => {
+      const entry = join(path, name);
+      if (lstatSync(entry).isSymbolicLink() && statSync(entry).isDirectory())
+        throw new Error('Bookforge source directory contains a directory symlink');
+      return [name, manuscriptIdentity(entry, false)];
+    });
+}
+
+function pdfArtifacts(result: BookforgePdfResult): string | undefined {
+  try {
+    if (result.pdf && result.gate_report)
+      return actionKey('pdf-artifacts', [manuscriptIdentity(result.pdf), manuscriptIdentity(result.gate_report)]);
+  } catch { /* A missing or replaced output requires a fresh render. */ }
+}
+
+export function createBookforgePdfRegistry(pluginRoot: string,
+  render = runBoundedBookforgeProcess, receiptRoot?: string): GraphCapabilityRegistry {
   if (!isAbsolute(pluginRoot)) throw new Error('bookforge plugin root must be absolute');
   const registry = registerGraphCapabilityContract(emptyGraphCapabilityRegistry(), {
     id: PDF_CONTRACT, input: { type: 'object' }, output: { type: 'object' },
@@ -194,14 +221,43 @@ export function createBookforgePdfRegistry(pluginRoot: string): GraphCapabilityR
       }
       // The dashboard graph route adds its execution context to tool arguments.
       const { context: _routeContext, ...request } = input;
-      const run = await runBoundedBookforgeProcess('python3',
-        ['-c', PYTHON_310, manuscriptRenderer, '--input', JSON.stringify(request)], context.signal, 18 * 60_000);
-      const parsed = bookforgePdfResult(rendererJson(run.stdout));
-      const result = !run.error && !run.aborted && parsed && (run.status === 0) === parsed.ok
-        ? parsed : bookforgePdfFailure(run.error?.message ?? 'Bookforge renderer returned no valid result', bookDir);
-      // A render or QC refusal is a delivered result. Transport failure would discard the payload.
-      return { ok: true, outcome: result.ok ? 'done' : 'failed', result,
-        ...(result.why === undefined ? {} : { error: result.why }), evidence: { exit: run.status, aborted: run.aborted } };
+      const renderPdf = async () => {
+        const run = await render('python3',
+          ['-c', PYTHON_310, manuscriptRenderer, '--input', JSON.stringify(request)], context.signal, 18 * 60_000);
+        const parsed = bookforgePdfResult(rendererJson(run.stdout));
+        const result = !run.error && !run.aborted && parsed && (run.status === 0) === parsed.ok
+          ? parsed : bookforgePdfFailure(run.error?.message ?? 'Bookforge renderer returned no valid result', bookDir);
+        // A render or QC refusal is a delivered result. Transport failure would discard the payload.
+        return { ok: true, outcome: result.ok ? 'done' : 'failed', result,
+          ...(result.why === undefined ? {} : { error: result.why }), evidence: { exit: run.status, aborted: run.aborted } };
+      };
+      const manuscript = request.manuscript;
+      if (!bookDir || typeof manuscript !== 'string' || !isAbsolute(manuscript)) return renderPdf();
+      let source: string;
+      let project: string;
+      try {
+        source = realpathSync(manuscript);
+        project = statSync(source).isDirectory() ? source : bookDir;
+      } catch { return renderPdf(); }
+      const idempotencyKey = actionKey('pdf', {
+        owner: context.verifiedOwnerId, request, source: manuscriptIdentity(source),
+      });
+      const path = join(receiptRoot ?? join(elanousStateRoot(), 'graph-action-receipts'), `${actionKey('pdf-project', project)}.json`);
+      const receipt = (result: BookforgePdfResult) => ({ ok: true, outcome: 'done', result,
+        evidence: { exit: 0, aborted: false, idempotencyKey, effectId: result.pdf } });
+      return await withActionReceipt(path, stored => {
+        const saved = record(stored);
+        const result = bookforgePdfResult(saved?.result);
+        if (saved?.idempotencyKey === idempotencyKey && result?.ok &&
+          typeof saved.artifacts === 'string' && pdfArtifacts(result) === saved.artifacts) return receipt(result);
+      }, async commit => {
+        const executed = await renderPdf();
+        if (!executed.result.ok) return executed;
+        const artifacts = pdfArtifacts(executed.result);
+        if (!artifacts) throw new Error('Bookforge artifacts unavailable for receipt');
+        commit({ idempotencyKey, artifacts, result: executed.result });
+        return receipt(executed.result);
+      });
     },
   });
 }

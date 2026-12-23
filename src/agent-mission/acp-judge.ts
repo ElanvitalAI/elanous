@@ -9,7 +9,7 @@ import { type AcpAgent } from '../acp/client.js';
 import { globalAcpAgentManager } from '../acp/agent-manager.js';
 import { canonicalizeBackendId, getAcpBackend } from '../acp/backend-registry.js';
 import { debug } from '../debug/log.js';
-import { DEFAULT_REVIEW_BACKEND, isReadOnlyReviewTool } from '../agent-substrate/acp-reviewer.js';
+import { defaultJudge, isReadOnlyReviewTool, withReviewAccount, type Reviewer } from '../agent-substrate/acp-reviewer.js';
 import { extractFirstJsonObject } from '../autopilot/llm-control-brain.js';
 
 type AcpAgentManagerPort = {
@@ -51,7 +51,11 @@ export interface AcpJudgeInput {
   /** 객관 게이트(tsc/test) 통과 여부 — 심판에 사실로 제공. */
   gatePassed: boolean;
   cwd: string;
+  /** The brain door asked for the default judge. Default: the live door. */
+  door?: Parameters<typeof defaultJudge>[0];
   backend?: string;       // 기본 'claude' (Claude Code via ACP)
+  /** The codex account `backend` was chosen with (`defaultJudge`). Absent = the door names one. */
+  account?: string;
   model?: string;         // 모델 tier 별칭 (opus|sonnet|haiku). 지정 시 session/set_model 로 고정.
   diffCharLimit?: number; // 기본 24000
   timeoutMs?: number;     // 심판 1턴 최대 대기(tool-enabled 라 파일 읽기 hang 방지). 기본 300000.
@@ -109,11 +113,22 @@ export async function judgeWithAcp(input: AcpJudgeInput): Promise<AcpJudgeResult
   if (!input.gatePassed) {
     return { verdict: 'rework', asks: ['객관 게이트(tsc/test) 미통과 — 먼저 통과시켜라.'], reason: 'gate not passed', raw: '' };
   }
-  // ⛔⭐⭐ 리뷰어와 **같은 상수**를 쓴다(`DEFAULT_REVIEW_BACKEND` = codex · `JDG-S9`).
+  // ⛔⭐⭐ 리뷰어와 **같은 기본값**을 쓴다(`defaultJudge` = 두뇌 문의 review 자리 · `JDG-S9`).
   //   ⚠️ 2026-08-01 교차 리뷰 must-fix: `acp-reviewer` 만 고치고 여기를 놓쳤었다 —
   //   ***`-32602` 를 실제로 낸 것은 이 심판 경로였다***(`--final-judge`). 두 곳이 갈리면
   //   "리뷰는 codex, 심판은 claude" 가 되어 결손이 그대로 남는다.
-  const requestedBackend = input.backend ?? DEFAULT_REVIEW_BACKEND;
+  let judge: Reviewer;
+  try { judge = input.backend ? { backend: input.backend, account: input.account } : defaultJudge(input.door); }
+  catch (e) {
+    const reason = `no-review-brain: ${(e as Error).message}`;
+    debug.log('acp-judge', 'no-review-brain', { reason }, { level: 'warn' });
+    return { verdict: 'ambiguous', asks: [], reason, raw: '' };
+  }
+  const run = () => runJudge(input, judge.backend);
+  return input.agentManager && !input.door ? run() : withReviewAccount(judge, run, input.door);
+}
+
+async function runJudge(input: AcpJudgeInput, requestedBackend: string): Promise<AcpJudgeResult> {
   const backend = canonicalizeBackendId(requestedBackend);
   const transport = getAcpBackend(backend).transport ?? 'acp';
   const timeoutMs = input.timeoutMs ?? 300_000;

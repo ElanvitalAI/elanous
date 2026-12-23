@@ -1,13 +1,141 @@
 import { JSDOM } from 'jsdom';
 import { expect, test } from 'bun:test';
 import { pickPrTarget } from './win-receipt-runner-target.js';
-import { parseEvidence, runnerPolicy } from './win-receipt-runner.js';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { measureWindows, parseEvidence, readBlobs, runnerPolicy, runnerJournal } from './win-receipt-runner.js';
+import { failures } from '../kit/failure-inbox/index.js';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { exerciseRunner, isMainArchive } from '../ux-sim/sim-world/land/win-receipt-auto-runner.js';
 import { loadHostTagSchema, matchesSelector, tagError } from '../kit/resource-facts/host-tags.js';
+
+test('bundle measurements journal every actual no-result attempt', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'win-bundle-journal-'));
+  try {
+    let clock = Date.parse('2026-12-23T00:00:00Z');
+    const head = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+    const item = { key: 'pr:123', topic: 'windows', number: 123, head, title: '', labels: [], files: [], state: 'MERGED', draft: false, base: '', author: '' };
+    const options = { root, repo: process.cwd(), now: () => clock, store: { decide: () => 'missing', inspect: () => 'missing' }, open: () => [], hosts: () => [], hostPool: () => [], labels: () => [], landed: () => false, transport: {} } as unknown as Parameters<typeof measureWindows>[0];
+    expect(await measureWindows(options, [item])).toEqual({});
+    expect(await measureWindows(options, [item])).toEqual({});
+    clock += runnerPolicy().backoff_sec * 1000;
+    expect(await measureWindows(options, [item])).toEqual({});
+    const rows = readFileSync(runnerJournal(root), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(rows.map(row => [row.pr, row.head, row.attempt, row.reason])).toEqual([
+      [123, head, 1, 'no-tests'], [123, head, 2, 'no-tests'],
+    ]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('measureWindows enforces backoff, consecutive-failure handoff, carrier incident registration, and guest recovery', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'win-bundle-carrier-'));
+  try {
+    const repo = join(root, 'repo');
+    mkdirSync(repo, { recursive: true });
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' }).trim();
+    const put = (file: string, value: string) => { mkdirSync(dirname(join(repo, file)), { recursive: true }); writeFileSync(join(repo, file), value); };
+    git('init', '-q');
+    put('src/ux-sim/simkit/run.ts', 'export {}');
+    git('add', '.'); git('commit', '-qm', 'base');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const file = 'src/platform/win-device.ts';
+    put(file, 'export const device = true;');
+    put('src/platform/win-device.test.ts', 'test');
+    git('add', '.'); git('commit', '-qm', 'native');
+    const head = git('rev-parse', 'HEAD');
+    const mainSha = git('rev-parse', 'origin/main');
+    const p = runnerPolicy();
+    const carrier = 'carrier-win-sim';
+    const vm = 'win11-sim';
+    const vmUuid = '{AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE}';
+    const baseSnap = 'eln-base-sim';
+    const baseId = '{11111111-1111-1111-1111-111111111111}';
+    const carrierHome = join(root, 'carrier-home');
+    mkdirSync(carrierHome, { recursive: true });
+    let clock = Date.parse('2026-12-23T01:00:00Z');
+    let guestReady = false;
+    let prlCalls = 0;
+    const receipts = new Map<string, 'pass' | 'fail'>();
+    const decide = (pr: { number: number; head: string }) => {
+      const r = receipts.get(`${pr.number}/${pr.head}`);
+      return r ? (`receipt-${r}` as const) : ('missing' as const);
+    };
+    const store = {
+      decide,
+      inspect: decide,
+      write: (r: { pr: number; head: string; result: 'pass' | 'fail' }) => { receipts.set(`${r.pr}/${r.head}`, r.result); },
+    } as unknown as Parameters<typeof measureWindows>[0]['store'];
+    const remote: NonNullable<Parameters<typeof measureWindows>[0]['remote']> = (cmd, argv) => {
+      if (cmd === 'ssh' && argv.length === 4) {
+        const r = spawnSync('sh', ['-c', argv[3]!], { encoding: 'utf8', env: { NODE_ENV: 'test', PATH: process.env.PATH ?? '', HOME: carrierHome } });
+        return { status: r.status, stdout: r.stdout ?? '' };
+      }
+      return { status: 0, stdout: '' };
+    };
+    let vmState = 'suspended';
+    const prl: NonNullable<Parameters<typeof measureWindows>[0]['prl']> = () => (args) => {
+      prlCalls++;
+      const verb = args[0];
+      if (verb === 'list') return { status: 0, stdout: `ID: ${vmUuid}\nName: ${vm}\n` };
+      if (verb === 'snapshot-list') return { status: 0, stdout: JSON.stringify({ [baseId]: { name: baseSnap } }) };
+      if (verb === 'snapshot-switch' || verb === 'resume' || verb === 'start') { vmState = 'running'; return { status: 0, stdout: '' }; }
+      if (verb === 'suspend') { vmState = 'suspended'; return { status: 0, stdout: '' }; }
+      if (verb === 'status') return { status: 0, stdout: `ID: ${vmUuid} ${vmState}` };
+      if (verb === 'exec') {
+        const cmd = args.at(-1) ?? '';
+        if (cmd === 'exit 0') return guestReady ? { status: 0, stdout: '' } : { status: 1, stdout: '', stderr: 'guest not ready' };
+        if (cmd.endsWith('step-1.ps1')) return { status: 0, stdout: mainSha + '\n' };
+        if (cmd.endsWith('step-2.ps1')) return { status: 0, stdout: '' };
+        return { status: 0, stdout: JSON.stringify({ byFile: { 'src/platform/win-device.test.ts': 1 }, pass: 1, fail: 0, green: 0, red: 0 }) };
+      }
+      return { status: 0, stdout: '' };
+    };
+    const options = {
+      root, repo, store, open: () => [], now: () => clock, remote, prl,
+      hosts: () => [{ host: carrier, tags: [p.host_tag, 'role:' + p.host_role, `${p.prl.vm_tag}:${vm}`, `${p.prl.snapshot_tag}:${baseSnap}`],
+        roles: [], hq: false, paid: false, paidApproved: false, health: 'healthy' as const }],
+    } as unknown as Parameters<typeof measureWindows>[0];
+    const item = { key: 'windows/201/' + head, topic: 'windows', number: 201, head, title: 'native', files: [file] };
+
+    // 1. First guest preparation failure -> attempt 1, no handoff, carrier incident registered.
+    expect(await measureWindows(options, [item])).toEqual({});
+    expect(failures(root).filter(f => f.kind === 'host' && f.ref === carrier)).toHaveLength(1);
+    expect(failures(root).find(f => f.kind === 'host' && f.ref === carrier)?.count).toBe(1);
+
+    // 2. Immediate re-invocation within backoff_sec must wait (no prl calls, no extra journal row).
+    const callsAfterFirst = prlCalls;
+    clock += 10_000;
+    expect(await measureWindows(options, [item])).toEqual({});
+    expect(prlCalls).toBe(callsAfterFirst);
+
+    // 3. Second and third consecutive failures after backoff -> max_attempts (3) sets handoff.
+    clock += p.backoff_sec * 1000;
+    expect(await measureWindows(options, [item])).toEqual({});
+    clock += p.backoff_sec * 1000;
+    expect(await measureWindows(options, [item])).toEqual({});
+    const rowsAfterThree = readFileSync(runnerJournal(root), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    expect(rowsAfterThree.map(r => [r.attempt, r.reason, Boolean(r.handoff)])).toEqual([
+      [1, 'prl-guest', false], [2, 'prl-guest', false], [3, 'prl-guest', true],
+    ]);
+    expect(failures(root).find(f => f.kind === 'host' && f.ref === carrier)?.count).toBe(3);
+
+    // 4. Re-invocation after handoff (even after backoff & guest recovery) must not retry the handed-off item.
+    const callsAtHandoff = prlCalls;
+    guestReady = true;
+    clock += p.backoff_sec * 1000;
+    expect(await measureWindows(options, [item])).toEqual({});
+    expect(prlCalls).toBe(callsAtHandoff);
+
+    // 5. Guest recovery on a new item after a transient preparation failure + backoff succeeds.
+    const item2 = { key: 'windows/202/' + head, topic: 'windows', number: 202, head, title: 'native', files: [file] };
+    guestReady = false;
+    expect(await measureWindows(options, [item2])).toEqual({});
+    clock += p.backoff_sec * 1000;
+    guestReady = true;
+    expect(await measureWindows(options, [item2])).toEqual({ [item2.key]: 'pass' });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, runnerPolicy().timeout_sec * 1000);
 
 test('fake scp recognizes main.tar with either path separator', () => {
   expect(isMainArchive('C:\\Temp\\main.tar')).toBe(true);
@@ -103,4 +231,22 @@ test('PR routing applies the supplied policy to both sensitivity and host eligib
     hq: false, paid: false, paidApproved: false };
   expect(pickPrTarget([host], policy, pr)).toEqual({ reason: 'x64-wait' });
   expect(pickPrTarget([host], policy, { ...pr, labels: [] })).toEqual({ kind: 'ssh', host: host.host, arch: null });
+});
+
+test('one process reads every file of a plan, byte for byte, and a missing file is an error', () => {
+  const root = mkdtempSync(join(tmpdir(), 'win-blobs-'));
+  const git = (args: string[], input?: string) => spawnSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { input }).stdout;
+  try {
+    git(['init', '-q']);
+    const texts = { 'a.ts': '한글 · import\n\n', 'b.ts': '', 'c.ts': 'x blob 3\nno newline at the end' };
+    for (const [name, text] of Object.entries(texts)) writeFileSync(join(root, name), text);
+    git(['add', '.']); git(['commit', '-qm', 'one']);
+    let starts = 0;
+    const read = (names: string[]) => readBlobs(names, input => { starts++; return git(['cat-file', '--batch'], input); });
+    expect(read(Object.keys(texts).map(n => 'HEAD:' + n))).toEqual(Object.values(texts));
+    expect(starts).toBe(1);
+    expect(read([])).toEqual([]);
+    expect(starts).toBe(1);
+    expect(() => read(['HEAD:a.ts', 'HEAD:gone.ts'])).toThrow('unread:HEAD:gone.ts');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

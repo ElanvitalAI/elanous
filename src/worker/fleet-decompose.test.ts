@@ -11,8 +11,9 @@ import { simWorldScenarios as hotSplitScenarios } from '../ux-sim/sim-world/flee
 import { createSimWorldRecorder } from '../ux-sim/sim-world/recorder.js';
 import {
   childResultPr, subCellVerdict, countDoneWhenClauses, scoutCandidates, countPastFailures, loadFleetDecomposePolicy, outcomeState, parseCellText, parsePlanText, planLanes,
-  runLane, sizeGoal, subcellContract, subcellContractFor, subcellGoalText, verifyPlan, type DecomposePlan, type SubCell,
+  runLane, sizeGoal, subcellContract, subcellContractFor, subcellGoalText, verifyPlan, type DecomposePlan, type SizeVerdict, type SubCell,
 } from './fleet-decompose.js';
+import { createDecomposePlanningHandlers } from './fleet-decompose-planning.js';
 
 // The release ledger follows an explicit config override, even when the preload isolated state.
 let restoreLedger: () => void;
@@ -45,6 +46,21 @@ describe('parseCellText', () => {
     expect(p.titleScopeItems).toBe(5);
     expect(p.namedFiles).toEqual(['apps/desktop/src/routes/settings.tsx', 'src/kit/x.ts']);
     expect(p.openQuestions).toEqual([]);
+  });
+  test('one product file with its scene, pack, expected value and test is one piece; four product files are not', () => {
+    const goal = (files: string[]) => { const text = `X — y\nFiles: ${files.join(' ')}`; return sizeGoal({ goal: { id: 'X', goal: text }, parsed: parseCellText(text, policy), files, radiusFiles: files.length, pastFailures: 0 }, policy); };
+    const proof = ['src/ux-sim/sim-world/fleet/x.ts', 'src/ux-sim/sim-world/fleet/x.test.ts', 'src/ux-sim/worlds/packs/fleet/x.yaml', 'src/ux-sim/worlds/expect/fleet/x.json', 'test/x.test.ts'];
+    expect(goal(['src/kit/x.ts', ...proof])).toMatchObject({ size_class: 'small', named_files: 1, reasons: [] });
+    expect(goal(['src/kit/a.ts', 'src/kit/b.ts', 'src/kit/c.ts', 'graphs/policies/d.yaml', ...proof])).toMatchObject({ size_class: 'big', named_files: 4 });
+  });
+  test('the size step counts no proof file in any measure: named, listed or radius', () => {
+    const proof = Array.from({ length: 45 }, (_, i) => `src/kit/x${i}.test.ts`);
+    const size = (files: string[], importers: string[]) => createDecomposePlanningHandlers({ policy, fileExists: () => true, pastFailures: () => 0,
+      radiusOf: (f: readonly string[]) => f.includes('src/kit/x.ts') ? importers : [] } as never).size({ graphInput: { goal: { id: 'X', cellId: 'X', goal: `X — y\nFiles: ${files.join(' ')}`, files } } } as never) as { result: SizeVerdict };
+    expect(size(['src/kit/x.ts', ...proof.slice(0, 5)], proof).result).toMatchObject({ size_class: 'small', as_is: true, named_files: 1, listed_files: 6, radius_files: 1 });
+    expect(size(['src/kit/x.ts', 'src/kit/a.ts', 'src/kit/b.ts', 'src/kit/c.ts', ...proof.slice(0, 5)], proof.map((f) => f.replace('.test', ''))).result)
+      .toMatchObject({ size_class: 'big', as_is: false, named_files: 4, listed_files: 9, radius_files: 49 });
+    expect(size(proof.slice(0, 5), []).result).toMatchObject({ named_files: 5, listed_files: 5 });
   });
   test('open questions: inline and bullets', () => {
     const p = parseCellText('X — y\nDecision needed: which table owns invites?\nOpen questions:\n- a?\n- b?\n\nrest', policy);

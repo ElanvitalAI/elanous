@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45372-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Missing signals still alarm while retired placement targets close. Only a clean same-head receipt admits the repair."
+    }
+  }
+}

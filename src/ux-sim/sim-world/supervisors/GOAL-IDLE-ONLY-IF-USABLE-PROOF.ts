@@ -15,7 +15,7 @@ type Host = { open: boolean; idlePeriods: number };
 /** 12-22 12:59: a mission asked for four machines, and idle fixed hosts stood in the way. The product council measures `hosts`,
  *  writes its order, and the guardian's launch reads it. Returns how many machines each side counted. */
 export async function idleOnlyIfUsable(root: string, hosts: Record<string, Host>) {
-  const world = spotWorld(join(root, 'spots'));
+  const world = spotWorld(join(root, 'spots'), { firstTries: ASKED });
   try {
     const now = +world.now, period = 30 * MINUTE, at = (t: number) => new Date(t).toISOString(); // Source: #50013, the council's half-hour tick
     const res = join(root, 'res'), dir = join(root, 'loop-agents/fleet-conductor'), names = Object.keys(hosts);
@@ -26,7 +26,8 @@ export async function idleOnlyIfUsable(root: string, hosts: Record<string, Host>
     put(join(dir, 'ledger.json'), { goals: {}, batches: {} });
     const ports = { hosts: () => names, bodyDoor: (h: string) => hosts[h]!.open } as unknown as ConductorPorts;
     const since = Object.fromEntries(names.map(h => [h, now - hosts[h]!.idlePeriods * period]));
-    put(join(root, 'flow-council/cost.json'), { at: now - period, until: now + period, since, rows: [], impl: [], pregate: [], drain: [], blocked: [], line: '' });
+    const waitSince = names.some(h => hosts[h]!.idlePeriods > 0) ? { impl: now - period } : undefined;
+    put(join(root, 'flow-council/cost.json'), { at: now - period, until: now + period, since, waitSince, rows: [], impl: [], pregate: [], drain: [], blocked: [], line: '' });
     put(join(root, 'stage-capacity/latest.json'), { at: at(now), aux: {}, verdict: {}, stages: [{ id: 'impl', queue: ASKED }, { id: 'pregate', queue: 0 }] });
     put(join(res, 'spot-workers/facts.json'), { at: at(now), load: Object.fromEntries(names.map(h => [h, 0])), leases: [], desk: {}, placed: {} });
     await tune(root, now, period, undefined, { res, fleet: { dir, now: world.now, policy: loadFleetConductorPolicy(), ports, runId: 'sim' }, watch: () => true });

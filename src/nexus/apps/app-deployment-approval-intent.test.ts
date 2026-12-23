@@ -50,16 +50,16 @@ test('foreign, expired and malformed server approval replies refuse before grant
   ]) {
     const provider = createAppDeploymentApprovalProvider({ getSession: () => session,
       fetcher: (async () => json(200, reply)) as unknown as typeof fetch, now: () => now });
-    expect(provider.poll(binding, pending)).rejects.toThrow('DEPLOYMENT_APPROVAL_REFUSED');
+    await expect(provider.poll(binding, pending)).rejects.toThrow('DEPLOYMENT_APPROVAL_REFUSED');
   }
   const wrongUrl = { ...pending, approvalUrl: 'https://attacker.example/approve' };
   const provider = createAppDeploymentApprovalProvider({ getSession: () => session,
     fetcher: (async () => json(202, { status: 'pending' })) as unknown as typeof fetch, now: () => now });
-  expect(provider.poll(binding, wrongUrl)).rejects.toThrow('DEPLOYMENT_APPROVAL_REFUSED');
+  await expect(provider.poll(binding, wrongUrl)).rejects.toThrow('DEPLOYMENT_APPROVAL_REFUSED');
   const noNativeSession = createAppDeploymentApprovalProvider({ getSession: () => ({ ...session,
     nexusUrl: 'http://127.0.0.1:3000' }), fetcher: (async () => json(201, pending)) as unknown as typeof fetch,
     now: () => now });
-  expect(noNativeSession.start(binding)).rejects.toThrow('DEPLOYMENT_APPROVAL_REFUSED');
+  await expect(noNativeSession.start(binding)).rejects.toThrow('DEPLOYMENT_APPROVAL_REFUSED');
 });
 
 test('parent cancellation bounds a stalled approval response body', async () => {

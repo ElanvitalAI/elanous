@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-AA905C03C00B52C5BFC4-82-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-AA905C03C00B52C5BFC4-82",
+      "reason": "A host-env red/green split failure (msb1 green + single spot red on the same tsc batch) is placed again on a second host and the fleet conductor harvests the recovery with its PR open, preserving the original failure evidence."
+    }
+  }
+}

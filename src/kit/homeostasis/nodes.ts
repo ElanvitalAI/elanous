@@ -18,6 +18,14 @@ export function drillArgv(universe: string): string[] {
   return [`--test=${universe}`, 'sim', 'run', '--pack', 'homeostasis'];
 }
 
+/**
+ * Why a non-zero drill failed — the last output line, else the exit status. Never empty.
+ * FU-RECOVERY-BBE0675553965D3F099B-1931: without this, failedRunReason recorded «no-reason».
+ */
+export function drillFailWhy(lines: readonly string[], status: number | null): string {
+  return lines.at(-1)?.replace(/\s+/g, ' ').trim() || `homeostasis drill exited ${status ?? 'null'}`;
+}
+
 /** stdout lines, or — when stdout is empty (a refusal before the pack ran) — the stderr lines, so drill.json names the reason. */
 export function drillLines(stdout: string, stderr: string): string[] {
   const out = stdout.trim();
@@ -26,7 +34,12 @@ export function drillLines(stdout: string, stderr: string): string[] {
   return err ? err.split('\n') : [];
 }
 
-export async function runNode(argv: readonly string[]): Promise<Record<string, unknown>> {
+export interface HomeostasisNodeDeps {
+  readonly spawnDrill?: typeof spawnElanousSync;
+  readonly stateRoot?: string;
+}
+
+export async function runNode(argv: readonly string[], deps: HomeostasisNodeDeps = {}): Promise<Record<string, unknown>> {
   const [cmd, a, b, c] = argv;
   if (cmd === 'outer') {
     const { runOuter } = await import('./cli.js');
@@ -42,14 +55,19 @@ export async function runNode(argv: readonly string[]): Promise<Record<string, u
   if (cmd === 'drill') {
     const { mkdirSync, writeFileSync } = await import('node:fs');
     const live = await import('./live.js'); const { homeoRoot } = await import('./ledger.js');
-    const home = homeoRoot(live.liveStateRoot());
+    const home = homeoRoot(deps.stateRoot ?? live.liveStateRoot());
     mkdirSync(home, { recursive: true });
     const universe = drillUniverseDir(home);
     mkdirSync(universe, { recursive: true });
-    const r = spawnElanousSync(drillArgv(universe), { encoding: 'utf8', timeout: 20 * 60_000 });
+    const spawnDrill = deps.spawnDrill ?? spawnElanousSync;
+    const r = spawnDrill(drillArgv(universe), { encoding: 'utf8', timeout: 20 * 60_000 });
     const lines = drillLines(`${r.stdout ?? ''}`, `${r.stderr ?? ''}`);
     writeFileSync(join(home, 'drill.json'), JSON.stringify({ at: new Date().toISOString(), status: r.status, universe, lines }, null, 1));
-    return { outcome: r.status === 0 ? 'ok' : 'fail', lines: lines.slice(-24) };
+    // FU-RECOVERY-BBE0675553965D3F099B-1931: a non-zero drill used to return {outcome:'fail', lines} with no why/reason.
+    // failedRunReason then wrote «no-reason: node drill routed to failed (outcome fail) without a reason» and the trigger
+    // health loop opened a STRUCTURAL cell that named nothing. The last line (or the exit status) is the reason.
+    const why = drillFailWhy(lines, r.status);
+    return r.status === 0 ? { outcome: 'ok', lines: lines.slice(-24) } : { outcome: 'fail', why, lines: lines.slice(-24) };
   }
   return { outcome: 'error', error: `unknown homeostasis node ${String(cmd)}` };
 }

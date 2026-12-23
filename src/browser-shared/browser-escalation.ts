@@ -7,6 +7,8 @@ export type BrowserAttempt = {
   /** Opaque continuation owned by the actor; never restart completed write steps. */
   continuation?: unknown;
   value?: unknown;
+  /** With `blocked`: what the person is asked to do, instead of the ladder's own reasons. */
+  ask?: string;
 };
 export interface BrowserTask { url: string; goal: string; readOnly: boolean }
 export interface BrowserTaskEffects {
@@ -20,7 +22,7 @@ export interface BrowserTaskEffects {
 }
 export interface BrowserLadderPorts extends BrowserTaskEffects {
   fetch(task: BrowserTask): Promise<BrowserAttempt>;
-  handoff(task: BrowserTask, rows: readonly BrowserChoice[]): Promise<unknown>;
+  handoff(task: BrowserTask, rows: readonly BrowserChoice[], ask?: string): Promise<unknown>;
 }
 export interface BrowserChoice { stage: BrowserStage; reason: string; outcome: BrowserAttempt['status'] | 'handed-off' | 'handoff-failed' }
 
@@ -43,13 +45,13 @@ export async function runBrowserEscalation(task: BrowserTask, ports: BrowserLadd
     record({ stage, reason, outcome: result.status });
     return result;
   };
-  const handoff = async (reason: string) => {
+  const handoff = async (reason: string, ask?: string) => {
     // Record the selection before invoking the human door so its card has the full chain.
     const row: BrowserChoice = { stage: 'handoff', reason, outcome: 'handoff-failed' };
     rows.push(row);
     let value: unknown;
     try {
-      value = await ports.handoff(task, rows.map(r => ({ ...r })));
+      value = await ports.handoff(task, rows.map(r => ({ ...r })), ask);
       if ((value as { ok?: unknown } | null)?.ok === true) row.outcome = 'handed-off';
     } catch { /* Do not report a failed human door as delivered. */ }
     debug.log('browser.escalation', 'choice', { ...row });
@@ -65,7 +67,7 @@ export async function runBrowserEscalation(task: BrowserTask, ports: BrowserLadd
     const recipe = ports.recipe;
     failed = await attempt('recipe', 'A validated recipe is available: replay without a model.', () => recipe.replay(task));
     if (failed.status === 'done') return { status: 'done' as const, value: failed.value, rows };
-    if (failed.status === 'blocked') return handoff('Recipe stopped at a wall or an uncertain action.');
+    if (failed.status === 'blocked') return handoff('Recipe stopped at a wall or an uncertain action.', failed.ask);
     // Source: BROWSER-ESCALATION-LADDER contract; policy can disable healing, never raise its one-attempt ceiling.
     const configured = Number(policy.self_heal_attempts);
     const heals = Number.isFinite(configured) ? Math.max(0, Math.min(1, Math.floor(configured))) : 0;
@@ -73,7 +75,7 @@ export async function runBrowserEscalation(task: BrowserTask, ports: BrowserLadd
       const mismatch = failed;
       failed = await attempt('selfHeal', 'Recipe mismatch: spend the single repair attempt on the remaining steps.', () => recipe.selfHeal(task, mismatch));
       if (failed.status === 'done') return { status: 'done' as const, value: failed.value, rows };
-      if (failed.status === 'blocked') return handoff('Repair stopped at a wall or an uncertain action.');
+      if (failed.status === 'blocked') return handoff('Repair stopped at a wall or an uncertain action.', failed.ask);
     }
   }
   const previous = failed;

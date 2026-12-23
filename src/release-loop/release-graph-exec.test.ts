@@ -13,7 +13,7 @@ import { landNotes, notesCommitMessage, notesSource, writeNotesPage } from '../.
 import { prepareRemote, remotePrepareScript, type Exec } from '../../scripts/release-loop/prepare-remote.js';
 import { loadFeedPolicy } from '../../scripts/release-loop/desktop-feed-publish.js';
 import type { ConditionProbes } from '../loops/trigger-conditions.js';
-import { FETCH_MAIN,
+import { FETCH_MAIN, defaultStart,
   desktopReleaseWarning, compareTable, configuredMode, createRehearsal, createRun, criticalPath, cutWorktree, isNetworkFailure, loadRun, markDone, noGoWith, parseStepHealPolicy, readLedger, rehearsalKey, rehearsalReceiptPath, releaseSteps, resumeFrom, runDir, saveRun, skipStep, stepHealPolicyPath, stepsFor, tickRelease,
   type Detected, type ExecDeps, type Mode, type StepDef,
 } from './release-graph-exec.js';
@@ -81,6 +81,64 @@ beforeEach(() => {
   createRun(root, { version: V, quick: true, clock: CLOCK, notesFile: '/h/notes.md', prepDir: '/h/prep' }, now, OPTS);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+test('pregate retries one host accepted by the rejecting tool', async () => {
+  const options = { ...OPTS, pregateHosts: ['fixture-a', 'fixture-b'] };
+  markDone(root, V, 'cut', 'REL', 'cut receipt', now, options);
+  markDone(root, V, 'cut-push', 'REL', 'cut pushed', now, options);
+  const d = deps('live'); d.planOptions = options;
+  const attempts: string[] = [];
+  d.start = (step, _cmd, logPath, rcPath) => {
+    if (step.id === 'pregate') {
+      attempts.push(step.host);
+      writeFileSync(logPath, attempts.length === 1 ? "argument --host: invalid choice: 'fixture-a' (choose from 'fixture-b')\n" : 'started\n');
+      writeFileSync(rcPath, attempts.length === 1 ? '2' : '0');
+    } else { writeFileSync(logPath, 'ok'); writeFileSync(rcPath, '0'); }
+    return 1234;
+  };
+  for (let i = 0; i < 5; i++) { await tickRelease(V, d); advance(1); }
+  expect(attempts).toEqual(['fixture-a', 'fixture-b']);
+  expect(loadRun(root, V)!.steps.pregate?.status).toBe('done');
+});
+
+test('pregate never retries a tool choice outside the admitted list', async () => {
+  const options = { ...OPTS, pregateHosts: ['fixture-a'] };
+  markDone(root, V, 'cut', 'REL', 'cut receipt', now, options);
+  markDone(root, V, 'cut-push', 'REL', 'cut pushed', now, options);
+  const d = deps('live'); d.planOptions = options;
+  const attempts: string[] = [];
+  d.start = (step, _cmd, logPath, rcPath) => {
+    if (step.id === 'pregate') {
+      attempts.push(step.host);
+      writeFileSync(logPath, "argument --host: invalid choice: 'fixture-a' (choose from 'fixture-b')\n");
+      writeFileSync(rcPath, '2');
+    } else { writeFileSync(logPath, 'ok'); writeFileSync(rcPath, '0'); }
+    return 1234;
+  };
+  for (let i = 0; i < 5; i++) { await tickRelease(V, d); advance(1); }
+  expect(attempts).toEqual(['fixture-a']);
+  expect(mail.some(m => m.body.includes('Pregate not run: could not start'))).toBe(true);
+});
+
+test('normal profile reports a pregate refusal as not run', async () => {
+  const state = loadRun(root, V)!; state.profile = 'normal'; saveRun(root, state);
+  markDone(root, V, 'cut', 'REL', 'cut receipt', now, OPTS);
+  markDone(root, V, 'cut-push', 'REL', 'cut pushed', now, OPTS);
+  exits.pregate = 2; exitLogs.pregate = 'argument --host: invalid choice\n';
+  await tickFor('live', 3);
+  expect(loadRun(root, V)!.steps.pregate!.status).toBe('failed');
+  expect(mail.some(m => m.body.includes('Pregate not run: could not start'))).toBe(true);
+});
+
+test('pregate start exception alerts immediately', async () => {
+  markDone(root, V, 'cut', 'REL', 'cut receipt', now, OPTS);
+  markDone(root, V, 'cut-push', 'REL', 'cut pushed', now, OPTS);
+  const d = deps('live');
+  const start = d.start;
+  d.start = (step, ...args) => { if (step.id === 'pregate') throw new Error('fixture unavailable'); return start(step, ...args); };
+  await tickRelease(V, d);
+  expect(mail.some(m => m.body.includes('Pregate not run: could not start'))).toBe(true);
+});
 
 test('dev-bump: pr land --hold exit 1 hard-stops without finishing and wakes REL and OP', async () => {
   exits['dev-bump'] = 1;
@@ -649,11 +707,32 @@ describe('rehearsal = the dry-run subset of the same DAG', () => {
     exits['mac-sign-check'] = 1;
     createRehearsal(root, { version: V, clock: CLOCK }, now, OPTS);
     at('2026-11-25T13:00:00.000Z');
-    await tickR(60);
+    const baseDeps = deps('live');
+    const withReceiptDeps: ExecDeps = {
+      ...baseDeps,
+      start: (step, cmd, logPath, rcPath, secPath) => {
+        if (step.id === 'mac-sign-check') {
+          writeFileSync(join(dirname(rcPath), 'mac-sign-check.receipt.json'), JSON.stringify({
+            nodeId: 'mac-sign-check',
+            outcome: 'fail',
+            causeKind: 'mac-signing',
+            cause: 'identity present but not valid for codesigning (CSSMERR_TP_NOT_TRUSTED)',
+          }));
+        }
+        return baseDeps.start(step, cmd, logPath, rcPath, secPath);
+      },
+    };
+    for (let m = 0; m < 60; m += 1) { await tickRelease(RK, withReceiptDeps); advance(1); }
     const r = loadRun(root, RK)!;
     expect([r.hardStop, r.done]).toEqual([null, true]);
-    const receipt = JSON.parse(readFileSync(rehearsalReceiptPath(V), 'utf8')) as { ok: boolean; steps: { step: string; exit: number }[] };
+    const receipt = JSON.parse(readFileSync(rehearsalReceiptPath(V), 'utf8')) as {
+      ok: boolean;
+      steps: { step: string; exit: number | null; warnings: string[] }[];
+    };
     expect(receipt.ok).toBe(false);
+    const macRow = receipt.steps.find(s => s.step === 'mac-sign-check');
+    expect(macRow?.exit).toBe(1);
+    expect(macRow?.warnings.some(w => w.includes('CSSMERR_TP_NOT_TRUSTED'))).toBe(true);
     expect(receipt.steps.filter(s => s.exit !== 0).map(s => s.step)).toEqual(['mac-sign-check']);
     expect(stepsFor(loadRun(root, V)!, OPTS).map(s => s.id)).not.toContain('mac-sign-check');
   });
@@ -950,6 +1029,28 @@ describe('prepare-remote', () => {
     expect(remotePrepareScript({ mirror: '~/m', sha: CUT, version: '0.4.11', leakHomeUser: 'a;rm -rf /' })).not.toContain('ELANOUS_LEAK_HOME_USER');
   });
 
+  test('SERVER-BUN-PIN: on machines that run a newer Bun, the package is still made with the one customers get — here and on the build host', async () => {
+    // 0.0.1: no real Bun of this machine can pass for the kept one
+    const home = join(root, 'home'), cut = join(root, 'cut'), kept = join(home, '.bun-0.0.1');
+    const put = (path: string, text: string) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text, { mode: 0o755 }); };
+    const fake = (v: string) => `#!/bin/sh\n[ "$1" = --version ] && { echo ${v}; exit 0; }\n[ "$2" = release ] && { echo "made with ${v}"; while [ $# -gt 0 ]; do [ "$1" = --out ] && { mkdir -p "$2"; echo {} > "$2/release.json"; }; shift; done; }\nexit 0\n`;
+    put(join(home, '.bun/bin/bun'), fake('1.5.0')); put(join(kept, 'bun'), fake('0.0.1'));
+    put(join(cut, '.bun-version'), '0.0.1\n');
+    const git = (...a: string[]) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { cwd: cut, encoding: 'utf8' }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
+    git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'cut');
+    const said = async () => {
+      const log = join(root, 'bun.log'), rc = join(root, 'bun.rc'); rmSync(rc, { force: true });
+      defaultStart(cut, '/bin/sh', home)({ id: 'prepare' } as never, 'bun --version', log, rc, join(root, 'security'));
+      for (let n = 0; n < 200 && !existsSync(rc); n++) await Bun.sleep(10);
+      return /^\d+\.\d+\.\d+$/mu.exec(readFileSync(log, 'utf8'))?.[0];
+    };
+    expect(await said()).toBe('0.0.1');
+    const remote = () => spawnSync('bash', ['-s'], { input: remotePrepareScript({ mirror: cut, sha: git('rev-parse', 'HEAD'), version: '0.4.11' }), encoding: 'utf8', env: { HOME: home, PATH: process.env.PATH, TMPDIR: root } }).stdout;
+    expect(remote()).toContain('PREPARE_REMOTE_BUN=0.0.1\nmade with 0.0.1');
+    rmSync(kept, { recursive: true });
+    expect(remote()).toContain('PREPARE_REMOTE_BUN=1.5.0');   // it says so: the line is the evidence
+  });
+
   test('the prepare step runs prepare-remote before the critpath dry-run and waits for the pushed cut', () => {
     const prep = stepsFor(loadRun(root, V)!, OPTS).find(s => s.id === 'prepare')!;
     expect(prep.cmd).toBe('cd /r/.claude/wt/release-0.3.36 && bun scripts/release-loop/prepare-remote.ts --version 0.3.36 --cut $(cat /h/cut.sha) --out /h/prep && cd /r/.claude/wt/release-0.3.36 && bun bin/elanous.mjs --config-dir /i release critpath --version 0.3.36 --cut-commit $(cat /h/cut.sha) --notes-file /h/notes.md --dry-run');
@@ -1051,14 +1152,15 @@ test('desktop-build failure surfaces sanitized cause from receipt into hard-stop
   mkdirSync(dirname(run.prepDir), { recursive: true });
   writeFileSync(join(dirname(run.prepDir), 'cut.sha'), commit);
   const logs = dirname(receiptFile);
+  writeFileSync(join(logs, 'installer.exe'), 'abc');
   writeFileSync(join(logs, 'desktop-win-sign.receipt.json'), JSON.stringify({
     version, commit, signed: true, windowsSigned: 'signed', signature: 'valid', timestamped: true,
-    assetsDir: logs, sha256: 'b'.repeat(64),
+    assetsDir: logs, installer: 'installer.exe', sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
   }));
   await tickRelease(version, deps('live'));
   await tickRelease(version, deps('live'));
   writeFileSync(join(logs, 'desktop-feed-publish.receipt.json'), JSON.stringify({
-    version, commit, feedStatus: 'done', feedRunId: 'test-feed',
+    version, commit, feedStatus: 'done', feedRunId: '123e4567-e89b-42d3-a456-426614174000',
   }));
   await tickRelease(version, deps('live'));
   const updated = loadRun(root, version)!;

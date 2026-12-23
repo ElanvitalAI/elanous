@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-KEY-BACKENDS": {
+      "expect": "green",
+      "reason": "Adding and removing codex in ops-values changes the spot brain along with its key.",
+      "greenSince": "SPOT-KEY-BACKENDS"
+    }
+  }
+}

@@ -133,7 +133,7 @@ describe('FLEET-CHILD-RELAY-PIN-LOST — spot batch with an inherited HQ relay p
     const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
     let up = true;
     const relay = makeHqRelayProvider(backend, {
-      url: () => env.ELANOUS_BRAIN_RELAY_URL, token: () => 'tok-test', capsuleBase: () => 'cap-test', turnTimeoutMs: () => 5_000,
+      url: () => env.ELANOUS_BRAIN_RELAY_URL, token: () => 'tok-test', capsuleBase: () => 'cap-test', turnTimeoutMs: () => 5_000, restartWaitMs: 0,
       fallback: async () => env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL ? { provider: fallbackProvider, model: env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL } : null,
       log: (event, data) => logs.push({ event, data }),
       fetch: (async () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/OP-ELAN-LANDING-AUDITOR-4": {
+      "expect": "green",
+      "reason": "A door that fails two landing audits in a row for one cause is stopped for the PRs that met it and goes to its owner once. A silent repair lane and a full inbox count as failures although their exit code is 0, and only a real answer closes the incident.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: OWN-PR-CONFLICT-REPAIRS-ITSELF
+    module: src/ux-sim/sim-world/fleet/own-pr-conflict-repairs-itself.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: OFFICE-FANOUT-PC-OFFLINE
+    module: src/ux-sim/sim-world/supervisors/OFFICE-FANOUT-PC-OFFLINE.ts

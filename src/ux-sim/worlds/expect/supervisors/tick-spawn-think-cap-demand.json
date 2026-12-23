@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TICK-SPAWN-THINK-CAP-DEMAND": {
+      "expect": "green",
+      "reason": "Queued synthetic trigger fires obey the load-sensitive think cap and fail closed on unreadable load.",
+      "greenSince": "SCENE-AUTHOR-AFD3DCCD5089A71CF720AFC1"
+    }
+  }
+}

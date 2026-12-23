@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: SAME-ANSWER-TWICE-STOPS
+    module: src/ux-sim/sim-world/land/same-answer-twice-stops.ts

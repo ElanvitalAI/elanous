@@ -21,7 +21,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { appendRx, appendRxOnce, loadElanLedgerPolicy, rxPath, rxRow, sweepRxFile, type ElanLedgerPolicy, type RxRow } from '../elan-ledger/index.js';
+import { appendRx, appendRxOnce, fileProbe, loadElanLedgerPolicy, rxPath, rxRow, sweepRxFile, type ElanLedgerPolicy, type RxRow } from '../elan-ledger/index.js';
 import { logDiagnostic } from '../../mss/logging/diagnostic-sink.js';
 import { readJson, writeJsonAtomic } from '../homeostasis/ledger.js';
 import { loadActorContractPolicy } from '../../worker/actor-register.js';
@@ -197,10 +197,15 @@ export function observationsByHost(events: readonly { event: string }[], p: Host
 /** Pure: transport failures in a row at the tail (an ok transport observation resets · a tailnet ok is neutral — tailnet up while
  *  ssh is down is still a dark host). */
 export function failStreak(obs: readonly WorldHostObservationEvent[], p: HostObservationPolicy): number {
-  let n = 0;
+  let n = 0, counted = Number.POSITIVE_INFINITY;
   for (let i = obs.length - 1; i >= 0; i--) {
     const o = obs[i]!;
-    if (isTransportFail(o, p)) { n++; continue; }
+    if (isTransportFail(o, p)) {
+      // Probes that run side by side see the same moment. Failures closer than one probe's time limit are one failure.
+      const at = Date.parse(o.at);
+      if (counted - at >= p.probeTimeoutSec * 1000) { n++; counted = at; }
+      continue;
+    }
     if (o.ok && o.signal !== 'tailnet' && p.transportSignals.includes(o.signal)) break;
   }
   return n;
@@ -662,10 +667,15 @@ export function liveHostHealthTick(now = new Date(), opts: {
     rxFile = rxPath(stateRoot, 'guardian', {}, rxPolicy);
     // HOST-RX-VERIFY-CLOSE: the sweep reads `probe:host-health:<host>=<health>` off the registry — a host back to ready closes its
     // repair Rx (verified) instead of climbing the chain as unmeasured
-    sweepRxFile(rxFile, now, () => null, rxPolicy, hostHealthProbe(host => {
-      const row = hr.hostRowOf(wr.foldWorld(rl.readResourceLedger(path), now).actors, host);
+    // Read once, before the lock: the resource ledger is 130 MB (1-2 s a read), and reading it again for every open host prescription held
+    // this file's lock past the 6 s other writers wait (12-23 11:21, HEAL: «timed out at elan/guardian/rx.jsonl.lock»).
+    const actors = wr.foldWorld(rl.readResourceLedger(path), now).actors;
+    const hostProbe = hostHealthProbe(host => {
+      const row = hr.hostRowOf(actors, host);
       return row ? row.health ?? policy.readyHealth : null;
-    }));
+    });
+    const readFileProbe = fileProbe(stateRoot);
+    sweepRxFile(rxFile, now, () => null, rxPolicy, probe => probe.kind === 'host-health' ? hostProbe(probe) : readFileProbe(probe));
   } catch { rxFile = null; /* the cognition rows still carry the transition */ }
   let seen: readonly { event: string }[] = [];
   const rowOf = (host: string) => { const actors = wr.foldWorld(rl.readResourceLedger(path), new Date()).actors; return hr.hostRowOf(actors, host); };

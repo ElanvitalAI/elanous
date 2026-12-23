@@ -1,5 +1,4 @@
 import { capabilityView } from '../host-readiness/capability.js';
-import { fleetSlotsFrom } from './index.js';
 // STAGE-SLOTS-BY-PRESSURE — the live deps of the stage slot allocator (kit/stage-slots/index.ts).
 // Reads: the policy (graphs/policies/stage-slots.yaml) · the consumers' signal rows ({stateRoot}/loop-agents/guardian/
 // stage-signals.jsonl) · the world registry (kit/resource-facts) · the RES host-slot ledger (slot-capacity-policy · active
@@ -9,11 +8,15 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
-import { eligibility, PURPOSE_ROLE, isRoutePurpose, resourceFacts } from '../resource-facts/index.js';
+import { eligibility, servesPurpose, isRoutePurpose, resourceFacts } from '../resource-facts/index.js';
+import { onboardStateRoot } from '../resource-facts/route.js';
+import { liveReadinessGate } from '../host-readiness/index.js';
+import { readSpotOnboardFailures } from '../res-organs/world-rows-live.js';
 import { handPurpose, reservedTestSlots, testReserveShare } from './test-reserve.js';
 import { queueSignals } from './queues.js';
 import { QUEUE_STAGES } from './policy.js';
 import { clampOpsNumber, withOpsValues } from '../ops-values/reader.js';
+import { barredGateHostSet, movedGateHostSet } from '../resource-facts/check-pool.js';
 import { applyStageSlotsOverrides, validateStageSlotsOverride, type StageSlotsOverride } from './knob.js';
 import { fastWindowOf, parseFastPolicy, readFastState, type FastPolicy, type FastWindow } from './fast.js';
 import { authorSlotsFrom, carriedSignalOf, queueAgeMinutes, implSlotsFrom, landSlotsFrom, parseStageSlotsPolicy, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsOrBound, stageSlotsTick, type ActiveTick, type LaneHost, type ReviewInput, type Stage, type StageDemand, type StageSilence, type StageSlotsPolicy, type StageSlotsSnapshot, type ThroughputGap } from './index.js';
@@ -158,10 +161,14 @@ export function activeHostSlots<E>(events: readonly E[], records: (events: reado
 export function liveLaneHosts(purpose: string, now = Date.now(), loadMaxAgeMin = 15): LaneHost[] {
   if (!isRoutePurpose(purpose)) throw new Error(`stage-slots policy: remote_lane.route_purpose ${purpose} is not a route purpose`);
   const facts = readOnce('resource-facts', () => resourceFacts());
+  const moved = (purpose === 'pregate' || purpose === 'cheap-check') ? (purpose === 'pregate' ? barredGateHostSet : movedGateHostSet)(facts.hosts, { nowMs: now }) : new Set<string>();
   const { capOf, activeOf, handsOf } = liveHostSlots(now);
   const share = readOnce('test-reserve-share', testReserveShare);
-  return facts.hosts.filter((f) => f.roles.includes(PURPOSE_ROLE[purpose]) || (purpose === 'tsc' && f.roles.includes('test-shard'))).map((f) => {
-    const e = eligibility(f, purpose);
+  return facts.hosts.filter((f) => servesPurpose(f.roles, purpose) || (purpose === 'tsc' && f.roles.includes('test-shard')) || (purpose === 'cheap-check' && moved.has(f.host.toLowerCase()))).map((f) => {
+    const isMoved = moved.has(f.host.toLowerCase());
+    const e = purpose === 'pregate' && isMoved
+      ? { host: f.host, ok: false, why: 'moved to cheap-check pool', fact: f }
+      : eligibility(purpose === 'cheap-check' && isMoved && !f.roles.includes('hand') ? { ...f, roles: [...f.roles, 'hand'] } : f, purpose);
     const at = f.loadAt ? Date.parse(f.loadAt) : NaN;
     const totalRam = (f.guardian?.capacity as { memGb?: number } | undefined)?.memGb;
     const fresh = typeof f.load1 === 'number' && Number.isFinite(at) && now - at <= loadMaxAgeMin * 60_000;
@@ -467,7 +474,7 @@ export function measureStageSlots(opts: { now?: number; stateRoot?: string; revi
       throw new Error(`Cannot record ${row.stage} demand`);
   }
   const r = stageSlotsTick({ now, policy, signalRows: [...signalRows, ...queues], prev,
-    fleetRoom: liveFleetRoom(now, ledgerInflight(opts.stateRoot ?? elanousStateRoot()), ledgerRunningGoals(opts.stateRoot ?? elanousStateRoot())), hosts: landHosts, testHosts, ...(implHosts ? { implHosts } : {}), ghShareLeft: land || policy.stages.release ? liveLandGhShareLeft() : null, throughput,
+    fleetRoom: (() => { try { return liveFleetRoom(now, ledgerInflight(opts.stateRoot ?? elanousStateRoot()), ledgerRunningGoals(opts.stateRoot ?? elanousStateRoot())); } catch { return 0; } })(), hosts: landHosts, testHosts, ...(implHosts ? { implHosts } : {}), ghShareLeft: land || policy.stages.release ? liveLandGhShareLeft() : null, throughput,
     review: policy.stages.review ? (opts.review === undefined ? liveReviewUnblocked(opts.stateRoot) : opts.review) : null, landActiveTick,
     fast: liveFastWindow(opts.stateRoot ?? elanousStateRoot(), now), ceilings,
     demand: liveStageDemand(policy, opts.stateRoot ?? elanousStateRoot(), now) });
@@ -574,7 +581,7 @@ export function raiseSilenceIncidents(snapshot: StageSlotsSnapshot, opts: { now?
   return lines;
 }
 
-/** Review capacity comes from the fresh guardian snapshot or the bounded policy start. */
+/** Review capacity holds the bounded guardian cap through the configured stale window, then uses policy start. */
 export function liveReviewSlots(opts: { now?: number; stateRoot?: string; capOverride?: () => number | null } = {}): ReturnType<typeof reviewSlotsFrom> {
   try {
     const policy = liveStageSlotsPolicy();
@@ -584,8 +591,8 @@ export function liveReviewSlots(opts: { now?: number; stateRoot?: string; capOve
       const cap = opts.capOverride();
       if (cap !== null && Number.isSafeInteger(cap) && cap > 0) return { cap, why: 'injected review cap' };
     } else {
-      const measured = reviewSlotsFrom(readJson(stageSlotsSnapshotPath(opts.stateRoot)), opts.now ?? Date.now(), policy.snapshotMaxAgeMin);
-      if (measured) return measured;
+      const measured = reviewSlotsFrom(readJson(stageSlotsSnapshotPath(opts.stateRoot)), opts.now ?? Date.now(), Math.max(policy.snapshotMaxAgeMin, review.staleHoldMaxMin ?? 0));
+      if (measured) return { ...measured, cap: Math.min(review.ceiling, Math.max(review.floor, measured.cap)) };
     }
     return { cap: Math.min(review.ceiling, Math.max(review.floor, review.start)), why: 'stage-slots policy start' };
   } catch { return null; }
@@ -612,7 +619,10 @@ export function liveDeskStageSlots(stage: 'test' | 'cheap-check', opts: { now?: 
     if (!t) return null;
     // STAGE-SLOTS-TICK-TIMEOUT-BUSY: a stale / absent snapshot bounds the stage (lastGoodCap · floor · policy start) — never null = unlimited.
     const slots = stageSlotsOrBound(readJson(stageSlotsSnapshotPath(opts.stateRoot)), stage, opts.now ?? Date.now(), policy.snapshotMaxAgeMin, t);
-    if (stage === 'cheap-check') slots.cap = Math.min(t.ceiling, Math.max(t.floor, slots.cap));
+    if (stage === 'cheap-check') {
+      const movedCount = (() => { try { return movedGateHostSet(resourceFacts().hosts, { stateRoot: opts.stateRoot }).size; } catch { return 0; } })();
+      slots.cap = Math.min(t.ceiling, Math.max(t.floor, slots.cap, movedCount));
+    }
     return withGuardianClamp(stage, slots, opts);
   } catch { return null; }
 }
@@ -697,43 +707,66 @@ export function unparkedQueueLines(path: string): number | null {
   return text.split('\n').filter(l => /^\d+\|/u.test(l) && !(require('../../land-graph/train/queue.js') as typeof import('../../land-graph/train/queue.js')).isRepairParkedNote(l.slice(l.indexOf('|') + 1))).length;
 }
 
-/** A role label alone is not a mission door. Reuse the readiness evidence gate.
- *  FLEET-IMPL-CAP-PER-HOST-SLOTS: the room is the goals the ready hosts run at once, not the number of hosts. Each host adds
- *  hostBatchLimit, the function admission itself reads · `inflight` = the bodies it runs now, so a full host never lowers the
- *  room of an idle one. With the bodies known, one the measurement already holds is not charged again, as in admission. The per-host load, RAM and gate-core admission still decides every launch. */
-export function fleetMissionRoom(facts: ReturnType<typeof resourceFacts>['hosts'], now: number, inflight: Inflight = new Map()): number {
-  const { hostBatchLimit, unmeasuredBodies } = require('../gate-desk/placement.js') as typeof import('../gate-desk/placement.js');
+/** What the room question reads for every host, read once: each host read the policies and the last 4000 acts of its own, 1.5 s or more for one cap (12-23 21:48). */
+function missionRoomRead(now: number) {
   const { loadReadinessContract } = require('../host-readiness/contract.js') as typeof import('../host-readiness/contract.js');
   const { capacityPolicyPath, parseCapacityPolicy } = require('../resource-facts/capacity.js') as typeof import('../resource-facts/capacity.js');
   const { withOpsValuesText } = require('../ops-values/reader.js') as typeof import('../ops-values/reader.js');
   const contract = loadReadinessContract(), fleet = contract.placement?.actions['fleet-goal'];
   const capacity = parseCapacityPolicy(withOpsValuesText('land-checks-remote.yaml', readFileSync(capacityPolicyPath(), 'utf8'))), floor = capacity.minMemAvailGb ?? 0;
+  return { contract, fleet, capacity, floor, gate: liveReadinessGate(now), onboardFailures: readSpotOnboardFailures(onboardStateRoot()) };
+}
+/** A role label alone is not a mission door. Reuse the readiness evidence gate.
+ *  FLEET-IMPL-CAP-PER-HOST-SLOTS: the room is the goals the ready hosts run at once, not the number of hosts. Each host adds
+ *  hostBatchLimit, the function admission itself reads · `inflight` = the bodies it runs now, so a full host never lowers the
+ *  room of an idle one. With the bodies known, one the measurement already holds is not charged again, as in admission. The per-host load, RAM and gate-core admission still decides every launch. */
+export function fleetMissionRoom(facts: ReturnType<typeof resourceFacts>['hosts'], now: number, inflight: Inflight = new Map(), read = missionRoomRead(now)): number {
+  const { bodyChecksTypes, checksTypesThere, hostBatchLimit, unmeasuredBodies } = require('../gate-desk/placement.js') as typeof import('../gate-desk/placement.js');
+  const { contract, fleet, capacity, floor, gate, onboardFailures } = read;
   // A host without the mission bundle still works for the fleet through its own bundle: a spot holds a relay lease and no login.
-  return facts.filter(f => eligibility(f, 'ta-launch', undefined, undefined, now).ok).reduce((sum, f) => {
+  return facts.filter(f => eligibility(f, 'ta-launch', undefined, gate, now, { onboardFailures }).ok).reduce((sum, f) => {
     const holds = (body: string, bundle = '') => capabilityView(f, now, contract, body).bundles.includes(bundle);   // a body may work from the root disk
     const body = holds('codex-mission', 'B-MISSION') ? 'codex-mission' : holds('child-harness', fleet?.bundle) ? 'child-harness' : null;
     const running = inflight.get(f.host) ?? 0, bodies = typeof running === 'number' ? undefined : running;
-    return sum + (!body ? 0 : fleet?.batches_max && fleet.cores_per_batch ? hostBatchLimit(fleet, f, floor, body, bodies?.length ?? running as number,
-      bodies && unmeasuredBodies(fleet, bodies, f.loadAt, capacity.maxFactAgeMin * 60_000)) : 1);   // not-policy: unit conversion
+    const limit = (of: 'codex-mission' | 'child-harness' | 'subagent'): number => hostBatchLimit(fleet!, f, floor, of, bodies?.length ?? running as number,
+      bodies && unmeasuredBodies(fleet!, bodies, f.loadAt, capacity.maxFactAgeMin * 60_000),
+      checksTypesThere(of, f.preemptible) || !!bodies?.some(r => bodyChecksTypes(r, f.preemptible)));   // not-policy: unit conversion
+    // A spot is filled with subagents, so its room is theirs when that is more.
+    return sum + (!body ? 0 : fleet?.batches_max && fleet.cores_per_batch ? Math.max(limit(body), f.preemptible && fleet.body_gib?.subagent ? limit('subagent') : 0) : 1);
   }, 0);
 }
 type RunningBodies = readonly import('../gate-desk/placement.js').RunningBody[];
 /** What each host runs: the bodies, or only their count (every one is then charged). */
 export type Inflight = ReadonlyMap<string, number | RunningBodies>;
 /** Every goal of a batch works in its own body and folder. */
-export const bodiesOf = (b: Pick<import('../fleet-conductor/graph-nodes.js').BatchRow, 'goals' | 'resourceBody' | 'at'>): RunningBodies =>
-  Array.from({ length: Math.max(1, b.goals.length) }, () => ({ body: b.resourceBody ?? 'ta-pod' as const, at: b.at }));
+export const bodiesOf = (b: Pick<import('../fleet-conductor/graph-nodes.js').BatchRow, 'goals' | 'resourceBody' | 'at' | 'executionPath' | 'missionDoor'>): RunningBodies =>
+  Array.from({ length: Math.max(1, b.goals.length) }, () => ({
+    body: b.resourceBody ?? 'ta-pod' as const,
+    at: b.at,
+    ...(b.executionPath === 'mission' || b.missionDoor !== undefined ? { checksTypes: true } : {}),
+  }));
 /** Bodies running per host, by the conductor's own definition of an occupied slot. */
-export function fleetInflight(ledger: Pick<import('../fleet-conductor/graph-nodes.js').Ledger, 'batches'>): Map<string, RunningBodies> {
+export function fleetInflight(ledger: Pick<import('../fleet-conductor/graph-nodes.js').Ledger, 'batches' | 'lent'>): Map<string, RunningBodies> {
   const running = new Map<string, RunningBodies>();
   for (const b of Object.values(ledger.batches)) if (b.state === 'placed' && !b.adopted?.endedAt) running.set(b.host, [...running.get(b.host) ?? [], ...bodiesOf(b)]);
+  const { lentBodies } = require('../fleet-conductor/seat-lease.js') as typeof import('../fleet-conductor/seat-lease.js');
+  for (const [host, bodies] of lentBodies(ledger)) running.set(host, [...running.get(host) ?? [], ...bodies]);
   return running;
 }
-function ledgerInflight(stateRoot: string): Inflight {
+export function ledgerInflight(stateRoot: string): Inflight {
   const fleet = require('../fleet-conductor/graph-nodes.js') as typeof import('../fleet-conductor/graph-nodes.js');
   const dir = join(stateRoot, 'loop-agents', 'fleet-conductor');
-  return fleetInflight(readOnce(`knob-fleet:${dir}`, () => fleet.readLedger({ dir })));
+  if (tickReads) return fleetInflight(readOnce(`knob-fleet:${dir}`, () => fleet.readLedger({ dir })));
+  // The ledger is 60 MB (12-23) and one placement pass asks this for every host and goal: it is read again only when it was written again.
+  let stamp = '';
+  try { const s = statSync(fleet.ledgerPath({ dir })); stamp = `${s.ino}:${s.size}:${s.mtimeMs}`; } catch { /* no ledger: read as before */ }
+  const held = inflightHeld.get(dir);
+  if (stamp && held?.stamp === stamp) return held.running;
+  const running = fleetInflight(fleet.readLedger({ dir }));
+  if (stamp) inflightHeld.set(dir, { stamp, running });
+  return running;
 }
+const inflightHeld = new Map<string, { stamp: string; running: Inflight }>();
 function ledgerRunningGoals(stateRoot: string): number {
   const fleet = require('../fleet-conductor/graph-nodes.js') as typeof import('../fleet-conductor/graph-nodes.js');
   const dir = join(stateRoot, 'loop-agents', 'fleet-conductor');
@@ -743,13 +776,30 @@ function ledgerRunningGoals(stateRoot: string): number {
 /** The stage room in goals: what runs, plus what the hosts can still take. Work on a host that takes no new
  *  work must not use up the room of the others, so running goals are never compared with the total of the open hosts. */
 export function fleetStageRoom(facts: ReturnType<typeof resourceFacts>['hosts'], now: number, inflight: Inflight, runningGoals: number): number {
-  return runningGoals + facts.reduce((free, f) => { const at = inflight.get(f.host) ?? 0; return free + Math.max(0, fleetMissionRoom([f], now, inflight) - (typeof at === 'number' ? at : at.length)); }, 0);
+  return runningGoals + fleetRoomRows(facts, now, inflight).reduce((free, r) => free + r.free, 0);
+}
+/** FLEET-ROOM-BY-SERVER: what each server adds to that room, and what closes the ones that add nothing. 12-23 20:06 the cap said «host room 13»,
+ *  and nothing told that 19 cloud servers stood at 0 because their image had no proof. */
+export interface FleetRoomRow { readonly host: string; readonly runs: number; readonly free: number; readonly why?: string }
+export function fleetRoomRows(facts: ReturnType<typeof resourceFacts>['hosts'], now: number, inflight: Inflight): FleetRoomRow[] {
+  const read = missionRoomRead(now);
+  return facts.map(f => {
+    const at = inflight.get(f.host) ?? 0, runs = typeof at === 'number' ? at : at.length;
+    const free = Math.max(0, fleetMissionRoom([f], now, inflight, read) - runs);
+    if (free) return { host: f.host, runs, free };
+    const open = eligibility(f, 'ta-launch', undefined, read.gate, now, read);
+    // An idle processor would open it: then the processor is what is full.
+    const why = !open.ok ? open.why : f.ncpu && fleetMissionRoom([{ ...f, load1: 0 }], now, inflight, read) > runs ? 'processor full'
+      : !fleetMissionRoom([{ ...f, load1: 0, memAvailGb: Number.MAX_SAFE_INTEGER }], now, new Map(), read) ? 'no body ready for the fleet' : 'memory full';
+    return { host: f.host, runs, free, why };
+  });
 }
 function liveFleetRoom(now: number, inflight: Inflight, runningGoals: number, facts?: ReturnType<typeof resourceFacts>['hosts']): number {
-  try { return fleetStageRoom(facts ?? resourceFacts().hosts, now, inflight, runningGoals); } catch { return 0; }
+  return fleetStageRoom(facts ?? resourceFacts().hosts, now, inflight, runningGoals);
 }
-/** The stage cap the conductor places under, and the name of the number that set it. */
-export interface FleetStageCap { readonly cap: number; readonly limit: 'ceiling' | 'stage-table' | 'host-room' | 'unreadable'; readonly why: string }
+/** The stage cap the conductor places under, and the name of the number that set it. `unreadable` is not a cap of 0: the conductor goes on. */
+export interface FleetStageCap { readonly cap: number; readonly limit: 'ceiling' | 'host-room' | 'unreadable'; readonly why: string; readonly ceiling?: number;
+  /** Read only when the cap stops a tick. */ readonly rooms?: () => FleetRoomRow[] }
 /** `facts` replaces the world registry's hosts (scenes). */
 export function liveFleetSlots(opts: { now: number; stateRoot: string; inflight?: Inflight; facts?: ReturnType<typeof resourceFacts>['hosts'] }): FleetStageCap {
   try {
@@ -758,13 +808,15 @@ export function liveFleetSlots(opts: { now: number; stateRoot: string; inflight?
     const policy = liveStageSlotsPolicy(undefined, { stateRoot: opts.stateRoot });
     const stage = policy.stages['fleet-impl'];
     if (!stage) return { cap: 0, limit: 'unreadable', why: 'stage-slots.yaml has no fleet-impl stage' };
-    const measured = fleetSlotsFrom(readJson(stageSlotsSnapshotPath(opts.stateRoot)), opts.now, policy.snapshotMaxAgeMin);
     const running = ledgerRunningGoals(opts.stateRoot);
-    const table = measured?.cap ?? Math.min(stage.ceiling, running + stage.start);
-    const room = liveFleetRoom(opts.now, opts.inflight ?? ledgerInflight(opts.stateRoot), running, opts.facts);
-    const cap = Math.min(table, room);
-    return { cap, limit: cap >= stage.ceiling ? 'ceiling' : room <= table ? 'host-room' : 'stage-table',
-      why: `host room ${room} · stage table ${measured ? table : `${table} (no fresh table)`} · ceiling ${stage.ceiling}` };
+    // FLEET-CAP-IS-HOST-ROOM: the room measured now is the only limit under the ceiling. The guardian's table held the same room as it
+    // was up to a snapshot ago: 12-23 05:13 it said 8 while the hosts had room for 12, and 89 goals waited for the next tick.
+    const inflight = opts.inflight ?? ledgerInflight(opts.stateRoot);
+    const room = liveFleetRoom(opts.now, inflight, running, opts.facts);
+    const cap = Math.min(stage.ceiling, room);
+    return { cap, ceiling: stage.ceiling, limit: room >= stage.ceiling ? 'ceiling' : 'host-room',
+      why: `host room ${room} · ceiling ${stage.ceiling}`,
+      rooms: () => fleetRoomRows((opts.facts ?? resourceFacts().hosts).filter(f => !f.hq && (f.state ?? 'active') === 'active' && f.health !== 'reserved'), opts.now, inflight) };
   } catch (error) { return { cap: 0, limit: 'unreadable', why: String(error).slice(0, 200) }; }
 }
 

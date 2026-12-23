@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CLEAR-WORLDS-170504C16B13": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "CLEAR-WORLDS-170504C16B13: main already splits clear-sweep worlds into 6 detached pieces and treats timeouts as unknown instead of error/fail."
+    }
+  }
+}

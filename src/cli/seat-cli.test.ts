@@ -415,7 +415,7 @@ test('seat boot renders a hand tab card from its registry row; an unregistered s
     expect(card).toContain('## 자리 계약');
     expect(card).toContain('- 등록: seat-roles.yaml TC-H-* · kind hand · pool true');
     expect(card).toContain('- runtime: codex · host local · 결속 herdr w8:p3');
-    expect(card).toContain('- 범위(work next): TC (seat-roles.yaml scope) — 일 받기 = `eln work next`');
+    expect(card).toContain('- 범위(work next): 공용 풀 — 모든 조율자 판에서 영역·스킬로 당김 (집 보드 OP 먼저 · 현재 판 먼저) — 일 받기 = `eln work next`');
     expect(card).toContain('- 깨움: mail-request (mail waits in the box — read at the next turn)');
     expect(process.exitCode).toBe(0);
     await cli.parseAsync(['seat', 'boot', 'NOPE-9'], { from: 'user' });
@@ -425,7 +425,7 @@ test('seat boot renders a hand tab card from its registry row; an unregistered s
     output.length = 0;
     await cli.parseAsync(['seat', 'contract'], { from: 'user' });
     expect(output.at(-1)).toBe('contracts 2 · unregistered 1 · no-runtime 1 · stale-target 0 · runtime-mismatch 0 · legacy-name 1 · live els 1 panes');
-    expect(output[0]).toBe('TC-H-11 · TC-H-* hand · scope TC (declared) · runtime codex · wake mail-request · ✋ TC · lease 45m · ⚠ legacy-name');
+    expect(output[0]).toBe('TC-H-11 · TC-H-* hand · scope OP (ladder) · runtime codex · wake mail-request · ✋ OP · lease 45m · ⚠ legacy-name');
     expect(process.exitCode).toBe(3);
   } finally { process.exitCode = prior ?? 0; log.mockRestore(); error.mockRestore(); rmSync(home, { recursive: true, force: true }); }
 });

@@ -1,9 +1,11 @@
 // TC-SUBCOORD-WATCH — the pure check on a sub-coordinator's own last tick (behaviour on the tick door = scenes TC-E2 · TC-E8 · TC-E9).
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { loadElanLedgerPolicy, readRx } from '../elan-ledger/index.js';
+import { onceFiler } from './coordinator-mail.js';
 import { observeCoordinatorOrgan, prescriptionsPath } from './coordinator-observe.js';
 import { firstUnanswered, judgeSub, liveSubTick, parseKpiLine, subWatchStep, type SubTick } from './subcoord-watch.js';
 import { loadStageJamPolicy } from './stage-jam.js';
@@ -99,6 +101,18 @@ test('r1 m3 ⊕ m4 (live reader): input rewritten every 3 min with no answer →
   writeFileSync(join(state, 'loop-agents', 'sim-event-sub', 'last-tick.json'), '{torn');
   const torn = liveSubTick(state, 'SIM-EVENT-SUB', new Date(t0 + 20 * 60_000), undefined, { marks, repoRoot: repo });
   expect([torn?.tick, torn?.kpiOk, judgeSub('SIM-EVENT-SUB', torn, T, 30, 0, 2, 5).findings.map(f => f.kind)]).toEqual(['unreadable', null, ['stalled']]);
+  // the marks file is there but cannot be read: this read judges without it and leaves the other subs' marks alone
+  const kept = JSON.stringify({ OTHER: { lastTickMs: null, firstMs: t0 } }); writeFileSync(marks, kept);
+  const real = fs.readFileSync; // the read itself refuses, so the scene holds for root too
+  const denied = spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+    if (p === marks) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    return (real as (...a: unknown[]) => unknown)(p, ...rest);
+  }) as typeof fs.readFileSync);
+  try {
+    liveSubTick(state, 'SIM-EVENT-SUB', new Date(t0 + 20 * 60_000), undefined, { marks, repoRoot: repo });
+    expect(denied.mock.calls.filter(c => c[0] === marks)).toHaveLength(1);
+  } finally { denied.mockRestore(); }
+  expect(readFileSync(marks, 'utf8')).toBe(kept);
   // a clock sub with no tick file: no tick of its own to be late against (a body never installed here) — nothing to judge
   expect(liveSubTick(state, 'SIM-CLOCK-SUB', new Date(t0), () => false, { marks, repoRoot: repo })).toBeNull();
 }));
@@ -198,6 +212,20 @@ test('r1b m-e: no cell door / a refusing door keeps the cell carried — it leav
   expect(carry()).toEqual(['TC-SUBKPI-MISJUDGE-TRAIN-MANAGER']);
   door = 'ok'; const ok = step(healed, at(20)); // filed → out of the carry
   expect([ok.cells, carry(), filed]).toEqual([['TC-SUBKPI-MISJUDGE-TRAIN-MANAGER'], [], ['TC-SUBKPI-MISJUDGE-TRAIN-MANAGER']]);
+}));
+
+test('TC-TICK-FILES-A-CELL-ONCE: a cell already on a board leaves the carry unfiled · a spent filing budget defers the rest to the next tick', async () => withRoot(root => {
+  const policy = loadStageJamPolicy('tc')!; const rxFile = prescriptionsPath(root, 'tc');
+  let clock = 0; const filed: string[] = []; const slow = 70_000;
+  const ports = () => ({ unread: () => [], reply: () => {}, ack: () => {}, notify: () => true,
+    ...onceFiler({ onBoard: cell => cell.endsWith('BRD'), budgetMs: 2 * slow - 1, clock: () => clock, file: cell => { clock += slow; filed.push(cell); return cell; } }) }); // 출처: #52084 room for two of the four
+  const wrong = { ageMin: 2, kpiOk: true, kpiLine: 'lands_per_hour 12 /h (target ≥ 30)', acted: 1 };
+  const step = (min: number) => subWatchStep({ spec: tcSpec(), now: new Date(Date.parse('2026-12-23T02:50:00.000Z') + min * 60_000), rxFile, policy: { ...policy, subcoords: { ...policy.subcoords!, perTickMax: 9 } },
+    ticks: { BRD: wrong, DSP: wrong, 'TRAIN-MANAGER': wrong, 'GATE-DESK': wrong }, targets: T, ledger: loadElanLedgerPolicy(), mail: ports(), link: () => ({ deputy: null, up: null }) })!;
+  const kpi = (cells: readonly string[]) => cells.filter(c => c.startsWith('TC-SUBKPI-MISJUDGE-')).map(c => c.slice('TC-SUBKPI-MISJUDGE-'.length));
+  for (let t = 0; t < 4; t++) { const before = filed.length; step(t * 10); expect(filed.length - before).toBeLessThanOrEqual(2); } // 출처: #52084 two fit in the budget
+  expect(kpi(filed).sort()).toEqual(['DSP', 'GATE-DESK', 'TRAIN-MANAGER']); // each once, BRD never: it was on the board
+  expect(JSON.parse(readFileSync(join(dirname(rxFile), 'subcoord-watch.json'), 'utf8')).carry).toEqual([]);
 }));
 
 test('r1b m-f: a wake the port refuses (false · throws) is re-sent each tick until taken · delivered once (duplicates 0)', async () => withRoot(root => {

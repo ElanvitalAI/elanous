@@ -2,6 +2,8 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { resetOpsValuesMemo, setOpsValue } from '../../../kit/ops-values/live.js';
+import { emptyFleet, loadSpotPolicy, massHold, type SpotFleet } from '../../../res-graphs/spot-workers.js';
 import { runSimWorlds } from '../kernel.js';
 import { driveSpotReclaimLifecycle } from './spot-reclaim-time.js';
 
@@ -103,7 +105,7 @@ describe('SPOT-WATCH-RECLAIM-TIME-3 guardian scene drivers', () => {
     expect(at1345.holdBeforeLaunch).toBe('mass preemption (3 pools in 30분) — spot held to 2026-12-08T14:17:00.000Z');
     // SPOT-PREEMPT-HOLD-PER-PROVIDER (#47257) + CLOUD-SPOT-PRICE-STABILITY-SCORE-V2 (#49730):
     // AWS ap-northeast-2 is held until 14:17, while GCP asia-northeast3 (1 pool) stays open with its quoted spot price.
-    expect(at1345.launchedOffers.map((o) => [o.offerId, o.market])).toEqual([['gcp-spot-c2d-16-b', 'spot']]);
+    expect(at1345.launchedOffers.map((o) => [o.offerId, o.market])).toEqual([['gcp-spot-n2d-16-b', 'spot']]);
 
     const at1648 = result.checks[1]!;
     expect(at1648.checkAt).toBe('2026-12-08T16:48:00.000Z');
@@ -162,7 +164,7 @@ describe('SPOT-WATCH-RECLAIM-TIME-3 guardian scene drivers', () => {
     expect(at1648.holdBeforeLaunch).toBe('mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z');
     // SPOT-PREEMPT-HOLD-PER-PROVIDER (#47257) + CLOUD-SPOT-PRICE-STABILITY-SCORE-V2 (#49730):
     // AWS ap-northeast-2 is held until 17:30, so launch falls over to an open GCP spot offer.
-    expect(at1648.launchedOffers.map((o) => [o.offerId, o.market])).toEqual([['gcp-spot-c2d-16-b', 'spot']]);
+    expect(at1648.launchedOffers.map((o) => [o.offerId, o.market])).toEqual([['gcp-spot-n2d-16-b', 'spot']]);
     const held = result.universe.policy.offers.filter(o => o.provider === 'aws' && o.market === 'spot');
     expect(at1648.skippedSpotReasons).toEqual(held.map(o =>
       `${o.id}:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · ${o.provider}/${o.region}`));
@@ -201,4 +203,18 @@ describe('SPOT-WATCH-RECLAIM-TIME-3 guardian scene drivers', () => {
       });
     }
   });
+});
+
+test('REGION-HOLD-NARROW: the operating-value ledger decides how many reclaimed pools close a region and for how long', async () => {
+  const state = makeTempDir('spot-region-hold-'), at = new Date('2026-12-23T00:00:00Z');
+  const policy = () => { resetOpsValuesMemo(); return loadSpotPolicy(undefined, state); };
+  const offers = [...new Map(loadSpotPolicy().offers.filter(o => o.provider === 'aws' && o.market === 'spot').map(o => [`${o.type}@${o.zone}`, o])).values()];
+  const held = (pools: number, min: number) => massHold({ ...emptyFleet(),
+    workers: offers.slice(0, pools).map((o, i) => ({ ...o, host: `spot-${i}`, state: 'retired' }) as unknown as SpotFleet['workers'][number]),
+    preemptions: offers.slice(0, pools).map((_, i) => ({ host: `spot-${i}`, at: at.toISOString(), t: at.toISOString() }) as SpotFleet['preemptions'][number]) },
+    policy(), new Date(at.getTime() + min * 60_000)) !== null;
+  expect([held(2, 1), held(2, 59)]).toEqual([true, true]);               // the shipped values: two pools, an hour
+  for (const [key, value] of [['count', '4'], ['hold_min', '20']] as const)
+    expect(await setOpsValue({ key: `guardian-spot-workers.yaml#mass_preemption.${key}`, value, by: 'GUARDIAN', why: 'scene' }, { stateRoot: state })).toMatchObject({ ok: true });
+  expect([held(3, 1), held(4, 1), held(4, 19), held(4, 21)]).toEqual([false, true, true, false]);
 });

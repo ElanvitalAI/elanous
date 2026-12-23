@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GATEWAY-NO-LOGIN-COPY": {
+      "expect": "green",
+      "greenSince": "GATEWAY-NO-LOGIN-COPY",
+      "reason": "The authenticated route refuses subscription login leases; a turnkey spot boots without an auth file, completes a review through the brain relay, records the result and drains."
+    }
+  }
+}

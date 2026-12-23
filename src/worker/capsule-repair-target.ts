@@ -228,7 +228,9 @@ export function repairPushBack(input: { readonly target: RepairTarget; readonly 
       } catch (error) { notes.push(`repair mark commit failed: ${firstLine(error)} — not pushed`); break; }
     }
     try {
-      ops.git(c, ['push', '-q', remote, `${head}:refs/heads/${target.branch}`, `--force-with-lease=refs/heads/${target.branch}:${target.head}`]);
+      // Use the same fully qualified ref for both the update and its expected-head lease.
+      const ref = `refs/heads/${target.branch}`;
+      ops.git(c, ['push', '-q', remote, `${head}:${ref}`, `--force-with-lease=${ref}:${target.head}`]);
       pushed = head;
     } catch (error) {
       // E1: a non-fast-forward because the owner (or another repair) moved the PR head — named, never forced

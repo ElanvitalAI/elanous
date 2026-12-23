@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-50779-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Frozen outage observations and both intake paths share the recorded time span."
+    }
+  }
+}

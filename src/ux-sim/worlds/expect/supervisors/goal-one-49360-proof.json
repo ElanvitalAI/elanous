@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-49360-PROOF": {
+      "expect": "green",
+      "reason": "The production renderer populates both identity surfaces in English and Korean.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

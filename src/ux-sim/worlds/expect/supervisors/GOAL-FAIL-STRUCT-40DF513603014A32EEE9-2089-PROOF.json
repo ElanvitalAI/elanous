@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-40DF513603014A32EEE9-2089-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FAIL-STRUCT-40DF513603014A32EEE9-2089",
+      "reason": "An open REVIEW fleet unavailable for device-BROWSER incident is not counted again when the same topic family is still waiting."
+    }
+  }
+}

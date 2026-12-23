@@ -12,7 +12,7 @@
 # 세 얼굴: 관측 = 원장 meta.readiness {verdict · failed · passed} / 판단 근거 = 이 파일 lanes / 수복과 인계 = 그 lane 후보 0 + 사유 행
 #   (placement skipped · eligibility why) → 수호자 수리(HOST-READINESS-AUTO-REPAIR).
 # Enforced requests admission. New requirements must also pass the live probe threshold.
-# Frozen pre-49112 admission bindings. Never append new checks here.
+# Frozen pre-49112 admission bindings; gate_mirror is also mandatory for shard pushes (SPOT-GATE-MIRROR-PUSH).
 canary:
   min_hosts: 2
   max_drop_percent: 50
@@ -30,7 +30,7 @@ canary:
     cheap-check: [base, gate_mirror, pty_spawn, data_disk]
     pregate: [base, gate_runtime, gate_role, gate_mirror, pty_spawn]
     full-gate: [base, gate_role, gate_mirror, pty_spawn]
-    tsc: [base, pty_spawn]
+    tsc: [base, gate_mirror, pty_spawn]
     test-run: [base]
     ta-launch: [base, work_tree, git_identity, impl_role, worker_identity]
     hand-placement: [base, git_identity, gh, codex, work_tree, eln_version]
@@ -66,9 +66,11 @@ checks:
   hq_harvest: { probe: probeHqHarvest, pass: 'HQ can fetch a branch from the fleet checkout', fail: 'No readable checkout or pack server', owner: HEAL, fix: 'Restore the fleet checkout' }
   brain_login: { probe: probeBrainLogin, pass: 'codex login status exits 0', fail: 'no brain login on the host', owner: Account owner, fix: 'Renew Codex login on the account host' }
   userns: { probe: probeUserns, pass: 'userns succeeds', fail: 'userns unavailable', owner: HEAL, fix: 'Inspect worker runtime and capacity' }
+  # The shell of a subagent that writes code runs in this box. A server without it takes the other bodies (graph-nodes.ts takesSubagents).
+  bwrap: { probe: probeBwrap, pass: 'A command runs in the sandbox (bubblewrap · sandbox-exec on macOS)', fail: 'no sandbox: the sweep installs it, and until then no subagent is placed here', owner: HEAL, fix: 'Install the bubblewrap package' }
   build_smoke: { probe: probeBuildSmoke, pass: 'build_smoke succeeds', fail: 'build_smoke unavailable', owner: HEAL, fix: 'Inspect worker runtime and capacity' }
   tsc_slot: { probe: probeTscSlot, pass: 'tsc_slot succeeds', fail: 'tsc_slot unavailable', owner: HEAL, fix: 'Inspect worker runtime and capacity' }
-  root_disk: { probe: probeRootDisk, pass: 'Free / ≥ checks.disk.min_free_gb', fail: 'root_disk failed', owner: GUARDIAN, fix: 'Grow root or reclaim space' }
+  root_disk: { probe: probeRootDisk, pass: 'Free /, home, work and temp volumes each ≥ checks.disk.min_free_gb', fail: 'root_disk failed', owner: GUARDIAN, fix: 'Grow root or reclaim space' }
   root_scratch: { probe: probeRootScratch, pass: 'Work and temp share the root filesystem', fail: 'root_scratch failed', owner: GUARDIAN, fix: 'Check the work and temp mounts' }
   data_disk: { probe: probeDataDisk, pass: 'Work and temp share a non-root device', fail: 'data_disk failed', owner: GUARDIAN, fix: 'Move fleet-work and TMPDIR to the data volume' }
   gate_mirror: { probe: probeGateMirror, pass: 'Writable bare ~/mirror/elanous-agent.git accepts push', fail: 'gate_mirror failed', owner: HEAL, fix: 'Seed the mirror and restore receive permissions (push-failed rc=128)' }
@@ -82,7 +84,8 @@ checks:
   tailnet_name: { probe: probeTailnetName, pass: 'Unique tailnet name without a collision suffix', fail: 'tailnet_name failed', owner: GUARDIAN, fix: 'Release the old node on retirement before reusing its name' }
   worker_identity: { registry: true, probe: probeWorkerIdentity, pass: 'Non-HQ worker with distinct SSH endpoints', fail: 'worker_identity failed', owner: GUARDIAN, fix: 'Reconcile HQ aliases and redispatch with verified identity' }
 
-# Only disposable spots may use a sufficiently roomy root filesystem for scratch.
+# Hosts without a paid data volume (spots and owned local hosts — kind `host` never requires data_disk) may use a sufficiently
+# roomy root filesystem for scratch. A paid fixed VM must have its data volume (AF51DEEB597345AA743C: aws10 lost test-shard x42).
 spot_substitutions:
   data_disk: [root_disk, root_scratch]
 # The data_disk rule keeps the root disk from filling up. These bodies may also work from a root disk: `body_disk_gib` below bounds every body
@@ -90,6 +93,11 @@ spot_substitutions:
 body_substitutions:
   subagent:      { data_disk: [root_disk, root_scratch] }
   child-harness: { data_disk: [root_disk, root_scratch] }
+
+# Owned local hosts (kind: host, tier: local) run on their root filesystem without a separate /data mount. root_disk measures the tightest of
+# the root, home, work and temp volumes, so a full separate one is never taken for room.
+local_substitutions:
+  data_disk: [root_disk]
 
 pod_min_gb: 16
 eln_version: { max_patch_lag: 1 }
@@ -141,7 +149,9 @@ kinds:
     requires: [base, work_tree, git_identity, eln_version]
     lanes: [hand-placement, spot-hand]  # The relay supplies the brain, the HQ wrapper handles publishing.
   local-mac-gate: { enforced: true, requires: [base, gate_role, gate_mirror, pty_spawn], lanes: [pregate, full-gate] }
+  # These remote gate paths push a commit to the host mirror before running.
   typecheck: { enforced: true, requires: [base, gate_mirror, pty_spawn], lanes: [tsc] }  # SPOT-GATE-MIRROR-PUSH: shards push to the gate mirror (rc=128 without it)
+  test-run-mirror: { enforced: true, requires: [gate_mirror], lanes: [test-run, cheap-check] }
   harness-pod: { enforced: true, requires: [base, pod_capacity], lanes: [harness-pod] }
   relay: { enforced: true, requires: [relay_status], lanes: [relay] }
   brain-account: { enforced: true, requires: [brain_login], lanes: [brain-account] }
@@ -156,20 +166,24 @@ kinds:
 placement:
   # Maximum lead over the least assigned eligible peer in the host-spread dispatch window.
   max_lead: 1
-  # One mission pad and one gate, selected by registry priority.
+  # Mission pads and gates among the fixed machines, selected by registry priority.
   fixed_fallback: { pad: hand, gate: gate }
   # How many fixed machines take mission-pad work at once. Raise it through eln ops-value while paid machines are already running idle.
   fixed_pads_max: 1
+  # How many fixed machines take checks and landing receipts at once. 12-23 09:15: 177 receipts waited while two paid gates of three were
+  # refused as «outside fixed fallback». They are billed either way.
+  fixed_gates_max: 3
   # fleet-goal: a body with a `body_gib` is admitted by its RAM and `body_cores` (12-22: 8 missions kept a 16-core host at load 9.8 to 13.9).
   # `batches_max` counts only work without a measured cost.
+  # check_gib = the seat of one type check inside a body, on servers with memory_seats on (12-23 13:22: 5.6 to 13.3 GB measured on two servers).
   # body_disk_gib = free space each new body needs above the disk floor. One work folder is 0.55 to 1.5 GiB, 2.1 GiB with its own build
   # (12-22, msb1 · 828a · aws9 · minih).
   actions:
     gate-pregate:    { bundle: B-PREGATE, owner_cell: SPOT-PULL-PREGATE-RECEIPT, cpu: capacity, mem_gb: tsc,      disk_gb: readiness, runtime: pregate,         brain: false }
     test-shard:      { bundle: B-SHARD, owner_cell: SPOT-TRAIN-SHARD-WORKER, cpu: capacity, mem_gb: shard,    disk_gb: readiness, runtime: tsc,             brain: false }
     hand-tab:        { bundle: B-HAND, owner_cell: SPOT-HAND-FLEET-BODY, cpu: capacity, mem_gb: capacity, disk_gb: readiness, runtime: hand-placement,  brain: true }
-    cheap-check:    { bundle: B-HAND, owner_cell: CHEAP-CHECK-OWN-LANE, cpu: capacity, mem_gb: capacity, disk_gb: readiness, runtime: cheap-check, brain: false }
-    fleet-goal:      { bundle: B-FLEET, owner_cell: SPOT-PULL-FLEET-CAPSULE, cpu: capacity, mem_gb: capacity, disk_gb: readiness, runtime: ta-launch,       brain: true, batches_max: 5, cores_per_batch: 6, body_cores: 1.5, spot_gib_per_batch: 15, body_gib: { subagent: 2, child-harness: 3, codex-mission: 8, ta-pod: 15 }, body_disk_gib: { subagent: 5, child-harness: 5, codex-mission: 5, ta-pod: 5 }, gate_reserve_cores: 8 }  # spot: 30 GiB profile → 2 batches (SPOT-HAND-FLEET-BODY) · gate_reserve_cores = free cores a gate host keeps (LOCAL-FIRST-PLACEMENT)
+    cheap-check:    { bundle: B-CHEAP-CHECK, owner_cell: CHEAP-CHECK-OWN-LANE, cpu: capacity, mem_gb: capacity, disk_gb: readiness, runtime: cheap-check, brain: false }
+    fleet-goal:      { bundle: B-FLEET, owner_cell: SPOT-PULL-FLEET-CAPSULE, cpu: capacity, mem_gb: capacity, disk_gb: readiness, runtime: ta-launch,       brain: true, batches_max: 5, cores_per_batch: 6, body_cores: 1.5, spot_gib_per_batch: 15, body_gib: { subagent: 2, child-harness: 3, codex-mission: 8, ta-pod: 15 }, check_gib: 14, body_disk_gib: { subagent: 5, child-harness: 5, codex-mission: 5, ta-pod: 5 }, gate_reserve_cores: 8 }  # spot: 30 GiB profile → 2 batches (SPOT-HAND-FLEET-BODY) · gate_reserve_cores = free cores a gate host keeps (LOCAL-FIRST-PLACEMENT)
     review:          { bundle: B-REVIEW, owner_cell: SPOT-REVIEW-BODY-CAPS, cpu: capacity, mem_gb: capacity, disk_gb: readiness, runtime: review,          brain: true }
     mission:         { bundle: B-MISSION, owner_cell: SPOT-FIXED-PARITY-MATRIX, cpu: capacity, mem_gb: capacity, disk_gb: readiness, runtime: ta-launch,       brain: true }
     release-prepare: { cpu: capacity, mem_gb: tsc,      disk_gb: readiness, runtime: release-prepare, brain: false }
@@ -188,6 +202,7 @@ capability_age_s:
   pod_capacity: 3600
   gh_auth: 3600
   hq_harvest: 3600
+  bwrap: 3600
   brain_login: 3600
   relay_status: 900
   eln_version: 3600
@@ -215,6 +230,7 @@ bundles:
   B-POD: { requires: [base, pod_capacity] }
   B-RELEASE: { requires: [base, work_tree, git_identity, eln_version], roles: [release-host, release-absorb], pending: [build_smoke] }
   B-HAND: { requires: [base, work_tree, git_identity, eln_version], roles: [hand] }
+  B-CHEAP-CHECK: { requires: [base, gate_mirror, pty_spawn, data_disk], roles: [hand] }
 
 # READY-BY-BODY (12-22): what one unit of each body needs to be FINISHED on a host. Spot and fixed hosts answer the same question.
 # requires = fresh capabilities · brains = any one is enough (usage provider names of the brain ledger) · relay = the capability that

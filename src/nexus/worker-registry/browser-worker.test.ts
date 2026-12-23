@@ -263,11 +263,11 @@ describe('BROWSER-WORKER-KIND: kind=browser capability + Aside task worker adapt
       return /cert(ificate)?/i.test(description);
     });
 
-    // Snapshot of the existing flow: document creation exists, certificate handoff does not.
+    // Snapshot of the existing flow: document creation and the certificate handoff to the person both exist.
     expect({ koreanDocument, certificateHandoff, satisfiesScene: koreanDocument && certificateHandoff }).toEqual({
       koreanDocument: true,
-      certificateHandoff: false,
-      satisfiesScene: false,
+      certificateHandoff: true,
+      satisfiesScene: true,
     });
   });
 });

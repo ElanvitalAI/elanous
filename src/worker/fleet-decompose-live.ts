@@ -8,6 +8,7 @@
 //   card        `eln decisions raise` (a 대표 decision card with the cell's open questions)
 //   block       `eln release checklist set <PARENT> --disposition block` ⊕ `skip-note` (the autopsy, appended — never overwrites evidence)
 // The eln argv is the batch's own (workdir contract eln.argv) so a tree universe never calls the installed eln.
+import { HQ_TAKES_SPLIT } from './fleet-decompose-context.js';
 import { effectiveStateRoot, prodInstanceRoot } from '../instance/resolve.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { GoalRow } from '../kit/fleet-conductor/graph-nodes.js';
@@ -72,6 +73,9 @@ export interface LiveDecomposeOptions {
   /** Extra args for the nested sub-cell batch (e.g. --repo). */
   readonly batchArgs?: readonly string[];
   readonly signal?: AbortSignal;
+  /** The conductor sent this goal and harvests it: a split goes back in the envelope, HQ writes and places the pieces, and this body
+   *  frees its seat. Before (12-23 04:30) it kept the seat up to 90 minutes, twice, for a piece nobody had taken. */
+  readonly hqTakesSplit?: boolean;
   /** Optional ledger-process boundary for isolated simulations. */
   readonly ledger?: (args: readonly string[], stdin?: string) => Promise<{ ok: boolean; out: string }>;
   /** Optional `eln fleet batch` process boundary for isolated simulations (argv after `eln` · default = the contract's eln). */
@@ -163,13 +167,17 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
       const text = subcellGoalText(parent, sub, plan).split(/^## CONTRACT\s*$/m)[0]!.trimEnd();
       const body = `Split files: ${JSON.stringify(files)}\n${text}\nInclude the scaffolded proof files in the PR: ${proofFiles.join(', ') || '(none)'}.`;
       const source = `parent:${parent.cellId ?? parent.id} (FLEET-GOAL-AUTO-DECOMPOSE)`;
-      const r = await ledger(['release', 'checklist', 'add', sub.id, sub.title, '--kind', 'code', '--done', sub.doneWhen,
+      const cell = { id: sub.id, title: sub.title, done: sub.doneWhen, source, body, predecessors: sub.dependsOn, contract };
+      if (o.hqTakesSplit) return { ok: false, detail: HQ_TAKES_SPLIT, cell };
+      let r: { ok: boolean; out: string };
+      try { r = await ledger(['release', 'checklist', 'add', sub.id, sub.title, '--kind', 'code', '--done', sub.doneWhen,
         '--source', source,
         '--body', body,
-        ...(sub.dependsOn.length ? ['--predecessor', ...sub.dependsOn] : []), '--contract', '-'], JSON.stringify(contract));
+        ...(sub.dependsOn.length ? ['--predecessor', ...sub.dependsOn] : []), '--contract', '-'], JSON.stringify(contract)); }
+      catch (error) { return { ok: false, detail: `Board ledger error: ${String(error)}`, cell }; }
       // a rerun finds its row already on the board — that row is registered
       return { ok: r.ok || /이미 있는 칸|already (?:exists|registered|on the board)/i.test(r.out), detail: r.out.split('\n').at(-1) ?? '',
-        cell: { id: sub.id, title: sub.title, done: sub.doneWhen, source, body, predecessors: sub.dependsOn, contract } };
+        cell };
     },
     runSubCell: async (sub: SubCell, attempt: number, parent: DecomposeGoal, plan: DecomposePlan) => {
       if (o.batch || o.hostClaim || o.batchArgs !== undefined) {

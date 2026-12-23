@@ -622,7 +622,7 @@ function planRaise(io: IncidentIo, input: RaiseInput, now: Date, all: readonly I
     const open = all.find(i => i.key === key && i.state !== 'resolved');
     const folded = foldInto(open && tallyFor((tally ?? readTally(io))[key], open)?.folded, input.key, at, p.flood.openKindsPerDetectorMax);
     if (!open) count(key, { at, count: 1, lastAt: at, rowCount: 1, folded });
-    const finish = planRaise(io, { key, owner: coordinatorOf(p, input.by), severity, by: input.by, refs: input.refs, actionRequired: input.actionRequired,
+    const finish = planRaise(io, { key, owner: input.by, severity, by: input.by, refs: input.refs, actionRequired: input.actionRequired,
       detail: foldedDetail(input.by, folded) }, now, all, append, (k, entry) => count(k, { ...entry, folded }), tally);
     return written => { const r = finish(written); return { ...r, outcome: r.outcome === 'refused' ? 'refused' : 'flooded' }; };
   }

@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadFleetConductorPolicy, nodeHarvest, nodePlace, nodeReport, readLedger, runConductorNode, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
+import { loadFleetConductorPolicy, nodeHarvest, nodePlace, nodeReport, readLedger, runConductorNode, takesSlot, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
 
 // FLEET-ROUTE-MISSION-FIRST: exploration 0.05 → 1 goal in 20 takes the other path · forced_capsule false → a host with no mission
 // door (or a limited class) places nothing; `forced: true` is the revert (the old capsule fallback).
@@ -25,7 +25,7 @@ for (const scene of scenarios) test(scene.name, async () => {
     const goals: Ledger['goals'] = {};
     const batches: Ledger['batches'] = {};
     const loaded = loadFleetConductorPolicy();
-    const policy = { ...loaded, yield: { ...loaded.yield, forcedCapsule: scene.forced } };
+    const policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0.05, forcedCapsule: scene.forced } };
     const hostClass = scene.spot ? 'spot' : 'local';
     if (scene.flip) {
       writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'previous', paths: {
@@ -38,7 +38,7 @@ for (const scene of scenarios) test(scene.name, async () => {
       for (let i = 0; i < 100; i++) {
         const id = `${path}-${i}`;
         kinds[id] = 'implement';
-        if (i < successes) produced[id] = `pr:${id}`;
+        if (i < successes) produced[id] = `pr:${path === 'mission' ? '1' : '2'}${i + 1}`;
       }
       batches[path] = { id: path, host: 'old', at, state: 'harvested', account: null, goals: Object.keys(kinds),
         executionPath: path, hostClass, goalKinds: kinds, produced, finishedAt: at };
@@ -101,9 +101,10 @@ test('harvest holds live missions and counts only verified PRs and moved repair 
       batches[id] = { id, at, host: id, executionPath: 'mission', hostClass: 'local', goalKinds: { [id]: kind },
         state: 'placed', goals: [id], account: null, repairHeads: { [id]: id === 'LAND-REPAIR-43' ? head : 'earlier' } };
     }
+    let waits = false;
     const ports = {
       hosts: () => ids,
-      readMission: (_host: string, id: string) => id === 'RUNNING' ? { status: 'running', id: 'live-id', lastReplyAt: at } : {
+      readMission: (_host: string, id: string) => id === 'RUNNING' ? { status: 'running', id: 'live-id', lastReplyAt: at, ...(waits ? { shipping: true } : {}) } : {
         status: 'done', summary: `CHILD_RESULT ${id} pr=${id === 'IMPLEMENT' ? 41 : id.split('-').at(-1)} head=${head.slice(0, 12)}`,
       },
       prView: () => ({ state: 'OPEN', isDraft: true, head }),
@@ -114,11 +115,20 @@ test('harvest holds live missions and counts only verified PRs and moved repair 
     expect(nodeHarvest(d).queued).toEqual([41, 42]);
     expect(readLedger(d).batches.RUNNING).toMatchObject({ state: 'placed', lastReplyAt: at, missionId: 'live-id' });
     expect(readLedger(d).goals['LAND-REPAIR-43']?.status).toBe('autopsy');
+    // SHIP-WAITS-NOT-LOST: past the mission's deadline too, finished work that waits for its PR is not cancelled, and gives its slot back
+    waits = true;
+    const late = { ...d, now: new Date(now.getTime() + (policy.yield.missionDeadlineMin + 1) * 60_000) };
+    expect(nodeHarvest(late).queued).toEqual([]);
+    const waiting = readLedger(d);
+    expect([waiting.batches.RUNNING!.state, waiting.batches.RUNNING!.shipping, takesSlot(waiting.batches.RUNNING!), waiting.goals.RUNNING!.status]).toEqual(['placed', true, false, 'placed']);
+    waits = false;
     expect(nodeHarvest(d).queued).toEqual([]);
     nodeReport(d);
     const report = JSON.parse(readFileSync(join(root, policy.yield.home, policy.yield.file), 'utf8'));
     expect(report.by_execution.local.implement.mission).toEqual({ goals: 1, outputs: 1, rate: 1 });
     expect(report.by_execution.local['land-repair'].mission).toEqual({ goals: 2, outputs: 1, rate: 0.5 });
+    expect(report.pr_by_execution.local.implement.mission).toEqual({ goals: 1, outputs: 1, rate: 1 });
+    expect(report.pr_by_execution.local['land-repair'].mission).toEqual({ goals: 2, outputs: 1, rate: 0.5 });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

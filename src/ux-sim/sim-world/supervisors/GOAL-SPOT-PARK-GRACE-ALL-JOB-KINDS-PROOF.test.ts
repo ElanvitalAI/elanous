@@ -4,8 +4,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { acceptSpotSignal, drainSpotJobs, spotDrain } from '../../../worker/spot-park.js';
-import { snapshotCheckpoint, loadSpotCheckpointPolicy, spotCheckpointPolicyPath } from '../../../worker/spot-checkpoint.js';
-import { missionParkScript, nodePlace, readCheckpointState, readLedger } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { snapshotCheckpoint, STOPPED, loadSpotCheckpointPolicy, spotCheckpointPolicyPath } from '../../../worker/spot-checkpoint.js';
+import { nodePlace, readCheckpointState, readLedger } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { missionParkScript } from '../../../kit/fleet-conductor/mission-copy-script.js';
 import { liveFetchCheckpoints } from '../../../kit/fleet-conductor/spot-checkpoint-hq.js';
 import { liveDeskStore } from '../../../kit/gate-desk/live.js';
 import { finish } from '../../../kit/gate-desk/index.js';
@@ -24,16 +25,16 @@ test('two minute notice hands off mission, pregate, shard and judge and harvests
     const now = Date.now(), end = new Date(now + 120_000).toISOString();
     const policy = loadSpotCheckpointPolicy(spotCheckpointPolicyPath(process.cwd()));
     const io = { policy, storeAbs: join(root, 'store'), objectsFromAbs: w.hq, remoteRepo: '', url: () => w.spot };
-    let available = false, cancelled = 0;
+    let available = false, cancelled = false;
     const c = rig(join(root, 'fleet'), 'WIP', () => true, {
       drain: h => spotDrain(root, h), goingAway: h => spotDrain(root, h)?.signal === 'interrupt',
-      parkMission: () => {
-        execFileSync('sh', ['-c', missionParkScript('WIP', policy.capsule.refPrefix)], { cwd: w.spot });
+      parkMission: (_h, _b, _id, stopped) => {
+        execFileSync('sh', ['-c', missionParkScript('WIP', policy, stopped ? 'stopped' : true)], { cwd: w.spot });
         return true;
       },
-      cancelMission: () => { cancelled++; return true; },
+      cancelMission: () => { cancelled = true; return true; },
       fetchCheckpoints: h => available ? liveFetchCheckpoints(h, io) : { ok: false, detail: 'offline' },
-      readBatch: () => JSON.stringify({ envelopes: [{ id: 'DONE', state: 'done',
+      readBatch: () => JSON.stringify({ envelopes: [{ id: 'DONE', state: 'done', testedGreen: true,
         summary: 'CHILD_RESULT DONE pr=none test-green ' + 'a'.repeat(40) + ' 1 pass 0 fail' }] }),
     }, policy);
     c.hosts = [host];
@@ -70,20 +71,19 @@ test('two minute notice hands off mission, pregate, shard and judge and harvests
     acceptSpotSignal(root, host, 'interrupt', end, +d.now, () => {}, () => {});
     const drain = () => drainSpotJobs(root, host, +d.now, d);
     expect(await drain()).toBe(false);
-    expect(cancelled).toBe(0);
+    expect(cancelled).toBe(true);   // stopped before its last copy
     expect(readLedger(d).goals.DONE?.status).toBe('done');
     const shard = await pending;
     expect(shard.verdict).toBe('preempted');
     expect(readFileSync(paths.ledgerFile, 'utf8').trim().split('\n').map(line => JSON.parse(line)).find(row => row.partial)).toMatchObject({ partial: true, outcome: 'infra-retry' });
     expect(readLedger(d).goals.PART?.status).toBe('placed');
     const part = snapshotCheckpoint({ goalId: 'PART', baseSha: git(w.spot, ['rev-parse', 'HEAD']).trim(),
-      force: true, refPrefix: policy.capsule.refPrefix, tmpIndex: join(root, 'index'), reason: 'interruption-notice',
+      force: true, refPrefix: policy.capsule.refPrefix, tmpIndex: join(root, 'index'), reason: STOPPED,
       git: (args, env) => execFileSync('git', [...args], { cwd: w.spot, encoding: 'utf8', env: { ...process.env, ...env } }) });
     if (!part.head) throw Error("Fleet checkpoint was not created");
     available = true;
     expect(await drain()).toBe(true);
     expect(await drain()).toBe(true);
-    expect(cancelled).toBe(1);
     const state = readCheckpointState(d);
     expect(state.goals.PART?.head).toBe(part.head);
     expect(readLedger(d).goals.PART).toMatchObject({ status: 'verified', cls: 'infra' });

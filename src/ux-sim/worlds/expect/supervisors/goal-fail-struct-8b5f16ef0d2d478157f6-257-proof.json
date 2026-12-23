@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-8B5F16EF0D2D478157F6-257-PROOF": {
+      "expect": "green",
+      "reason": "Held and stopped-train cars park with backoff instead of triggering Batch requeue.",
+      "greenSince": "2026-12-23 FAIL-STRUCT-8B5F16EF0D2D478157F6-257"
+    }
+  }
+}

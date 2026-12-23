@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-GUARDIAN-ROUND-ENDS-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-GUARDIAN-ROUND-ENDS-PROOF.ts }

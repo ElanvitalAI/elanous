@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-47926-PROOF": {
+      "expect": "green",
+      "reason": "The pregate ratchet stage rejects a broken release bundle and refuses an unreadable policy.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

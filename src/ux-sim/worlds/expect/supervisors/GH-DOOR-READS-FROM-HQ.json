@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GH-DOOR-READS-FROM-HQ": {
+      "expect": "green",
+      "greenSince": "2026-12-24 GH-DOOR-READS-FROM-HQ",
+      "reason": "A gh read that names no repository is asked from the HQ repository when it starts in / or in an install folder; writes, other repositories and machines without HQ are left alone."
+    }
+  }
+}

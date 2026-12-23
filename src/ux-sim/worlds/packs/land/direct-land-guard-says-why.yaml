@@ -1,0 +1,9 @@
+schema: 1
+world: land
+scenarios:
+  - id: DIRECT-LAND-GUARD-READER-ENDS-FIRST
+    module: src/ux-sim/sim-world/land/direct-land-guard-says-why.ts
+  - id: DIRECT-LAND-GUARD-ARCHIVE-FAILS
+    module: src/ux-sim/sim-world/land/direct-land-guard-says-why.ts
+  - id: DIRECT-LAND-GUARD-SAYS-THE-STOP
+    module: src/ux-sim/sim-world/land/direct-land-guard-says-why.ts

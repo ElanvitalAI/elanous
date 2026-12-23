@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-NO-ROWS-NO-SIGN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A cell whose board row has no completion rows is not signed on a pull request receipt; it is signed once it has rows and a scene."
+    }
+  }
+}

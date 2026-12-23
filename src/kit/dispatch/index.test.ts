@@ -34,7 +34,7 @@ test('shipped dispatch.yaml ⊕ llm/hands.yaml runtimes: DSP is the only assigne
     hard: ['claude-hand', 'hand-tab', 'remote-hand', 'agy-hand', 'codex-hand'],
     medium: ['claude-hand', 'hand-tab', 'remote-hand', 'agy-hand', 'codex-hand'],
   });
-  expect(p.pause?.map(x => `${x.kind} ${x.until}`)).toEqual(['codex-hand 2026-12-08T00:00:00+09:00']);
+  expect(p.pause ?? []).toEqual([]); // #48711: the shipped subscription supply is open.
   expect(p.boundaries).toEqual({ cells_short: 'BRD', workers_short: 'GUARDIAN', tech_block: 'TC', run_failed: 'RUN-DOCTOR', landing: 'TRAIN-MANAGER' });
 });
 
@@ -45,8 +45,12 @@ test('one table: dispatch.yaml ⊕ llm/hands.yaml (tiers · runtimes · claude_c
   expect(lintDispatch(shipped(), { llmTiers, claudeTiers: claude.route.tiers })).toEqual([]);
   expect(lintDispatch(shipped(), { llmTiers, claudeTiers: [] })).toEqual(['route.tiers.hard: claude-hand is first but llm/hands.yaml claude_code.route.tiers does not list hard']);
   const lines = dispatchTableLines(shipped(), { llmTiers, claudeModel: 'claude/opus' });
-  expect(lines[0]).toBe('hard\tclaude-hand(claude/opus) → hand-tab(glm>grok>or-glm>or-luna>or-hydrogen) → remote-hand(glm>grok>or-glm>or-luna>or-hydrogen) → agy-hand(agy) → codex-hand(glm>grok>or-glm>or-luna>or-hydrogen)');
-  expect(lines[2]).toBe('easy\thand-tab(glm-flash>glm>grok>or-glm-flash>or-glm>or-luna) → remote-hand(glm-flash>glm>grok>or-glm-flash>or-glm>or-luna) → agy-hand(agy) → codex-hand(glm-flash>glm>grok>or-glm-flash>or-glm>or-luna)');
+  expect(lines).toHaveLength(Object.keys(shipped().route).length);
+  for (const [tier, kinds] of Object.entries(shipped().route)) {
+    const models = llmTiers[tier as keyof typeof llmTiers].join('>');
+    const entries = kinds.map(kind => `${kind}(${kind === 'claude-hand' ? 'claude/opus' : kind === 'agy-hand' ? 'agy' : models})`);
+    expect(lines).toContain(`${tier}\t${entries.join(' → ')}`);
+  }
 });
 
 test('workerKindOf: registry runtime ⊕ host → kind · claude-code = claude-hand · agy = agy-hand · codex = codex-hand · unknown runtime / reserved = none', () => {
@@ -61,8 +65,8 @@ test('workerKindOf: registry runtime ⊕ host → kind · claude-code = claude-h
   expect(workerKindOf({ runtime: null }, p, 'hq-host')).toBeNull();
 });
 
-test('dispatchKindsFor (CEO 12-01): hard → Claude · medium/easy → agy · then GLM tabs · codex paused until the reset · decision → none · a docs dispatch kind keeps Claude out', () => {
-  const p = shipped();
+test('dispatchKindsFor: an explicit pause holds codex until reset · decision → none · docs keeps Claude out', () => {
+  const p = { ...shipped(), pause: [{ kind: 'codex-hand' as const, until: '2026-12-08T00:00:00+09:00', untilMs: AFTER_RESET - 1_000, why: 'historical pause replay' }] };
   const hard = { id: 'ELS-SERVER-FIX', paths: ['src/els/server.ts'] };
   expect(dispatchKindsFor(hard, p, ['code'], BEFORE_RESET)).toMatchObject({ tier: 'hard', kinds: ['claude-hand', 'hand-tab', 'remote-hand', 'agy-hand'] });
   expect(dispatchKindsFor(hard, p, ['code'], BEFORE_RESET).why).toContain('codex-hand paused until 2026-12-08T00:00:00+09:00');

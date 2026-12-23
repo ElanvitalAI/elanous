@@ -270,6 +270,14 @@ function Invoke-Quiet([scriptblock] $Block) {
   finally { $ErrorActionPreference = $previous }
 }
 
+# WIN-KOREAN-USER-FIRST-SETUP: tar.exe opens files through the ANSI code page, so on an English Windows it cannot open a path
+# under a Korean account name. The folder is the working directory (UTF-16) and tar only reads plain-ASCII relative names.
+function Read-PackageManifest([string] $Tarball) {
+  Push-Location -LiteralPath (Split-Path -Parent $Tarball)
+  $name = Split-Path -Leaf $Tarball
+  try { return Invoke-Quiet { tar -xzOf $name package/package.json } } finally { Pop-Location }
+}
+
 # A junction is removed with rmdir so the target folder's contents are never touched.
 function Invoke-DownloadWithRetry([string] $Uri, [string] $Destination) {
   $delaySeconds = 1
@@ -382,6 +390,49 @@ function Install-BinaryWithRenameAside([string] $SourcePath, [string] $Destinati
   return @{ path = $Destination; aside = $aside; existedBefore = $existedBefore }
 }
 
+# WIN-KOREAN-USER-FIRST-SETUP: a .cmd file is written here as ASCII, so a Korean account folder became C:\Users\???\... and the
+# shim pointed at nothing. Such a path is named from the shim's own folder or from %USERPROFILE%, which cmd expands itself.
+# A plain-ASCII path stays absolute, as before.
+function Get-ShimBunPath([string] $BunPath, [string] $BinDirectory) {
+  if ($BunPath -notmatch '[^\x20-\x7e]') { return $BunPath }
+  foreach ($root in @(@((Split-Path -Parent $BinDirectory), '%~dp0..'), @($env:USERPROFILE, '%USERPROFILE%'))) {
+    if ($root[0] -and $BunPath.StartsWith($root[0] + '\', [StringComparison]::OrdinalIgnoreCase)) {
+      $near = $root[1] + $BunPath.Substring($root[0].Length)
+      if ($near -notmatch '[^\x20-\x7e]') { return $near }
+    }
+  }
+  Fail "the path of bun.exe cannot be written into a command file: $BunPath" 1
+}
+
+# JSON for a file written as ASCII: every other character becomes \uXXXX, so a Korean path reads back unchanged.
+function ConvertTo-AsciiJson($Value) {
+  $json = $Value | ConvertTo-Json -Compress
+  return [regex]::Replace($json, '[^\x00-\x7f]', [Text.RegularExpressions.MatchEvaluator] { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+}
+
+# A command file a person changed is theirs: before it is rewritten its bytes are kept beside it under a dated name.
+# Exactly what this installer writes (whatever bun it names) needs no copy. An earlier copy is never replaced.
+function Save-ChangedCommandFile([string] $Path) {
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+  $name = Split-Path -Leaf $Path
+  try {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    if ([Text.Encoding]::GetEncoding(28591).GetString($bytes) -match '\A@echo off\r\nrem elanous-wrapper\r\n"[^"\r\n]*bun(\.exe)?" "%~dp0\.\.\\current\\node_modules\\elanous\\bin\\elanous\.mjs" %\*\r\n\z') { return }
+    $kept = [Convert]::ToBase64String($bytes)
+    $dated = "$Path.$([DateTime]::Now.ToString('yyyyMMdd', [Globalization.CultureInfo]::InvariantCulture))"
+    for ($i = 1; ; $i++) {
+      $copy = if ($i -eq 1) { "$dated.bak" } else { "$dated-$i.bak" }
+      if (-not (Test-Path -LiteralPath $copy)) { break }
+      if ((Test-Path -LiteralPath $copy -PathType Leaf) -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy)) -ceq $kept) { return }
+    }
+    $stream = [IO.File]::Open($copy, [IO.FileMode]::CreateNew)
+    try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+  } catch {
+    Fail ((Say 'could not keep a copy of the changed {0}, so it was not overwritten: {1}' '\ubc14\ub010 {0} \ud30c\uc77c\uc758 \uc0ac\ubcf8\uc744 \ub0a8\uae30\uc9c0 \ubabb\ud574 \ub36e\uc5b4\uc4f0\uc9c0 \uc54a\uc558\uc2b5\ub2c8\ub2e4: {1}') -f $name, $_.Exception.GetBaseException().GetType().Name) 1
+  }
+  Write-Output ((Say '{0} had been changed; your copy is kept as {1}' '{0} \ud30c\uc77c\uc774 \ubc14\ub00c\uc5b4 \uc788\uc5b4 \uc0ac\ubcf8\uc744 \ub0a8\uacbc\uc2b5\ub2c8\ub2e4: {1}') -f $name, (Split-Path -Leaf $copy))
+}
+
 function Set-ShimAtomic([string] $Path, [string] $Content) {
   $existedBefore = Test-Path -LiteralPath $Path
   $tmp = "$Path.tmp-$PID"
@@ -439,7 +490,7 @@ function Write-AsideCleanupManifest([string] $InstallPrefix, [string[]] $NewAsid
   if ($env:ELANOUS_TEST_FAIL_STEP -eq 'cleanup-manifest') {
     throw 'injected cleanup-manifest failure'
   }
-  ($payload | ConvertTo-Json -Compress) | Set-Content -LiteralPath $manifestPath -NoNewline -Encoding ascii
+  (ConvertTo-AsciiJson $payload) | Set-Content -LiteralPath $manifestPath -NoNewline -Encoding ascii
 }
 
 for ($index = 0; $index -lt $RemainingArgs.Count; $index++) {
@@ -608,7 +659,8 @@ if (-not $pinnedBunAvailable) {
       $npmExtract = Join-Path $bunTemp 'npm'
       New-Item -ItemType Directory -Force -Path $npmExtract | Out-Null
       $tarCommand = if ($env:OS -eq 'Windows_NT') { 'tar.exe' } else { 'tar' }
-      & $tarCommand -xzf $npmArchive -C $npmExtract 'package/bin/bun.exe'
+      Push-Location -LiteralPath $bunTemp
+      try { & $tarCommand -xzf 'bun-npm.tgz' -C 'npm' 'package/bin/bun.exe' } finally { Pop-Location }
       if ($LASTEXITCODE -ne 0) { Fail "bun $bunVersion npm package extraction failed" 1 }
       $bunExecutable = Join-Path $npmExtract 'package/bin/bun.exe'
       if (-not (Test-Path -LiteralPath $bunExecutable -PathType Leaf)) { Fail "bun $bunVersion npm package has no bun.exe" 1 }
@@ -655,12 +707,25 @@ if (Test-Path -LiteralPath $script:prefixInstallJsonPath -PathType Leaf) {
 }
 $pathLiteral = (Join-Path $Prefix 'bin').Replace("'", "''")
 $pathLine = '$env:PATH = ''' + $pathLiteral + ''' + [IO.Path]::PathSeparator + $env:PATH'
+# WIN-KOREAN-USER-FIRST-SETUP: Windows PowerShell 5.1 writes and reads a profile in the ANSI code page, so a Korean account folder
+# is named through $env:USERPROFILE. A block an earlier installer wrote (whole or garbled) is ours when the rest of it matches.
+$pathOwn = $pathLine
+if ($pathLiteral -match '[^\x20-\x7e]' -and $env:USERPROFILE) {
+  $homeLiteral = $env:USERPROFILE.Replace("'", "''")
+  if ($pathLiteral.StartsWith($homeLiteral + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    $pathTail = $pathLiteral.Substring($homeLiteral.Length)
+    if ($pathTail -notmatch '[^\x20-\x7e]') {
+      $pathOwn = $pathTail + ''' + [IO.Path]::PathSeparator + $env:PATH'
+      $pathLine = '$env:PATH = $env:USERPROFILE + ''' + $pathOwn
+    }
+  }
+}
 if (-not $NoModifyPath) {
   $profilePath = Resolve-InstallerProfilePath
   if ($profilePath) { $profilePath = Open-InstallerProfile $profilePath }
   if ($profilePath) {
     $profileContent = Read-Text $profilePath
-    if ($profileContent.Contains($markerStart) -and -not $profileContent.Contains($pathLine)) {
+    if ($profileContent.Contains($markerStart) -and -not $profileContent.Contains($pathOwn)) {
       Fail 'PATH block already points to a different installation prefix' 1
     }
   }
@@ -691,7 +756,7 @@ $versionSuffix = ''
             $actual = (Get-FileHash -LiteralPath $installTarball -Algorithm SHA256).Hash
           } else { $actual = Get-InstallerSha256 $installTarball }
           if ($expected -ieq $actual) {
-            $packageManifestResult = Invoke-Quiet { tar -xzOf $installTarball package/package.json }
+            $packageManifestResult = Read-PackageManifest $installTarball
             if ($packageManifestResult.ok) {
               try {
                 $packageManifest = $packageManifestResult.out | ConvertFrom-Json
@@ -764,7 +829,7 @@ $versionSuffix = ''
   }
 
   # Read the version from the tarball "before" installing, so the build goes straight into versions\<name>.
-  $packageText = Invoke-Quiet { tar -xzOf $installTarball package/package.json }
+  $packageText = Read-PackageManifest $installTarball
   $packageVersion = if ($packageText.ok) { try { [string](($packageText.out | ConvertFrom-Json).version) } catch { '' } } else { '' }
   if (-not $packageVersion) { Fail "package version missing in tarball: $installTarball" 1 }
   if ($packageVersion -match '[\\/]|\.\.') { Fail "unsafe package version: $packageVersion" 1 }
@@ -792,7 +857,14 @@ $versionSuffix = ''
       $bundledDepsCache = Join-Path $tempDirectory 'bun-cache'
       New-Item -ItemType Directory -Force -Path $bundledDepsCache | Out-Null
       Write-Output 'Unpacking bundled dependencies (no network needed)'
-      $unpacked = Invoke-Quiet { tar -xzf $depsCacheArchive -C $bundledDepsCache }
+      $depsCacheNear = Join-Path $tempDirectory 'deps-cache.tgz'
+      try {
+        try { New-Item -ItemType HardLink -Path $depsCacheNear -Target $depsCacheArchive -ErrorAction Stop | Out-Null }
+        catch { Copy-Item -LiteralPath $depsCacheArchive -Destination $depsCacheNear -Force -ErrorAction Stop }
+        Push-Location -LiteralPath $tempDirectory
+        try { $unpacked = Invoke-Quiet { tar -xzf 'deps-cache.tgz' -C 'bun-cache' } } finally { Pop-Location }
+      } catch { $unpacked = @{ ok = $false; out = '' } }
+      finally { Remove-Item -LiteralPath $depsCacheNear -Force -ErrorAction SilentlyContinue }
       if (-not $unpacked.ok) {
         [Console]::Error.WriteLine('bundled dependency cache could not be unpacked - using the local bun cache and the npm registry')
         $bundledDepsCache = $null
@@ -836,12 +908,15 @@ $versionSuffix = ''
   New-Item -ItemType Directory -Force -Path $binDirectory | Out-Null
   $shimPath = Join-Path $binDirectory 'elanous.cmd'
   # The shim names bun by its absolute path so `elanous` works in a shell whose PATH lacks ~\.bun\bin.
-  $shimContent = "@echo off`r`nrem elanous-wrapper`r`n`"$bunPath`" `"%~dp0..\current\node_modules\elanous\bin\elanous.mjs`" %*`r`n"
+  $shimBun = Get-ShimBunPath $bunPath $binDirectory
+  $shimContent = "@echo off`r`nrem elanous-wrapper`r`n`"$shimBun`" `"%~dp0..\current\node_modules\elanous\bin\elanous.mjs`" %*`r`n"
   $elnShim = Join-Path $binDirectory 'eln.cmd'
   if ((Test-Path -LiteralPath $elnShim) -and ((Get-Item -LiteralPath $elnShim -Force).Attributes -band [IO.FileAttributes]::ReparsePoint -or
       (Read-Text $elnShim) -notmatch '(?m)^rem elanous-wrapper\r?$')) {
     Fail "eln shim exists and is not installer-owned; refusing to overwrite or claim it: $elnShim" 1
   }
+  Save-ChangedCommandFile $shimPath
+  Save-ChangedCommandFile $elnShim
   $script:elanousShimSwap = $null
   $script:elnShimSwap = $null
   try {
@@ -863,7 +938,9 @@ $versionSuffix = ''
   $env:PATH = (@($binDirectory) + $processPathEntries) -join [IO.Path]::PathSeparator
   $elnOnPath = $true
   if ($env:OS -eq 'Windows_NT') {
-    $resolvedElnPaths = @(& where.exe eln 2>$null)
+    # Not where.exe: it writes `?` for a letter the PC's character set lacks, so under a Korean account name on an English
+    # Windows a finished install looked like another eln and was rolled back (WIN-INSTALLER-WHERE-NON-ASCII).
+    $resolvedElnPaths = @(Get-Command eln -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
     $resolvedPath = if ($resolvedElnPaths.Count -gt 0) { [string]$resolvedElnPaths[0] } else { '<not found>' }
     if (-not [string]::Equals([IO.Path]::GetFullPath($resolvedPath), [IO.Path]::GetFullPath($elnShim), [StringComparison]::OrdinalIgnoreCase)) {
       Fail "installed eln shim is not first on the current PATH: expected $elnShim, resolved $resolvedPath" 1

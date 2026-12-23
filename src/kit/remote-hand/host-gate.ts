@@ -99,7 +99,7 @@ gate_fetch() {
   # No MagicDNS at provisioning. Use the same authenticated SSH hop to reach
   # the resident loopback gate. No port listener or persistent tunnel.
   printf -v encoded '%q ' "$@"
-  ssh -o BatchMode=yes -o ConnectTimeout=3 "$hq" "test ! -e \"\$HOME/.elanous/hq/WRITE-FREEZE\" && curl -sSG -i --max-time 6 $encoded $loopback/hq/q" > "$d/http" 2>/dev/null || return 1
+  ssh "${'$'}{ssh_mux[@]}" -o BatchMode=yes -o ConnectTimeout=3 "$hq" "test ! -e \"\$HOME/.elanous/hq/WRITE-FREEZE\" && curl -sSG -i --max-time 6 $encoded $loopback/hq/q" > "$d/http" 2>/dev/null || return 1
   sed '/^[[:space:]]*$/q' "$d/http" > "$d/h"
   sed '1,/^[[:space:]]*$/d' "$d/http" > "$d/b"
   awk 'NR==1 && /^HTTP\// {print $2}' "$d/h"

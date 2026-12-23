@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-AE5B66898A9D52A4163A-1327": {
+      "expect": "green",
+      "reason": "Stalled seat-tab hand-tab failures fold into one cause row and route directly to RUN-DOCTOR without creating a FU-RECOVERY board cell.",
+      "greenSince": "2026-12-22 FU-RECOVERY-AE5B66898A9D52A4163A-1327"
+    }
+  }
+}

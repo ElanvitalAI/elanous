@@ -1,4 +1,5 @@
 import { isolationLedgerReader, isolationTags, resolveCapsuleIsolation } from './capsule-isolation.js';
+import { judgeLaunch, launchElsewhere } from './launch-door.js';
 import { subagentBatchPolicy } from './fleet-batch-capacity.js';
 import { loadFleetPoolPolicy } from './fleet-pool.js';
 import { classifyCapsuleStage, type CapsuleCode } from './capsule-stage.js';
@@ -38,8 +39,11 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { cpus, freemem, hostname, loadavg, platform, totalmem } from 'node:os';
 import { fleetIdentity, sameFleetHost, type FleetHqIdentity } from './fleet-hq.js';
+import { BatchRoom, memoryStopOf } from './batch-room.js';
+import { waitForSeat, type BodySeats, type HeldSeat } from './body-seat.js';
 import { batchSlots, type BatchHost, type BatchSlots, type FleetBatchPolicy } from './fleet-batch-capacity.js';
 import { debug } from '../debug/log.js';
+import { NOT_STARTED, serverLeaves } from './spot-checkpoint.js';
 import { measureGoalTimeout } from '../kit/fleet-conductor/execution-yield.js';
 import { GOAL_TIMEOUT_STOP } from './capsule-salvage-push.js';
 import { liveSpotHost, spotNoHarvestLine } from '../kit/resource-facts/spot-host.js';
@@ -97,6 +101,8 @@ export function batchBrainEvidence(goal?: BatchGoal): BatchBrainEvidence {
 export interface BatchGoal extends BatchBrainEvidence {
   readonly isolationLevel?: import('./capsule-isolation.js').IsolationLevel;
   readonly isolationTags?: readonly string[];
+  /** Expected RAM in MiB for memory-heavy body gating (e.g. ta Pod). */
+  readonly expectedRamMb?: number;
   readonly expectedMinutes?: number;
   readonly security4?: string;
   /** Caller's label (default g1, g2, …). */
@@ -105,6 +111,10 @@ export interface BatchGoal extends BatchBrainEvidence {
   readonly contract?: GoalContract;
   /** Caller identity and base for an individually submitted harness goal. */
   readonly base?: string;
+  /** The commit an earlier body left on top of `base`. The folder starts there, and the work is still checked from `base`. */
+  readonly start?: string;
+  /** FLEET-LAUNCH-DOOR: a commit the host's installed build must have. A host without it refuses the goal «old-build». */
+  readonly build?: string;
   /** The body a remote host starts for this goal (hetero-body.yaml code_slice). Absent = the batch door's default. */
   readonly body?: string;
   /** Captain CODE unit branch, created in its own capsule worktree from base. */
@@ -129,12 +139,16 @@ export interface BatchGoal extends BatchBrainEvidence {
   /** FLEET-DECOMPOSE-FLEET-FAILURES: failures of this cell across the fleet (the caller's count) — the size node takes the larger of
    *  this and the host's own outcomes ledger. */
   readonly pastFailures?: number;
+  /** MAIN-RED-ALREADY-GREEN: the failing test file this goal repairs · green before a brain is asked = nothing to do (already-green.ts) */
+  readonly redTest?: string;
   /** FLEET-BATCH-GOAL-DELIVERABLE: the deliverable kind this goal makes (worker-fleet.yaml child-harness deliverable_runtime) —
    *  absent = code. */
   readonly deliverable?: string;
   /** FLEET-INDIVISIBLE-SKIP-DECOMPOSE: the author already judged this goal one unit — launched as one capsule without walking
    *  goal-decompose (its scout/sub-cell claims took the host's slots: 12-09 scene backfill «no slot» 2/2). */
   readonly indivisible?: boolean;
+  /** RAIL-CANARY-SHORT: the install canary's goal — alone in its batch it does not wait for idle cores (probeBatchPolicy). */
+  readonly probe?: boolean;
   /** FLEET-BATCH-GOAL-DELIVERABLE: the completion kind (task-hand COMPLETION_KINDS) — picks the work graph a non-code body walks. */
   readonly completion?: string;
   /** CHILD-HARNESS-VERB-UNITS: one catalog verb (graphs/units/verbs/verbs.yaml · alias ok) the plain body walks as its whole work —
@@ -239,18 +253,34 @@ export interface BatchLane {
 
 export const goalIds = (goals: readonly BatchGoal[]): string[] => goals.map((g, i) => g.id?.trim() || `g${i + 1}`);
 
+/** Pure: whether a batch goal declares enough memory to warrant a dedicated Pod (expectedRamMb >= heavyRamMb or size:large). */
+export function isMemoryHeavyBatchGoal(goal: Pick<BatchGoal, 'expectedRamMb' | 'isolationTags'>, heavyRamMb: number): boolean {
+  if (typeof goal.expectedRamMb === 'number' && Number.isFinite(goal.expectedRamMb)) {
+    return goal.expectedRamMb >= heavyRamMb;
+  }
+  return goal.isolationTags?.includes('size:large') ?? false;
+}
+
 /** Pure: union-find over declared files — goals sharing ≥1 file are one serial lane; lanes keep first-appearance order. */
 export function hotFileLanes(goals: readonly BatchGoal[], blocked?: FileBlocker): BatchLane[] {
   const ids = goalIds(goals);
   const parent = goals.map((_, i) => i);
   const find = (i: number): number => { while (parent[i] !== i) { parent[i] = parent[parent[i]!]!; i = parent[i]!; } return i; };
   const owner = new Map<string, number>();
+  const repairOwner = new Map<number, number>();
   const fileCount = new Map<string, number>();
   goals.forEach((g, i) => {
+    if (g.pr != null) {
+      const o = repairOwner.get(g.pr);
+      if (o === undefined) repairOwner.set(g.pr, i);
+      else { const a = find(o); const b = find(i); if (a !== b) parent[Math.max(a, b)] = Math.min(a, b); }
+    }
     for (const f of new Set([...(g.files ?? []), ...(g.cellId?.trim() ? [`cell:${g.cellId.trim()}`] : [])])) {
       fileCount.set(f, (fileCount.get(f) ?? 0) + 1);
-      const o = owner.get(f);
-      if (o === undefined) owner.set(f, i);
+      // Repairs must not inherit a new goal's open-PR wait; the shared file lock still serializes their actual work.
+      const key = `${g.pr != null ? 'repair' : 'new'}:${f}`;
+      const o = owner.get(key);
+      if (o === undefined) owner.set(key, i);
       else { const a = find(o); const b = find(i); if (a !== b) parent[Math.max(a, b)] = Math.min(a, b); }
     }
   });
@@ -355,6 +385,8 @@ export interface BatchEnvelope extends BatchBrainEvidence, Partial<CapsuleCode> 
   readonly summary: string;
   /** The brains that really answered (provider, model). Absent = the body did not name them. `selectedBrain` is the one asked for. */
   readonly answeredBy?: readonly import('../agent/types.js').AnsweredBrain[];
+  /** Set when the brain that answered last is not the one the launch asked for. */
+  readonly otherBrain?: { readonly asked: string; readonly answered: string };
   /** The body's whole last answer, when the summary holds only part of it. */
   readonly reply?: string;
   /** Verified structured output PR identity; prose references are not outputs. */
@@ -371,10 +403,13 @@ export interface BatchEnvelope extends BatchBrainEvidence, Partial<CapsuleCode> 
   /** Time this goal waited for its files, per blocker: the file, who holds it (an open PR or a running batch) and for how long. */
   readonly waited?: readonly { readonly file: string; readonly by: string; readonly minutes: number }[];
   readonly rssPeakMb?: number;
+  /** Wall time from successful local spawn to final collection, including timeout cleanup. */
+  readonly elapsedMs?: number;
   /** FLEET-BATCH-SLOT-WAIT-REMEASURE: why a slot refusal happened — `no-slot` (no wait policy · one measure) or `slot-timeout`
-   *  (waited the policy's max with nothing running and the room never came). Absent on every other envelope. */
-  readonly refusal?: 'no-slot' | 'slot-timeout';
-  readonly measurement?: { readonly driver: string; readonly rss_mb: number | null; readonly minutes: number; readonly source: string };
+   *  (waited the policy's max with nothing running and the room never came) · the other answers of the launch door (launch-door.ts). */
+  readonly refusal?: import('./launch-door.js').LaunchRefusalCode;
+  readonly measurement?: { readonly driver: string; readonly rss_mb: number | null; readonly minutes: number; readonly source: string;
+    /** peak without the type checks inside it, and the peak of those checks */ readonly body_mb?: number; readonly check_mb?: number };
   /** Where the body lived (worker/residence.ts) · absent = no body ran. */
   readonly residence?: import('./residence.js').ResidenceReceipt;
 }
@@ -397,9 +432,11 @@ export interface BatchResult {
   readonly summary: string;
 }
 
-export type BatchFleet = Pick<WorkerFleet, 'spawn' | 'collect' | 'stop'> & Partial<Pick<WorkerFleet, 'kpi' | 'policy'>>;
+export type BatchFleet = Pick<WorkerFleet, 'spawn' | 'collect' | 'stop'> & Partial<Pick<WorkerFleet, 'kpi' | 'policy' | 'bodyMb' | 'bodyGroup'>>;
 
 export interface RunFleetBatchInput {
+  /** This host's memory seats, when HQ turned them on for it · null or absent = each batch reads the free memory alone. */
+  readonly bodySeats?: BodySeats | null;
   readonly fileDoor?: ReturnType<typeof batchFileDoor>;
   /** Absolute real path of the CLI version root captured at batch entry; direct callers may omit it. */
   readonly startVersionRoot?: string;
@@ -424,6 +461,8 @@ export interface RunFleetBatchInput {
   /** Aborted: no new spawn · running capsules are stopped (their cleanup still runs). */
   readonly signal?: AbortSignal;
   readonly sleep?: (ms: number) => Promise<void>;
+  /** the cloud takes this server back: no goal starts any more (default: the notice file of the server's own watch) */
+  readonly leaving?: () => boolean;
   readonly now?: () => number;
   /** Each capsule transition, flushed by an interactive caller while the batch is still running. */
   readonly onProgress?: (line: string) => void;
@@ -606,7 +645,8 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
   const slotLine = (s: BatchSlots): string => `limited by ${s.limitedBy} (ram ${s.ramSlots} · cpu ${s.cpuSlots} · llm ${s.llmSlots ?? '—'})`;
   // FLEET-BATCH-SLOT-WAIT-REMEASURE: a local batch (no placement, no leased dispatch) with a wait policy waits for room instead
   const slotWait = plan.placement.mode === 'local' && !leasedDispatch ? input.policy.slotWait : undefined;
-  if (slots < 1 && !slotWait) return notRun('refused', gateSlots < 1 ? gateLine(0) : `no slot on ${plan.placement.host}: ${slotLine(plan.slots)}`, 'no-slot');
+  const noRoom = slotWait ? null : judgeLaunch({ goal: ids.join(' '), room: { slots, why: gateSlots < 1 ? gateLine(0) : `no slot on ${plan.placement.host}: ${slotLine(plan.slots)}` } });
+  if (noRoom) return notRun('refused', noRoom.why, noRoom.code);
 
   const sleep = input.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = input.now ?? Date.now;
@@ -616,13 +656,23 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
   const measurePhases = input.kind === 'child-harness' && input.policy.dominantPhaseCutMin !== undefined
     && input.policy.goalTimeoutMin >= input.policy.dominantPhaseCutMin;
   let running = 0;
+  // A cap of its own only when a shared, longer body time raised it.
+  const ownMs = Math.min(stopAtMs, (input.policy.ownTimeoutMin ?? input.policy.goalTimeoutMin) * 60_000 - finalizeReserveMs); // not-policy: minutes → ms
+  // the facts given may be another machine's: only this one can be measured again
+  const measureAgain = input.remeasureHost ?? (input.host.hostname === hostname() ? liveBatchHost : null);
+  const room = input.policy.room && plan.placement.mode !== 'placed' ? new BatchRoom({ policy: input.policy.room, places: Math.max(1, slots), ownMs, now,
+    freeMb: () => { try { return measureAgain?.().freeRamMb ?? null; } catch { return null; } }, sizeMb: async id => await fleet.bodyMb?.(id) ?? null }) : null;
   let maxConcurrent = 0;
   const unavailable = new Set<string>();
+  const seatOf = new Map<string, HeldSeat>(), unended = new Set<string>();
   const spotHost = input.spotHost ?? liveSpotHost();
 
+  const leaving = input.leaving ?? serverLeaves;
+  const notStarted = (id: string): BatchEnvelope => ({ ...base(id), state: 'stopped', summary: NOT_STARTED });
   const runRemote = async (id: string, cellReq: BatchCellRequest | null): Promise<BatchEnvelope> => {
     const remote = input.remote!;
     let redispatched = false;
+    let turnedAway: BatchEnvelope['refusal'];
     const notes: string[] = [];
     const finish = (state: EnvelopeState, detail: string): BatchEnvelope =>
       ({ ...base(id), state, summary: [...notes, detail].join(' · ') });
@@ -647,6 +697,7 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
       if (input.wallclockDeadlineAtMs !== undefined && now() >= input.wallclockDeadlineAtMs - finalizeReserveMs) {
         return finish('timeout', 'wallclock-cap before remote launch');
       }
+      if (leaving()) return { ...notStarted(id), summary: [...notes, notStarted(id).summary].join(' · ') };
       let claimLost = false;
       const renew = cellReq && input.cellDoor?.renew ? () => {
         try { claimLost = !input.cellDoor!.renew!(cellReq); } catch { claimLost = true; }
@@ -660,6 +711,14 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
       const answer = await attempt;
       active.delete(attempt);
       running -= 1;
+      if (answer.state === 'finished' && answer.envelope.state === 'refused' && launchElsewhere(answer.envelope.refusal)) {
+        // the host said no before any body started: nothing to wait out there, the next host is asked
+        unavailable.add(host);
+        turnedAway = answer.envelope.refusal;
+        notes.push(`${host}: ${answer.envelope.summary}`);
+        if (claimLost) return finish('failed', 'coordinator lost its cell claim');
+        continue;
+      }
       if (answer.state === 'finished') return {
         ...batchBrainEvidence(byId.get(id)), ...answer.envelope, ...classifyCapsuleStage(answer.envelope), id, goal: byId.get(id)!.goal, lane: laneOf.get(id)!,
         ...(byId.get(id)!.pr ? { repairHost: host } : {}),
@@ -675,18 +734,25 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
       redispatched = true;
     }
     if (input.signal?.aborted) return finish('stopped', 'batch stopped');
-    return finish(redispatched ? 'failed' : 'refused', 'no reachable census host remains');
+    return { ...finish(redispatched ? 'failed' : 'refused', 'no reachable census host remains'), ...(turnedAway && !redispatched ? { refusal: turnedAway } : {}) };
   };
 
   const runOne = async (id: string): Promise<BatchEnvelope> => {
     const g = byId.get(id)!;
     if (input.signal?.aborted) return { ...base(id), state: 'stopped', summary: 'batch stopped before this goal started' };
+    if (leaving()) return notStarted(id);
     if (input.wallclockDeadlineAtMs !== undefined && now() >= input.wallclockDeadlineAtMs - finalizeReserveMs) {
       input.onProgress?.(`[timeout] ${id} · wallclock-cap before launch`);
       return { ...base(id), state: 'timeout', summary: 'wallclock-cap before launch' };
     }
     const body = resolveBatchGoalBody(g, input.bodyKinds);
     if (!body.ok) return { ...base(id), state: 'refused', summary: body.refused };
+    if (input.kind === 'ta') {
+      const heavyRamMb = loadFleetPoolPolicy().heavyRamMb;
+      if (!isMemoryHeavyBatchGoal(g, heavyRamMb)) {
+        return { ...base(id), state: 'refused', summary: `ta pod refused: goal does not declare high memory (expectedRamMb >= ${heavyRamMb} or size:large)` };
+      }
+    }
     // SPOT-DIRECT-BATCH-NO-HARVEST: a code capsule that would run here (or on the placed host) on a spot is refused before launch
     const localHost = leasedDispatch ? null : plan.placement.mode === 'placed' ? plan.placement.host : input.host.hostname;
     const harvested = plan.placement.mode === 'local' && input.dispatchedForHarvest;
@@ -709,7 +775,8 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
     const req: BatchCellRequest = { cellId, owner: input.claimSeat ?? input.owner ?? 'fleet-batch', params: input.params ?? {}, ...(leasedDispatch ? { coordinated: true } : {}) };
     let claim: { readonly ok: true } | { readonly ok: false; readonly detail: string };
     try { claim = input.cellDoor.claim(req, receiptModel(g)); } catch (error) { claim = { ok: false, detail: `claim threw: ${errText(error)}` }; }
-    if (!claim.ok) return { ...base(id), state: 'refused', summary: `cell ${cellId} not claimed: ${claim.detail}` };
+    const taken = claim.ok ? null : judgeLaunch({ goal: g.goal, holder: `cell ${cellId} not claimed: ${claim.detail}` });
+    if (taken) return { ...base(id), state: 'refused', summary: taken.why, refusal: taken.code };
     try {
       const result = await execute(id, req);
       // HQ owns the coordinated lease. Preserve the returned body's actual selection before release.
@@ -752,37 +819,42 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
       const launchCheck = guardSupplyLaunch({ door: 'fleet-batch', requisitionId, receipt: supplyReceipt });
       if (!launchCheck.ok) return { ...base(id), state: 'refused', summary: launchCheck.refused };
     }
+    if (leaving()) return notStarted(id); // it may have come while this goal was prepared
     let spawned;
     try {
       spawned = await fleet.spawn({ target: input.kind, goal: g.contract && 'error' in contractFromDocument(g.goal) ? g.goal.trimEnd() + '\n\n' + contractDocumentBlock(g.contract) : g.goal, owner: input.owner ?? 'fleet-batch',
-        params: { ...(input.params ?? {}), isolationLevel: g.isolationLevel, isolationTags: g.isolationTags ?? input.params?.isolationTags ?? (g.verb ? [`verb:${g.verb}`] : undefined), files: g.files, expectedMinutes: g.expectedMinutes, security4: g.security4, ...(requisitionId ? { requisitionId } : {}), ...(supplyReceiptId ? { supplyReceiptId } : {}), ...(g.base !== undefined ? { base: g.base } : {}), ...(g.branch !== undefined ? { branch: g.branch } : {}), ...(g.seat !== undefined ? { seat: g.seat } : {}), ...(g.correlation !== undefined ? { correlation: g.correlation } : {}), ...(g.askRunId !== undefined ? { askRunId: g.askRunId } : {}), ...(input.workdir ? { workdir: input.workdir.contract } : {}), ...(g.pr ? { repairPr: g.pr, goalId: id, ...(g.recovery ? { recovery: g.recovery } : {}) } : input.params?.goalId === undefined ? { goalId: id } : {}),   // SPOT-WORK-CHECKPOINT-TO-HQ: every capsule knows its goal (the checkpoint ref name)
+        params: { ...(input.params ?? {}), isolationLevel: g.isolationLevel, isolationTags: g.isolationTags ?? input.params?.isolationTags ?? (g.verb ? [`verb:${g.verb}`] : undefined), ...(g.expectedRamMb !== undefined ? { expectedRamMb: g.expectedRamMb } : {}), files: g.files, expectedMinutes: g.expectedMinutes, security4: g.security4, ...(requisitionId ? { requisitionId } : {}), ...(supplyReceiptId ? { supplyReceiptId } : {}), ...(g.base !== undefined ? { base: g.base } : {}), ...(g.start !== undefined ? { start: g.start } : {}), ...(g.branch !== undefined ? { branch: g.branch } : {}), ...(g.seat !== undefined ? { seat: g.seat } : {}), ...(g.correlation !== undefined ? { correlation: g.correlation } : {}), ...(g.askRunId !== undefined ? { askRunId: g.askRunId } : {}), ...(input.workdir ? { workdir: input.workdir.contract } : {}), ...(g.pr ? { repairPr: g.pr, goalId: id, ...(g.recovery ? { recovery: g.recovery } : {}) } : input.params?.goalId === undefined ? { goalId: id } : {}),   // SPOT-WORK-CHECKPOINT-TO-HQ: every capsule knows its goal (the checkpoint ref name)
           ...(g.parent && g.contract ? { splitChild: { contract: g.contract, files: g.files ?? [] } } : {}),
           ...(body.ok ? body.params : {}), phaseCutAfterMs: measurePhases ? input.policy.dominantPhaseCutMin! * 60_000 / 2 : null,
           ...(g.brainEnv ? { brainEnv: g.brainEnv, ...(g.brainReceipt ? { brainReceipt: g.brainReceipt } : {}) } : {}),
           // FLEET-BATCH-VERSION-PIN-1: the version root captured at batch entry rides to the execution boundary
           ...(input.startVersionRoot ? { startVersionRoot: input.startVersionRoot } : {}) } });
     } catch (error) {
-      return { ...base(id), state: 'refused', summary: `spawn threw: ${errText(error)}` };
+      spawned = { ok: false as const, refused: `spawn threw: ${errText(error)}` };
     }
-    if (!spawned.ok) return { ...base(id), state: 'refused', summary: spawned.refused };
+    if (!spawned.ok) return { ...base(id), state: 'refused', summary: spawned.refused, ...(spawned.refused.includes('subagent-main-unavailable: ') ? { refusal: 'main-unavailable' as const } : {}) };
     const workerId = spawned.workerId;
+    unended.add(id);
     input.onProgress?.(`[started] ${id} ${workerId}`);
     if (cellReq) { try { input.cellDoor?.bind(cellReq, workerId, receiptModel(g)); } catch { /* the pending row still names the seat */ } }
     running += 1; maxConcurrent = Math.max(maxConcurrent, running);
     const started = now();
+    room?.enter(workerId);
     let stopReason: { state: EnvelopeState; why: string } | null = null;
     try {
       for (;;) {
+        seatOf.get(id)?.body(fleet.bodyGroup?.(workerId) ?? null);
         let c;
         try { c = await fleet.collect(workerId); } catch (error) { c = { refused: `collect threw: ${errText(error)}` }; }
-        if ('refused' in c) { input.onProgress?.(`[failed] ${id} ${workerId} · ${c.refused}`); return { ...base(id), workerId, state: 'failed', summary: c.refused }; }
+        if ('refused' in c) { input.onProgress?.(`[failed] ${id} ${workerId} · ${c.refused}`); return { ...base(id), workerId, state: 'failed', summary: c.refused, elapsedMs: Math.max(0, now() - started) }; }
         if (c.final) {
+          unended.delete(id);
           input.onProgress?.(`[${stopReason?.state ?? (c.result?.ok ? 'done' : 'failed')}] ${id} ${workerId} · ${c.result?.summary ?? c.state}`);
           const left = c.cleanup?.left.map((l) => `${l.path} (${l.reason})`) ?? [];
           const kept = c.cleanup?.kept?.map((k) => `${k.path} (${k.reason}${k.expiresAt ? ` · expires ${k.expiresAt}` : ''})`) ?? [];
           const salvagedPr = stopReason?.state === 'timeout' ? Number(c.result?.outputPr?.split('#').at(-1) ?? 0) : 0;
           if (salvagedPr > 0) {
-            return { ...base(id), workerId, state: 'done', left, outputPr: c.result!.outputPr!, ...(c.residence ? { residence: c.residence } : {}), ...(c.measurement ? { measurement: c.measurement } : {}),
+            return { ...base(id), workerId, state: 'done', left, elapsedMs: Math.max(0, now() - started), outputPr: c.result!.outputPr!, ...(c.residence ? { residence: c.residence } : {}), ...(c.measurement ? { measurement: c.measurement } : {}),
               summary: `${stopReason!.why} · salvaged to PR ${salvagedPr}${c.result?.summary ? ` · ${c.result.summary}` : ''} · CHILD_RESULT ${id} pr=${salvagedPr}` };
           }
           const state: EnvelopeState = stopReason?.state ?? (c.result?.ok ? 'done' : 'failed');
@@ -790,20 +862,24 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
           const reply = c.result?.reply?.trim();
           // A subagent has no process of its own: it ran in this one, and a captain counts members by host and process.
           const ownPid = input.kind === 'subagent' ? process.pid : undefined;
-          return { ...base(id), workerId, state, summary, ...(reply && !summary.includes(reply) ? { reply } : {}), ...(c.result?.brains ? { answeredBy: c.result.brains } : {}), left, ...(kept.length ? { kept } : {}), ...(c.residence ? { residence: c.residence } : {}), ...(c.result?.code ? { code: c.result.code, pid: c.result.pid ?? ownPid } : {}), ...(c.graph ? { graph: c.graph } : {}), ...(c.result?.outputPr ? { outputPr: c.result.outputPr } : {}), ...(c.measurement ? { measurement: c.measurement } : {}) };
+          return { ...base(id), workerId, state, summary, elapsedMs: Math.max(0, now() - started), ...(reply && !summary.includes(reply) ? { reply } : {}), ...(c.result?.brains ? { answeredBy: c.result.brains } : {}), left, ...(kept.length ? { kept } : {}), ...(c.residence ? { residence: c.residence } : {}), ...(c.result?.code ? { code: c.result.code, pid: c.result.pid ?? ownPid } : {}), ...(c.graph ? { graph: c.graph } : {}), ...(c.result?.outputPr ? { outputPr: c.result.outputPr } : {}), ...(c.measurement ? { measurement: c.measurement } : {}) };
         }
         const timings = measurePhases ? c.phaseTimings : undefined;
         const measured = !stopReason && timings ? measureGoalTimeout(timings.phases, input.policy.dominantPhaseCutMin) : null;
         const phaseCut = timings && measured && !('error' in measured) && measured.cut
           && PREPARATION_PHASES.has(measured.cut.phase) && measured.cut.phase === timings.active.phase && measured.cut.minutes === timings.active.minutes ? measured.reason : null;
-        if (!stopReason && (input.signal?.aborted || phaseCut || (finalizeReserveMs ? now() - started >= stopAtMs : now() - started > timeoutMs)
+        const memory: string | null = stopReason ? null : await room?.memoryStop(workerId) ?? null;
+        const gaveWay = !stopReason && ownMs < stopAtMs && room?.mayGoOn(workerId) === false;
+        if (!stopReason && (input.signal?.aborted || phaseCut || memory || gaveWay || (finalizeReserveMs ? now() - started >= stopAtMs : now() - started > timeoutMs)
           || (input.wallclockDeadlineAtMs !== undefined && now() >= input.wallclockDeadlineAtMs - finalizeReserveMs))) {
           stopReason = input.signal?.aborted ? { state: 'stopped', why: typeof input.signal.reason === 'string' ? input.signal.reason : 'batch stopped' } : { state: 'timeout', why: finalizeReserveMs || input.wallclockDeadlineAtMs !== undefined
             ? `wallclock-cap: ${input.policy.goalTimeoutMin} min` : `over ${input.policy.goalTimeoutMin} min` };
+          if (stopReason.state === 'timeout' && gaveWay) stopReason.why = `wallclock-cap: ${input.policy.ownTimeoutMin} min, every place was taken and enough bodies already run longer`;
+          else if (memory && stopReason.state === 'timeout' && !phaseCut) stopReason = { state: 'stopped', why: memory };
           if (phaseCut && stopReason.state === 'timeout') stopReason.why = `wallclock-cap: ${phaseCut}`;
           input.onProgress?.(`[${stopReason.state}] ${id} ${workerId} · ${stopReason.why}`);
           const r = await fleet.stop(workerId, stopReason.state === 'timeout' ? `${GOAL_TIMEOUT_STOP}: ${stopReason.why}` : stopReason.why).catch((error: unknown) => ({ ok: false as const, refused: errText(error) }));
-          if (!r.ok) return { ...base(id), workerId, state: stopReason.state, summary: `${stopReason.why} · stop refused: ${r.refused}` };
+          if (!r.ok) return { ...base(id), workerId, state: stopReason.state, summary: `${stopReason.why} · stop refused: ${r.refused}`, elapsedMs: Math.max(0, now() - started) };
           if (r.detail?.includes('terminal ledger failed')) input.onProgress?.(`[${stopReason.state}] ${id} ${workerId} · ${r.detail}`);
           continue;
         }
@@ -818,7 +894,7 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
           await sleep(input.policy.pollMs);
         }
       }
-    } finally { running -= 1; }
+    } finally { running -= 1; room?.leave(workerId); }
   };
 
   // FLEET-BATCH-SLOT-WAIT-REMEASURE (12-11 07:59 minim5 · 09:23 msb1: 12 goals each refused at once — one measure, taken while the
@@ -834,6 +910,7 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
     let last = plan.slots;
     let startedLastTick = 0;
     debug.log('fleet-batch', 'slot-wait', { host, waiting: queue.length, running: inFlight, maxMin: w.maxMin, remeasureSec: w.remeasureSec, slots: last.slots, limitedBy: last.limitedBy });
+    input.onProgress?.(`[waiting] slot wait on ${host}`);
     while (queue.length > 0 && !input.signal?.aborted && now() < deadline) {
       await new Promise<void>((resolve) => {
         wake = resolve;
@@ -855,8 +932,9 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
       process.stderr.write(`slot wait on ${host}: ${reason}${slotLine(reported)} · free RAM ${measured.freeRamMb} MB · load1 ${measured.load1 ?? '—'} · ${Math.max(0, (deadline - now()) / 1000)}s left\n`);
       // a measure that ran across the deadline starts nothing (a slow host read must not launch past the limit)
       if (now() >= deadline) break;
-      const room = Math.max(0, fresh.slots - startedLastTick);
-      const cap = Math.min(plan.slots.llmSlots ?? Infinity, gateSlots, inFlight + room);
+      const more = Math.max(0, fresh.slots - startedLastTick);
+      const cap = Math.min(plan.slots.llmSlots ?? Infinity, gateSlots, inFlight + more);
+      room?.widen(cap);
       let started = 0;
       while (inFlight < cap && queue.length > 0) { start(); started += 1; }
       startedLastTick = started;
@@ -877,14 +955,35 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
     input.signal?.addEventListener('abort', stop, { once: true });
     void wait.then(resolve, reject).finally(() => input.signal?.removeEventListener('abort', stop));
   });
+  // HOST-MEMORY-LEDGER-BODIES: a body that runs here takes its memory from the host's one ledger first.
+  const seated = async (id: string): Promise<BatchEnvelope> => {
+    if (!input.bodySeats || plan.placement.mode !== 'local' || leasedDispatch || (input.kind !== 'subagent' && input.kind !== 'child-harness')) return runOne(id);
+    const g = byId.get(id)!, body = resolveBatchGoalBody(g, input.bodyKinds), w = input.policy.slotWait;
+    // A goal comes back only when its last run did not finish, so what that run held is the least it needs.
+    const usual = body.ok && !body.code && input.policy.lightBodies ? input.policy.lightBodies.capsuleRssMb : input.bodySeats.mb(input.kind);
+    const mb = Math.max(usual, g.expectedRamMb ?? 0);
+    const seat = await waitForSeat(input.bodySeats, { owner: `${input.owner ?? 'fleet-batch'}:${id}`, kind: input.kind, mb }, {
+      now, maxMs: (w?.maxMin ?? 0) * 60_000, tickMs: (w?.remeasureSec ?? 1) * 1000, sleep: ms => untilAbort(sleep(ms)), stopped: () => !!input.signal?.aborted, // not-policy: unit conversion
+      canRun: () => { try { return batchSlots(measureAgain?.() ?? input.host, input.policy).ramSlots > 0; } catch { return false; } },
+      say: why => input.onProgress?.(`[waiting] ${id} · memory seat: ${why}`) });
+    if ('release' in seat) {
+      seatOf.set(id, seat);
+      // Memory is given back when the body was seen to end. A body this batch lost sight of keeps its seat until its processes are gone.
+      try { return await runOne(id); } finally { seatOf.delete(id); if (unended.has(id)) seat.leave(); else seat.release(); }
+    }
+    return input.signal?.aborted ? { ...base(id), state: 'stopped', summary: 'batch stopped while waiting for a memory seat' }
+      : { ...base(id), state: 'refused', refusal: 'slot-timeout', summary: `slot-timeout: no memory seat on ${input.host.hostname} within ${w?.maxMin ?? 0} min: ${seat.why}` };
+  };
   const queue = [...plan.lanes].sort((a, b) => Number(!!a.waitingFor) - Number(!!b.waitingFor));
+  const retried = new Set<string>();
   const runner = async (): Promise<void> => {
     for (let lane = queue.shift(); lane; lane = queue.shift()) {
       const goals = lane.goals.map(id => byId.get(id)!);
+      while (lane.goals.some(id => retried.has(id)) && !input.signal?.aborted && !room!.roomFor(plan.slots.perCapsuleMb)) await untilAbort(sleep(input.policy.pollMs));
       let release: (() => void) | undefined;
       const waits = new Map<string, number>();
       const waited = () => waits.size ? { waited: [...waits].map(([why, ms]) => { const [file, by] = why.split(' · '); return { file: file!, by: by ?? '', minutes: ms / 60_000 }; }) } : {};
-      if (input.fileDoor && goals.some(g => g.files?.length)) {
+      if (input.fileDoor && goals.some(g => g.files?.length || g.pr != null)) {
         const w = input.policy.slotWait;
         const until = Math.min(input.wallclockDeadlineAtMs ?? Infinity, now() + (w?.maxMin ?? 0) * 60_000);
         while (true) {
@@ -902,7 +1001,19 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
         }
         if (!release) continue;
       }
-      try { for (const id of lane.goals) envelopes.set(id, { ...await runOne(id), ...waited() }); }
+      try {
+        for (const [i, id] of lane.goals.entries()) {
+          const envelope = await seated(id);
+          if (!retried.has(id) && memoryStopOf(envelope) && !input.signal?.aborted) {
+            // the goal was not at fault: it waits behind the others and runs again once there is room. The goals after it in this lane
+            // share its files, so they wait with it: their order never changes.
+            retried.add(id);
+            queue.push({ ...lane, goals: lane.goals.slice(i) });
+            input.onProgress?.(`[waiting] ${id} · ${envelope.summary}`);
+            break;
+          } else envelopes.set(id, { ...envelope, ...waited() });
+        }
+      }
       finally { release?.(); }
     }
   };

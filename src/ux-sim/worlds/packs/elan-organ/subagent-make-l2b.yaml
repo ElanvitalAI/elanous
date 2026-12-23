@@ -1,0 +1,15 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: SUBAGENT-MAKE-L2B-PORT-VERIFIED
+    module: src/ux-sim/sim-world/elan-organ/subagent-make-l2b.ts
+  - id: SUBAGENT-MAKE-L2B-PORT-TEST-SLOT
+    module: src/ux-sim/sim-world/elan-organ/subagent-make-l2b.ts
+  - id: SUBAGENT-MAKE-L2B-PORT-PROMOTION
+    module: src/ux-sim/sim-world/elan-organ/subagent-make-l2b.ts
+  - id: SUBAGENT-MAKE-L2B-PORT-TEST-RED
+    module: src/ux-sim/sim-world/elan-organ/subagent-make-l2b.ts
+  - id: SUBAGENT-MAKE-L2B-PORT-TYPECHECK-RED
+    module: src/ux-sim/sim-world/elan-organ/subagent-make-l2b.ts
+  - id: SUBAGENT-MAKE-L2B-PORT-CANCEL-SLOT
+    module: src/ux-sim/sim-world/elan-organ/subagent-make-l2b.ts

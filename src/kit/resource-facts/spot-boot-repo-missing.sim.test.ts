@@ -5,10 +5,16 @@ import { resolveFacts, type ActorLike } from './facts.js';
 import { bootPushBlocks, eligibility, hostsFor, repoMissingQuarantine, repoMissingQuarantineRecords, workerHosts } from './route.js';
 import type { HostFact, ResourceFacts } from './types.js';
 
+// Spot-shard admission requires measured checks (f3b9ac84f1); readiness expires (4798305318).
+const ready = () => ({
+  verdict: 'ready' as const, at: new Date().toISOString(), failed: [],
+  passed: ['base', 'gate_runtime', 'gate_role', 'gate_mirror', 'pty_spawn'],
+});
+
 const host = (over: Partial<HostFact> & Pick<HostFact, 'host'>): HostFact => ({
   roles: ['gate', 'test'], paid: true, paidApproved: true, hq: false, health: 'healthy', priority: 10,
   ncpu: 8, diskFreeMb: 100_000, note: null, source: 'ledger', preemptible: true, state: 'active', registryHealth: 'ready',
-  readiness: { verdict: 'ready', at: '2026-12-19T00:00:00.000Z', failed: [] }, ...over,
+  readiness: ready(), ...over,
 });
 
 const world = (hosts: readonly HostFact[]): ResourceFacts => ({ hosts }) as ResourceFacts;
@@ -55,6 +61,17 @@ test('simulate spot-boot: repository does not exist is quarantined before pregat
   expect(workerHosts({ facts })).toEqual(['spot-aws-fresh', 'spot-aws-ready', 'msb1']);
 });
 
+test('CHEAP-CHECK-ON-TEST-HOSTS: a spot without the hand role takes cheap checks; a host that only reviews does not, and no brain work follows', () => {
+  const spot = host({ host: 'spot-aws-tests', roles: ['gate', 'test'], bootPush: 'ok' }), small = host({ host: 'spot-aws-small', roles: ['test'], bootPush: 'ok' });
+  const pad = host({ host: 'pad', roles: ['hand'], preemptible: false, readiness: { ...ready(), passed: [
+    ...ready().passed, 'work_tree', 'git_identity', 'impl_role', 'worker_identity', 'gh', 'codex', 'eln_version',
+  ] } }), reviewer = host({ host: 'reviewer', roles: ['review'], preemptible: false });
+  const facts = world([spot, small, pad, reviewer]);
+  expect(hostsFor('cheap-check', { facts, capacity: null })).toEqual(['spot-aws-tests', 'spot-aws-small', 'pad']);
+  expect(eligibility(reviewer, 'cheap-check').why).toBe('no role hand');
+  for (const purpose of ['ta-launch', 'hand-placement'] as const) expect(hostsFor(purpose, { facts, capacity: null })).toEqual(['pad']);
+});
+
 test('one repository-missing failure records the host but waits for the second before replacement', () => {
   expect(repoMissingQuarantine(1)).toBeNull();
   expect(repoMissingQuarantine(2)).toEqual({ state: 'off', replace: true });
@@ -64,7 +81,7 @@ test('simulate spot-boot: a ledger push failure is excluded while the replacemen
   const actor = (hostName: string, bootPush: 'ok' | 'missing', streak: number): ActorLike => ({
     kind: 'host', id: `host:${hostName}`, host: hostName, declaredState: 'live', state: 'active', reason: null, meta: {
       roles: ['gate', 'test'], paid: true, paidApproved: true, health: 'healthy', diskFreeMb: 100_000, preemptible: true, bootPush, repoMissingStreak: streak,
-      readiness: { verdict: 'ready', at: '2026-12-19T00:00:00.000Z', failed: [] },
+      readiness: ready(),
     },
   });
   const facts = resolveFacts({ actors: [actor('spot-broken', 'missing', 2), actor('spot-ready', 'ok', 0)], policy: null, ledger: null });

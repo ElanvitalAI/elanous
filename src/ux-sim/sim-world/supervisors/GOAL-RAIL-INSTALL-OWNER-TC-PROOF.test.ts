@@ -27,8 +27,12 @@ test('TC measures the oldest pending main landing, requests rail.now and clears 
     return JSON.parse(readFileSync(observationPath(s.dir, agentId), 'utf8'));
   };
   s.land(0); s.land(20);
-  expect((await tick(25, 25)).kpi.opsInstallLagMin).toBe(25);
+  const atLimit = await tick(25, 25);
+  expect(atLimit.kpi.opsInstallLagMin).toBe(25);
+  expect(atLimit.breaches).toEqual([]);
   expect(s.incidents()).toEqual([]);
+  expect(readActs(actsPath(s.dir, 'tc'))).toEqual([]);
+  expect(s.events()).toEqual([]);
   expect(await tick(30, 25)).toMatchObject({ organ: 'tc', outcome: 'breach', kpi: { opsInstallLagMin: 30 },
     breaches: expect.arrayContaining(['ops_install_lag_min 30 > 25']) });
   expect(s.incidents().map(i => i.owner)).toEqual(['RELEASE-ROCKET']);
@@ -41,6 +45,6 @@ test('TC measures the oldest pending main landing, requests rail.now and clears 
   expect(green.kpi.opsInstallLagMin).toBe(0);
   expect(green.breaches).toEqual([]);
   expect(s.incidents()[0]?.state).toBe('resolved');
-  expect(s.events()).toMatchObject([{ topic: 'rail.now', actor: 'TC', why: 'ops_install_lag_min 30 > 25' }]);
+  expect(s.events()).toMatchObject([{ topic: 'rail.now', actor: 'TC', why: 'ops_install_lag_min over 25' }]);
   expect(installLag(Date.UTC(2026, 11, 19), repo, 'bad')).toBeNull();
 }, 30000);

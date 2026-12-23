@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49513-1": {
+      "expect": "green",
+      "reason": "hq-golden-bake --apply stages golden-build-guest.sh and passes bash syntax check with <<-EOF.",
+      "greenSince": "2026-12-23 COREFIX-49513"
+    }
+  }
+}

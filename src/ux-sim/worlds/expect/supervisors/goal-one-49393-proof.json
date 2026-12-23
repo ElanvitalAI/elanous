@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-49393-PROOF": {
+      "expect": "green",
+      "reason": "Generated remote receipts preserve child timeouts and delta kills, and the desk retries them elsewhere without a RED receipt.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

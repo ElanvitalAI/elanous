@@ -116,9 +116,8 @@ export async function listenUnixSocket(opts: UnixSocketServerOpts): Promise<AcpT
   const server: NetServer = createServer((socket) => {
     const peerId = `unix:${opts.path}#${Math.random().toString(36).slice(2, 10)}`;
     const conn = socketToConnection(socket, peerId);
-    Promise.resolve(opts.onConnection(conn)).catch(() => {
-      // Handler errors must not bring the listener down.
-    });
+    // Handler errors must not bring the listener down. Thrown at once, Bun 1.5 (like Node) hands them to the process.
+    void (async () => opts.onConnection(conn))().catch(() => {});
   });
 
   await new Promise<void>((res, rej) => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-FB497EC22C17A015326F-PROOF": {
+      "expect": "green",
+      "reason": "runAgentMission forwards deps.codexHomePorts into resolveBackendSpawn/applyCodexCliHome so isolated Codex mission tests do not depend on host account policy (#52626); and FU-MAIN-FB497EC22C17A015326F re-places after first capsule abort and harvests with PR #52626 open.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

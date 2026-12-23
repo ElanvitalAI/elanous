@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { valid } from 'semver';
@@ -250,6 +250,10 @@ export function parseRemoteTargetReports(
   rawStdout: string,
   targets: readonly RolloutTarget[],
   expectedVersion: string,
+  missingFallback: { readonly stage: RolloutTargetStage; readonly reason: string } = {
+    stage: 'install',
+    reason: 'missing-target-report',
+  },
 ): RolloutTargetResult[] {
   const byId = new Map<string, RolloutTargetResult>();
   const requested = new Map(targets.map((t) => [t.id, t]));
@@ -303,8 +307,8 @@ export function parseRemoteTargetReports(
     id: t.id,
     host: t.host,
     status: 'failed',
-    stage: 'install',
-    reason: 'missing-target-report',
+    stage: missingFallback.stage,
+    reason: missingFallback.reason,
     exitCode: null,
     verifiedBeforeExecution: false,
   });
@@ -452,44 +456,71 @@ export async function resolveOfficialWindowsInstaller(opts: {
   }
 
   mkdirSync(opts.stagingDir, { recursive: true });
+  const runStageDir = mkdtempSync(join(opts.stagingDir, 'rollout-'));
   const installerName = basename(feed.path);
-  const stagedPath = join(opts.stagingDir, installerName);
-  // ps1-encoding: not-ps1 downloaded Windows installer executable
-  writeFileSync(stagedPath, bytes);
+  const stagedPath = join(runStageDir, installerName);
+  try {
+    // ps1-encoding: not-ps1 downloaded Windows installer executable
+    writeFileSync(stagedPath, bytes);
 
-  const expectedSize = feed.files[0]?.size;
-  const sha512Ok = expectedSize !== undefined && await verifyFeedArtifact(stagedPath, feed.sha512, expectedSize);
-  const digests = computeArtifactDigests(stagedPath);
-  if (!sha512Ok || digests.sha256Hex.toLowerCase() !== row.sha256.toLowerCase()) {
-    rmSync(stagedPath, { force: true });
-    return { ok: false, feedUrl: row.url, stage: 'verify', reason: 'hash-mismatch' };
+    const expectedSize = feed.files[0]?.size;
+    const sha512Ok = expectedSize !== undefined && await verifyFeedArtifact(stagedPath, feed.sha512, expectedSize);
+    const digests = computeArtifactDigests(stagedPath);
+    if (!sha512Ok || digests.sha256Hex.toLowerCase() !== row.sha256.toLowerCase()) {
+      rmSync(runStageDir, { recursive: true, force: true });
+      return { ok: false, feedUrl: row.url, stage: 'verify', reason: 'hash-mismatch' };
+    }
+
+    const sig = opts.verifySignature
+      ? await opts.verifySignature(stagedPath, publisher)
+      : await defaultVerifyInstallerSignature(stagedPath, publisher, {
+          env: opts.env,
+          verifyScriptPath: opts.verifyScriptPath,
+          verifyModulePath: opts.verifyModulePath,
+          runPowerShell: opts.runPowerShell,
+          timeoutMs: policy.operationTimeoutMs,
+        });
+
+    if (!sig.valid || sig.timestamped !== true || (sig.publisher && sig.publisher !== publisher)) {
+      rmSync(runStageDir, { recursive: true, force: true });
+      return { ok: false, feedUrl: row.url, stage: 'verify', reason: 'signature-invalid' };
+    }
+
+    return {
+      ok: true,
+      feedUrl: row.url,
+      installerPath: stagedPath,
+      installerName,
+      version: feed.version,
+      sha256: digests.sha256Hex,
+      sha512: digests.sha512Base64,
+      publisher,
+    };
+  } catch (err) {
+    rmSync(runStageDir, { recursive: true, force: true });
+    throw err;
   }
+}
 
-  const sig = opts.verifySignature
-    ? await opts.verifySignature(stagedPath, publisher)
-    : await defaultVerifyInstallerSignature(stagedPath, publisher, {
-        env: opts.env,
-        verifyScriptPath: opts.verifyScriptPath,
-        verifyModulePath: opts.verifyModulePath,
-        runPowerShell: opts.runPowerShell,
-        timeoutMs: policy.operationTimeoutMs,
-      });
+/** Compute overall PowerShell process timeout budget across sequential per-batch connect/copy and parallel install. */
+export function computeRolloutProcessTimeoutMs(
+  targetCount: number,
+  throttleLimit: number,
+  operationTimeoutMs: number,
+): number {
+  const safeTargets = Math.max(1, Math.trunc(targetCount));
+  const safeThrottle = Math.max(1, Math.trunc(throttleLimit));
+  const safeOp = Math.max(1000, Math.trunc(operationTimeoutMs));
+  const batches = Math.ceil(safeTargets / safeThrottle);
+  return Math.min(2_147_483_647, Math.max(safeOp, (safeTargets * 2 + batches) * safeOp));
+}
 
-  if (!sig.valid || sig.timestamped !== true || (sig.publisher && sig.publisher !== publisher)) {
-    rmSync(stagedPath, { force: true });
-    return { ok: false, feedUrl: row.url, stage: 'verify', reason: 'signature-invalid' };
-  }
-
-  return {
-    ok: true,
-    feedUrl: row.url,
-    installerPath: stagedPath,
-    installerName,
-    version: feed.version,
-    sha256: digests.sha256Hex,
-    sha512: digests.sha512Base64,
-    publisher,
-  };
+function extractExecStdout(err: unknown): string {
+  if (!err || typeof err !== 'object') return '';
+  const stdout = (err as { stdout?: unknown }).stdout;
+  if (typeof stdout === 'string') return stdout;
+  if (Buffer.isBuffer(stdout)) return stdout.toString('utf8');
+  return '';
 }
 
 function summarizeCounts(targets: readonly RolloutTargetResult[]): RolloutCounts {
@@ -598,26 +629,33 @@ export async function deployElanousRollout(options: DeployElanousRolloutOptions)
         ...(options.env ?? process.env),
         ELANOUS_ROLLOUT_TARGETS: JSON.stringify(targets),
       };
-      const run = options.runPowerShell ?? ((file, psArgs, env) => defaultRunPowerShell(file, psArgs, env, operationTimeoutMs));
+      const processTimeoutMs = computeRolloutProcessTimeoutMs(targets.length, throttleLimit, operationTimeoutMs);
+      const run = options.runPowerShell ?? ((file, psArgs, env) => defaultRunPowerShell(file, psArgs, env, processTimeoutMs));
       try {
         const stdout = await spawnWindowsPowerShell(run, args, psEnv);
         results = parseRemoteTargetReports(stdout, targets, resolved.version);
-      } catch {
+      } catch (err) {
         remotingReason = 'remoting-process-failed';
-        results = targets.map((t) => ({
-          id: t.id,
-          host: t.host,
-          status: 'failed',
-          stage: 'connect',
-          reason: 'remoting-process-failed',
-          exitCode: null,
-          verifiedBeforeExecution: false,
-        }));
+        const partialStdout = extractExecStdout(err);
+        results = partialStdout.trim()
+          ? parseRemoteTargetReports(partialStdout, targets, resolved.version, {
+              stage: 'connect',
+              reason: 'remoting-process-failed',
+            })
+          : targets.map((t) => ({
+              id: t.id,
+              host: t.host,
+              status: 'failed',
+              stage: 'connect',
+              reason: 'remoting-process-failed',
+              exitCode: null,
+              verifiedBeforeExecution: false,
+            }));
       }
     }
   } finally {
     if (!options.keepStagedInstaller) {
-      rmSync(resolved.installerPath, { force: true });
+      rmSync(dirname(resolved.installerPath), { recursive: true, force: true });
     }
   }
 

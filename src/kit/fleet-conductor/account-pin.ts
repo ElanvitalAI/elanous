@@ -1,4 +1,5 @@
 import type { FleetConductorPolicy } from './index.js';
+import { PAID_FALLBACK_ENV, paysCredits } from '../resource-facts/paid-provider.js';
 import type { MissionBrain } from './mission-brain.js';
 
 const SAFE = /^[A-Za-z0-9._-]+$/;
@@ -7,7 +8,7 @@ const SAFE = /^[A-Za-z0-9._-]+$/;
  *  `relay` = HQ's session thought, so the worker host's record says nothing about it. */
 export interface CapsuleBrain { route: string; payer: string; model?: string; account?: string; relay?: true }
 /** Subscriptions that think for the code subagents already out: `busy` are taken last, `full` not at all. */
-export interface BrainSpread { readonly busy: readonly string[]; readonly full: readonly string[] }
+export interface BrainSpread { readonly busy: readonly string[]; readonly full: readonly string[]; /** goals running in capsules now, per payer */ readonly inBody?: Readonly<Record<string, number>> }
 export const brainKey = (payer: string, account?: string | null): string => account ? `${payer}:${account}` : payer;
 export interface CapsulePin { account: string | null; why: string; env?: Record<string, string>; brain?: CapsuleBrain; pace?: number | null;
   /** the routes the worker may try, in the door's order (its ladder) */ ladder?: readonly string[];
@@ -20,13 +21,19 @@ type PinPick = { verdict: string; provider: string | null; account: string | nul
  *  `implement` ask as a mission): an HQ relay session · a named codex account · any other route as the env the brain-supply receipt
  *  uses · nobody = `wait`, never codex by default. `brain` absent = a world without the door (sims): the policy account. */
 export function accountPinFor(preemptible: boolean, acc: FleetConductorPolicy['placement']['account'],
-  pick: (provider: string) => PinPick, relay?: RelayPinFacts, brain?: MissionBrain | { readonly wait: string }): CapsulePin {
+  pick: (provider: string) => PinPick, relay?: RelayPinFacts, brain?: MissionBrain | { readonly wait: string }, requireBrain = false): CapsulePin {
+  if (requireBrain && (!brain || 'wait' in brain)) {
+    const why = brain && 'wait' in brain ? brain.wait : 'no verified capsule brain';
+    return { account: null, why, wait: why };
+  }
   const said = brain && !('wait' in brain) ? { brain: { route: brain.route!, payer: brain.payer!, ...(brain.model ? { model: brain.model } : {}), ...(brain.account ? { account: brain.account } : {}),
     ...(brain.door === 'relay' ? { relay: true as const } : {}) }, pace: brain.pace } : {};
   if (preemptible && acc.preemptible.provider === ACP_HQ_RELAY) {
     const pin = relayPin(acc.preemptible, pick, relay);
+    if (requireBrain && !pin.env?.ELANOUS_BRAIN_RELAY_URL) return { account: null, why: pin.why, wait: pin.why };
     return pin.env?.ELANOUS_BRAIN_RELAY_URL ? { ...pin, ...said } : pin;
   }
+  if (preemptible && requireBrain) return { account: null, why: 'gateway requires an HQ relay brain', wait: 'gateway requires an HQ relay brain' };
   if (preemptible) return preemptiblePin(pick(acc.preemptible.provider), acc.preemptible);
   if (!brain) {
     const p = pick(acc.provider);
@@ -41,10 +48,11 @@ export function accountPinFor(preemptible: boolean, acc: FleetConductorPolicy['p
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { resolveBrain, seedBrainEnv } = require('../brain-supply/live.js') as typeof import('../brain-supply/live.js');
   const entry = resolveBrain(brain.route!);
+  const stays: Record<string, string> = paysCredits(entry?.provider ?? brain.payer!) ? {} : { [PAID_FALLBACK_ENV]: '0' };
   // A named account keeps its pin beside the route: the worker refuses a production capsule whose brain it cannot name (#49850).
-  if (brain.account) return { account: brain.account, why: brain.why, ...(entry ? { env: { [acc.env]: brain.account, ...seedBrainEnv(entry) } } : {}), ladder: [brain.route!, ...ladder], ...said };
+  if (brain.account) return { account: brain.account, why: brain.why, ...(entry ? { env: { [acc.env]: brain.account, ...seedBrainEnv(entry), ...stays } } : {}), ladder: [brain.route!, ...ladder], ...said };
   if (!entry || !/^[A-Za-z0-9._:/-]+$/.test(entry.model)) { const wait = `${brain.route}: no capsule brain env for this route`; return { account: null, why: wait, wait }; }
-  return { account: null, why: brain.why, env: seedBrainEnv(entry), ladder: [brain.route!, ...ladder], ...said };
+  return { account: null, why: brain.why, env: { ...seedBrainEnv(entry), ...stays }, ladder: [brain.route!, ...ladder], ...said };
 }
 
 /** SPOT-IMPLEMENT-ROLE (pure): the pin of a preemptible host — the provider/model the llm-accounts route picked, as the capsule's brain
@@ -61,7 +69,8 @@ export const ACP_HQ_RELAY = 'acp-hq-relay';
 export interface RelayPinFacts { readonly url: string | null; readonly backend: string | null; readonly why: string }
 
 /** HQ-ACP-RELAY (pure): the pin of a preemptible host when the relay is the spot brain — model `hq:<backend>` ⊕ the relay URL ⊕ the
- *  fallback brain (the `fallback_provider` pick) for a refused / failed relayed turn. No relay up = the fallback pin alone (as before). */
+ *  fallback brain (the `fallback_provider` pick) for a refused / failed relayed turn. The body was given a subscription, so a pick that costs
+ *  credits is named but not used (PAID_FALLBACK_ENV). No relay up = the fallback pin alone (as before). */
 export function relayPin(pe: FleetConductorPolicy['placement']['account']['preemptible'],
   pick: (provider: string) => { verdict: string; provider: string | null; model: string | null; why: string }, relay?: RelayPinFacts): { account: null; why: string; env?: Record<string, string> } {
   const fbProvider = pe.fallbackProvider ?? 'openrouter';
@@ -74,7 +83,7 @@ export function relayPin(pe: FleetConductorPolicy['placement']['account']['preem
     env: {
       [pe.providerEnv]: fb.env?.[pe.providerEnv] ?? fbProvider,
       [pe.modelEnv]: `hq:${relay.backend}`,
-      ELANOUS_BRAIN_RELAY_URL: relay.url,
+      ELANOUS_BRAIN_RELAY_URL: relay.url, [PAID_FALLBACK_ENV]: '0',
       ...(fb.env?.[pe.modelEnv] ? { ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: fb.env[pe.modelEnv]! } : {}),
     },
   };

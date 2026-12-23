@@ -1,7 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: ATELIER-ENGINE-MESHY
-    module: src/ux-sim/sim-world/desktop/atelier-engine-meshy.ts
-  - id: ATELIER-ENGINE-MESHY-EDGES
-    module: src/ux-sim/sim-world/desktop/atelier-engine-meshy.ts

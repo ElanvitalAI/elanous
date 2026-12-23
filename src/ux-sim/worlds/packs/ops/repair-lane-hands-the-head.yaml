@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: REPAIR-LANE-HANDS-THE-HEAD
+    module: src/ux-sim/sim-world/ops/repair-lane-hands-the-head.ts

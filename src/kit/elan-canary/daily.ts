@@ -24,7 +24,7 @@ export interface CanaryRow {
   completionRate: number | null; hintFreeCompletionRate: number | null; reason: string;
 }
 export async function runDailyCanary(opts: {
-  stateRoot: string; open?: typeof openTemplateElan; now?: () => Date; policy?: CanaryPolicy;
+  stateRoot: string; open?: typeof openTemplateElan; now?: () => Date; policy?: CanaryPolicy; repo?: () => string | null;
 }): Promise<CanaryRow> {
   const policy = opts.policy ?? loadCanaryPolicy();
   const now = opts.now ?? (() => new Date());
@@ -41,8 +41,10 @@ export async function runDailyCanary(opts: {
     debug.log('elan.canary', 'daily.started', { day });
     try {
       const open = opts.open ?? (await import('../../loop-agent/v5/elan-template-run.js')).openTemplateElan;
-      // No area, workdir, approvals, steer notes or model override: the world supplies context.
-      const opened = await open(policy.template, { goal: policy.goal, owner: policy.owner, doneWhen: policy.doneWhen });
+      // No area, workdir, approvals, steer notes or model override: the world supplies context. Only the repo is named: the trigger runs in
+      // the installed package, which is no git checkout, and a code Elan was refused there every day (12-23, first sample).
+      const repo = opts.repo ? opts.repo() : (await import('../../land-graph/land-repo.js')).liveLandRepo().root;
+      const opened = await open(policy.template, { goal: policy.goal, owner: policy.owner, doneWhen: policy.doneWhen }, repo ? { cwd: repo } : {});
       if ('refused' in opened) throw new Error(opened.refused);
       row.runId = opened.handle.id;
       db.query('UPDATE days SET row = ? WHERE day = ?').run(JSON.stringify(row), day);

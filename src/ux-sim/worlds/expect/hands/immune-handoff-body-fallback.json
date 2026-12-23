@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/IMMUNE-HANDOFF-BODY-FALLBACK": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A primary handoff body that never acknowledges moves the next attempt to fallback level 1 (COS), the fallback body closes the same failure id, and an acknowledging primary keeps its repair."
+    }
+  }
+}

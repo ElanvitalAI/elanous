@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SPOT-RANK-BY-DESK-SLOT, module: src/ux-sim/sim-world/supervisors/SPOT-RANK-BY-DESK-SLOT.ts }

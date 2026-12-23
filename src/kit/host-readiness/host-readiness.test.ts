@@ -7,7 +7,7 @@ import { loadHostTagSchema } from '../resource-facts/host-tags.js';
 import { planHostWrite } from '../../resource-ledger/host-registry.js';
 import {
   judgeReadiness, liveReadinessGate, loadReadinessPolicy, nodeMajor, parseProbe, parseReadinessPolicy, probeScript, readinessBlocks, readinessCurrent,
-  readinessPolicyPath, readinessRowOf, type ReadinessRow,
+  readinessPolicyPath, readinessReplaceOf, readinessRowOf, type ReadinessRow,
 } from './index.js';
 import { rowFor, sweepReadiness, sweepTargets } from './live.js';
 import { sweepStep, verifyStep } from '../../../graphs/loop-agents/guardian/nodes/host-readiness.js';
@@ -51,22 +51,33 @@ describe('HOST-READINESS-GATE policy', () => {
     expect(s.split('\n')[0]).toBe(`PATH="${P.sweep.pathPrefix}:$PATH"; export PATH`);
     for (const k of ['bun=', 'node=', 'git=', 'tailnet=', 'repo=', 'modules=', 'native=', 'disk_free_kb=', 'mem_total_kb=', 'epoch=']) expect(s).toContain(k);
     expect(s).toContain("require('node-pty');");
+    expect(s).toContain('echo pty_spawn=missing:node_modules');
+    expect(s).toContain('echo pty_spawn=missing:node-pty');
     expect(s).toContain('M=; if [ -n "$R" ] && [ -d "$R/node_modules" ]; then M="$R"; fi');
     expect(s).not.toMatch(/\binstall\b|tar |curl /u);   // the probe changes nothing on the host
   });
 });
 
 describe('judge', () => {
+  test('SPOT-READY-REQUIRES-DEPS-INSTALLED: no node_modules fails pty_spawn instead of leaving it unmeasured', () => {
+    const j = judgeReadiness(parseProbe(Object.entries({ ...GOOD, modules: '', native: 'skip' }).map(([k, v]) => `${k}=${v}`).join('\\n') + '\\npty_spawn=missing:node_modules'), P, 0);
+    expect(j.verdict).toBe('not-ready');
+    expect(j.failed).toContain('node_modules');
+    expect(j.checks.find(c => c.id === 'pty_spawn')).toMatchObject({ ok: false, required: true });
+    const loaded = judgeReadiness({ ...GOOD, pty_spawn: 'missing:node-pty' }, P, 0);
+    expect(loaded.checks.find(c => c.id === 'pty_spawn')?.ok).toBe(false);
+    expect(judgeReadiness({ ...GOOD, pty_spawn: 'ok' }, P, 0).checks.find(c => c.id === 'pty_spawn')?.ok).toBe(true);
+  });
   test('the 12-18 spot (bun, no node, nothing installed) is not ready on node ⊕ node_modules', () => {
     const j = judgeReadiness(parseProbe(Object.entries({ ...GOOD, node: '', modules: '', native: 'skip' }).map(([k, v]) => `${k}=${v}`).join('\n')), P, 1);
     expect(j.verdict).toBe('not-ready');
-    expect(j.failed).toEqual(['node', 'node_modules']);
+    expect(j.failed).toEqual(['node', 'node_modules', 'pty_spawn']);
   });
   test('a node below the minimum major · low disk · clock skew each fail · a full host is ready', () => {
-    expect(judgeReadiness({ ...GOOD, node: 'v18.19.1' }, P, 0).failed).toEqual(['node']);
-    expect(judgeReadiness({ ...GOOD, disk_free_kb: String(5 * 1048576) }, P, 0).failed).toEqual(['disk']);
-    expect(judgeReadiness(GOOD, P, P.maxSkewS + 1).failed).toEqual(['clock']);
-    expect(judgeReadiness(GOOD, P, 0)).toMatchObject({ verdict: 'ready', failed: [] });
+    expect(judgeReadiness({ ...GOOD, node: 'v18.19.1', pty_spawn: 'ok' }, P, 0).failed).toEqual(['node']);
+    expect(judgeReadiness({ ...GOOD, disk_free_kb: String(5 * 1048576), pty_spawn: 'ok' }, P, 0).failed).toEqual(['disk']);
+    expect(judgeReadiness({ ...GOOD, pty_spawn: 'ok' }, P, P.maxSkewS + 1).failed).toEqual(['clock']);
+    expect(judgeReadiness({ ...GOOD, pty_spawn: 'ok' }, P, 0)).toMatchObject({ verdict: 'ready', failed: [] });
     expect(nodeMajor('v26.13.0')).toBe(26);
   });
 });
@@ -127,6 +138,35 @@ describe('sweep rows', () => {
   test('targets = active non-HQ workers the pulse does not call unhealthy', () => {
     const h = (over: Partial<HostFact>): HostFact => ({ host: 'x', roles: ['gate'], paid: false, paidApproved: false, hq: false, health: 'healthy', priority: 1, ncpu: 8, note: null, source: 'ledger', ...over });
     expect(sweepTargets([h({ host: 'a' }), h({ host: 'hq', hq: true }), h({ host: 'down', health: 'unhealthy' }), h({ host: 'svc', roles: [] })]).map(x => x.host)).toEqual(['a']);
+  });
+  test('SPOT-NOT-READY-REPLACE-AGE: repeated not-ready sweeps preserve first not-ready time until replace_after_min, and ready clears it', () => {
+    const gate = liveReadinessGate(Date.parse('2026-12-22T00:00:00.000Z'), []);
+    const policy = gate.policy!;
+    const contract = gate.contract!;
+    const t0 = '2026-12-22T00:00:00.000Z';
+    const t8 = '2026-12-22T00:08:00.000Z';
+    const t15 = '2026-12-22T00:15:00.000Z';
+    const t20 = '2026-12-22T00:20:00.000Z';
+    const t22 = '2026-12-22T00:22:00.000Z';
+    const spot: HostFact = { host: 'spot-age-1', roles: ['gate'], paid: false, paidApproved: false, hq: false, health: 'healthy', priority: 1, ncpu: 8, note: null, source: 'ledger', preemptible: true };
+    const r0 = rowFor({ ...base, host: 'spot-age-1', outcome: 'not-ready', failed: ['node'], measuredAt: t0 }, spot, policy)!;
+    expect(r0.notReadySince).toBe(t0);
+    // Past half-life (7m30s): row is refreshed (at=t8), but notReadySince stays t0
+    const r8 = rowFor({ ...base, host: 'spot-age-1', outcome: 'not-ready', failed: ['node'], measuredAt: t8 }, { ...spot, readiness: r0 }, policy)!;
+    expect(r8.at).toBe(t8);
+    expect(r8.notReadySince).toBe(t0);
+    expect(readinessReplaceOf([{ ...spot, readiness: r8 }], gate.done, contract, Date.parse(t8))).toEqual({});
+    // At 15m (replace_after_min): row is refreshed (at=t15), notReadySince stays t0, and spot becomes eligible for replacement
+    const r15 = rowFor({ ...base, host: 'spot-age-1', outcome: 'not-ready', failed: ['node'], measuredAt: t15 }, { ...spot, readiness: r8 }, policy)!;
+    expect(r15.at).toBe(t15);
+    expect(r15.notReadySince).toBe(t0);
+    expect(Object.keys(readinessReplaceOf([{ ...spot, readiness: r15 }], gate.done, contract, Date.parse(t15)))).toEqual(['spot-age-1']);
+    // Returning to ready clears notReadySince; a subsequent not-ready starts a fresh timestamp
+    const r20 = rowFor({ ...base, host: 'spot-age-1', outcome: 'ready', failed: [], measuredAt: t20 }, { ...spot, readiness: r15 }, policy)!;
+    expect(r20.notReadySince).toBeUndefined();
+    const r22 = rowFor({ ...base, host: 'spot-age-1', outcome: 'not-ready', failed: ['disk'], measuredAt: t22 }, { ...spot, readiness: r20 }, policy)!;
+    expect(r22.notReadySince).toBe(t22);
+    expect(readinessReplaceOf([{ ...spot, readiness: r22 }], gate.done, contract, Date.parse(t22))).toEqual({});
   });
 });
 

@@ -1,0 +1,13 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SHIP-WAIT-WITHOUT-BODY-PROOF
+    module: src/ux-sim/sim-world/ops/ship-wait-without-body.ts
+  - id: SHIP-WAIT-WITHOUT-BODY-PROOF-NEVER-CONFIRMED
+    module: src/ux-sim/sim-world/ops/ship-wait-without-body.ts
+  - id: SHIP-WAIT-WITHOUT-BODY-PROOF-SENDER-RESTART
+    module: src/ux-sim/sim-world/ops/ship-wait-without-body.ts
+  - id: SHIP-WAITS-NOT-LOST-PROOF
+    module: src/ux-sim/sim-world/ops/ship-wait-without-body.ts
+  - id: SHIP-QUEUE-ALWAYS-HAS-A-SENDER-PROOF
+    module: src/ux-sim/sim-world/ops/ship-wait-without-body.ts

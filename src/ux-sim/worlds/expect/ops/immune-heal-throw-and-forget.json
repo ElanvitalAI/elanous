@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/IMMUNE-HEAL-THROW-AND-FORGET": {
+      "expect": "green",
+      "greenSince": "2026-12-22 IMMUNE-HEAL-THROW-AND-FORGET",
+      "cell": "IMMUNE-HEAL-THROW-AND-FORGET",
+      "reason": "Synthetic fault intake -> repair -> probe -> world write -> single automatic return to original position; failed repair hands off and retries without caller intervention."
+    }
+  }
+}

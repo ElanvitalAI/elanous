@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-RECIPE-OLD-FORMAT-GUIDE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Old-format recipes are kept and every entrance gives the same guide."
+    }
+  }
+}

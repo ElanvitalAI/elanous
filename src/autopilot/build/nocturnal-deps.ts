@@ -18,6 +18,7 @@ import { recordAutonomousActionSafe } from '../../domains/autonomy-log.js';
 import { makePrManager, type PrManager } from '../pr-manager.js';
 import { debug } from '../../debug/log.js';
 import { lookupLlmTierSpec } from '../../model-tier/index.js';
+import { rotatedCodexChildEnv } from '../../oauth/codex-account-store.js';
 
 export interface NocturnalDepsOptions {
   repoRoot: string;
@@ -68,7 +69,7 @@ function runDelegate(repoRoot: string, cwd: string, prompt: string, backend: str
   }
   try {
     if (backend === 'codex-app-server' || backend === 'codex') {
-      execFileSync('codex', ['exec', '--skip-git-repo-check', prompt], { cwd, stdio, timeout: 900_000 });
+      execFileSync('codex', ['exec', '--skip-git-repo-check', prompt], { cwd, stdio, timeout: 900_000, env: { ...process.env, ...rotatedCodexChildEnv() } });
     } else if (backend === 'elanous-self' || backend.startsWith('elanous-self:')) {
       // 모델 기본 = codex 사다리 balanced 칸(옛 gpt-5.6-terra 자리 · GPT-6 에는 terra 가 없다). 'elanous-self:opus' 등으로 override.
       const model = backend.includes(':') ? backend.slice(backend.indexOf(':') + 1) : lookupLlmTierSpec('openai-codex', 'balanced').model;

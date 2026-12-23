@@ -37,6 +37,8 @@ export interface RelayPolicy {
   readonly queueWaitSec: number;
   /** every brain is full: the capsule is told at once to ask again after this long (until queue_wait_sec is over) */
   readonly fullRetrySec: number;
+  /** how long a body goes on asking a full relay before it ends · 0 = as long as queue_wait_sec; a review never waits (its placement asks again) */
+  readonly bodyFullWaitSec: number;
   /** one relayed turn's upper bound — past it the HQ session is cancelled and the capsule falls back */
   readonly turnTimeoutSec: number;
   /** how long a turn parked on a tool call waits for the capsule's result — a preempted capsule never leaves a session on HQ longer */
@@ -45,9 +47,15 @@ export interface RelayPolicy {
   readonly cooldownSec: number;
   /** relayed turns one capsule may hold at once (fairness between capsules) */
   readonly perCapsuleMax: number;
+  /** RELAY-CODEX-PER-MEMBER: a conversation keeps its codex account past the account's line up to this percent, then it waits */
+  readonly codexHoldPercent: number;
+  /** RELAY-CODEX-PER-MEMBER: how long a silent conversation's codex account pin is kept */
+  readonly codexPinKeepMs: number;
   readonly listenPort: number;
   /** one relayed request body's upper bound (the whole conversation travels each turn) */
   readonly maxRequestBytes: number;
+  /** The conversation a relayed body may keep: at or below the smallest window of the backends, since any of them may serve the next turn. */
+  readonly contextTokens: number;
   /** the provider the capsule falls back to (the existing spot brain · its key arrives by `eln secret lease`) */
   readonly fallbackProvider: string;
   /** BRAIN-DOOR (대표 12-06 15:1x «모든 몸의 단일 두뇌 문»): per body kind, where its brain is the relay — `off` · `remote` (a body on a
@@ -55,8 +63,16 @@ export interface RelayPolicy {
   readonly bodies: Readonly<Record<string, RelayBodyMode>>;
   /** Review can disable spill. Other bodies use the relay's spill order. */
   readonly bodySpill?: Readonly<{ review?: 'none' }>;
-  /** SPOT-AGY-RELAY: a rented spot thinks with its own key, on this one backend · absent = spots get no key */
-  readonly spotKey?: Readonly<{ backend: string; ttlMs: number }>;
+  /** SPOT-AGY-RELAY: a rented spot thinks with its own key, on these backends only · absent = spots get no key */
+  readonly spotKey?: Readonly<{ backends: readonly string[]; ttlMs: number; notice: Readonly<{ maxBytes: number; perMin: number; askMs: number; adviceMs: number }> }>;
+}
+
+/** SPOT-KEY-BACKENDS: what a spot's key may ever open (crown: agy 12-22, codex 12-23). Another subscription needs that approval first. */
+export const SPOT_KEY_BACKENDS: readonly string[] = ['agy', 'codex'];
+
+/** What a spot's key opens now: on the key AND in the policy. HQ's door, the brain choice and the room count all ask this one. */
+export function spotKeyOpens(key: { readonly backends?: readonly string[] }, policy: Pick<RelayPolicy, 'spotKey'>): string[] {
+  return (key.backends ?? []).filter(id => policy.spotKey?.backends.includes(id));
 }
 
 export const REVIEW_RELAY_CAPSULE_PREFIX = 'review:';
@@ -66,8 +82,8 @@ export type RelayBodyMode = 'off' | 'remote' | 'all';
 export const RELAY_BODY_MODES: readonly RelayBodyMode[] = ['off', 'remote', 'all'];
 
 export const RELAY_OFF: RelayPolicy = Object.freeze({
-  enabled: false, order: [], backends: {}, queueWaitSec: 60, fullRetrySec: 10, turnTimeoutSec: 900, toolResultWaitSec: 300, cooldownSec: 300,
-  perCapsuleMax: 1, listenPort: 7841, maxRequestBytes: 8 * 1024 * 1024, fallbackProvider: 'openrouter', bodies: {}, bodySpill: {},
+  enabled: false, order: [], backends: {}, queueWaitSec: 60, fullRetrySec: 10, bodyFullWaitSec: 0, turnTimeoutSec: 900, toolResultWaitSec: 300, cooldownSec: 300,
+  perCapsuleMax: 1, codexHoldPercent: 97, codexPinKeepMs: 24 * 3_600_000, listenPort: 7841, maxRequestBytes: 8 * 1024 * 1024, contextTokens: 200_000, fallbackProvider: 'openrouter', bodies: {}, bodySpill: {},
 });
 
 type Obj = Record<string, unknown>;
@@ -133,10 +149,15 @@ export function parseRelayPolicy(doc: unknown, file = 'mix.yaml', catalog?: LlmC
   const k = raw.spot_key;
   let spotKey: RelayPolicy['spotKey'];
   if (k !== undefined) {
-    const ok = isObj(k) && typeof k.enabled === 'boolean' && typeof k.backend === 'string' && !!backends[k.backend]
-      && typeof k.ttl_min === 'number' && Number.isInteger(k.ttl_min) && k.ttl_min >= 1;
-    if (!ok) errors.push(`${file} hq_relay.spot_key: { enabled, backend, ttl_min } with a declared backend`);
-    else if (k.enabled) spotKey = { backend: k.backend as string, ttlMs: (k.ttl_min as number) * 60_000 };
+    // the operating-value ledger holds a list as «agy,codex»
+    const listed = isObj(k) ? k.backends : undefined, list = typeof listed === 'string' ? listed.split(',').map(x => x.trim()).filter(Boolean) : listed;
+    const ok = isObj(k) && typeof k.enabled === 'boolean' && Array.isArray(list) && list.length > 0
+      && list.every(id => typeof id === 'string' && SPOT_KEY_BACKENDS.includes(id) && !!backends[id])
+      && typeof k.ttl_min === 'number' && Number.isInteger(k.ttl_min) && k.ttl_min >= 1
+      && isObj(k.notice) && [k.notice.max_bytes, k.notice.per_min, k.notice.ask_min, k.notice.advice_min].every(v => typeof v === 'number' && Number.isInteger(v) && v >= 1);
+    if (!ok) errors.push(`${file} hq_relay.spot_key: { enabled, backends, ttl_min, notice: { max_bytes, per_min, ask_min, advice_min } } with declared backends out of ${SPOT_KEY_BACKENDS.join(', ')}`);
+    else if (k.enabled) spotKey = { backends: [...new Set(list as string[])], ttlMs: (k.ttl_min as number) * 60_000,
+      notice: (n => ({ maxBytes: n.max_bytes!, perMin: n.per_min!, askMs: n.ask_min! * 60_000, adviceMs: n.advice_min! * 60_000 }))(k.notice as Record<string, number>) };
   }
   const policy: RelayPolicy = {
     capacity,
@@ -146,12 +167,16 @@ export function parseRelayPolicy(doc: unknown, file = 'mix.yaml', catalog?: LlmC
     backends,
     queueWaitSec: n('queue_wait_sec', RELAY_OFF.queueWaitSec, 0),
     fullRetrySec: n('full_retry_sec', RELAY_OFF.fullRetrySec, 1),
+    bodyFullWaitSec: n('body_full_wait_sec', RELAY_OFF.bodyFullWaitSec, 0),
     turnTimeoutSec: n('turn_timeout_sec', RELAY_OFF.turnTimeoutSec, 10),
     toolResultWaitSec: n('tool_result_wait_sec', RELAY_OFF.toolResultWaitSec, 10),
     cooldownSec: n('cooldown_sec', RELAY_OFF.cooldownSec, 0),
     perCapsuleMax: n('per_capsule_max', RELAY_OFF.perCapsuleMax, 1),
+    codexHoldPercent: Math.min(100, n('codex_hold_percent', RELAY_OFF.codexHoldPercent, 1)),
+    codexPinKeepMs: n('codex_pin_keep_hours', RELAY_OFF.codexPinKeepMs / 3_600_000, 1) * 3_600_000,
     listenPort: n('listen_port', RELAY_OFF.listenPort, 1),
     maxRequestBytes: Math.round(n('max_request_mb', RELAY_OFF.maxRequestBytes / (1024 * 1024), 0.1) * 1024 * 1024),
+    contextTokens: Math.floor(n('context_tokens', RELAY_OFF.contextTokens, 1)),
     fallbackProvider,
     bodies,
     bodySpill,
@@ -177,6 +202,21 @@ export function liveRelayPolicy(stateRoot?: string, now?: Date): { policy: Relay
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { llmMixPath } = require('../../kit/resource-facts/llm-mix.js') as typeof import('../../kit/resource-facts/llm-mix.js');
   return loadRelayPolicy(llmMixPath(), { stateRoot, now });
+}
+
+let relayWindow: { path: string; at: number; read: ReturnType<typeof loadRelayPolicy> } | undefined;
+/** The conversation size of `hq:<backend>` from the live policy · null for any other ref. `tokens` null = an unknown brain, and `why`: the policy
+ *  does not declare the name, or nobody can read it (which file, what is wrong). The tool loop asks each turn, so one read serves a minute. */
+export function relayWindowOf(model: string | undefined): { readonly tokens: number } | { readonly tokens: null; readonly why: string } | null {
+  const asked = parseHqRelayRef(model);
+  if (!asked) return null;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { llmMixPath } = require('../../kit/resource-facts/llm-mix.js') as typeof import('../../kit/resource-facts/llm-mix.js');
+  const path = llmMixPath(), at = Date.now();
+  if (!relayWindow || relayWindow.path !== path || at - relayWindow.at > 60_000) relayWindow = { path, at, read: loadRelayPolicy(path) };
+  const { policy: { backends, contextTokens }, errors } = relayWindow.read;
+  if (Object.hasOwn(backends, asked.backend)) return { tokens: contextTokens };
+  return { tokens: null, why: !Object.keys(backends).length && errors.length ? errors.join(' · ') : `${path} declares no relay backend ${asked.backend}` };
 }
 
 /** Route → the model ref the HQ turn runs (an ACP route = `<cli>:<model id>` · any other = the model id). Pure over a route row. */

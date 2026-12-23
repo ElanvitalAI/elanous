@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LEASE-CLOSE-RESTORE-CAS-CONSISTENCY-43630FU": {
+      "expect": "green",
+      "reason": "Ambiguous restoration does not close the writer lease",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

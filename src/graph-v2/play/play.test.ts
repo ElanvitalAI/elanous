@@ -9,7 +9,7 @@ import { loadChaosCatalog } from '../../kit/chaos-drill/catalog.js';
 import { drillLedgerPath, readDrillLedger } from '../../kit/chaos-drill/executor.js';
 import { parseAssumptions } from '../../ux-sim/simkit/assumptions.js';
 import { runEdgeScenarios } from './edges.js';
-import { injectPlayChaos, injectPlayToTest, playWeave, readPlay } from './play.js';
+import { comparePlayWeaves, injectPlayChaos, injectPlayToTest, playWeave, readPlay } from './play.js';
 
 const FIX = join(import.meta.dir, 'fixtures');
 const yaml = readFileSync(join(FIX, 'weave-play-demo.yaml'), 'utf8');
@@ -253,6 +253,35 @@ sets:
   expect(refused.ok).toBe(false);
 });
 
+test('grid: a spot reclaim takes the rework edge and runs the retry on another device', async () => {
+  const ir = [
+    'graph_id: grid-play',
+    'version: 1',
+    'entry_node: work',
+    'terminal_nodes: [done, failed]',
+    'nodes:',
+    '  - { node_id: work, kind: capability, recipe: none, requires: extract.item@1, max_visits: 2, input: { device: spot } }',
+    '  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }',
+    '  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }',
+    'edges:',
+    '  - { from: work, on: outcome, map: { rework: work, ok: done, fail: failed } }',
+  ].join('\n') + '\n';
+  const setOverride = { name: 'grid', grid: { spot: { state: 'reclaimed' }, backup: { state: 'up' } } } as const;
+  const out = await playWeave({ yaml: ir, root: fresh(), setOverride });
+  if (!out.ok) throw new Error([out.error, ...(out.lines ?? [])].join(' · '));
+  expect(out.play.steps.flatMap(s => s.type === 'node-exit' && s.node === 'work' ? [s.outcome] : [])).toEqual(['rework', 'ok']);
+  expect(out.play.status).toBe('done');
+  expect(out.play.costUsd).toBe(0);
+  expect(out.play.grid?.activeLeases).toBe(0);
+  expect(out.play.grid?.events.filter(event => event.phase === 'leased').map(event => event.device)).toEqual(['spot', 'backup']);
+  expect(out.detail.calls).toHaveLength(1);
+
+  const root = fresh();
+  expect(await playWeave({ yaml: ir.replace('device: spot', 'device: missing'), root, setOverride }))
+    .toEqual({ ok: false, error: 'unknown-grid-device: work requests missing' });
+  expect(readdirSync(root)).toEqual([]);
+});
+
 test('chaos yard injects three scoped cards and reports the training ledger', async () => {
   const root = fresh();
   const catalog = loadChaosCatalog();
@@ -286,3 +315,21 @@ test('chaos rejects a node list without a graph and separates simultaneous drill
     expect(new Set(rows.filter(r => r.weaveNode === node).map(r => r.drill)).size).toBe(1);
   }
 });
+
+test('Play A/B compares same seeds and emits deterministic decisions', async () => {
+  const graph = yaml.replace('ok: approve-post, fail: done', 'ok: done, fail: done');
+  const trigger = { url: 'https://example.test/post/1', text: 'example' };
+  const good = { name: 'good', llm: 'stub' as const, trigger };
+  const bad = { name: 'bad', llm: 'stub' as const, trigger, stubs: { fetch: { ok: false, outcome: 'fail' } } };
+  const root = fresh();
+  const opts = { root, seeds: [7], edgeCount: 1 };
+  const better = await comparePlayWeaves({ ...opts, a: { yaml: graph, set: bad }, b: { yaml: graph, set: good } });
+  expect(better.schema).toBe('simkit-ab@1');
+  expect(better.verdict).toBe('b-better');
+  const again = await comparePlayWeaves({ ...opts, a: { yaml: graph, set: bad }, b: { yaml: graph, set: good } });
+  expect(JSON.stringify(again)).toBe(JSON.stringify(better));
+  const regressed = await comparePlayWeaves({ ...opts, a: { yaml: graph, set: good }, b: { yaml: graph, set: bad } });
+  expect(regressed.verdict).toBe('b-regressed');
+  const tie = await comparePlayWeaves({ ...opts, a: { yaml: graph, set: good }, b: { yaml: graph, set: good } });
+  expect(tie.verdict).toBe('tie');
+}, 120_000);

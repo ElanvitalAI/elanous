@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/UNION-PR-ONLY-LIVE-WIRING-ROOT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "UNION-PR-ONLY-LIVE-WIRING: liveUnionImplementation wires --land, land_pr, and system_share_pct against fake git remote, train command, and bodies."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: NO-PR-GOALS-STAY-HOME
+    module: src/ux-sim/sim-world/fleet/NO-PR-GOALS-STAY-HOME.ts

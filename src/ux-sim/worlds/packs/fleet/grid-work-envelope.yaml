@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GRID-ENVELOPE-KEEPS-EVERY-LINE
+    module: src/ux-sim/sim-world/fleet/grid-work-envelope.ts
+  - id: GRID-ENVELOPE-REFUSES-SECRETS
+    module: src/ux-sim/sim-world/fleet/grid-work-envelope.ts

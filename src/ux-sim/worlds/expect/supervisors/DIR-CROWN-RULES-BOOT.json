@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DIR-CROWN-RULES-BOOT": {
+      "expect": "green",
+      "greenSince": "2026-12-19 DIR-CROWN-RULES-BOOT",
+      "reason": "The OP/DIRECTOR boot card carries the OPS-RULES «OP 지휘자 규칙» section across restarts, and a missing file or section raises an alarm line instead of vanishing."
+    }
+  }
+}

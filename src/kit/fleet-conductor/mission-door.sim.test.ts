@@ -22,6 +22,27 @@ const scenarios = [
   { name: 'repair stays on the capsule path', repair: true, reason: 'worker supports HQ relay and HQ is serving' },
 ] as const;
 
+test('conflicting GitHub login evidence is not recorded as a usable native capability', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-native-contradiction-'));
+  try {
+    const dir = join(root, 'state', 'fleet-conductor'); mkdirSync(dir, { recursive: true });
+    const now = new Date('2026-12-07T00:25:00Z'), id = 'EDIT';
+    const goal: GoalRow = { id, title: id, version: 'sim', kind: 'implement', world: 'ops', priority: 'P0', route: 'goal', done: '', why: '', status: 'verified', attempts: 0, at: now.toISOString(), triedHosts: [] }; // 출처: 내부 문서 `WORKER-CONTRACT` · a fresh goal has no attempts
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [id]: goal }, batches: {}, pregates: {} }));
+    writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { implement: 'capsule' }, spot: {} }, limited: {} }));
+    const loaded = loadFleetConductorPolicy(), policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0 } };
+    const ports = { hosts: () => ['synthetic'], preemptible: () => false, githubLogin: () => false,
+      missionAvailable: () => ({ door: 'native', why: 'synthetic capability' }),
+      launchMission: () => ({ ok: true, id: 'synthetic' }), accountPin: () => ({ account: null, why: 'synthetic' }),
+      launch: () => ({ ok: true, detail: 'synthetic' }) } as unknown as ConductorPorts;
+    const d = { dir, now, policy, ports, runId: 'sim' };
+    nodePlace(d);
+    const batch = Object.values(readLedger(d).batches)[0];
+    expect(batch?.executionPath).toBe('capsule');
+    expect(batch?.missionCapability).toBeUndefined();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 for (const scenario of scenarios) test(scenario.name, async () => {
   const root = mkdtempSync(join(tmpdir(), 'fleet-mission-door-'));
   try {
@@ -99,6 +120,7 @@ for (const scenario of scenarios) test(scenario.name, async () => {
 
     if ('door' in scenario) {
       expect(batch).toMatchObject({ executionPath: 'mission', missionDoor: scenario.door });
+      expect(batch.missionCapability).toBe(scenario.door);
       expect(capsuleLaunches).toHaveLength(0);
       if (scenario.door === 'native') {
         expect(launched).toEqual({
@@ -109,7 +131,8 @@ for (const scenario of scenarios) test(scenario.name, async () => {
         expect(leases).toBe(0);
       } else {
         expect(leases).toBe(1);
-        expect(launched).toEqual({ launch: { agent: 'acp-hq-relay', relayUrl }, goalText: expect.stringContaining('commit only'), repairPr: null });
+        expect(batch.relayBackend).toBeTruthy();
+        expect(launched).toEqual({ launch: { agent: 'acp-hq-relay', relayUrl, backend: batch.relayBackend }, goalText: expect.stringContaining('commit only'), repairPr: null });
         expect(launched!.goalText).not.toContain('git push -u origin edit');
         const peer = '100.64.0.7';
         const head = '9'.repeat(40);
@@ -137,6 +160,7 @@ for (const scenario of scenarios) test(scenario.name, async () => {
       }
     } else {
       expect(batch).toMatchObject({ executionPath: 'capsule' });
+      expect(batch.missionCapability).toBe('quota' in scenario || repair ? 'relay' : undefined);
       expect(launched).toBeUndefined();
       expect(leases).toBe('leaseRefused' in scenario ? 1 : 0);
       if (!('quota' in scenario) && !repair) {

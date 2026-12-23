@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESIGN-PALETTE-SAVE-SCOPE
+    module: src/ux-sim/sim-world/desktop/design-palette-save-scope.ts

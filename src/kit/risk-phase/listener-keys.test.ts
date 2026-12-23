@@ -105,8 +105,11 @@ const PRODUCERS: Record<string, { file: string; text: string; sample: string }> 
   'baton-return-missed': { file: 'src/els/baton.ts', text: "BATON_RETURN_MISSED_KEY = 'els-baton-return-missed:OP'", sample: 'els-baton-return-missed:OP' },
   'remote-build-lag': { file: 'src/els/update-all.ts', text: "BUILD_LAG_INCIDENT_KIND = 'remote-build-lag'", sample: 'remote-build-lag:wM:p6' },
   'unregistered-ops-script': { file: 'graphs/policies/ops-work.yaml', text: "key_prefix: 'unregistered-ops-script:'", sample: 'unregistered-ops-script:scripts/x.sh' },
-  'capsule-failing': { file: 'src/loop-agent/v3/scale-dispatch.ts', text: '`capsule-failing:${id}`', sample: 'capsule-failing:judge' },
+  'capsule-failing': { file: 'src/loop-agent/v3/scale-dispatch-health.ts', text: '`capsule-failing:${id}`', sample: 'capsule-failing:judge' },
   'land-lane-host-dropped': { file: 'src/kit/stage-slots/live.ts', text: '`land-lane-host-dropped:${host}`', sample: 'land-lane-host-dropped:aws1' },
+  'fleet-spot-starved': { file: 'src/kit/fleet-spot-kpi/index.ts', text: "key:`${c.key}:${generation}`", sample: 'fleet-spot-starved:1' },
+  'fleet-spot-idle': { file: 'src/kit/fleet-spot-kpi/index.ts', text: "key:'fleet-spot-idle'", sample: 'fleet-spot-idle:1' },
+  'fleet-spot-advised-idle': { file: 'src/kit/fleet-spot-kpi/index.ts', text: "key:'fleet-spot-advised-idle'", sample: 'fleet-spot-advised-idle:1' },
   'hq-or-balance-low': { file: 'graphs/policies/llm/uses.yaml', text: 'incident_key: hq-or-balance-low', sample: 'hq-or-balance-low' },
 };
 

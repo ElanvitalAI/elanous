@@ -36,6 +36,10 @@ export function withS2SupervisorProvider(pluginId: string | undefined, relativeG
 /** One manifest-declared production provider loader shared by graph CLI and TUI. */
 export async function defaultCapabilityRegistryForGraph(file: string, graphRoot?: string): Promise<GraphCapabilityRegistry> {
   const graphPath = resolve(file);
+  if (graphPath === resolve(import.meta.dir, '../../graphs/atelier-storyboard/graph.yaml')) {
+    const { createStoryboardComposeRegistry } = await import('./capability-providers/atelier-storyboard-compose.js');
+    return createStoryboardComposeRegistry();
+  }
   const graphDir = dirname(graphPath);
   const pluginRoot = existsSync(join(graphDir, 'plugin.json')) ? graphDir : resolve(graphDir, '..');
   const manifestPath = join(pluginRoot, 'plugin.json');

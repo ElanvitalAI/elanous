@@ -63,9 +63,14 @@ test('disjoint cars batch, then serialize on the new main despite review outage'
     'fast baseCB', 'land 3 baseC focused+changed-tsc+fast-ratchets+build-smoke', 'post 3',
   ]);
 });
-test('security-4, destructive migrations and cut require pre-review and combined checks', async () => {
-  for (const file of ['src/auth/login.ts', 'db/migrations/001_drop_users.sql', 'src/ordinary.ts']) {
-    const trace = await scene([car(1, file)], false, file === 'src/ordinary.ts');
+test('security-4 and destructive migrations require pre-review and combined checks, during a cut too', async () => {
+  for (const cut of [false, true]) for (const file of ['src/auth/login.ts', 'db/migrations/001_drop_users.sql']) {
+    const trace = await scene([car(1, file)], false, cut);
     expect(trace).toEqual(['review 1', 'combined baseA', 'land 1 base ratchet+tsc+isolation']);
   }
+});
+test('an ordinary car keeps the fast lane during a cut', async () => {
+  expect(await scene([car(1, 'src/ordinary.ts')], false, true)).toEqual([
+    'fast baseA', 'land 1 base focused+changed-tsc+fast-ratchets+build-smoke', 'post 1',
+  ]);
 });

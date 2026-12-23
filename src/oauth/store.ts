@@ -63,6 +63,8 @@ export interface ProviderAuthState {
   tokens: OAuthTokens;
   /** Access-only snapshot owned and refreshed on another host. Never refresh locally. */
   source?: 'mirror';
+  /** MIRROR-REAL-ACCOUNT-NAME — this entry repeats the named account under the bare name (a push without `default`). Not `default`. */
+  aliasOf?: string;
   /** ISO timestamp of the most recent refresh. Hermes uses this for
    *  UX and telemetry; we mirror it for Codex dual-write. */
   lastRefresh: string;

@@ -1,3 +1,4 @@
+import { childHarnessMetrics, type ChildHarnessMetric } from './child-harness-metrics.js';
 // X2 — 외부 에이전트 미션 슈퍼바이저 품질 지표. 읽기 전용.
 // 새 기록을 만들지 않는다. 이미 남는 미션 로그(logs.db)만 집계한다.
 // 기록이 없는 지표는 0 이 아니라 «못 잼 · 이유»다. 창 안 미션이 0 이면 «미션 없음».
@@ -61,6 +62,7 @@ export interface SupervisorMetricsReport {
   readonly acpTurns: readonly AcpTurnMetrics[];
   readonly status: 'measured' | 'no-missions';
   readonly metrics: readonly MetricRow[];
+  readonly childHarness?: readonly ChildHarnessMetric[];
 }
 
 export interface SupervisorLogRow {
@@ -133,6 +135,7 @@ export function aggregateSupervisorMetrics(
     return {
       since,
       sinceMs: opts.sinceMs,
+      childHarness: childHarnessMetrics(rows),
       missions: 0,
       acpTurns,
       status: 'no-missions',
@@ -206,6 +209,7 @@ export function aggregateSupervisorMetrics(
     since,
     sinceMs: opts.sinceMs,
     missions,
+    childHarness: childHarnessMetrics(rows),
     acpTurns,
     status: 'measured',
     metrics: [completion, questionsAnswered, unnecessaryInterventions, stall, ladderHits],
@@ -218,14 +222,15 @@ export function readSupervisorLogsFromStore(path: string = logsDbPath()): ReadSu
     const store = LogStore.openReadOnly(path);
     try {
       const queried: LogStoreRow[] = store.queryAll({
-        exactCategories: [RESULT_CATEGORY, DECISION_CATEGORY, CONTROL_CATEGORY, STALL_CATEGORY, LADDER_CATEGORY, 'llm.acp'],
+        exactCategories: ['child-harness', RESULT_CATEGORY, DECISION_CATEGORY, CONTROL_CATEGORY, STALL_CATEGORY, LADDER_CATEGORY, 'llm.acp'],
         sinceMs,
         untilMs: nowMs,
       });
       return queried
         .filter((row) => row.ts_ms >= sinceMs && row.ts_ms <= nowMs)
         .filter((row) =>
-          (row.category === RESULT_CATEGORY && row.event === RESULT_EVENT)
+          (row.category === 'child-harness')
+          || (row.category === RESULT_CATEGORY && row.event === RESULT_EVENT)
           || (row.category === 'llm.acp' && row.event === 'turn-outcome')
           || (row.category === DECISION_CATEGORY && row.event === ANSWER_EVENT)
           || (row.category === CONTROL_CATEGORY && row.event === CONTROL_END_EVENT)
@@ -249,6 +254,9 @@ export function loadSupervisorMetrics(
 
 export function formatSupervisorMetrics(report: SupervisorMetricsReport): string {
   const lines = [`agent-mission metrics · since ${report.since} · 미션 ${report.missions}`];
+  for (const group of report.childHarness ?? []) {
+    lines.push(`child-harness · brain ${group.brain ?? 'unmeasured'} · host ${group.host} · success ${group.succeeded}/${group.completed} (${(group.successRate * 100).toFixed(1)}%) · lost minutes ${group.lostMinutes.toFixed(2)}`);
+  }
   for (const group of report.acpTurns) {
     lines.push(`ACP ${group.provider} · pool ${group.pool ?? 'unattributed'} · model ${group.model ?? 'unreported'}: ${group.succeeded}/${group.turns} (${(group.successRate * 100).toFixed(1)}%)`);
   }

@@ -8,7 +8,6 @@
 //   · a finding no rule names is `unclassified` → repair (never the default edge) · an edge-only FAIL is still delegated at once.
 // Findings verbatim from review-results/pr-<n>-<head12>.json · contracts verbatim from the 0.4.15 board cells.
 import type { TriageContract } from '../../../land-graph/review-finding-triage.js';
-import type { Sec4Llm } from '../../../land-graph/review-waiver.js';
 import type { SimWorldScenario } from '../types.js';
 import { runTriageTick, type TriageSample } from './review-fail-auto-classify.js';
 
@@ -55,10 +54,6 @@ export const UNMATCHED_46166: TriageSample = { pr: 46166, expect: 'repair', find
  *  (OP 12-15): terra tagged it core — no second model lowers it any more → repair. */
 export const RECHECK_EDGE_42908: TriageSample = { pr: 42908, expect: 'repair', findings: ['`src/land-graph/receipt-rehome.test.ts`의 `cls !== \'focused-unreadable\'`은 결정이 없거나 다른 대기·오류 결정이어도 통과하므로 그래프 진행을 증명하지 못한다. 대체 receipt 처리 후 기대하는 구체적인 진행 action 또는 후속 단계를 양성 단언하라.'] };
 
-/** A fake independent brain: answers `word` for each of `n` findings, as `model` (the real recheck graph parses it). */
-export const fakeBrain = (word: string, n: number, model = 'claude/opus'): Sec4Llm => () => async () => ({ model,
-  text: JSON.stringify({ verdicts: Array.from({ length: n }, () => word).join(','), reasons: Array.from({ length: n }, () => 'sim reason').join(' || '), outcome: 'ok' }) });
-
 /** An edge-only FAIL (evidence request ⊕ lost diagnostic): still delegated at once on its first round (no over-blocking). */
 export const EDGE_ONLY: TriageSample = { pr: 99014, expect: 'delegate', findings: ['요청된 per-slug 장면을 추가하라.', '실패 원인이 로그에서 사라진다.'] };
 
@@ -86,15 +81,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (u[0]?.cls !== 'unclassified' || u[0]?.rule !== 'default' || !rep(UNMATCHED_46166.pr).some(x => x.startsWith('unclassified: '))) return { ok: false, reason: 'unmatched-not-blocking', diff: JSON.stringify({ u, rep: rep(UNMATCHED_46166.pr) }) };
     // No rationale is drafted or posted for a blocked FAIL (the only comment is the waiver notice of the delegated edge-only PR).
     if (r.autoRationale !== 0 || r.posted.some(x => x.pr !== EDGE_ONLY.pr)) return { ok: false, reason: 'rationale-posted', diff: JSON.stringify({ auto: r.autoRationale, posted: r.posted }) };
-    // S5 ① second judgment: an independent brain that calls EVERYTHING edge still cannot waive the 13:49 FAILs (their findings are
-    // core families / carried must — never re-judged) · it does delegate an unmatched evidence-gap finding.
-    const lax = await runTriageTick([w, dr], { contracts, priorMust: { [w.pr]: PRIOR_45735 }, recheckLlm: fakeBrain('edge', 5) });
-    if (lax.waived.length || lax.rechecks.length) return { ok: false, reason: 'lax-brain-waived-core', diff: JSON.stringify({ waived: lax.waived, rechecks: lax.rechecks }) };
-    // REVIEW-WAIVER-NO-CORE-DEMOTION (OP 12-15): the second judgment is off and a second model never lowers a reviewer's core must —
-    // the unmatched evidence-gap must goes to repair even with a brain that answers edge (no re-judgment is asked).
-    const edge = await runTriageTick([RECHECK_EDGE_42908], { recheckLlm: fakeBrain('edge', 1) });
-    if (edge.waived.length || edge.rechecks.length || edge.verdict.get(RECHECK_EDGE_42908.pr) !== 'repair')
-      return { ok: false, reason: 'recheck-edge-lowered-core', diff: JSON.stringify({ waived: edge.waived, f: edge.triaged.get(RECHECK_EDGE_42908.pr), rechecks: edge.rechecks, detail: edge.detail }) };
+    const edge = await runTriageTick([RECHECK_EDGE_42908]);
+    if (edge.waived.length || edge.verdict.get(RECHECK_EDGE_42908.pr) !== 'repair') return { ok: false, reason: 'unmatched-waived', diff: edge.detail };
     // #46224 terra r1 #3: an authorized seat rationale waives no blocking triage finding — a core family, nor an unclassified one the
     // recheck could not clear (no brain here) · both go to repair.
     const withNote = await runTriageTick([dr, UNMATCHED_46166], { contracts, rationale: [dr.pr, UNMATCHED_46166.pr] });
@@ -132,12 +120,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // without r1Eval (an old PR) the carried rejected-edge text keeps the old rule: carried → core (here: the concurrency family).
     const old = await runTriageTick([edgeBack]);
     if (old.verdict.get(edgeBack.pr) === 'delegate' || old.waived.length) return { ok: false, reason: 'r1-absent-old-rule', diff: JSON.stringify(old.triaged.get(edgeBack.pr)) };
-    // core · no brain · the reviewer's own family · a forbidden family → the finding keeps blocking (fail-closed).
-    for (const [name, brain] of [['core', fakeBrain('core', 1)], ['no-brain', null], ['same-family', fakeBrain('edge', 1, 'openai-codex/terra')],
-      ['forbidden-family', fakeBrain('edge', 1, 'openrouter/z-ai/glm')], ['malformed', fakeBrain('maybe', 1)]] as const) {
-      const r2 = await runTriageTick([RECHECK_EDGE_42908], { recheckLlm: brain });
-      if (r2.waived.length || r2.verdict.get(RECHECK_EDGE_42908.pr) !== 'repair') return { ok: false, reason: `recheck-${name}-not-blocking`, diff: JSON.stringify({ v: r2.verdict.get(RECHECK_EDGE_42908.pr), waived: r2.waived, rechecks: r2.rechecks }) };
-    }
     // S2: a full re-review repeats the five claims without the prefix — the saved earlier head carries them.
     const full = await runTriageTick([FULL_REREVIEW_45735], { contracts: { [w.pr]: w.contract }, priorMust: { [w.pr]: PRIOR_45735 } });
     if (full.verdict.get(w.pr) !== 'split' || full.waived.length) return { ok: false, reason: 'full-rereview-waived', diff: JSON.stringify({ v: full.verdict.get(w.pr), f: full.triaged.get(w.pr), waived: full.waived }) };

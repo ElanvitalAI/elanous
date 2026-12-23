@@ -32,36 +32,40 @@ cases:
       node: gate
       outcome: error
       evidence: { realGateTriage: true, error: failure-attribution-incomplete, summaryFailures: 39, identifiedOccurrences: 78, uniqueFailures: 39, baselineRecheck: true }
+    # db5649a34c (#35810): failed triage pauses for an owner decision; rejection restores traffic.
     expect:
-      status: failed
-      mustVisit: [gate, gate-triage, traffic-failed-restore, failed]
+      status: awaiting-approval
+      mustVisit: [gate, gate-triage, gate-heal-decision]
       mustNotVisit: [publish, npm-publish]
   - id: gate-three-new-regressions
     fault:
       node: gate
       outcome: fail
       evidence: { realGateTriage: true, introduced: [scripts/release-loop/gate-node.test.ts > rejects unmeasured gate output, scripts/release-loop/gate-bisect.test.ts > attributes first-parent failures, scripts/release-loop/gate-triage-node.test.ts > classifies measured regression], introducedFailures: 3, baselineRecheck: true, introducedFiles: [scripts/release-loop/gate-node.test.ts, scripts/release-loop/gate-bisect.test.ts], firstParentPrs: [101, 102], sidecar: gate-fail-bisect }
+    # db5649a34c (#35810): failed triage pauses for an owner decision; rejection restores traffic.
     expect:
-      status: failed
-      mustVisit: [gate, gate-triage, failed]
+      status: awaiting-approval
+      mustVisit: [gate, gate-triage, gate-heal-decision]
       mustNotVisit: [publish, npm-publish]
   - id: gate-host-occupied
     fault:
       node: gate
       outcome: error
       evidence: { realGateTriage: true, error: host reservation occupied, host: msb1, reservation: occupied, executor: pod }
+    # db5649a34c (#35810): failed triage pauses for an owner decision; rejection restores traffic.
     expect:
-      status: failed
-      mustVisit: [gate, gate-triage, failed]
+      status: awaiting-approval
+      mustVisit: [gate, gate-triage, gate-heal-decision]
       mustNotVisit: [publish]
   - id: gate-measured-regression-adaptive-repair
     fault:
       node: gate
       outcome: fail
       evidence: { realGateTriage: true, introduced: [src/example.test.ts > reports the known regression] }
+    # db5649a34c (#35810): failed triage pauses for an owner decision; rejection restores traffic.
     expect:
-      status: failed
-      mustVisit: [gate, gate-triage, failed]
+      status: awaiting-approval
+      mustVisit: [gate, gate-triage, gate-heal-decision]
       mustNotVisit: [known-issues, publish, npm-publish]
       events:
         - { event: node-start, nodeId: gate }

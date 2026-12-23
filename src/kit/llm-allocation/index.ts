@@ -18,12 +18,11 @@ import {
 import {
   decideReviewer,
   adaptiveReviewPolicy,
-  MIX_REVIEWERS,
+  loadReviewMixPolicy,
   mixSlot,
   nextWeekday,
   pickClaudeAccount,
   weightOf,
-  REVIEWERS,
   reviewerFingerprint,
   type ClaudeAccountState,
   type CodexLevel,
@@ -158,15 +157,18 @@ const forbiddenReviewPattern = /glm|z-?ai|zhipu/iu;
 const difficultyTiers: readonly DifficultyTier[] = ['hard', 'medium', 'easy'];
 const codexLevelRank: Readonly<Record<CodexLevel, number>> = { L0: 0, L1: 1, L2: 2, L3: 3 };
 
-function assertNoForbiddenReviewers(forbid: readonly string[], routing: ReviewRoutingAllocation): string | null {
+function assertNoForbiddenReviewers(forbid: readonly string[], routing: ReviewRoutingAllocation,
+  /** the policy's reviewer keys (a caller that already loaded the policy passes them · #47157 r1 one load) */ knownKeys?: readonly string[]): string | null {
   if (!forbid.some((f) => f.toLowerCase() === 'glm')) return 'review-mix forbid must include glm';
+  // REVIEW-NO-HARDCODED-REVIEWERS B3a: «known» = a reviewer of the policy (no name list)
+  const known = knownKeys ?? (() => { try { return Object.keys(loadReviewMixPolicy().reviewers); } catch { return [] as string[]; } })();
   for (const key of Object.keys(routing.mix)) {
-    if (forbiddenReviewPattern.test(key) || !(MIX_REVIEWERS as readonly string[]).includes(key)) {
+    if (forbiddenReviewPattern.test(key) || !known.includes(key)) {
       return `forbidden or unknown mix reviewer: ${key}`;
     }
   }
   for (const fb of routing.whenBlocked) {
-    if (forbiddenReviewPattern.test(fb) || !(REVIEWERS as readonly string[]).includes(fb)) {
+    if (forbiddenReviewPattern.test(fb) || !known.includes(fb)) {
       return `forbidden fallback reviewer: ${fb}`;
     }
   }
@@ -387,7 +389,7 @@ export function computeLlmAllocation(input: ComputeLlmAllocationInput): LlmAlloc
     forbid: [...reviewMix.forbid],
   };
 
-  const reviewErr = assertNoForbiddenReviewers(reviewMix.forbid, reviewRouting);
+  const reviewErr = assertNoForbiddenReviewers(reviewMix.forbid, reviewRouting, Object.keys(reviewMix.reviewers));
   if (reviewErr) throw new Error(`llm-allocation: ${reviewErr}`);
 
   // 4. Build per-tier Hand Models routing for DSP (read-only consumption)
@@ -580,12 +582,15 @@ export function readLlmAllocationLedger(
 /** REVIEW-LOOP read-only decision directly from Guardian's allocation snapshot (0 autonomous policy/account calculation, 0 GLM). */
 export function decideReviewFromAllocation(snapshot: LlmAllocationSnapshot, pr: number): ReviewDecision {
   const rr = snapshot.reviewRouting;
-  const glmErr = assertNoForbiddenReviewers(rr.forbid, rr);
+  const policyRows = loadReviewMixPolicy();
+  const glmErr = assertNoForbiddenReviewers(rr.forbid, rr, Object.keys(policyRows.reviewers));
   if (glmErr) throw new Error(`llm-allocation review refused: ${glmErr}`);
 
-  const { reviewer: primary, slot, total } = mixSlot(pr, rr.mix, !!rr.supply);
+  // REVIEW-NO-HARDCODED-REVIEWERS B3a: the reviewer set and its rows are the policy's (the snapshot carries the mix in policy order)
+  const REVIEWERS = Object.keys(policyRows.reviewers);
+  const { reviewer: primary, slot, total } = mixSlot(pr, rr.mix, !!rr.supply, REVIEWERS);
   const blocked: Partial<Record<Reviewer, string>> = { ...rr.blocked };
-  const weighted: MixReviewer[] = [primary, ...MIX_REVIEWERS.filter((r) => r !== primary && weightOf(rr.mix, r) > 0)];
+  const weighted: MixReviewer[] = [primary, ...REVIEWERS.filter((r) => r !== primary && weightOf(rr.mix, r) > 0)];
   const order: Reviewer[] = weighted.filter((r) => !blocked[r]);
   if (order.length === 0) {
     order.push(...rr.whenBlocked.filter((r) => !blocked[r]));
@@ -596,15 +601,16 @@ export function decideReviewFromAllocation(snapshot: LlmAllocationSnapshot, pr: 
   );
   const reviewer = safeOrder[0] ?? null;
   const claudeAccount = rr.activeClaudeAccount;
-  const env: Record<string, string> =
-    safeOrder.includes('claude-acp') && rr.activeClaudeHome && rr.activeClaudeHome !== rr.defaultClaudeHome
-      ? { CLAUDE_CONFIG_DIR: rr.activeClaudeHome }
-      : {};
-  const policyShim = { mix: rr.mix } as ReviewMixPolicy;
+  const env: Record<string, string> = {};
+  for (const r of safeOrder) {
+    const row = policyRows.reviewers[r];
+    if (row?.accountPool === 'claude' && row.accountEnv && rr.activeClaudeHome && rr.activeClaudeHome !== rr.defaultClaudeHome) env[row.accountEnv] = rr.activeClaudeHome;
+  }
+  const policyShim = { ...policyRows, mix: rr.mix } as ReviewMixPolicy;
   const base = { pr, primary, reviewer, slot, total, claudeAccount };
   const fingerprint = reviewerFingerprint(base, policyShim);
   const skips = Object.entries(blocked).map(([r, why]) => `${r} blocked: ${why}`);
-  const line = `[llm-alloc@rev:${snapshot.revision}] #${pr} slot ${slot}/${total} -> primary ${primary} -> ${reviewer ?? 'none (waiver path)'}${reviewer === 'claude-acp' ? ` (account ${claudeAccount})` : ''}${skips.length ? ` · ${skips.join(' · ')}` : ''}`;
+  const line = `[llm-alloc@rev:${snapshot.revision}] #${pr} slot ${slot}/${total} -> primary ${primary} -> ${reviewer ?? 'none (waiver path)'}${reviewer && policyRows.reviewers[reviewer]?.accountPool === 'claude' ? ` (account ${claudeAccount})` : ''}${skips.length ? ` · ${skips.join(' · ')}` : ''}`;
   return { ...base, order: safeOrder, fallback, blocked, env, fingerprint, line };
 }
 

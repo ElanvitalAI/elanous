@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/UNION-READS-THE-LOAD-OF-NOW": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "UNION-READS-THE-LOAD-OF-NOW: a high load older than three minutes is read once on the server, and an idle server is used; a fresh high load, a server that does not answer and a server that is still busy are refused as before; a union whose slice names a busy server starts on the ready ones and keeps the reason."
+    }
+  }
+}

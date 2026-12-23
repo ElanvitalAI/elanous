@@ -1,3 +1,5 @@
+import { loadSimAtLandPolicy } from '../../../kit/sim-at-land/index.js';
+import { runSimWorldPackInProcess, SIM_WORLD_PACK_ROOT } from '../kernel.js';
 import { expect, test } from 'bun:test';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -119,3 +121,22 @@ test('the declared map note matches the shipped lint: ELAN.md §3 documents the 
     rmSync(dspy, { recursive: true, force: true });
   }
 });
+
+const scene = 'GOAL-DSP-CONTRACT-BODYLESS-ORGAN-PROOF';
+for (const seed of loadSimAtLandPolicy().seeds) {
+  test(`DSP contract scene rejects a bodyless decision on both engines (seed ${seed})`, async () => {
+    const runDir = mkdtempSync(join(tmpdir(), 'dsp-contract-'));
+    try {
+      const { rows } = await runSimWorldPackInProcess({
+        world: 'supervisors', only: scene, seed, engine: 'both', runDir,
+        packRoot: SIM_WORLD_PACK_ROOT, expectBaseFile: null,
+        expectFile: join(SIM_WORLD_PACK_ROOT, 'expect', 'supervisors', `${scene}.json`),
+      });
+      expect(rows.map(r => [r.engine, r.actual, r.verdict]), rows.map(r => r.diffFirstLine).join(', ')).toEqual([
+        ['legacy', 'pass', 'pass'], ['graph', 'pass', 'pass'],
+      ]);
+    } finally {
+      rmSync(runDir, { recursive: true, force: true });
+    }
+  });
+}

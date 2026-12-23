@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-51129-2": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-51129",
+      "reason": "A failed drill output without why preserves no-reason in failedRunReason."
+    }
+  }
+}

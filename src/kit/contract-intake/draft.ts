@@ -18,6 +18,7 @@ import type { GoalContract } from '../goal-contract/index.js';
 import { planCellNew, type CellDoorPolicy } from '../cell-door/index.js';
 import { supplyPaths } from '../supply-watermark/index.js';
 import type { ChecklistItem } from '../../release-loop/checklist.js';
+import { draftRows } from '../goal-contract/copied-rows.js';
 
 export const NEEDS_CONTRACT = 'needs-contract';
 /** the marker a drafted contract leaves on the cell's source line (the BRD review reads it · never a contract field) */
@@ -46,10 +47,11 @@ export function draftCellContract(cell: DraftCell, policy: CellDoorPolicy, secur
   const paths = supplyPaths(cell as ChecklistItem);
   if (!paths.length) return { outcome: NEEDS_CONTRACT, reason: 'no target path (src/ · graphs/ · scripts/ … in title · body · refs)' };
   if (security4 !== undefined && !SECURITY4.includes(security4)) return { outcome: NEEDS_CONTRACT, reason: `security4 ${String(security4)} — one of ${SECURITY4.join('|')}` };
+  const own = draftRows(done);
   let plan: ReturnType<typeof planCellNew>;
   try {
-    plan = planCellNew({ id: cell.id, claims: [done], edges: ['완료 조건을 충족하지 못한 입력 — 실제 진입점이 고친 꼴로 답한다'], dispatchKind: 'code',
-      universeEvent: `합성 이벤트를 실제 진입점에 주입 — ${cell.id} 완료 조건 · No shadow mode` }, policy);
+    plan = planCellNew({ id: cell.id, claims: [done], edges: [own.edge], dispatchKind: 'code',
+      universeEvent: own.event }, policy);
   } catch (e) {
     return { outcome: NEEDS_CONTRACT, reason: `draft refused: ${e instanceof Error ? e.message : String(e)}` };
   }

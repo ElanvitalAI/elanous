@@ -15,7 +15,7 @@ export interface BrowserCompletionKpi {
 
 /** One UTC start-day cohort, derived from the existing receipts (no second ledger).
  * Only explicitly correlated actor runs are tasks. An absent completion stays in the denominator.
- * Later receipts update the original cohort; the last receipt must be a successful completion.
+ * Later receipts update the original cohort; the last non-hint receipt must be a successful completion.
  * Human hints, handoff/takeover and decision cards conservatively count as assistance.
  */
 export function browserCompletionKpi(ledger: StepLedger, day: string): BrowserCompletionKpi {
@@ -41,7 +41,7 @@ export function browserCompletionKpi(ledger: StepLedger, day: string): BrowserCo
     row.tasks++;
     const assisted = steps.some(s => !!s.card || ['human-hint', 'handoff', 'takeover'].includes(s.action));
     if (assisted) row.assisted++;
-    const last = steps.at(-1)!;
+    const last = steps.filter(s => s.action !== 'human-hint').at(-1)!;
     const completed = last.action === BROWSER_RUN_COMPLETE && last.status === 'ok' && !last.tool && !last.card;
     if (completed) row.completed++;
     if (completed && !assisted) row.completedWithoutHint++;

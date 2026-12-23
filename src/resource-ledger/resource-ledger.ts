@@ -284,11 +284,13 @@ function deepFreeze<T>(v: T): T {
 }
 
 /**
- * GATE-DESK-TICK-SUBTHREAD-TIMEOUT (12-18): every frozen snapshot this reader handed out → the snapshot it grew from (null = read
- * from the head). Memo readers ask `isLedgerSnapshot` instead of `Object.isFrozen`: on JavaScriptCore `Object.isFrozen` walks every
- * element of an array, so on the ~650k-row HQ ledger one call cost ~0.2 s and the memo check alone was paid per lane host per pass.
+ * GATE-DESK-TICK-SUBTHREAD-TIMEOUT (12-18): every frozen snapshot this reader handed out. Memo readers ask `isLedgerSnapshot` instead
+ * of `Object.isFrozen`: on JavaScriptCore `Object.isFrozen` walks every element of an array, so on the ~650k-row HQ ledger one call
+ * cost ~0.2 s and the memo check alone was paid per lane host per pass.
+ * LEDGER-SNAPSHOT-CHAIN-LEAK (12-23): members only, never a link to the snapshot a grown one came from. That link kept every older
+ * copy of the row list alive through the newest one, so a resident process (a hand's chat child reads each 30 s) grew to 9 GB in hours.
  */
-const sharedSnapshots = new WeakMap<readonly ResourceLedgerEvent[], readonly ResourceLedgerEvent[] | null>();
+const sharedSnapshots = new WeakSet<readonly ResourceLedgerEvent[]>();
 /** True when `events` is immutable: a snapshot of the shared reader (O(1)) or another frozen array (checked only when not one). */
 export function isLedgerSnapshot(events: readonly unknown[]): boolean {
   return sharedSnapshots.has(events as readonly ResourceLedgerEvent[]) || Object.isFrozen(events);
@@ -297,9 +299,9 @@ export function isLedgerSnapshot(events: readonly unknown[]): boolean {
 /** The shared, read-only view for hot readers (#43194 review: the plain reader keeps fresh objects per call — 84 callers, some may
  *  mutate). Events are deep-frozen and shared across calls of this process; only appended whole lines are parsed. */
 export function readResourceLedgerShared(path = resourceLedgerPath()): readonly ResourceLedgerEvent[] {
-  if (!existsSync(path)) { tailCache.delete(path); return []; }
+  if (!existsSync(path)) { tailCache.delete(path); return Object.freeze([]); }
   let fd: number;
-  try { fd = openSync(path, 'r'); } catch { return parseResourceLedgerEvents(readFileSync(path, 'utf8')).map(deepFreeze); }
+  try { fd = openSync(path, 'r'); } catch { return Object.freeze(parseResourceLedgerEvents(readFileSync(path, 'utf8')).map(deepFreeze)); }
   try {
     const st = fstatSync(fd);
     const prev = tailCache.get(path);
@@ -323,7 +325,9 @@ export function readResourceLedgerShared(path = resourceLedgerPath()): readonly 
     const events = from === 0 ? parsed : base.concat(parsed);
     const end = from + whole;
     Object.freeze(events);
-    sharedSnapshots.set(events, from === 0 ? null : base);
+    sharedSnapshots.add(events);
+    const baseIndex = from === 0 ? undefined : slotCapacityIndexes.get(base);
+    if (baseIndex) slotCapacityIndexes.set(events, foldSlotCapacity(baseIndex, parsed)); // the index moves on, the old rows do not stay
     tailCache.set(path, { dev: st.dev, ino: st.ino, size: end, tailSig: sigOf(end), events });
     return events;
   } finally { closeSync(fd); }
@@ -673,8 +677,8 @@ export function recordGuardianCostSnapshot(snapshot: GuardianCostSnapshot, now =
   if (!validGuardianCostSnapshot(snapshot) || !Number.isFinite(now.getTime()) || Date.parse(snapshot.measuredAt) > now.getTime() ||
     snapshot.month > new Date(Date.parse(snapshot.measuredAt)).toISOString().slice(0, 7))
     throw new Error('invalid Guardian cost snapshot');
-  withLedgerLock(path, () => {
-    const prior = readResourceLedger(path).find((event): event is Extract<ResourceLedgerEvent, { event: 'guardian-cost-snapshot' }> =>
+  withLedgerDecision(path, () => {
+    const prior = decisionLedger(path).find((event): event is Extract<ResourceLedgerEvent, { event: 'guardian-cost-snapshot' }> =>
       event.event === 'guardian-cost-snapshot' &&
       event.snapshot.measurementId === snapshot.measurementId);
     if (prior) {
@@ -692,8 +696,8 @@ export function requestGuardianHostLease(request: GuardianHostLeaseRequest, now 
     || !Number.isFinite(Date.parse(request.expiresAt)) || Date.parse(request.expiresAt) <= now.getTime())
     throw new Error('invalid Guardian host lease request');
   let result!: GuardianHostLeaseRecord;
-  withLedgerLock(target, () => {
-    const records = guardianHostLeaseRecords(readResourceLedger(target));
+  withLedgerDecision(target, () => {
+    const records = guardianHostLeaseRecords(decisionLedger(target));
     const prior = records.find(item => item.request.requestId === request.requestId);
     if (prior) {
       result = JSON.stringify(prior.request) === JSON.stringify(request) ? prior : {
@@ -725,8 +729,8 @@ export function admitGuardianHostLease(input: { leaseId: string; host: string; r
     throw new Error('invalid Guardian host lease admission identity');
   const target = path ?? resourceLedgerPath();
   let admitted = false;
-  withLedgerLock(target, () => {
-    const current = guardianHostLeaseRecords(readResourceLedger(target)).find(record => record.leaseId === input.leaseId);
+  withLedgerDecision(target, () => {
+    const current = guardianHostLeaseRecords(decisionLedger(target)).find(record => record.leaseId === input.leaseId);
     if (current?.state === 'active' && Date.parse(current.request.expiresAt) > now.getTime() && current.request.host === input.host
       && current.request.runId === input.runId && current.request.consumer === input.consumer) {
       appendEvent({ event: 'guardian-host-lease-admitted', at: now.toISOString(), leaseId: current.leaseId,
@@ -754,8 +758,8 @@ export function renewGuardianHostLease(leaseId: string, expiresAt: string, now =
     throw new Error('Guardian host lease renewal requires a future expiry');
   const target = path ?? resourceLedgerPath();
   let renewed = false;
-  withLedgerLock(target, () => {
-    const current = guardianHostLeaseRecords(readResourceLedger(target)).find(record => record.leaseId === leaseId);
+  withLedgerDecision(target, () => {
+    const current = guardianHostLeaseRecords(decisionLedger(target)).find(record => record.leaseId === leaseId);
     if (!current || current.state !== 'active' || Date.parse(current.request.expiresAt) <= now.getTime()) return;
     const next: GuardianHostLeaseRecord = { ...current, request: { ...current.request, expiresAt }, at: now.toISOString() };
     delete next.reason;
@@ -770,8 +774,8 @@ export function endGuardianHostLease(leaseId: string, reason: string, now = new 
   if (!leaseId.trim() || !reason.trim()) throw new Error('Guardian host lease release requires leaseId and reason');
   const target = path ?? resourceLedgerPath();
   let ended = false;
-  withLedgerLock(target, () => {
-    const current = guardianHostLeaseRecords(readResourceLedger(target)).find(record => record.leaseId === leaseId);
+  withLedgerDecision(target, () => {
+    const current = guardianHostLeaseRecords(decisionLedger(target)).find(record => record.leaseId === leaseId);
     if (!current || current.state !== 'active') return;
     const released: GuardianHostLeaseRecord = { ...current, state: 'released', at: now.toISOString(), reason: reason.trim() };
     appendEvent({ event: 'guardian-host-lease', at: released.at, record: released }, target);
@@ -849,21 +853,23 @@ type SlotCapacityIndex = Map<SlotLeaseKind, Map<string, SlotCapacityPolicyRow>>;
 const slotCapacityIndexes = new WeakMap<readonly ResourceLedgerEvent[], SlotCapacityIndex>();
 export function slotCapacityPolicyIndex(events: readonly ResourceLedgerEvent[]): SlotCapacityIndex {
   // GATE-DESK-TICK-SUBTHREAD-TIMEOUT: the memo is read first (only immutable arrays are ever stored) — the immutability check runs on
-  // a miss only, and a grown shared snapshot folds just its new rows on top of the index of the snapshot it grew from.
+  // a miss only. A grown shared snapshot already carries the index of the one it grew from plus its new rows (readResourceLedgerShared).
   const cached = slotCapacityIndexes.get(events);
   if (cached) return cached;
-  const frozen = isLedgerSnapshot(events);
-  const base = frozen ? sharedSnapshots.get(events) : undefined;
-  const baseIndex = base ? slotCapacityIndexes.get(base) : undefined;
-  const index: SlotCapacityIndex = new Map([...(baseIndex ?? new Map())].map(([kind, byHost]) => [kind, new Map(byHost)] as const));
-  const start = baseIndex && base ? base.length : 0;
-  for (const event of start > 0 ? events.slice(start) : events) {
+  const index = foldSlotCapacity(new Map(), events);
+  if (isLedgerSnapshot(events)) slotCapacityIndexes.set(events, index);
+  return index;
+}
+
+/** A new index: `base` (left as it is) plus the policy rows of `rows`. */
+function foldSlotCapacity(base: SlotCapacityIndex, rows: readonly ResourceLedgerEvent[]): SlotCapacityIndex {
+  const index: SlotCapacityIndex = new Map([...base].map(([kind, byHost]) => [kind, new Map(byHost)] as const));
+  for (const event of rows) {
     if (event.event !== 'slot-capacity-policy' || event.writer !== 'RES') continue;
     let byHost = index.get(event.policy.kind);
     if (!byHost) index.set(event.policy.kind, byHost = new Map());
     byHost.set(event.policy.host, event.policy); // a later row replaces an earlier one = the latest wins
   }
-  if (frozen) slotCapacityIndexes.set(events, index);
   return index;
 }
 
@@ -884,10 +890,10 @@ export function requestSlotLease(request: SlotLeaseRequest, options: { now?: Dat
   if (!validSlotLeaseRequest(request)) return { status: 'denied', reasonCode: 'invalid-request', alternatives: [] };
   let decision: SlotLeaseDecision | undefined;
   try {
-    withLedgerLock(target, () => {
+    withLedgerDecision(target, () => {
       let records: SlotLeaseRecord[];
       let events: ResourceLedgerEvent[];
-      try { events = readResourceLedger(target); records = slotLeaseRecords(events); }
+      try { events = decisionLedger(target); records = slotLeaseRecords(events); }
       catch { decision = failClosed; return; }
       const leaseId = slotLeaseId(request.kind, request.requestId);
       // Lazily expire stale active leases so capacity reflects reality (§A12: no implicit extension).
@@ -980,8 +986,8 @@ export function releaseSlotLease(leaseId: string, reason: string, now = new Date
   if (!leaseId.trim() || !reason.trim()) throw new Error('slot lease release requires leaseId and reason');
   const target = path ?? resourceLedgerPath();
   let released = false;
-  withLedgerLock(target, () => {
-    const current = slotLeaseRecords(readResourceLedger(target)).find(record => record.leaseId === leaseId);
+  withLedgerDecision(target, () => {
+    const current = slotLeaseRecords(decisionLedger(target)).find(record => record.leaseId === leaseId);
     if (!current || current.state !== 'active') return;
     appendEvent({ event: 'lease.released', at: now.toISOString(), leaseId, reason: reason.trim() }, target);
     released = true;
@@ -995,8 +1001,8 @@ export function reapSlotLeaseIfCurrent(input: { leaseId: string; expectedExpires
     || !Number.isSafeInteger(input.observedAtMs)) return false;
   const target = path ?? resourceLedgerPath();
   let reaped = false;
-  withLedgerLock(target, () => {
-    const current = slotLeaseRecords(readResourceLedger(target)).find(record => record.leaseId === input.leaseId);
+  withLedgerDecision(target, () => {
+    const current = slotLeaseRecords(decisionLedger(target)).find(record => record.leaseId === input.leaseId);
     if (!current || current.state !== 'active' || current.expiresAt !== input.expectedExpiresAt
       || input.observedAtMs < Date.parse(current.expiresAt ?? '')) return;
     appendEvent({ event: 'lease.expired', at: new Date(input.observedAtMs).toISOString(), leaseId: current.leaseId }, target);
@@ -1079,8 +1085,8 @@ export function declareResourcePool(pool: MachinePoolDeclaration, now = new Date
   const validated = parseMachinePoolDeclarations({ pools: [pool] })[0]!;
   const target = path ?? resourceLedgerPath();
   let created = false;
-  withLedgerLock(target, () => {
-    const current = activeResourcePools(readResourceLedger(target)).find(row => row.purpose === validated.purpose
+  withLedgerDecision(target, () => {
+    const current = activeResourcePools(decisionLedger(target)).find(row => row.purpose === validated.purpose
       && row.fanoutGroupId === validated.fanoutGroupId);
     if (current) {
       if (JSON.stringify(current) !== JSON.stringify(validated)) throw new Error('conflicting resource pool declaration');
@@ -1101,8 +1107,8 @@ export function replaceResourcePool(pool: MachinePoolDeclaration, expectedPool: 
     throw new Error('resource pool replacement identity mismatch');
   const target = path ?? resourceLedgerPath();
   let replaced = false;
-  withLedgerLock(target, () => {
-    const events = readResourceLedger(target);
+  withLedgerDecision(target, () => {
+    const events = decisionLedger(target);
     const current = activeResourcePools(events).find(row => row.purpose === replacement.purpose
       && row.fanoutGroupId === replacement.fanoutGroupId);
     if (!current) throw new Error('resource pool replacement target missing');
@@ -1124,8 +1130,8 @@ export function reassignResourcePools(fromHost: string, toHost: string, now = ne
   if (!validHost(fromHost) || !validHost(toHost) || fromHost === toHost) throw new Error('invalid resource pool host reassignment');
   const target = path ?? resourceLedgerPath();
   let updated = 0;
-  withLedgerLock(target, () => {
-    const pools = activeResourcePools(readResourceLedger(target));
+  withLedgerDecision(target, () => {
+    const pools = activeResourcePools(decisionLedger(target));
     for (const pool of pools) {
       if (!pool.members.some(member => member.host === fromHost)) continue;
       const reassigned = parseMachinePoolDeclarations({ pools: [{ ...pool,
@@ -1148,6 +1154,28 @@ function withLedgerLock(path: string, action: () => void): void {
   try { action(); } finally { release(); }
 }
 
+/** LEDGER-LOCK-HELD-ONLY-FOR-TAIL (12-23: the lock wait is ~6 s; a read of the whole 116 MB ledger inside the lock held it up to
+ *  10 s and a new server's enrollment failed on it). A read-decide-append door parses the ledger before it takes the lock; inside
+ *  it reads only the lines appended since, so the decision still sees every earlier writer. The events are frozen and shared: a copy
+ *  for each write took 1.7 s and 1.3 GB (12-23, 221,731 rows, 14 doors). */
+function withLedgerDecision(path: string, action: () => void): void {
+  try { readResourceLedgerShared(path); } catch { /* the read inside the lock reports it to the caller */ }
+  withLedgerLock(path, action);
+}
+/** The ledger inside the lock. A cut-off last line refuses the write, as a whole parse always did: the next row would be glued to it.
+ *  A complete last line without its newline gets one first, for the same reason. */
+function decisionLedger(path: string): ResourceLedgerEvent[] {
+  const events = readResourceLedgerShared(path);
+  // A file whose very first line is cut off reads as nothing at all: compare with its real size, not with having read something.
+  const read = tailCache.get(path)?.size ?? 0;
+  if (!existsSync(path)) return events as ResourceLedgerEvent[];
+  const fd = openSync(path, 'r');
+  let size = 0, last = 0x0a;
+  try { size = fstatSync(fd).size; if (size > 0) last = readSlice(fd, size - 1, 1)[0] ?? 0; } finally { closeSync(fd); }
+  if (size > read) throw new Error(`resource ledger: incomplete last line (${size - read} bytes)`);
+  if (last !== 0x0a) appendFileSync(path, '\n', { encoding: 'utf8', flag: 'a' });
+  return events as ResourceLedgerEvent[];
+}
 function appendEvent(event: ResourceLedgerEvent, path: string): void {
   appendFileSync(path, `${JSON.stringify(event)}\n`, { encoding: 'utf8', flag: 'a' });
 }
@@ -1187,10 +1215,11 @@ export function recordHandLedgerEvents(events: readonly HandLedgerEvent[], path 
 export function recordLlmPolicyEvent(event: LlmPolicyLedgerEvent, path = resourceLedgerPath()): void {
   const line = `${JSON.stringify(event)}\n`;
   parseResourceLedgerEvents(line);
-  withLedgerLock(path, () => {
+  // Only a clear looks at earlier rows; a set never reads the ledger.
+  (event.event === 'llm-override' && event.op === 'clear' ? withLedgerDecision : withLedgerLock)(path, () => {
     // A clear names an existing override and ranks at or above its setter — checked on every append path.
     if (event.event === 'llm-override' && event.op === 'clear') {
-      const target = (existsSync(path) ? readResourceLedger(path) : []).reverse()
+      const target = (existsSync(path) ? [...decisionLedger(path)] : []).reverse()
         .find((e): e is Extract<LlmPolicyLedgerEvent, { op: 'set' }> => e.event === 'llm-override' && (e as { op?: string }).op === 'set' && (e as { id?: string }).id === event.id);
       if (!target) throw new Error(`llm-override clear: no override ${event.id}`);
       if (OVERRIDE_RANK[event.by] < OVERRIDE_RANK[target.by]) throw new Error(`llm-override clear: ${event.by} cannot clear a ${target.by} override (${event.id})`);
@@ -1212,10 +1241,10 @@ export function recordAllocEvents(path: string, events: readonly AllocLedgerEven
 
 /** ALLOCATION-BUDGET — read the ledger, build alloc rows from it, validate and append them, all under one ledger lock
  *  (a grant decides against the rows it saw; two callers never decide on the same snapshot). Returns what was appended. */
-export function recordAllocEventsWith(path: string, build: (events: ResourceLedgerEvent[]) => readonly AllocLedgerEvent[]): AllocLedgerEvent[] {
+export function recordAllocEventsWith(path: string, build: (events: readonly ResourceLedgerEvent[]) => readonly AllocLedgerEvent[]): AllocLedgerEvent[] {
   let appended: AllocLedgerEvent[] = [];
-  withLedgerLock(path, () => {
-    const lines = build(readResourceLedger(path));
+  withLedgerDecision(path, () => {
+    const lines = build(decisionLedger(path));
     if (lines.length === 0) return;
     const text = lines.map(event => JSON.stringify(event)).join('\n') + '\n';
     parseResourceLedgerEvents(text);
@@ -1227,10 +1256,10 @@ export function recordAllocEventsWith(path: string, build: (events: ResourceLedg
 
 /** HOSTS-FROM-REGISTRY-TAGS — read · plan · append world events under ONE ledger lock (a registry write planned from a stale
  *  read would drop a concurrent tag change). `build` sees the ledger as it is inside the lock. */
-export function recordWorldEventsWith(path: string, build: (events: ResourceLedgerEvent[]) => readonly WorldLedgerEvent[]): WorldLedgerEvent[] {
+export function recordWorldEventsWith(path: string, build: (events: readonly ResourceLedgerEvent[]) => readonly WorldLedgerEvent[]): WorldLedgerEvent[] {
   let appended: WorldLedgerEvent[] = [];
-  withLedgerLock(path, () => {
-    const lines = build(readResourceLedger(path));
+  withLedgerDecision(path, () => {
+    const lines = build(decisionLedger(path));
     if (lines.length === 0) return;
     const text = lines.map(event => JSON.stringify(event)).join('\n') + '\n';
     parseResourceLedgerEvents(text);
@@ -1238,6 +1267,32 @@ export function recordWorldEventsWith(path: string, build: (events: ResourceLedg
     appended = [...lines];
   });
   return appended;
+}
+
+/** The same door for a callback that only reads. It gets the shared, frozen rows, so nothing is copied: on 12-23 the copy of 221,731 rows
+ *  took 1.7 s for every write, and the readiness sweep writes once per server while other servers' answers wait to be read.
+ *  `build` runs before the lock is taken, and its rows are written when no world row came in between; otherwise it runs again inside
+ *  (12-23: on the loaded HQ each write held the lock for 2 to 6 s with 0.3 s of work in it, 40 of 90 s for one sweep). So `build` may
+ *  run twice, and it decides from world rows only. Every other caller stays on `recordWorldEventsWith`, which runs it once, inside the lock.
+ *  Returns how many rows were written: 0 when the lock was refused. */
+export function decideWorldEvents(path: string, build: (events: readonly ResourceLedgerEvent[]) => readonly WorldLedgerEvent[]): number {
+  let built = 0; let written = 0;
+  const textOf = (events: readonly ResourceLedgerEvent[]): string => {
+    const rows = build(events), text = rows.map(event => `${JSON.stringify(event)}\n`).join('');
+    built = rows.length;
+    if (text) parseResourceLedgerEvents(text);
+    return text;
+  };
+  let before: readonly ResourceLedgerEvent[] | null = null, early = '';
+  try { before = readResourceLedgerShared(path); } catch { /* the read inside the lock reports it */ }
+  if (before) early = textOf(before);
+  withLedgerLock(path, () => {
+    const now = decisionLedger(path);
+    const grew = before !== null && now.length >= before.length && (before.length === 0 || (now[0] === before[0] && now[before.length - 1] === before[before.length - 1]));
+    const text = grew && !now.slice(before!.length).some(event => event.event.startsWith('world-')) ? early : textOf(now);
+    if (text) { appendFileSync(path, text, { encoding: 'utf8', flag: 'a' }); written = built; }
+  });
+  return written;
 }
 
 /** Persist one admitted proxy invocation before the response is returned. */
@@ -1253,9 +1308,9 @@ export function beginResourceLease(input: Omit<ResourceLease, 'id' | 'startedAt'
   const lease: ResourceLease = { id: input.fp, fp: input.fp, host: input.host, lane: input.lane,
     resources: input.resources, mission: input.mission, ttlMs: input.ttlMs,
     heartbeatAt: now.toISOString(), startedAt: now.toISOString() };
-  withLedgerLock(path ?? resourceLedgerPath(), () => {
+  withLedgerDecision(path ?? resourceLedgerPath(), () => {
     const target = path ?? resourceLedgerPath();
-    const prior = activeResourceLeases(readResourceLedger(target)).find(item => item.id === lease.id);
+    const prior = activeResourceLeases(decisionLedger(target)).find(item => item.id === lease.id);
     if (prior) throw new Error(`resource lease already active: ${lease.id}`);
     appendEvent({ event: 'lease-created', at: now.toISOString(), lease }, target);
   });
@@ -1267,8 +1322,8 @@ export function heartbeatResourceLease(id: string, resources?: ResourceLease['re
     throw new Error('invalid resource lease quantity');
   }
   const target = path ?? resourceLedgerPath();
-  withLedgerLock(target, () => {
-    if (!activeResourceLeases(readResourceLedger(target)).some(lease => lease.id === id)) throw new Error(`active resource lease not found: ${id}`);
+  withLedgerDecision(target, () => {
+    if (!activeResourceLeases(decisionLedger(target)).some(lease => lease.id === id)) throw new Error(`active resource lease not found: ${id}`);
     appendEvent({ event: 'lease-heartbeat', at: now.toISOString(), id, heartbeatAt: now.toISOString(), ...(resources ? { resources } : {}) }, target);
   });
 }
@@ -1276,8 +1331,8 @@ export function heartbeatResourceLease(id: string, resources?: ResourceLease['re
 export function endResourceLease(id: string, reason: string, stoppedBy: string, now = new Date(), path?: string): void {
   if (!reason.trim() || !stoppedBy.trim()) throw new Error('resource lease end requires reason and stoppedBy');
   const target = path ?? resourceLedgerPath();
-  withLedgerLock(target, () => {
-    if (!activeResourceLeases(readResourceLedger(target)).some(lease => lease.id === id)) throw new Error(`active resource lease not found: ${id}`);
+  withLedgerDecision(target, () => {
+    if (!activeResourceLeases(decisionLedger(target)).some(lease => lease.id === id)) throw new Error(`active resource lease not found: ${id}`);
     appendEvent({ event: 'lease-ended', at: now.toISOString(), id, reason: reason.trim(), stoppedBy: stoppedBy.trim() }, target);
   });
 }
@@ -1290,8 +1345,8 @@ export function reapResourceLeaseIfCurrent(input: { id: string; expectedHeartbea
     || (input.reason !== 'machine-disappeared' && input.observedAtMs < input.expectedExpiresAtMs)) return false;
   const target = path ?? resourceLedgerPath();
   let reaped = false;
-  withLedgerLock(target, () => {
-    const current = activeResourceLeases(readResourceLedger(target)).find(lease => lease.id === input.id);
+  withLedgerDecision(target, () => {
+    const current = activeResourceLeases(decisionLedger(target)).find(lease => lease.id === input.id);
     if (!current || current.heartbeatAt !== input.expectedHeartbeatAt
       || Date.parse(current.heartbeatAt) + current.ttlMs !== input.expectedExpiresAtMs
       || (input.reason === 'machine-disappeared' && input.observedAtMs < Date.parse(current.heartbeatAt))

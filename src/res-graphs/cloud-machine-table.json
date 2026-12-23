@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "description": "Saved copy of cloud provider machine type specifications (AWS, GCP, Azure) for spot-worker offer verification.",
+  "machines": {
+    "aws": {
+      "c7i.2xlarge": { "vcpu": 8, "memGb": 16 },
+      "c8g.2xlarge": { "vcpu": 8, "memGb": 16 },
+      "m7g.2xlarge": { "vcpu": 8, "memGb": 32 },
+      "m7i.2xlarge": { "vcpu": 8, "memGb": 32 },
+      "m8g.2xlarge": { "vcpu": 8, "memGb": 32 },
+      "r7g.2xlarge": { "vcpu": 8, "memGb": 64 },
+      "r7i.2xlarge": { "vcpu": 8, "memGb": 64 },
+      "r7i.4xlarge": { "vcpu": 16, "memGb": 128 },
+      "r8g.xlarge": { "vcpu": 4, "memGb": 32 },
+      "r8g.2xlarge": { "vcpu": 8, "memGb": 64 }
+    },
+    "gcp": {
+      "c2d-standard-16": { "vcpu": 16, "memGb": 64 },
+      "c2d-standard-32": { "vcpu": 32, "memGb": 128 },
+      "n2-highmem-16": { "vcpu": 16, "memGb": 128 },
+      "n2-standard-16": { "vcpu": 16, "memGb": 64 },
+      "n2d-standard-16": { "vcpu": 16, "memGb": 64 }
+    },
+    "azure": {
+      "Standard_D4s_v5": { "vcpu": 4, "memGb": 16 }
+    }
+  }
+}

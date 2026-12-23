@@ -7,3 +7,9 @@ scenarios:
     module: src/ux-sim/sim-world/fleet/subagent-capsule-checkpoint.ts
   - id: SUBAGENT-CAPSULE-CHECKPOINT-LAST-FILE
     module: src/ux-sim/sim-world/fleet/subagent-capsule-checkpoint.ts
+  - id: SUBAGENT-CAPSULE-CHECKPOINT-AWS-ADDRESS
+    module: src/ux-sim/sim-world/fleet/subagent-capsule-checkpoint.ts
+  - id: SUBAGENT-CAPSULE-CHECKPOINT-NO-COPY
+    module: src/ux-sim/sim-world/fleet/subagent-capsule-checkpoint.ts
+  - id: SUBAGENT-CAPSULE-CHECKPOINT-TOOL-LIVES
+    module: src/ux-sim/sim-world/fleet/subagent-capsule-checkpoint.ts

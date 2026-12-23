@@ -67,6 +67,23 @@ test('slow node: main returns at the budget with outcome offloaded · the late r
   expect(verdicts(root)).toEqual(['offloaded', 'still-running', 'consumed-late']);
 });
 
+test('start_next: the tick that reads a late result returns it, also a failed one, and starts its own run', async () => {
+  const root = tmp();
+  const slow = (runId: string, body: string) => mainThreadRunBash({ root, graphId: 'g', nodeId: 'tick', runId,
+    spec: { budgetMs: SLOW_BUDGET_MS, subTimeoutMs: 10_000, startNext: true }, deps: deps() })(body, {}); // not-policy: fixture
+  const receipt = join(subThreadDir(root, 'g', 'tick'), 'exit');
+  await slow('r1', 'sleep 0.8; printf one');
+  await until(() => existsSync(receipt));
+  const second = await slow('r2', 'printf two; exit 3');
+  expect([second.stdout, second.exitCode]).toEqual(['one', 0]);
+  await until(() => existsSync(receipt));
+  const third = await slow('r3', 'sleep 0.8; printf three');
+  expect([third.stdout, third.exitCode]).toEqual(['two', 3]);
+  await until(() => existsSync(receipt));
+  expect((await slow('r4', 'true')).stdout).toBe('three');
+  expect(verdicts(root)).toEqual(['offloaded', 'consumed-late', 'offloaded', 'consumed-late', 'offloaded', 'consumed-late', 'offloaded']);
+});
+
 test('hung node: past sub_timeout_ms its whole group is killed and the node fails; that same tick starts the next copy', async () => {
   const root = tmp();
   const marker = join(root, 'grandchild-alive');

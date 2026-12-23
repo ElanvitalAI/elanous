@@ -12,6 +12,8 @@ test.each([
   { slots: 20, waits: 20, knob: 100, expected: 16 },
   { slots: 8, knob: -5, expected: 1 },
   { slots: 2, knob: 5, expected: 2 },
+  { slots: 20, waits: 20, phase: 'ACCEL' as const, expected: 12 },
+  { slots: 20, waits: 20, phase: 'MAINT' as const, expected: 4 },
   { slots: 8, waits: 3, slowAuthor: true, completed: 1, expected: 1, expectedActions: 2 },
 ])('review tick ceiling %j', async ({ expected, expectedActions, ...options }) => {
   const root = mkdtempSync(join(tmpdir(), 'review-tick-ceiling-'));

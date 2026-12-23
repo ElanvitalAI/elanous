@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SESSION-LOCK-OWN-LEAK": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "After an injected OS removal refusal the next save succeeds, the failure is logged and a worker-held lock remains untouched."
+    }
+  }
+}

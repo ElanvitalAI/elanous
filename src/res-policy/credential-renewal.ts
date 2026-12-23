@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import graph from '../../graphs/credential-renewal.yaml';
+import { recordBrowserRecipeFriction } from '../browser-shared/browser-recipe-friction.js';
 import { handlePrefix, renewalRecipes } from '../browser-shared/renewal-recipes.js';
+import { debug } from '../debug/log.js';
 import { nextNode } from '../graph-runner/runner-routing.js';
-import { normalizeVaultHost, readVaultMeta, writeFileAtomic0600 } from '../nexus/config/secrets/vault/meta.js';
+import { modifyVaultMeta, normalizeVaultHost, readVaultMeta, sanitizeVaultItemMeta, writeFileAtomic0600 } from '../nexus/config/secrets/vault/meta.js';
 import { bindRecipeBridge } from '../tool-runtime/desktop-browser-runtimes.js';
 import { selectRenewalBody } from './renewal-body.js';
 import { acquireLockAsync } from '../storage/file-lock.js';
@@ -16,13 +18,25 @@ const { entry_node, edges } = graph as { entry_node: string; edges: Parameters<t
 const route = (node: string, outcome?: string) => nextNode(edges, node, 'ok', outcome);
 const note = 'Complete credential renewal in the browser. Never paste the secret into chat.';
 
-async function replay(dir: string, id: string, selected: (body: { driver: string; instance: string }) => void, browserPolicy?: unknown) {
+async function replay(dir: string, id: string, runId: string, selected: (body: { driver: string; instance: string }) => void, browserPolicy?: unknown) {
   let call: ReturnType<typeof bindRecipeBridge> | undefined;
   let opened = false;
+  const recordBrokenRecipe = (reason: string) => {
+    recordBrowserRecipeFriction(dirname(dir), runId, id, 'failed', { reason });
+  };
   try {
-    const steps = renewalRecipes(dir).get(id);
+    let steps: ReturnType<typeof renewalRecipes> extends Map<string, infer T> ? T | undefined : never;
+    try {
+      steps = renewalRecipes(dir).get(id);
+    } catch {
+      recordBrokenRecipe('invalid-recipe');
+      return 'repair';
+    }
     const capture = steps?.at(-1);
-    if (!steps || !capture) return 'blocked';
+    if (!steps || !capture) {
+      recordBrokenRecipe('missing-recipe');
+      return 'repair';
+    }
     const body = selectRenewalBody(browserPolicy);
     call = body.call;
     selected({ driver: body.driver, instance: body.instance });
@@ -37,7 +51,10 @@ async function replay(dir: string, id: string, selected: (body: { driver: string
       const tool = step.operation === 'fill' ? 'desktop_browser_fill_credential' : 'desktop_browser_capture_secret';
       const receipt = await call(tool, { secretRef: step.name, selector: step.selector });
       if (receipt.ok !== true || receipt.operation !== step.operation || receipt.secretRef !== step.name ||
-          receipt.site !== new URL(url).origin || receipt.handoff) return 'blocked';
+          receipt.site !== new URL(url).origin || receipt.handoff) {
+        recordBrokenRecipe('step-mismatch');
+        return 'blocked';
+      }
     }
     opened = false;
     return 'stored';
@@ -53,17 +70,39 @@ export async function renewExpiringHandles(dir: string, host: string, policy: Re
     const { id, kind, expiresAt, provider } = item;
     if (!id.startsWith(handlePrefix) || !expiresAt || item.ownerHost !== normalizeVaultHost(host)) continue;
     const warning = credentialFindings(policy, now, { provider, account: id, expiresAt });
-    if (!warning.some(f => f.rule === 'credential-expiry')) continue;
-
-    // Claim before browser I/O. A concurrent tick or lost reply must never rotate a one-time token twice.
     const key = createHash('sha256').update(JSON.stringify([id, expiresAt])).digest('hex');
     const ledger = join(dir, 'renewals');
+    const owner = patrolCard(warning.length ? warning : [{ key: `credential-expiry:${id}`, rule: 'credential-expiry', subject: id, severity: 'warn', detail: '' }], false)!.to;
+    const card = () => post({ to: owner, body: `Renewal needs attention for ${id}. ${note}` }, 'credential-renewal:' + key);
+
+    if (!warning.some(f => f.rule === 'credential-expiry')) {
+      if (existsSync(ledger)) {
+        const lock = await acquireLockAsync(join(ledger, 'browser.lock'));
+        try {
+          for (const name of readdirSync(ledger).filter(f => f.endsWith('.json'))) {
+            const pendingFile = join(ledger, name);
+            const previous = JSON.parse(readFileSync(pendingFile, 'utf8'));
+            if (previous.id === id && previous.outcome === 'pending') {
+              card();
+              writeFileAtomic0600(pendingFile, ledger, JSON.stringify({ ...previous, at: now.toISOString(), outcome: 'handoff' }) + '\n');
+            }
+          }
+        } finally { lock.release(); }
+      }
+      continue;
+    }
+
+    // Claim before browser I/O. A concurrent tick or lost reply must never rotate a one-time token twice.
     mkdirSync(ledger, { recursive: true, mode: 0o700 });
     const file = join(ledger, key + '.json');
     let body: { driver: string; instance: string } | undefined;
-    const row = (outcome: string) => JSON.stringify({ at: now.toISOString(), id, expiresAt, outcome, body }) + '\n';
-    const owner = patrolCard(warning, false)!.to;
-    const card = () => post({ to: owner, body: `Renewal needs attention for ${id}. ${note}` }, 'credential-renewal:' + key);
+    let extendedTo: string | undefined;
+    let rollback = false;
+    const row = (outcome: string) => JSON.stringify({
+      at: now.toISOString(), id, expiresAt, outcome, body,
+      ...(extendedTo ? { extendedTo } : {}),
+      ...(rollback ? { rollback: true } : {}),
+    }) + '\n';
     const lock = await acquireLockAsync(join(ledger, 'browser.lock'));
     try {
       if (existsSync(file)) {
@@ -80,7 +119,7 @@ export async function renewExpiringHandles(dir: string, host: string, policy: Re
       let node = route(entry_node, kind);
       let outcome = 'skipped';
       if (node === 'renew') {
-        outcome = await replay(dir, id, selected => {
+        outcome = await replay(dir, id, 'credential-renewal:' + key, selected => {
           body = selected;
           writeFileAtomic0600(file, ledger, row('pending'));
         }, browserPolicy);
@@ -88,11 +127,34 @@ export async function renewExpiringHandles(dir: string, host: string, policy: Re
       }
       if (node === 'handoff') {
         card();
-        outcome = 'handoff';
+        if (outcome !== 'repair') outcome = 'handoff';
         node = route(node);
       }
       if (!lock.stillHeld()) throw new Error('Renewal lock lost');
       if (node !== 'audit') throw new Error('Invalid renewal graph');
+      if (outcome === 'stored') {
+        const extendMs = item.rotateEveryDays ? item.rotateEveryDays * 86_400_000 : (policy.credentials.expiryWarnHours + 24) * 3_600_000;
+        const nextExpiry = new Date(now.getTime() + extendMs).toISOString();
+        try {
+          modifyVaultMeta(dir, id, current => {
+            if (!current || current.kind !== 'static') throw new Error('VAULT_ITEM_UNKNOWN');
+            const next = sanitizeVaultItemMeta({
+              ...current,
+              expiresAt: nextExpiry,
+              rotatedAt: now.toISOString(),
+              updatedAt: now.toISOString(),
+            });
+            return { next, result: next };
+          });
+          extendedTo = nextExpiry;
+        } catch {
+          // Ledger extension failed: roll back renewal outcome to handoff and notify the owner.
+          rollback = true;
+          outcome = 'handoff';
+          card();
+          debug.log('credential.renewal', 'ledger-extend.rollback', { id, key });
+        }
+      }
       writeFileAtomic0600(file, ledger, row(outcome));
     } finally { lock.release(); }
   }

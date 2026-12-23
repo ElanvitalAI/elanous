@@ -55,6 +55,16 @@
       "expect": "green",
       "greenSince": "2026-12-22",
       "reason": "A mission member goes through the worker's real batch command, is asked again in its own session, and hands its slice back."
+    },
+    "supervisors/GOAL-UNION-WORKER-DOOR-HAND": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A hand member goes through the worker's real batch command and hands its slice back with 0 tabs and 0 folders left."
+    },
+    "supervisors/GOAL-UNION-WORKER-DOOR-TA": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A ta Pod member goes through the worker's real batch command for memory-heavy work, returns its slice, and deletes its Pod."
     }
   }
 }

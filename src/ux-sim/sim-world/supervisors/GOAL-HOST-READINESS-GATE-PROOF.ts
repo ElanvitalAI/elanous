@@ -10,7 +10,7 @@ const host = 'spot-aws-12182301-sim';
 const checkout = '/home/sim/source/elanous-agent';
 const healthy = {
   tailnet: 'ok', bun: '1.3.4', node: 'v25.8.2', git: 'git version 2.43.0',
-  repo: checkout, modules: checkout, native: 'ok', work_tree: 'true', git_name: 'Sim', git_email: 'sim@example.invalid',
+  repo: checkout, modules: checkout, native: 'ok', work_tree: 'true', origin_url: 'https://example.invalid/repo.git', git_name: 'Sim', git_email: 'sim@example.invalid',
   disk_free_kb: '209715200', mem_total_kb: '33554432', root_free_kb: '209715200',
   tailnet_name: 'ok', data_disk: 'ok', gate_runtime: 'ok', gate_mirror: 'ok', pty_spawn: 'ok',
   brain_auth: 'ok', remote_peer: 'ok',
@@ -33,7 +33,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       deepStrictEqual({ pregate, shards }, { pregate: expected, shards: expected }, stage);
     }
     // Only the remote machine and ledger are synthetic. GUARDIAN selects repairs and decides when to write.
-    async function sweep(...answers: (Record<string, string> | null)[]) {
+    async function sweepWith(repair: boolean, ...answers: (Record<string, string> | null)[]) {
       const trace: string[] = [];
       delete ledger.row;
       await sweepStep(root, {
@@ -48,13 +48,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             .map(([key, value]) => key + '=' + value).join('\n');
           return { status: answer === null ? 255 : 0, stdout, stderr: '', startMs: now.getTime(), endMs: now.getTime() };
         },
-        apply: async (action, target, missing) => {
-          trace.push(action);
-          deepStrictEqual(target.host, host);
-          ok(missing.includes('repo'));
-          placement('installing', []);
-          return true;
-        },
+        ...(repair ? {
+          apply: async (action, target, missing) => {
+            trace.push(action);
+            deepStrictEqual(target.host, host);
+            ok(missing.includes('repo') || missing.includes('node_modules'));
+            placement('installing', []);
+            return true;
+          },
+        } : {}),
         writeRows: rows => {
           deepStrictEqual(rows.map(r => r.host), [host]);
           ledger.row = rows[0]!.row;
@@ -65,30 +67,53 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('host.sweep', { trace });
       return trace;
     }
+    const sweep = (...answers: (Record<string, string> | null)[]) => sweepWith(true, ...answers);
     try {
       placement('unmeasured', []);
-      deepStrictEqual(await sweep(null), ['probe']);
+      deepStrictEqual(await sweepWith(false, null), ['probe']);
       placement('SSH unavailable', []);
       const faults: Record<string, Record<string, string>> = {
-        tailnet: { tailnet: 'down' }, bun: { bun: '' }, node: { node: '' }, git: { git: '' },
+        tailnet: { tailnet: 'down' }, bun: { bun: '' }, node: { node: '' }, git: { git: '' }, repo: { repo: '' },
         node_modules: { modules: '', native: 'skip' }, disk: { disk_free_kb: '0' },
         memory: { mem_total_kb: '0' }, clock: { epoch: '0' },
       };
       for (const [check, fault] of Object.entries(faults)) {
-        deepStrictEqual(await sweep(fault), ['probe', 'not-ready'], check);
+        deepStrictEqual(await sweepWith(false, fault), ['probe', 'not-ready'], check);
         deepStrictEqual(ledger.row?.failed, [check]);
         placement(check, []);
       }
-      deepStrictEqual(await sweep(missingCheckout, missingCheckout), ['probe', 'fixed-kit', 'probe', 'not-ready']);
+      deepStrictEqual(await sweep(missingCheckout, missingCheckout), ['probe', 'spot-kit', 'fixed-kit', 'probe', 'not-ready']);
       deepStrictEqual(ledger.row?.failed, ['repo', 'node_modules']);
       placement('checkout still missing after install', []);
-      deepStrictEqual(await sweep(missingCheckout, { native: 'fail:node-pty' }), ['probe', 'fixed-kit', 'probe', 'not-ready']);
+      deepStrictEqual(await sweep(missingCheckout, { native: 'fail:node-pty' }), ['probe', 'spot-kit', 'fixed-kit', 'probe', 'not-ready']);
       deepStrictEqual(ledger.row?.failed, ['node_modules']);
       placement('native load failed after install', []);
-      deepStrictEqual(await sweep(missingCheckout, {}), ['probe', 'fixed-kit', 'probe', 'ready']);
+      deepStrictEqual(await sweep(missingCheckout, {}), ['probe', 'spot-kit', 'fixed-kit', 'probe', 'ready']);
       placement('verified', ['spot-aws-12182301-sim']);
       // E1: registry health changed one millisecond after the successful probe started.
       placement('health transition invalidates the ready row', [], new Date(now.getTime() + 1).toISOString());
+
+      // U1: 8 new spot hosts enter; repaired hosts that pass recheck become ready and enter pregate/shards, unready stay out.
+      const batchHosts = Array.from({ length: 8 }, (_, i) => `spot-batch-${i + 1}-sim`);
+      const batchRows = new Map<string, ReadinessRow>();
+      const batchAnswers = new Map<string, (Record<string, string>)[]>(
+        batchHosts.map((h, i) => [h, i < 7 ? [missingCheckout, {}] : [{ node: '' }]]),
+      );
+      await sweepStep(root, {
+        hosts: batchHosts.map(h => spotFact(h)), now: () => now, tipEpoch: epoch, tabRoots: { root, seatRoot: root },
+        ssh: async target => {
+          const next = batchAnswers.get(target)?.shift();
+          ok(next !== undefined, `unexpected probe for ${target}`);
+          const stdout = Object.entries({ ...healthy, epoch, head_epoch: epoch, ...next }).map(([k, v]) => `${k}=${v}`).join('\n');
+          return { status: 0, stdout, stderr: '', startMs: now.getTime(), endMs: now.getTime() };
+        },
+        apply: async () => true,
+        writeRows: rows => { for (const r of rows) batchRows.set(r.host, r.row); return rows.length; },
+      });
+      const batchFacts = { ...world(batchHosts.map(h => spotFact(h, { readiness: batchRows.get(h) }))), retryHosts: [] };
+      const batchPregate = hostsFor('pregate', { facts: batchFacts, capacity: null, probe: roomy });
+      const batchShards = factGet(batchFacts, 'hosts.pregate-shards');
+      deepStrictEqual({ pregate: batchPregate, shards: batchShards }, { pregate: batchHosts.slice(0, 7), shards: batchHosts.slice(0, 7) }, 'U1 8-spot batch placement');
       return { ok: true };
     } catch (error) { return simWorldFailure(String(error)); }
   },

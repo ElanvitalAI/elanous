@@ -1,4 +1,8 @@
 import { expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { recordWorking, workingHosts } from './captain-working.js';
 import { captainCodeStart, type CaptainCodePorts } from './captain-code.js';
 
 const base = 'a'.repeat(40);
@@ -59,7 +63,7 @@ test('accepts a completed slice with all prerequisites and a validated receipt',
   const { end, gitCalls } = await finished();
   expect(end.verdict).toBe('done');
   expect(end.reason).toBe('finished');
-  expect(gitCalls.map(call => call[0])).toEqual(['check-ref-format', 'ls-remote', 'fetch', 'merge-base', 'rev-list', 'diff']);
+  expect(gitCalls.map(call => call[0])).toEqual(['check-ref-format', 'remote', 'ls-remote', 'fetch', 'merge-base', 'rev-list', 'diff']);
 });
 
 test('still refuses an invalid CODE receipt', async () => {
@@ -72,4 +76,38 @@ test('still refuses a receipt for a different branch', async () => {
   const { end } = await finished({}, 'wrong-branch');
   expect(end.verdict).toBe('failed');
   expect(end.reason).toBe('CODE branch does not match the assigned member branch');
+});
+
+test('spreads concurrent members before using free slots as a tie-breaker', async () => {
+  const hosts: string[] = [];
+  const ports: CaptainCodePorts = {
+    code: () => true, source: () => ({ branch: 'member', base }),
+    room: () => ({ slots: { large: 5, small1: 2, small2: 2 }, skipped: [] }),
+    localHost: 'captain', sleep: async () => {},
+    remote: { leaseMs: 1, ready: async host => { hosts.push(host); return true; }, run: () => new Promise(() => {}) },
+  };
+  const start = captainCodeStart(async () => { throw new Error('unexpected local'); }, ports);
+  const req = { template: 'code', goal: 'make it', units: [{ id: 'unit', verb: 'make' }], brain: { model: 'codex:test' } } as any;
+  for (let i = 0; i < 3; i++) expect('refused' in await start(req)).toBe(false);
+  expect(hosts).toEqual(['large', 'small1', 'small2']);
+});
+
+test('a server is named as working while a member runs there, and no longer after it ends or its captain is gone', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'captain-working-'));
+  try {
+    expect(workingHosts(root)).toEqual({ hosts: {}, unreadable: [] });
+    let end!: () => void; const held = new Promise<void>(resolve => { end = resolve; });
+    const start = captainCodeStart(async () => { throw new Error('local must not run'); }, {
+      code: () => true, source: () => ({ branch: 'member', base }), room: () => ({ slots: { worker: 2 }, skipped: [] }), localHost: 'captain',
+      sleep: async () => {}, working: recordWorking(root, 'run-1', 4242),
+      remote: { leaseMs: 1, ready: async () => true, run: async () => { await held; return { state: 'finished', envelope: { state: 'failed', summary: 'ended' } } as any; } } });
+    const ask = () => start({ template: 'code', goal: 'make it', units: [{ id: 'unit' }], brain: { model: 'codex:test' } } as any);
+    const members = [await ask(), await ask()];
+    expect(workingHosts(root, pid => pid === 4242)).toEqual({ hosts: { worker: 2 }, unreadable: [] });
+    expect(workingHosts(root, () => false).hosts).toEqual({});
+    end(); for (const m of members) if ('done' in m) await m.done;
+    expect(workingHosts(root, () => true)).toEqual({ hosts: {}, unreadable: [] });
+    recordWorking(root, 'run-2', 4242)(new Map([['worker', 1]])); writeFileSync(join(root, 'captain-working', 'run-3.json'), '{');
+    expect(workingHosts(root, () => true)).toEqual({ hosts: { worker: 1 }, unreadable: ['run-3.json'] });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

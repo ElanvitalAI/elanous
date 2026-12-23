@@ -789,13 +789,13 @@ describe('RELEASE-DAILY-LIGHT-RC ② — self gate includeImporterTests lifts th
     expect(result.lines.some((line) => line.startsWith('⚠️ caller test cap exceeded'))).toBe(false);
   });
 
-  test('without the option the plain self gate keeps its cap (overflow reported, not run · no added line)', () => {
+  test('without the option the plain self gate runs all callers past the cap', () => {
     const { ran, deps } = importerDeps();
     const result = runSelfGateCli(importerRepo(), { base: 'base-sha' }, deps);
-    expect(ran.flat()).toHaveLength(GATE_CALLER_TEST_LIMIT);
+    expect(new Set(ran.flat())).toEqual(new Set(users));
     expect(result.importerTestsAdded).toEqual([]);
     expect(result.lines.some((line) => line.startsWith('importer tests added'))).toBe(false);
-    expect(result.lines.some((line) => line.startsWith('unrun importer tests: 5'))).toBe(true);
-    expect(result.lines.some((line) => line.startsWith('⚠️ caller test cap exceeded'))).toBe(true);
+    expect(result.lines.some((line) => line.startsWith('unrun importer tests: 0'))).toBe(true);
+    expect(result.lines.some((line) => line.startsWith('⚠️ caller test cap exceeded'))).toBe(false);
   }, { timeout: 20_000 });
 });

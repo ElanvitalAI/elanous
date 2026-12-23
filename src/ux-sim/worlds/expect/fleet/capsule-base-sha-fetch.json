@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPSULE-BASE-SHA-FETCH": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A missing pinned base is fetched once; an unavailable commit is named in the refusal."
+    }
+  }
+}

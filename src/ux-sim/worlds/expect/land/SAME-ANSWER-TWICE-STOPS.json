@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/SAME-ANSWER-TWICE-STOPS": {
+      "expect": "green",
+      "reason": "The same stop on two servers is RED with its reason; one stop, or a run out of time, is measured again",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

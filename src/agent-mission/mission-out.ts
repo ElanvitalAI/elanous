@@ -1,7 +1,9 @@
 import { registerMissionScratch } from './mission-scratch.js';
 import { assertSessionHome, continuedArgs, continueMismatch, continueRefusal, firstGoalOf, sessionIdOf, type MissionContinues, type MissionSession } from './mission-continue.js';
+import { AccountAtLineError, TAKEOVER_NOTE, codexAccountLine, watchCodexLine } from './codex-line-stop.js';
 import { codexMissionEffort, codexMissionModel, codexPrompt, measureModel, modelArgs, modelRefusal } from './mission-model.js';
 import { approvalWait, waitingMissions } from './approval-wait.js';
+import { missionBlockedJudge, missionRowsJudge, type MissionBlockedJudge } from './mission-blocked.js';
 import type { PushScope } from './push-scope.js';
 import { reportMission } from '../land-graph/train/known-tests.js';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
@@ -15,7 +17,8 @@ import type { Command } from 'commander';
 import { isPidAlive } from '../process/pid-liveness.js';
 import { debug, redactSecretText } from '../debug/log.js';
 import type { AsyncLockHandle } from '../storage/file-lock.js';
-import { applyMissionCodexHome, pinCodexWorkerHome, type LiveCodexHomePorts } from './codex-cli-home.js';
+import { applyMissionCodexHome, liveCodexHomePorts, pinCodexWorkerHome, type LiveCodexHomePorts } from './codex-cli-home.js';
+import type { HeldSeat } from '../worker/body-seat.js';
 import { missionBodyReady, nextMissionBody, reportMissionBody, type MissionBodyChoice, type MissionBodyReady } from './mission-body.js';
 import { applyMissionWorkerPin, MISSION_PINNED_ELN_BIN, resolvePinnedMissionWorker } from './cli-worker-session.js';
 import { loadElanWorkdirPolicy } from '../worker/workdir-contract.js';
@@ -110,6 +113,8 @@ export interface MissionReplyEvent {
   sequence: number;
   text: string;
   done: boolean;
+  /** It was sent as the final answer, and the body was asked to go on: a later answer closes the mission. */
+  withdrawn?: true;
   createdAt: string;
   kind?: string;
   defaults?: string;
@@ -183,7 +188,10 @@ export interface MissionOutRecord {
   continuedBy?: string;
   /** What the caller says this mission makes (`--deliverable` · the fleet policy's kinds). Absent = the caller named none. */
   deliverable?: string;
+  /** The caller takes the work from the folder: an HQ relay mission sends nothing to HQ itself. */
+  keepsWork?: true;
   cwd: string;
+  workdir?: string;
   outputPath: string;
   targetOutputPath: string;
   status: MissionOutStatus;
@@ -195,8 +203,11 @@ export interface MissionOutRecord {
   doneReceived?: boolean;
   pendingFinalReply?: string;
   shipping?: true;
+  shipmentWaiting?: true;
   workerPid?: number;
   agentPid?: number;
+  /** The worker itself ran the mission's test on main and it was green: no brain was asked. */
+  testedGreen?: true;
   /** Server-validated DEMO child issue; never populated from a reply payload. */
   linearLink?: LinearMissionLink;
 }
@@ -370,7 +381,7 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
     } catch { return []; }
   };
   return {
-    create(input: { missionId?: string; agent: MissionAgent; prompt: string; deliverable?: string; cwd: string; outputPath: string; targetOutputPath: string; linearLink?: LinearMissionLink; requestedAgent?: MissionAgent; account?: string; model?: string; doorChosen?: true; allowFallback?: true; pushScope?: PushScope; continues?: MissionContinues }): MissionOutRecord {
+    create(input: { missionId?: string; agent: MissionAgent; prompt: string; deliverable?: string; keepsWork?: true; cwd: string; workdir?: string; outputPath: string; targetOutputPath: string; linearLink?: LinearMissionLink; requestedAgent?: MissionAgent; account?: string; model?: string; doorChosen?: true; allowFallback?: true; pushScope?: PushScope; continues?: MissionContinues }): MissionOutRecord {
       const dir = join(root, 'agent-missions');
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const createdAt = now().toISOString();
@@ -447,6 +458,22 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
         return event;
       });
     },
+    /** The body is asked to go on: the final answer it already sent stays in the thread as an ordinary one, and the next one can close the mission. */
+    withdrawFinal(missionId: string): Promise<void> {
+      return withLock(missionId, (lock) => {
+        const record = read(missionId);
+        if (!record || record.status !== 'running' || record.shipping || !record.doneReceived) return;
+        const path = replyPath(root, missionId), temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+        const lines = replies(missionId).map(event => JSON.stringify(event.done ? { ...event, done: false, withdrawn: true, ...(event.lineType === 'final' ? { lineType: 'progress' } : {}) } : event));
+        writeFileSync(temp, `${lines.join('\n')}\n`, { encoding: 'utf8', mode: 0o600 });
+        if (!lock.stillHeld()) { unlinkSync(temp); throw new Error('Mission lock lost before the final answer was withdrawn'); }
+        renameSync(temp, path);
+        delete record.doneReceived;
+        delete record.pendingFinalReply;
+        record.updatedAt = now().toISOString();
+        atomicJson(safeRecordPath(root, missionId), record);
+      });
+    },
     beginShipment(missionId: string): Promise<MissionOutRecord | null> {
       return withLock(missionId, (lock) => {
         const record = read(missionId);
@@ -454,6 +481,19 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
         if (!lock.stillHeld()) throw new Error('Mission lock lost before HQ shipment');
         // Cancellation and the start of the irreversible HQ shipment share this lock.
         record.shipping = true;
+        record.updatedAt = now().toISOString();
+        atomicJson(safeRecordPath(root, missionId), record);
+        return record;
+      });
+    },
+    markShipmentWaiting(missionId: string): Promise<MissionOutRecord | null> {
+      return withLock(missionId, (lock) => {
+        const record = read(missionId);
+        if (!record || record.status !== 'running') return null;
+        if (!lock.stillHeld()) throw new Error('Mission lock lost before HQ shipment wait');
+        record.shipping = true;
+        record.shipmentWaiting = true;
+        delete record.workerPid;
         record.updatedAt = now().toISOString();
         atomicJson(safeRecordPath(root, missionId), record);
         return record;
@@ -495,6 +535,7 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
         }
         record.status = 'completed';
         delete record.shipping;
+        delete record.shipmentWaiting;
         record.updatedAt = now().toISOString();
         record.result = finalText;
         record.doneReceived = true;
@@ -518,6 +559,7 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
           }
           record.status = outcome.status;
           delete record.shipping;
+          delete record.shipmentWaiting;
           record.updatedAt = now().toISOString();
           delete record.result;
           delete record.doneReceived;
@@ -560,7 +602,7 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
         return record;
       });
     },
-    setPids(missionId: string, pids: { workerPid?: number; agentPid?: number; workerStartedAt?: string; codexAccount?: MissionOutRecord['codexAccount']; account?: string; answeredModel?: string }): Promise<MissionOutRecord> {
+    setPids(missionId: string, pids: { workerPid?: number; agentPid?: number; workerStartedAt?: string; codexAccount?: MissionOutRecord['codexAccount']; account?: string; answeredModel?: string; testedGreen?: true }): Promise<MissionOutRecord> {
       return withLock(missionId, (lock) => {
         const record = read(missionId);
         if (!record) throw new Error(`미션을 찾을 수 없습니다: ${missionId}`);
@@ -612,7 +654,20 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
   };
 }
 
-async function recoverInterruptedShipment(store: ReturnType<typeof createMissionOutStore>, record: MissionOutRecord): Promise<MissionOutRecord> {
+async function recoverInterruptedShipment(store: ReturnType<typeof createMissionOutStore>, record: MissionOutRecord, root: string,
+  startSender?: (queueDir: string) => void): Promise<MissionOutRecord> {
+  // A worker that died after it asked HQ left the entry and no `waiting` mark. The entry decides.
+  const left = record.status === 'running' && record.shipping && !!record.workerPid && !isPidAlive(record.workerPid);
+  const { defaultShipQueueDir: queueOf } = left ? await import('./hq-relay-mission.js') : { defaultShipQueueDir: null };
+  if (left && queueOf && existsSync(join(queueOf(root, record.outputPath), `${record.missionId}.json`))) record = await store.markShipmentWaiting(record.missionId) ?? store.read(record.missionId) ?? record;
+  if (record.status === 'running' && record.shipmentWaiting) {
+    const { defaultShipQueueDir, keepShipmentMoving, spawnShipmentSender } = await import('./hq-relay-mission.js');
+    const kept = await keepShipmentMoving(defaultShipQueueDir(root, record.outputPath), record.missionId, startSender ?? (dir => spawnShipmentSender(dir, process.env)));
+    // The sender writes the mission's end before it drops the entry: only a mission that still waits after that has lost it.
+    const now = kept === 'gone' ? store.read(record.missionId) : record;
+    if (kept !== 'gone' || !now || now.status !== 'running' || !now.shipmentWaiting) return now ?? record;
+    return store.finish(record.missionId, { status: 'failed', error: `HQ shipment outcome is unknown for mission ${record.missionId}: its queue entry is gone. Check HQ for its mission branch and PR before retrying.` });
+  }
   if (record.status !== 'running' || !record.shipping || !record.workerPid || isPidAlive(record.workerPid)) return record;
   let receipt: string | undefined;
   try { receipt = readFileSync(record.outputPath, 'utf8'); }
@@ -710,24 +765,46 @@ export type MissionWorkerDeps = {
   /** MISSION-BODY-ROTATE-ON-NO-PROGRESS: the work tree's HEAD and whether it has edits (null = not a git work tree) — default: git. */
   progress?: MissionProgressProbe;
   relay?: Parameters<typeof import('./hq-relay-mission.js').prepareHqRelayMission>[1];
+  /** Is the test this mission repairs green already? — default: worker/already-green.ts greenAlready. */
+  greenAlready?: typeof import('../worker/already-green.js').greenAlready;
+  /** The memory seat of this host — default: body-seat.ts missionSeat. */
+  seat?: (missionId: string, stopped: () => boolean) => Promise<HeldSeat | null>;
 };
 export async function runMissionOutWorker(root: string, missionId: string, runAgent?: MissionAgentRunner, deps: MissionWorkerDeps = {}): Promise<void> {
   const store = await createObservedMissionOutStore(root);
   const record = store.read(missionId);
   if (!record || record.status !== 'running') return;
-  let releaseRelay: (() => void) | undefined;
+  let seat: HeldSeat | null = null;
+  let releaseRelay: (() => void) | undefined, handOver: (() => boolean) | undefined, blocked: MissionBlockedJudge | undefined;
   try {
     await store.setPids(missionId, { workerPid: process.pid, workerStartedAt: new Date().toISOString() });
     if (store.read(missionId)?.status !== 'running') return;
+    // HOST-MEMORY-LEDGER: the agent starts only with a memory seat of this host
+    if (!runAgent || deps.seat) seat = await (deps.seat ?? (await import('../worker/body-seat.js')).missionSeat)(missionId, () => store.read(missionId)?.status !== 'running');
+    if (store.read(missionId)?.status !== 'running') return;
+    // MISSION-ASKS-TEST-FIRST: the test is the witness, never a brain's word. Red, cut or unread = the body starts as before.
+    const already = await import('../worker/already-green.js'), first = record.continues ? null : already.askFirstOf(record.prompt);
+    const green = first && await (deps.greenAlready ?? already.greenAlready)({ repo: record.cwd, file: first.file, goal: first.goal, most: 600 });   // not-policy: work_limits.command_default_sec decides first
+    if (store.read(missionId)?.status !== 'running') return;
+    if (green) {
+      await store.setPids(missionId, { testedGreen: true });
+      writeFileSync(record.outputPath, green, { mode: 0o600 });
+      await store.reply(missionId, green, true);
+      await store.complete(missionId);
+      appendMissionWorkerEvent(root, missionId, { kind: 'state', state: 'done' });
+      appendMissionWorkerEvent(root, missionId, { kind: 'result', ok: true, summary: 'its test is green on main: no brain was asked', artifacts: [toWorkerArtifact(record.targetOutputPath)] });
+      return;
+    }
     const basePrompt = record.agent === 'acp-hq-relay'
       ? record.prompt
       : record.agent === 'agy'
         ? renderAgyMissionPrompt(record)
         : `${record.prompt}${renderMissionAgentInstructions(missionId, root)}\n\nWrite the final answer to the requested output file: ${record.outputPath}`;
     const relay = record.agent === 'acp-hq-relay' && !runAgent
-      ? await (await import('./hq-relay-mission.js')).prepareHqRelayMission(record, deps.relay)
+      ? await (await import('./hq-relay-mission.js')).prepareHqRelayMission(record, { answered: model => store.setPids(missionId, { answeredModel: model }), goesOn: () => store.withdrawFinal(missionId), ...deps.relay, storeRoot: deps.relay?.storeRoot ?? root })
       : undefined;
     releaseRelay = relay?.release;
+    handOver = relay?.handOver;
     const runner = relay?.run ?? runAgent ?? createProcessAgentRunner(root);
     let currentPrompt = basePrompt;
     let currentRecord = record;
@@ -807,6 +884,40 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
     if (needsCommit === undefined) {
       appendMissionWorkerEvent(root, missionId, { kind: 'output', stream: 'stderr', text: 'deliverable-undeclared: 산출 종류 없음 · the old commit rule applies' });
     }
+    // MISSION-BLOCKED-IS-A-CLAIM: a «blocked» answer is the body's word. Unproven, it is one more turn in the same session (or, for a body
+    // that keeps none, in the same folder with what it said) — never the mission's result. The HQ relay judges it inside its own loop.
+    blocked = relay ? undefined : missionBlockedJudge(record);
+    const rows = relay ? undefined : missionRowsJudge(record, missionChildEnv(root, missionId, process.env, undefined, record.agent));
+    const runBody = async (bodyRecord: MissionOutRecord, prompt: string): Promise<MissionAgentResult> => {
+      for (let turn = await attemptBody(bodyRecord, prompt); ;) {
+        if (turn.code !== 0 || store.read(missionId)?.status !== 'running') return turn;
+        const answer = existsSync(record.outputPath) ? readFileSync(record.outputPath, 'utf8') : '', verdict = blocked?.judge(answer, turn.stderr);
+        if (!verdict) {
+          const row = await rows?.(answer);
+          if (!row || row.kind === 'done') {
+            if (row?.unmeasured && existsSync(record.outputPath)) appendFileSync(record.outputPath, `\n${row.unmeasured}\n`);
+            return turn;
+          }
+          if (row.kind === 'stop') return { ...turn, code: 1, failureClass: 'blocked-unproven', stderr: row.reason };
+          const session = store.read(missionId)?.session, resumes = session && (bodyRecord.agent === 'codex' || bodyRecord.agent === 'claude');
+          await recordTry(bodyRecord.agent, turn);
+          await store.withdrawFinal(missionId);
+          if (existsSync(record.outputPath)) unlinkSync(record.outputPath);
+          turn = resumes ? await attemptBody({ ...bodyRecord, continues: { missionId, session } }, row.next)
+            : await attemptBody(bodyRecord, `${prompt}\n\n## Your last turn in this folder ended with\n${answer.trim()}\n\n## Go on from the work that is here\n${row.next}`);
+          continue;
+        }
+        appendMissionWorkerEvent(root, missionId, { kind: 'state', state: 'working', message: `blocked claim ${verdict.kind}: ${redactSecretText(verdict.kind === 'accepted' ? verdict.evidence : answer.trim().split('\n').at(-1)!).slice(0, 300)}` });
+        if (verdict.kind === 'accepted') return turn;
+        if (verdict.kind === 'unproven') return { ...turn, code: 1, turns: turn.turns || 1, failureClass: 'blocked-unproven', stderr: `${verdict.reason}: ${answer.trim().split('\n').at(-1)!.slice(0, 300)}` };
+        await recordTry(bodyRecord.agent, turn);
+        const session = store.read(missionId)?.session, resumes = session && (bodyRecord.agent === 'codex' || bodyRecord.agent === 'claude');
+        await store.withdrawFinal(missionId);
+        unlinkSync(record.outputPath);
+        turn = resumes ? await attemptBody({ ...bodyRecord, continues: { missionId, session } }, `${verdict.next}\n\nWrite the final answer to the requested output file: ${record.outputPath}`)
+          : await attemptBody(bodyRecord, `${prompt}\n\n## Your last turn in this folder ended with\n${answer.trim()}\n\n## Go on from the work that is here\n${verdict.next}`);
+      }
+    };
     const rejectEmptyTurn = (attempt: MissionAgentResult, before: ReturnType<MissionProgressProbe>, after: ReturnType<MissionProgressProbe>): MissionAgentResult => {
       // M5-ONE-TURN-ZERO-COMMIT-FAIL: an answer file or dirty tree is not a commit.
       // Only measured git attempts qualify; unknown evidence is not zero.
@@ -827,7 +938,7 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
     for (;;) {
       if (store.read(missionId)?.status !== 'running') return;
       const before = probe(record.cwd);
-      result = await attemptBody(currentRecord, currentPrompt);
+      result = await runBody(currentRecord, currentPrompt);
       // Probe the final body too: exhausted empty turns must persist as failed.
       const after = before && result.code === 0 ? probe(record.cwd) : null;
       result = rejectEmptyTurn(result, before, after);
@@ -873,7 +984,7 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       try { unlinkSync(record.outputPath); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
       const before = probe(record.cwd);
-      result = await attemptBody(currentRecord, currentPrompt);
+      result = await runBody(currentRecord, currentPrompt);
       result = rejectEmptyTurn(result, before, before && result.code === 0 ? probe(record.cwd) : null);
       await recordTry(currentRecord.agent, result, result.failureClass === 'no-progress');
     }
@@ -883,7 +994,12 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
     if (!latest || latest.status !== 'running') return;
     if (relay && !relay.blocked) {
       appendMissionWorkerEvent(root, missionId, { kind: 'state', state: 'working', message: 'HQ shipment in progress' });
-      await relay.publish();
+      const pub = await relay.publish();
+      if (pub?.waiting) {
+        await store.markShipmentWaiting(missionId);
+        appendMissionWorkerEvent(root, missionId, { kind: 'state', state: 'working', message: 'HQ shipment waiting for HQ' });
+        return;
+      }
     }
     if (relay && (!existsSync(record.outputPath) || statSync(record.outputPath).size === 0)) throw new Error('결과 파일이 없어 미션을 실패 처리했습니다');
     if (!latest.doneReceived) {
@@ -916,11 +1032,16 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       } else await store.reply(missionId, finalText, true, lineAgent ? { agent: lineAgent } : undefined);
     }
     const waits = approvalWait(await store.complete(missionId));
+    handOver = undefined;
+    relay?.settled();
     appendMissionWorkerEvent(root, missionId, waits ? { kind: 'state', state: 'needs-approval', message: waits } : { kind: 'state', state: 'done' });
     appendMissionWorkerEvent(root, missionId, { kind: 'result', ok: !waits, ...(waits ? { summary: `waiting for approval: ${waits}` } : {}), artifacts: [toWorkerArtifact(record.targetOutputPath)] });
   } catch (e) {
     const latest = store.read(missionId);
-    if (latest?.status === 'running') {
+    // HQ holds the PR, or may: the entry of the shipment finishes this mission, not an error of this host.
+    if (latest?.status === 'running' && latest.shipping && handOver?.()) {
+      await store.markShipmentWaiting(missionId).catch(error => debug.log('agent-mission', 'shipment-wait-not-marked', { missionId, error: redactSecretText(String(error)) }, { level: 'warn' }));
+    } else if (latest?.status === 'running') {
       const redactedError = redactSecretText(String(e)).replace(record.outputPath, '[internal output]').replace(record.targetOutputPath, '[output]');
       try {
         await store.finish(missionId, {
@@ -939,7 +1060,13 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
     // cancellation paths. Revocation is idempotent when a final line already
     // closed the token at the NEXUS ingress.
     releaseRelay?.();
+    seat?.leave(); // the worker leads the agent's process group: the seat goes when the last of them is gone
+    blocked?.release();
     createMissionLineStore(root).revoke(missionId);
+    if (record.workdir && store.read(missionId)?.status !== 'running') {
+      try { (await import('../worker/capsule-workspace-store.js')).finishMissionWorkspace(record.workdir, root); }
+      catch (wsErr) { debug.log('agent-mission', 'workspace-finish-failed', { missionId, workdir: record.workdir, error: String(wsErr) }); }
+    }
   }
 }
 
@@ -972,14 +1099,34 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
     if (record.agent === 'agy') return (await import('./agy-acp-mission.js')).runAgyAcpMission(root, record, prompt, { baseEnv });
     const scratch = registerMissionScratch(record.missionId);
     try {
-      return await runChild({ ...record, agent: record.agent }, prompt + '\nUse $TMPDIR for all temporary working copies. It is removed on exit.', line, scratch.path);
+      const task = prompt + '\nUse $TMPDIR for all temporary working copies. It is removed on exit.';
+      const child = { ...record, agent: record.agent };
+      const full: AccountAtLineError[] = [];
+      for (;;) {
+        try {
+          if (!full.length) return await runChild(child, task, line, scratch.path);
+          const ports = codexHomePorts ?? liveCodexHomePorts(baseEnv.HOME?.trim() || undefined);
+          // As the door's own choice: an account that may bill credits is never taken.
+          return await runChild({ ...child, account: undefined, doorChosen: true, continues: undefined, takeover: true }, `${TAKEOVER_NOTE}\n\n${task}`, line, scratch.path,
+            { ...ports, accounts: () => ports.accounts().filter(a => !full.some(f => f.account === a.account)) });
+        } catch (error) {
+          if (error instanceof AccountAtLineError) {
+            full.push(error);
+            appendMissionWorkerEvent(root, record.missionId, { kind: 'tool', name: 'account.left', phase: 'end', summary: error.message });
+            debug.log('agent-mission', 'account-at-line', { missionId: record.missionId, account: error.account, usedPercent: error.usedPercent, line: error.line }, { level: 'warn' });
+            continue;
+          }
+          if (full.length) return { code: 1, stderr: `${full.map(f => f.message).join(' · ')} · no other account took it: ${redactSecretText(String((error as Error)?.message ?? error))}`, turns: 1 };
+          throw error;
+        }
+      }
     } finally {
       try { scratch.release(); }
       catch (error) { debug.log('agent-mission', 'scratch-cleanup-failed', { missionId: record.missionId, error: String(error) }, { level: 'error' }); }
     }
   };
 
-  async function runChild(record: MissionOutRecord & { agent: MissionCliAgent }, prompt: string, line: MissionAttemptLine | undefined, path: string): Promise<MissionAgentResult> {
+  async function runChild(record: MissionOutRecord & { agent: MissionCliAgent; takeover?: boolean }, prompt: string, line: MissionAttemptLine | undefined, path: string, homePorts = codexHomePorts): Promise<MissionAgentResult> {
     // --skip-git-repo-check: a mission folder may be a plain folder (대표 12-04 09:53) — codex refuses it otherwise
     const backend = record.agent === 'codex'
       ? { command: 'codex', args: ['exec', '--json', '--skip-git-repo-check', '--approve-for-me', '--output-last-message', record.outputPath, '-'] }
@@ -990,14 +1137,17 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
     env.TMPDIR = env.TMP = env.TEMP = path;
     // CODEX-CLI-BODY-ACCOUNT-HOME: the account (pin · else lowest pace) → its CODEX_HOME (llm/accounts.yaml homes) before the login probe.
     const continued = record.continues?.session;
-    const picked = record.agent === 'codex' ? applyMissionCodexHome(env as Record<string, string | undefined>, baseEnv, continued?.account ? { ...record, account: continued.account } : record, codexHomePorts) : null;
+    const picked = record.agent === 'codex' ? applyMissionCodexHome(env as Record<string, string | undefined>, baseEnv, continued?.account ? { ...record, account: continued.account } : record, homePorts) : null;
     const home = record.agent === 'codex' ? (env.CODEX_HOME ?? null) : null;
     if (continued) assertSessionHome(continued, home);
     // No model named: the policy's own, never the CLI's default (it may be a far dearer one).
     const model = record.model ?? (record.agent === 'codex' ? codexMissionModel(picked?.account ?? record.account) : undefined);
     if (record.agent !== 'grok') backend.args = modelArgs(record.agent, backend.args, model, record.agent === 'codex' ? codexMissionEffort(model) : undefined);
     if (record.continues && record.agent !== 'grok') backend.args = continuedArgs(record.agent, backend.args, record.continues.session.id);
-    if (picked) await createMissionOutStore(root).setPids(record.missionId, { codexAccount: { requested: record.account ?? null, used: picked.account } });
+    if (picked) await createMissionOutStore(root).setPids(record.missionId, record.takeover && picked.account
+      // status, and a later `mission continue`, follow the account that holds the session now · the account first asked for stays in `requested`
+      ? { account: picked.account, codexAccount: { requested: createMissionOutStore(root).read(record.missionId)?.codexAccount?.requested ?? null, used: picked.account } }
+      : { codexAccount: { requested: record.account ?? null, used: picked.account } });
     // MISSION-LEASE-NATIVE: the host's subscription login first (no key) · a static lease only where no native login exists.
     const auth = resolveMissionCliAuth(root, record.agent, env);
     if (auth.kind === 'lease') env[auth.envName] = auth.value;
@@ -1037,6 +1187,8 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
     let liveState: WorkerState = 'working';
     let sessionSaved: Promise<void> | undefined;
     const measured = measureModel(record.agent, model, home, () => { try { child.kill('SIGTERM'); } catch { /* already exited */ } });
+    const paidBy = record.agent === 'codex' ? picked?.account ?? null : null;
+    const accountLine = watchCodexLine(paidBy, home, paidBy ? codexAccountLine(paidBy) : null, continued?.id ?? null, () => { try { child.kill('SIGTERM'); } catch { /* already exited */ } });
     appendMissionWorkerEvent(root, record.missionId, { kind: 'state', state: 'working' });
     // claude -p ends its turn with a {"type":"result"} line but stays alive while a background shell it started still runs
     // (live 12-04: a filesystem-wide browser search held a finished mission «running» for minutes) — the result line ends
@@ -1052,6 +1204,7 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
       if (stream === 'stdout') {
         reapAfterResult(line.trim());
         measured.line(line.trim());
+        accountLine.line(line.trim());
         const sessionId = sessionSaved ? null : sessionIdOf(line.trim());
         if (sessionId) sessionSaved = createMissionOutStore(root).setSession(record.missionId, { id: sessionId, home, account: picked?.account ?? null })
           .catch((error: unknown) => { debug.log('agent-mission', 'session-not-recorded', { missionId: record.missionId, error: redactSecretText(String(error)) }, { level: 'warn' }); });
@@ -1112,6 +1265,7 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
     const outcome = await processOutcome;
     await sessionSaved;
     if (outcome.error) throw outcome.error;
+    if (accountLine.hit && outcome.code !== 0) throw accountLine.hit; // it had finished by itself = nothing to hand over
     const modelRefused = measured.end(record.model !== undefined && outcome.code === 0);
     if (measured.answered) await createMissionOutStore(root).setPids(record.missionId, { answeredModel: measured.answered });
     debug.log('agent-mission', 'model-measured', { missionId: record.missionId, agent: record.agent, asked: model ?? null, answered: measured.answered });
@@ -1142,7 +1296,7 @@ const missionUsage = {
   command: 'eln mission',
   commands: {
     run: {
-      args: [], flags: [`--agent ${missionAgents.join('|')}`, '--model <model>', '--allow-fallback', '--prompt <text>|--prompt-file <path>', '--out <path>', '--deliverable code|document|data|media', '--linear-issue-id <id>', '--dry-run', '--output-format json'],
+      args: [], flags: [`--agent ${missionAgents.join('|')}`, '--model <model>', '--allow-fallback', '--prompt <text>|--prompt-file <path>', '--out <path>', '--workdir <dir>', '--deliverable code|document|data|media', '--keep-work', '--linear-issue-id <id>', '--dry-run', '--output-format json'],
       responseSchema: { type: 'object', required: ['id', 'missionId', 'status'], properties: { id: { type: 'string', format: 'uuid' }, missionId: { type: 'string', format: 'uuid' }, status: { const: 'running' }, artifacts: { type: 'array', items: { type: 'string' } } } },
     },
     status: {
@@ -1170,6 +1324,11 @@ const missionUsage = {
       args: ['<missionId>'], flags: ['--prompt-file <path>', '--out <path>', '--output-format json'],
       description: 'Give an ended codex or claude mission one more task in the same session, folder and account',
       responseSchema: { type: 'object', required: ['id', 'missionId', 'status'], properties: { id: { type: 'string', format: 'uuid' }, missionId: { type: 'string', format: 'uuid' }, status: { const: 'running' } } },
+    },
+    'launch-env': {
+      args: [], flags: ['--output-format json'],
+      description: 'Print the values of this host that a mission started on another host needs: ssh <host> "$(eln mission launch-env) eln mission run …"',
+      responseSchema: { type: 'object', required: ['env'], properties: { env: { type: 'object' } } },
     },
     waiting: {
       args: [], flags: ['--hours <n>', '--output-format json'],
@@ -1202,6 +1361,8 @@ export function registerMissionOutCommand(program: Command, deps: {
   write?: (text: string) => void;
   error?: (text: string) => void;
   startWorker?: (root: string, missionId: string) => number;
+  /** Start the sender of waiting shipments · default: a process of its own. */
+  startShipmentSender?: (queueDir: string) => void;
   /** Can the body start on this host? Default: missionBodyReady; an injected startWorker launches no body, so it has nothing to check. */
   bodyReady?: (body: MissionBodyChoice) => Promise<MissionBodyReady>;
   /** Test seam; production resolves the registered current NEXUS endpoint. */
@@ -1284,13 +1445,15 @@ export function registerMissionOutCommand(program: Command, deps: {
     .option('--prompt <text>', 'Mission prompt')
     .option('--prompt-file <path>', 'Read the prompt from a UTF-8 file')
     .option('--out <path>', 'Internal result file required for fail-closed completion')
+    .option('--workdir <dir>', 'Mission working directory')
     .option('--deliverable <kind>', 'What the mission makes: code must end with a commit in this folder · document, data and media with an answer')
+    .option('--keep-work', 'acp-hq-relay: leave the commit in this folder for the caller, and send nothing to HQ')
     .option('--linear-issue-id <id>', 'Bind this mission to a verified DEMO subtask')
     .option('--continue-of <missionId>', 'Go on in the session of this ended mission (`eln mission continue` fills it in)')
     .option('--dry-run', 'Resolve and print request without creating a job')
     .option('--json', 'Emit JSON')
     .option('--output-format <format>', 'text or json', 'text')
-    .action(async (opts: { agent?: string; model?: string; allowFallback?: boolean; prompt?: string; promptFile?: string; out?: string; deliverable?: string; linearIssueId?: string; continueOf?: string; dryRun?: boolean; json?: boolean; outputFormat?: string; usage?: boolean }, command: Command) => {
+    .action(async (opts: { agent?: string; model?: string; allowFallback?: boolean; prompt?: string; promptFile?: string; out?: string; workdir?: string; deliverable?: string; keepWork?: boolean; linearIssueId?: string; continueOf?: string; dryRun?: boolean; json?: boolean; outputFormat?: string; usage?: boolean }, command: Command) => {
       if (opts.usage || command.optsWithGlobals().usage) { out({ json: true }, missionUsage.commands.run); return; }
       const json = !!opts.json || opts.outputFormat === 'json';
       if (!opts.out) return refuse(json, '--out is required', 2);
@@ -1299,6 +1462,7 @@ export function registerMissionOutCommand(program: Command, deps: {
       const noModel = opts.model === undefined ? null : !opts.model.trim() ? '--model is empty' : opts.allowFallback ? '--model and --allow-fallback exclude each other' : modelRefusal(opts.agent);
       if (noModel) return refuse(json, noModel, 2);
       if (opts.outputFormat && !['text', 'json'].includes(opts.outputFormat)) return refuse(json, '--output-format must be text or json', 2);
+      if (opts.keepWork && opts.agent !== 'acp-hq-relay') return refuse(json, '--keep-work is for --agent acp-hq-relay: every other body leaves its commit already', 2);
       if (opts.deliverable !== undefined) {
         const refused = await refuseMissionDeliverable(opts.deliverable);
         if (refused) return refuse(json, refused, 2);
@@ -1307,11 +1471,20 @@ export function registerMissionOutCommand(program: Command, deps: {
       const printAdvice = () => { for (const line of advice) error(`advice: ${line}\n`); };
       let store: Awaited<ReturnType<typeof storeAt>> | undefined;
       let record: MissionOutRecord | undefined;
+      let registeredWorkdir: { path: string; stateRoot: string } | undefined;
       try {
         const prompt = opts.promptFile ? readFileSync(resolve(opts.promptFile), 'utf8') : opts.prompt ?? '';
         if (!prompt.trim()) return refuse(json, 'The mission prompt is empty', 2);
+        let cwd = process.cwd();
+        let workdir: string | undefined;
+        if (opts.workdir !== undefined) {
+          const resolvedWorkdir = resolve(opts.workdir);
+          if (!statSync(resolvedWorkdir, { throwIfNoEntry: false })?.isDirectory()) return refuse(json, '--workdir must be an existing directory', 2);
+          workdir = realpathSync(resolvedWorkdir);
+          cwd = workdir;
+        }
         // User projects can share both the package name and AGENTS.md. Require actual mission source.
-        const candidate = findElanousRepoRoot(process.cwd());
+        const candidate = findElanousRepoRoot(cwd);
         const repoRoot = candidate && existsSync(join(candidate, 'AGENTS.md'))
           && existsSync(join(candidate, 'src/agent-mission/mission-out.ts')) ? candidate : undefined;
         const hqRoot = process.env.ELANOUS_HQ_ROOT?.trim() || inferHqRoot();
@@ -1327,15 +1500,16 @@ export function registerMissionOutCommand(program: Command, deps: {
         const targetOutputPath = resolve(opts.out);
         if (opts.dryRun) {
           printAdvice();
-          out(opts, { agent: opts.agent ?? 'brain-door', promptChars: prompt.length, outputConfigured: true, cwd: process.cwd(), resolved: true });
+          out(opts, { agent: opts.agent ?? 'brain-door', promptChars: prompt.length, outputConfigured: true, cwd, ...(workdir ? { workdir } : {}), resolved: true });
           return;
         }
+        try { (await import('../worker/body-seat.js')).noteBodySeats(); } catch (error) { debug.log('body-seat', 'sizes-unreadable', { error: String(error) }, { level: 'warn' }); }
         const stateRootForBody = await root();
         const ready = deps.bodyReady ?? (deps.startWorker ? async (): Promise<MissionBodyReady> => ({ ok: true }) : (b: MissionBodyChoice) => missionBodyReady(stateRootForBody, b));
         const missions = await storeAt();
         if (opts.continueOf) await settleChain(missions, opts.continueOf);
         const prior = opts.continueOf ? missions.read(opts.continueOf) : null;
-        const cannot = opts.continueOf ? continueRefusal(id => missions.read(id), opts.continueOf) ?? continueMismatch(prior!, process.cwd(), opts.deliverable) : null;
+        const cannot = opts.continueOf ? continueRefusal(id => missions.read(id), opts.continueOf) ?? continueMismatch(prior!, cwd, opts.deliverable) : null;
         if (cannot) return refuse(json, cannot);
         // Only the body that owns the session can go on in it.
         const allowFallback = !prior && (!opts.agent || !!opts.allowFallback);
@@ -1362,10 +1536,10 @@ export function registerMissionOutCommand(program: Command, deps: {
           : undefined;
         const missionId = randomUUID();
         const { launchPushScope, pushScopeText } = await import('./push-scope.js');
-        const pushScope = chosen.agent === 'acp-hq-relay' ? undefined : launchPushScope(await root(), process.cwd());   // HQ pushes for a relay mission
+        const pushScope = chosen.agent === 'acp-hq-relay' ? undefined : launchPushScope(await root(), cwd, chosen.agent);   // HQ pushes for a relay mission
         // FLEET-CODEX-OUTPUT-SYMLINK: the agent writes the internal file under the real directory · the reported target is unchanged
         const outputPath = canonicalOutputPath(`${targetOutputPath}.eln-mission-${missionId}.tmp`);
-        record = store.create({ missionId, agent: chosen.agent, ...(opts.agent && opts.agent !== chosen.agent ? { requestedAgent: opts.agent as MissionAgent } : {}), ...(chosen.account ? { account: chosen.account } : {}), ...(opts.model ?? prior?.model ?? prior?.answeredModel ? { model: opts.model ?? prior!.model ?? prior!.answeredModel } : {}), ...(chosen.doorChosen ? { doorChosen: true as const } : {}), ...(allowFallback ? { allowFallback: true as const } : {}), ...(prior ? { continues: { missionId: prior.missionId, session: prior.session! } } : {}), prompt: pushScope ? `${prompt.trimEnd()}\n\n${pushScopeText(pushScope)}\n` : prompt, ...(pushScope ? { pushScope } : {}), ...(opts.deliverable ? { deliverable: opts.deliverable } : {}), cwd: process.cwd(), outputPath, targetOutputPath, ...(linearLink ? { linearLink } : {}) });
+        record = store.create({ missionId, agent: chosen.agent, ...(opts.agent && opts.agent !== chosen.agent ? { requestedAgent: opts.agent as MissionAgent } : {}), ...(chosen.account ? { account: chosen.account } : {}), ...(opts.model ?? prior?.model ?? prior?.answeredModel ? { model: opts.model ?? prior!.model ?? prior!.answeredModel } : {}), ...(chosen.doorChosen ? { doorChosen: true as const } : {}), ...(allowFallback ? { allowFallback: true as const } : {}), ...(prior ? { continues: { missionId: prior.missionId, session: prior.session! } } : {}), prompt: pushScope ? `${prompt.trimEnd()}\n\n${pushScopeText(pushScope)}\n` : prompt, ...(pushScope ? { pushScope } : {}), ...(opts.deliverable ? { deliverable: opts.deliverable } : {}), ...(opts.keepWork ? { keepsWork: true as const } : {}), cwd, ...(workdir ? { workdir } : {}), outputPath, targetOutputPath, ...(linearLink ? { linearLink } : {}) });
         // The new record comes first: a session is never promised to a mission that does not exist.
         if (prior) { const taken = await store.takeSession(prior.missionId, missionId); if (taken) throw new Error(taken); }
         // Injected state roots are test fixtures: avoid discovering a global
@@ -1430,6 +1604,14 @@ export function registerMissionOutCommand(program: Command, deps: {
           workerGone = () => child.exitCode !== null || child.signalCode !== null;
         }
         await store.setPids(record.missionId, { workerPid });
+        if (workdir) {
+          const stateRoot = await root();
+          try {
+            const ws = await import('../worker/capsule-workspace-store.js');
+            ws.registerWorkspace(workdir, ws.gitCommonRepo(workdir) ?? '', 'mission-workdir', undefined, stateRoot, { pid: workerPid, owner: `mission:${record.missionId}` });
+            registeredWorkdir = { path: workdir, stateRoot };
+          } catch (regErr) { debug.log('agent-mission', 'workspace-register-failed', { missionId: record.missionId, workdir, error: String(regErr) }); }
+        }
         if (workerGone) {
           // `running` is answered only after the worker itself said it started; a slow start keeps `running` and status settles it.
           const until = Date.now() + 15_000;   // not-policy: a local process start bound
@@ -1445,6 +1627,10 @@ export function registerMissionOutCommand(program: Command, deps: {
         printAdvice();
         out(opts, { id: record.missionId, missionId: record.missionId, body: record.agent, status: 'running', artifacts: [] });
       } catch (e) {
+        if (registeredWorkdir) {
+          try { (await import('../worker/capsule-workspace-store.js')).finishMissionWorkspace(registeredWorkdir.path, registeredWorkdir.stateRoot); }
+          catch { /* bookkeeping failure never masks launch error */ }
+        }
         if (record && store) {
           try { await store.finish(record.missionId, { status: 'failed', error: redactSecretText(String(e)) }); }
           catch (stateError) { debug.log('agent-mission', 'terminal-write-failed', { missionId: record.missionId, error: redactSecretText(String(stateError)) }, { level: 'error' }); }
@@ -1461,7 +1647,7 @@ export function registerMissionOutCommand(program: Command, deps: {
       const store = await storeAt();
       const current = store.read(missionId);
       if (!current) { error(`미션을 찾을 수 없습니다: ${missionId}\n`); process.exitCode = 1; return; }
-      const record = await settleDeadMission(store, await recoverInterruptedShipment(store, current));
+      const record = await settleDeadMission(store, await recoverInterruptedShipment(store, current, stateRoot, deps.startShipmentSender));
       const lockStale = store.lockStale(missionId);
       if (lockStale && !deps.emit) {
         const { registerStandaloneLogSink } = await import('../domains/standalone-log-sink.js');
@@ -1479,6 +1665,7 @@ export function registerMissionOutCommand(program: Command, deps: {
         ...(record.account !== undefined ? { account: record.account } : {}),
         ...(record.model !== undefined ? { model: record.model } : {}),
         ...(record.answeredModel !== undefined ? { answeredModel: record.answeredModel } : {}),
+        ...(record.testedGreen ? { testedGreen: true } : {}),
         ...(record.tried !== undefined ? { tried: record.tried } : {}),
         ...(record.deliverable !== undefined ? { deliverable: record.deliverable } : {}),
         ...(record.result !== undefined ? { body: record.result, artifacts: [record.targetOutputPath] }
@@ -1486,6 +1673,7 @@ export function registerMissionOutCommand(program: Command, deps: {
             : { artifacts: [] as string[] }),
         createdAt: record.createdAt, updatedAt: record.updatedAt,
         ...(record.doneReceived ? { doneReceived: true } : {}),
+        ...(record.status === 'running' && record.shipmentWaiting ? { shipmentWaiting: true } : {}),
         ...(record.result !== undefined ? { result: record.result } : {}),
         ...(record.error !== undefined ? { error: record.error } : {}),
       };
@@ -1669,6 +1857,15 @@ export function registerMissionOutCommand(program: Command, deps: {
       } catch (e) { error(`${String(e)}\n`); process.exitCode = 1; }
     });
 
+  cmd.command('launch-env').description(missionUsage.commands['launch-env'].description)
+    .option('--json', 'Emit JSON').option('--output-format <format>', 'text or json', 'text')
+    .action(async (opts: { json?: boolean; outputFormat?: string; usage?: boolean }, command: Command) => {
+      if (opts.usage || command.optsWithGlobals().usage) { out({ json: true }, missionUsage.commands['launch-env']); return; }
+      const env = (await import('./launch-env.js')).launchEnv(await root());
+      if (opts.json || opts.outputFormat === 'json') { out(opts, { env }); return; }
+      write(Object.entries(env).map(([key, value]) => `${key}='${value.replaceAll("'", "'\\''")}' `).join(''));
+    });
+
   cmd.command('waiting').description(missionUsage.commands.waiting.description)
     .option('--hours <n>', 'How far back to look', '24')
     .option('--json', 'Emit JSON').option('--output-format <format>', 'text or json', 'text')
@@ -1690,7 +1887,7 @@ export function registerMissionOutCommand(program: Command, deps: {
       const store = await storeAt();
       try {
         const current = store.read(missionId);
-        if (current) await recoverInterruptedShipment(store, current);
+        if (current) await recoverInterruptedShipment(store, current, stateRoot, deps.startShipmentSender);
         const { record, transitioned } = await store.cancel(missionId);
         if (transitioned) {
           appendMissionWorkerEvent(stateRoot, missionId, { kind: 'state', state: 'failed', message: 'cancelled' });
@@ -1698,6 +1895,10 @@ export function registerMissionOutCommand(program: Command, deps: {
         }
         if (record.workerPid && transitioned) {
           await terminateTree({ pid: record.workerPid }, { group: true, pidFallback: true });
+        }
+        if (transitioned && record.workdir) {
+          try { (await import('../worker/capsule-workspace-store.js')).finishMissionWorkspace(record.workdir, stateRoot); }
+          catch (wsErr) { debug.log('agent-mission', 'workspace-finish-failed', { missionId, workdir: record.workdir, error: String(wsErr) }); }
         }
         out(opts, { id: missionId, missionId, status: missionOutPublicStatus(record.status), workerState: missionOutWorkerView(record.status), cancelled: record.status === 'cancelled' });
       } catch (e) { error(`${String(e)}\n`); process.exitCode = 1; }
@@ -1719,7 +1920,7 @@ export function registerMissionOutCommand(program: Command, deps: {
       const here = process.cwd();
       process.chdir(record.cwd);   // `mission run` records its folder from the cwd
       try {
-        await cmd.parseAsync(['run', '--agent', opts.agent!, '--prompt-file', promptFile, '--out', record.targetOutputPath, ...(record.deliverable ? ['--deliverable', record.deliverable] : []), '--output-format', opts.json ? 'json' : (opts.outputFormat ?? 'text')], { from: 'user' });
+        await cmd.parseAsync(['run', '--agent', opts.agent!, '--prompt-file', promptFile, '--out', record.targetOutputPath, ...(record.workdir ? ['--workdir', record.workdir] : []), ...(record.deliverable ? ['--deliverable', record.deliverable] : []), '--output-format', opts.json ? 'json' : (opts.outputFormat ?? 'text')], { from: 'user' });
       } finally { process.chdir(here); }
     });
 
@@ -1742,6 +1943,12 @@ export function registerMissionOutCommand(program: Command, deps: {
       } finally { process.chdir(here); }
     });
 
+  cmd.command('__ask-doctor', { hidden: true }).action(async () => {
+    const input = JSON.parse(await Bun.stdin.text()) as { host?: unknown; question?: Record<string, unknown> };
+    const { answerOnHq } = await import('../kit/ask-doctor/live.js');
+    out({ json: true }, typeof input.host === 'string' && input.question ? await answerOnHq(await root(), input.question, input.host) : { ok: false, code: 'invalid-question', status: 400 });
+  });
+
   cmd.command('__ship-relay', { hidden: true }).action(async () => {
     const { shipRelayMissionOnHq } = await import('./hq-relay-mission.js');
     // RELAY-SHIP-STAGE-FAIL: the failed step (fetch · push · pr create) goes back to the relay as {"error"} — a thrown stack on
@@ -1754,6 +1961,11 @@ export function registerMissionOutCommand(program: Command, deps: {
 
   cmd.command('__worker <missionId>', { hidden: true }).action(async (missionId: string) => {
     await runMissionOutWorker(missionContextForEnv(process.env, missionId)?.storeRoot ?? await root(), missionId);
+  });
+
+  cmd.command('__ship-wait <queueDir>', { hidden: true }).action(async (queueDir: string) => {
+    const { runShipmentSender } = await import('./hq-relay-mission.js');
+    await runShipmentSender({ queueDir });
   });
   return cmd;
 }

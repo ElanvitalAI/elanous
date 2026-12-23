@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-RECEIPT-OWN-ROOM": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Receipt requests for landed PRs have their own room in the submit cap, so a tick full of run requests still makes them."
+    }
+  }
+}

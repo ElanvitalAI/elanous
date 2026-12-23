@@ -2,6 +2,7 @@ import { jointKpi } from '../fleet-spot-kpi/index.js';
 import { latest as supplyTick } from '../supply-refill/depth.js';
 import { watchNumbers } from '../director-catch/axes.js';
 import { tune } from './levers.js';
+import { councilExecutes, propose } from '../council-acts/index.js';
 import { reviewNumbers } from '../review-loop/fleet.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -71,15 +72,18 @@ function signals(root: string, now: number) {
 }
 
 type Target = { file?: string; prs?: number[]; pr?: number; head?: string; cell?: string; version?: string | null };
-type Decision = { kind: string; owner: string; at: string; deadline: string; target: Target; error?: string; misses: number; rationale?: string };
-function reservations(stateRoot: string, nowMs: number) {
+type Decision = { executed?: boolean; kind: string; owner: string; at: string; deadline: string; target: Target; error?: string; cannotTell?: string; misses: number; rationale?: string };
+/** `outside` replaces git and the clock only (a test, or a measured rerun). */
+type Outside = Partial<Parameters<typeof prepareOverlapWalk>[0]> & { left?: () => number };
+function reservations(stateRoot: string, nowMs: number, outside: Outside = {}) {
   const end = Date.now() + limit(p.map_ms, policy.meeting.source_timeout_ms);
-  const walk = prepareOverlapWalk({ stateRoot, nowMs, fetch:false },() => end - Date.now());
+  const walk = prepareOverlapWalk({ ...outside, stateRoot, nowMs, fetch:false, onBudget:'skip' },outside.left ?? (() => end - Date.now()));
   return walk.finish(walk.cars.map(car => car.measure()));
 }
 export function gather(root: string, now: number, live = reservations(root, now), recipe?: Awaited<ReturnType<typeof tune>>) {
   const { blocked, dirty, merges, rate, hits } = signals(root, now);
-  const { map, version, unmeasured } = live;
+  const { map, version, unmeasured, unread } = live;
+  const cannotTell = unread && unread.heads > unread.of * Number(p.unread_share_max) ? `${unread.heads} of ${unread.of} PRs were not read` : '';
   publishPathDemand(root, now, map.nodes);
   const path = landTrainQueuePath(root);
   const queue = existsSync(path) ? parseQueue(readFileSync(path,'utf8')).map(q => q.pr) : [];
@@ -123,7 +127,7 @@ export function gather(root: string, now: number, live = reservations(root, now)
     options['pre-rebase'] ??= {pr,head};
     if (latch.probes.length) options['latch-reset'] ??= {pr,head};
   }
-  const previous = rows<Decision>(ledger(root));
+  const previous = rows<Decision>(ledger(root)).filter(d => d.executed !== false); // a decision nobody carried out has no result to wait for
   const tick = json(join(home(root),'last-tick.json'));
   const last = tick?.prior as (Decision & {status:string})[] | undefined;
   const prior = [...new Map(previous.map(d => [d.kind + JSON.stringify(d.target),d])).values()].filter(d =>
@@ -138,7 +142,7 @@ export function gather(root: string, now: number, live = reservations(root, now)
     return { ...d, status: !due ? 'pending' : d.error || same ? 'unfulfilled' : 'cleared', misses: !due ? misses : same || d.error ? misses + 1 : 0 };
   });
   const overdue = prior.filter(d => d.misses >= limit(p.misses)).length;
-  const agenda = { fleetSpot: jointKpi(root, now), recipe, ...reviewNumbers(root, now), numbers: watchNumbers(root,now), prior, options, participants:p.participants,
+  const agenda = { cannotTell, fleetSpot: jointKpi(root, now), recipe, ...reviewNumbers(root, now), numbers: watchNumbers(root,now), prior, options, participants:p.participants,
     blocked:refusals.slice(0,top).map(({pr,cls,why}) => ({pr,cls,why})), overlap, waiting, failures, queue, pending, hits,
     capabilityDemand: readCapabilityDemand(root, now), pipeline, stages:capacity?.stages, reviewers:capacity?.reviewers, slots:capacity?.aux, demand,
     rate, lowLlmSuccess:latch.lowLlmSuccess, probes:latch.probes, unmeasured:[...unmeasured,...reviews.ok ? [] : ['reviews']] };
@@ -168,11 +172,11 @@ function execute(root: string, d: Decision) {
 }
 
 type Context = { nodeInput:{operation:string}; input?:{vars?:{stateRoot?:string}}; outputs:{gather?:ReturnType<typeof gather>; chair?:{choice:string;rationale?:string}} };
-export function runFlowNode(ctx: Context, now = Date.now(), live?: ReturnType<typeof reservations>, add?: Parameters<typeof tune>[3], io?: Parameters<typeof tune>[4]) {
+export function runFlowNode(ctx: Context, now = Date.now(), live?: ReturnType<typeof reservations>, add?: Parameters<typeof tune>[3], io?: Parameters<typeof tune>[4], outside?: Outside) {
   const root = ctx.input?.vars?.stateRoot ?? elanousStateRoot(), dir = home(root);
   mkdirSync(dir,{recursive:true});
   const op = ctx.nodeInput.operation;
-  if (op === 'gather') return tune(root,now,period,add,io).then(recipe => gather(root,now,live,recipe));
+  if (op === 'gather') return tune(root,now,period,add,io).then(recipe => gather(root,now,live ?? reservations(root,now,outside),recipe));
   const release = acquireLockSync(join(dir,'.lock'),{breakDeadHolder:true});
   try {
     if (op === 'watch') {
@@ -195,9 +199,12 @@ export function runFlowNode(ctx: Context, now = Date.now(), live?: ReturnType<ty
     if (kind !== 'defer') {
       if (!Object.hasOwn(g.options,kind)) throw Error('Chair chose an unavailable action');
       const d: Decision = { kind,owner:p.owners[kind],rationale:ctx.outputs.chair?.rationale,at:new Date(now).toISOString(),target:g.options[kind]!,
-        deadline:new Date((Math.floor(now/period)+1)*period).toISOString(),misses:g.prior.find(x => x.kind === kind && JSON.stringify(x.target) === JSON.stringify(g.options[kind]))?.misses ?? 0 };
-      try { execute(root,d); } catch (e) { error = d.error = String(e); }
+        deadline:new Date((Math.floor(now/period)+1)*period).toISOString(),...(g.cannotTell ? { cannotTell:g.cannotTell } : {}),misses:g.prior.find(x => x.kind === kind && JSON.stringify(x.target) === JSON.stringify(g.options[kind]))?.misses ?? 0 };
+      d.executed = councilExecutes(root) && !d.cannotTell; // decided on too little: written down, not carried out, so no later meeting scores it
+      if (d.executed) { try { execute(root,d); } catch (e) { error = d.error = String(e); } }
       appendFileSync(ledger(root), JSON.stringify(d)+'\n');
+      if (!d.executed) propose(root,[{ council:'flow',at:d.at,stage:g.blocked.length ? 'land' : 'train',seen:{ queue:g.queue.length },cause:d.rationale ?? 'No reason given',
+        action:`${d.owner}: ${kind} ${JSON.stringify(d.target)}`,expected:`${kind} target no longer blocked`,checkAt:d.deadline, ...(g.cannotTell ? { cannotTell:g.cannotTell } : {}) }]);
     }
     const body = `Flow council · ${g.recipe?.cost?.line ?? 'Cost unmeasured'} · ${JSON.stringify({...g.recipe,cost:undefined})} · ${kind} ${JSON.stringify(g.options[kind] ?? {})} · ${error || 'ok'} · ${g.blocked.length} blocked · ${g.waiting.length} waiting · ${supplyTick(root,now)?.kpi ?? 'SUPPLY unmeasured'}`;
     busPost(root,{from:'TC',type:'status',body},{now});

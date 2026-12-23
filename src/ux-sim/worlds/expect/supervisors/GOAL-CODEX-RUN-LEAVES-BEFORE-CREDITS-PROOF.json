@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CODEX-RUN-LEAVES-BEFORE-CREDITS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A running codex job stops at the line of its account and the same task goes on in the same folder on another account, never on paid credits."
+    }
+  }
+}

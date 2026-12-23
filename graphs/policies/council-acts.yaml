@@ -1,0 +1,9 @@
+# COUNCIL-DECIDES-BUT-DOES-NOT-ACT (CEO 12-23): the councils meet and write minutes, and nothing they decide is carried out until the
+# CEO says yes. One value for the flow, pipeline and capacity councils, and for the organs that read their orders.
+# S: 12-22 the councils moved ops values and gave orders. 24% of 55 measured decisions were right.
+# C: each council had its own doors, so no one value stopped them. Q: what stops all of them at once?
+# A: this value. false = every decision becomes one row in <stateRoot>/cos/council/proposals.jsonl.
+# 세 얼굴: 관측 = proposals.jsonl · 판단 근거 = the decision score (right, wrong, not measured) · 수복과 인계 = the CEO's yes turns it on.
+# On: `eln ops-value set council-acts.yaml#execute true --by DIRECTOR --why 'CEO «...»'`. Off again: set false or unset, by any writer.
+# Asked for before turning it on: ten meetings in a row with 80% of the measured decisions right, 90% measured, none harmful.
+execute: false

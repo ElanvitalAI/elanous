@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PR-TRIAGE-HOURLY-ORGAN": {
+      "expect": "green",
+      "greenSince": "PR-TRIAGE-HOURLY-ORGAN",
+      "reason": "Malformed gate replies stay retryable, unproven old PRs stay open, and sensitive PRs remain unchanged."
+    }
+  }
+}

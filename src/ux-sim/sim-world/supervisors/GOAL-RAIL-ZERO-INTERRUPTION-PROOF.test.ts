@@ -53,6 +53,22 @@ test('install during ratchet transfers intake before completion and preserves th
   } finally { gate.resolve(); await blue; rmSync(root, { recursive: true, force: true }); }
 }, 10000);
 
+test('an install between two placement ticks says how long placement stopped, not «unknown»', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rail-place-')), dir = join(root, 'loop-agents/fleet-conductor'), ago = (m: number) => Date.now() - m * 60_000;
+  mkdirSync(dir, { recursive: true });
+  const said = async (last: number, since: number) => {
+    rmSync(join(dir, 'events.jsonl'), { force: true });
+    for (const m of [last + 20, last + 10, last]) appendFileSync(join(dir, 'events.jsonl'), JSON.stringify({ kind: 'place-tick', ts: new Date(ago(m)) }) + '\n');
+    return (await interruptionCanary(root, sha, ago(since), false)).kpi;
+  };
+  try {
+    expect(await said(7, 6)).toMatchObject({ fleetPlacementStoppedMin: 0, breached: false });
+    expect(await said(25, 20)).toMatchObject({ fleetPlacementStoppedMin: 15, breached: true });
+    rmSync(join(dir, 'events.jsonl'));
+    expect((await interruptionCanary(root, sha, Date.now(), false)).kpi.fleetPlacementStoppedMin).toBeNull();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('background wave carries busy hands with rc 0 and moves them once idle', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rail-tabs-')), wave = fileWaveIo(root);
   let busy = true, moved = 0, now = Date.now();

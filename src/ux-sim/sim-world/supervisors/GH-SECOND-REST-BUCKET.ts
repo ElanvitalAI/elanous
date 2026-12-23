@@ -85,9 +85,9 @@ for (let i = 0; i < 20; i++) { currentRateWindow(${JSON.stringify(root)}, ${now}
       writeFileSync(left, JSON.stringify({ a: 5000, b: 4000, resetA: resetA + 3600, resetB: resetB + 3600 })); now += 60_000; refresh();
       assert.equal(gh('api', C).status, 0, 'the next good read opens it');
 
-      // Both counters full and still refused = a burst: every caller waits, as before.
+      // Both counters full and still refused: this route alone rests (GH-REST-REFUSAL-KEEPS-OTHER-ROUTES).
       governGhRun(deps, ['api', C], () => ({ status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('gh: API rate limit exceeded for user ID 1') }));
-      assert.equal(existsSync(cooldownPath(root)), true, 'a true burst keeps the shared stop');
+      assert.equal(existsSync(cooldownPath(root)), false, 'one refused route is no stop for every caller');
 
       const rows = readFileSync(ledgerPath(root, now), 'utf8').trim().split('\n').map(r => JSON.parse(r) as { rt?: string; b?: string; o: string });
       assert.deepEqual(rows[0], { ...rows[0], rt: 'issues/:n/comments', b: 'core2', o: 'rate-limited' }, 'the ledger names the route and the counter');

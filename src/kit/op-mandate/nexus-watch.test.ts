@@ -43,7 +43,7 @@ describe('nexus keeps OP alive (revival R1)', () => {
     expect((await w.sweep(5)).status).toBe('restarted');
     expect((await w.sweep(10)).status).toBe('stale');          // inside one CEO tick: no second restart
     expect((await w.sweep(20)).status).toBe('restarted');      // 15 min later: attempt 2
-    expect(w.restarts).toEqual(['loop trigger tick', 'loop trigger tick']);
+    expect(w.restarts).toEqual(['loop trigger tick --only op-ceo-tick', 'loop trigger tick --only op-ceo-tick']);
     const f = await w.sweep(35);
     expect(f.status).toBe('fallback');
     expect(w.mails.map(x => x.to)).toEqual(['OP']); // the Director reads the OP box (OP-ELAN-DECIDES-FIRST)

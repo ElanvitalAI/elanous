@@ -15,9 +15,9 @@ import { createHash } from 'node:crypto';
 import { gitSceneSourceAt, simSummariesInText } from './sim-evidence.js';
 import { resourceFacts } from '../resource-facts/facts.js';
 import { stageLedgerPath } from '../stage-ledger/index.js';
-import { recordReviewResult, REVIEW_STAGE } from '../stage-ledger/review.js';
+import { recordReviewResult, REVIEW_STAGE, type ReviewStageEntry } from '../stage-ledger/review.js';
 import { liveReviewIo } from '../stage-ledger/review-live.js';
-import { contractReviewEvidence } from './contract-review.js';
+import { contractReviewEvidence, generalReviewCoreClear } from './contract-review.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
 import { addItem, setItem } from '../../release-loop/checklist.js';
 
@@ -115,6 +115,16 @@ test('judge signing and PR card both require a security result for that PR and h
 
   record(pr, head, []);
   expect(contractReviewEvidence(root, pr, head, receipt)).toEqual({ reviewCoreClear: true, securityClear: true });
+  // A review that is clear for landing (its only finding does not block) still holds the cell while the new work is not done.
+  const unfinished = (number: number, text: string, disposition?: 'clear') => {
+    expect(recordReviewResult(io, { pr: number, head, actor: 'REVIEW-LOOP', via: 'review-loop', reviewer: model, model, reviewed: true, verdict: 'warn',
+      securityFindings: [], findings: [{ class: 'edge', text }], ...(disposition ? { disposition } : {}) }, now).ok).toBe(true);
+    return contractReviewEvidence(root, number, head, receipt).reviewCoreClear;
+  };
+  expect(unfinished(pr + 2, '새 기능 미완: the new switch is not wired')).toBe(false);
+  expect(unfinished(pr + 3, '새 기능 미완: the new switch is not wired', 'clear')).toBe(false);
+  expect(unfinished(pr + 5, '증명 부족: the scene writes the receipt it reads', 'clear')).toBe(false);
+  expect(unfinished(pr + 4, 'two processes at the same instant')).toBe(true);
   const approved = await tick();
   expect({ signed: approved.signed, refused: approved.signRefused }).toEqual({ signed: [cellId], refused: [] });
   expect(await show()).toContain('Next: Settled');
@@ -209,4 +219,31 @@ test('a PR fix commit must introduce the passing regression for the named findin
   expect(judge('keeps work local')).toEqual({ reviewCoreClear: true, securityClear: false });
   expect(judge('unrelated').reviewCoreClear).toBe(false);
   expect(judge('keeps work local', head).reviewCoreClear).toBe(false);
+});
+
+test('covers binds the fixed reviewer sentence and scene, and requires delta evidence for an unnamed finding', () => {
+  const finding = { class: 'core', fixed: true, text: 'r1 core ①: reject stale head', scene: 'HEAD-CHECK' } as const;
+  const entry = { pr: 7, head: 'a'.repeat(40), verdict: 'warn', must: [], securityFindings: [], findings: [finding] } as unknown as ReviewStageEntry;
+  const cover = { pr: 8, head: 'b'.repeat(40), marker: 'r1 core ①', scene: finding.scene, target: entry.pr };
+  const check = (patch = {}, scene: string | undefined = finding.scene, pass = true, delta = false) =>
+    generalReviewCoreClear({ ...entry, findings: [{ ...finding, scene }] }, undefined, undefined,
+      { supplies: [{ ...cover, ...patch }], passes: () => pass, deltaClear: () => delta });
+  expect(check()).toBe(true);
+  for (const patch of [{ target: 9 }, { marker: 'r2 core ①' }, { scene: 'HEAD-CHECK-OTHER' }, { pr: 7 }, { head: entry.head }])
+    expect(check(patch)).toBe(false);
+  expect(check({}, finding.scene, false)).toBe(false);
+  expect(check({}, '')).toBe(false);
+  expect(check({}, '', true, true)).toBe(true);
+  expect(check({}, '', false, true)).toBe(false);
+  const evidence = { supplies: [cover], passes: () => true, deltaClear: () => true };
+  // REVIEW-BLOCKS-ONLY-REAL-HARM: a non-blocking finding does not hold the cell; one that says the new work is not done does.
+  const beside = (text: string, fixed?: true) => generalReviewCoreClear({ ...entry, findings: [finding, { class: 'edge', text, ...(fixed ? { fixed } : {}) }] }, undefined, undefined, evidence);
+  expect(beside('two processes at the same instant')).toBe(true);
+  expect(beside('새 기능 미완: the new switch is not wired')).toBe(false);
+  expect(beside('새 기능 미완: the new switch is not wired', true)).toBe(true);
+  expect(beside('증명 부족: the scene writes the receipt it reads')).toBe(false);
+  for (const patch of [{ must: ['open'] }, { securityFindings: ['secret'] }, { findings: [finding, finding] },
+    { findings: [{ ...finding, fixed: undefined }] }, { findings: [{ ...finding, text: 'unrelated' }] }])
+    expect(generalReviewCoreClear({ ...entry, ...patch }, undefined, undefined, evidence)).toBe(false);
+  expect(generalReviewCoreClear(entry, undefined, undefined, { ...evidence, passes: () => { throw Error('missing'); } })).toBe(false);
 });

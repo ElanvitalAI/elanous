@@ -2,7 +2,7 @@
 // Each scene: one meeting (the real graph graphs/triggers/pipeline-council.yaml through the graph runner · readings file = the sim
 // seam) → minutes names the expected stage and its liaison-map owner · plus the ladder (owner → COS → OP) and the fold rules.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runGraph } from '../../graph-runner/runner.js';
@@ -229,6 +229,27 @@ describe('pipeline council — one meeting through the real graph (U1)', () => {
       expect(rx[0]).toMatchObject({ kind: 'rx', actor: sc.owner, stage: sc.stage, status: 'open' });
     }, 60_000);
   }
+});
+
+describe('pipeline council — the stage table through the real graph (COUNCIL-ACTS-NOT-WORDS)', () => {
+  // The signals are all green in both runs: only the measured stage table differs.
+  test.each([[true, 1], [false, 0]])('graph run · signals green, pregate red = %p → %i act', async (red, count) => {
+    const root = mkdtempSync(join(tmpdir(), 'council-table-'));
+    try {
+      const now = Date.now(), file = join(root, 'readings.json');
+      writeFileSync(file, JSON.stringify(base(now)));
+      mkdirSync(join(root, 'stage-capacity'), { recursive: true });
+      const row = (id: string, owner: string, lever: string, isRed: boolean) => ({ id, label: id, owner, lever, action: lever, red: isRed, below: isRed, value: 23, target: 50, queue: 21, queueNeed: 5, queueAgeMin: 30, starved: false, why: '23 of 50' });
+      writeFileSync(join(root, 'stage-capacity/latest.json'), JSON.stringify({ at: new Date(now).toISOString(), verdict: { front: red ? 'pregate' : null }, organs: [], requests: [], rates: {}, aux: {},
+        stages: [row('pregate', 'GATE-DESK', 'gate-room-request', red), row('land', 'TRAIN-MANAGER', 'land-repair-lane', false)] }));
+      const result = await runGraph(resolve(import.meta.dir, '../../../graphs/triggers/pipeline-council.yaml'), {
+        input: { vars: { stateRoot: root, readingsFile: file } }, deps: { root }, pinChildUniverse: true, quiet: true } as never);
+      expect((result as { status: string }).status).toBe('done');
+      const acts = existsSync(join(councilHome(root), 'acts.jsonl')) ? readFileSync(join(councilHome(root), 'acts.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [];
+      expect(acts).toHaveLength(count);
+      if (red) expect(acts[0]).toMatchObject({ stage: 'pregate', owner: 'GATE-DESK', kind: 'door', act: 'gate-room-request' });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 60_000);
 });
 
 describe('pipeline council — node ops (in-process io)', () => {

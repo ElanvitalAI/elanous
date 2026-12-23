@@ -1,0 +1,8 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: atelier-storyboard-compose, version: 1.0.0, layer: flow, purpose: Render and check an exported storyboard }
+entry: compose
+nodes:
+  - { id: compose, type: capability, requires: atelier.storyboard-compose@1, with: { board: "$input.board", folder: "$input.folder" } }
+edges:
+  - { from: compose, on: outcome, map: { done: done, failed: failed } }
+terminal: [done, failed]

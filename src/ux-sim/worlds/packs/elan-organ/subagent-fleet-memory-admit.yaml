@@ -1,6 +1,8 @@
 schema: 1
 world: elan-organ
 scenarios:
+  - id: SUBAGENT-FLEET-MEMORY-ADMIT-REPAIR
+    module: src/ux-sim/sim-world/elan-organ/subagent-fleet-memory-admit-repair.ts
   - id: GOAL-SUBAGENT-FLEET-MEMORY-ADMIT-PROOF
     module: src/ux-sim/sim-world/elan-organ/subagent-fleet-memory-admit.ts
   - id: SUBAGENT-MEMORY-RSS-SPIKE

@@ -6,10 +6,11 @@
 // Lifecycle: «hello» → on · «bye» · the page reloading · the window closing → off (highlight cleared, selection sink removed).
 // Security: only the app page's own console lines reach here (app-window.ts drops lines from frames inside it); a selector is
 // validated and handed to CDP as data (BrowserPane.highlightSelector); what goes back to the page is JSON data in an event.
-import { designMainScript, parseDesignPageLine, type DesignMainToPage } from './browser-link.js';
+import { designMainScript, parseDesignPageLine, parseDesignPreviewId, type DesignMainToPage } from './browser-link.js';
 
 /** The slice of BrowserPane the link uses. */
 export interface DesignLinkPane {
+  refreshDesignComputed?(selector: string, property: string, url: string): Promise<string | null>;
   previewDesignStyles?(selector: string | null, properties: Record<string, string>, url?: string): Promise<boolean>;
   highlightSelector(selector: string | null, url?: string): Promise<boolean>;
   /** Is the browser open (side panel or cell) right now? Read at «hello», before the editor opens it into its column. */
@@ -34,9 +35,21 @@ export class DesignBrowserLink {
   handleConsole(line: string): boolean {
     if (!line.startsWith('elanous-design-browser ')) return false;
     const msg = parseDesignPageLine(line);
-    if (!msg) { this.deps.log?.('[desktop] design link: refused a malformed line'); return true; }
+    if (!msg) {
+      this.deps.log?.('[desktop] design link: refused a malformed line');
+      if (this.on) {
+        const previewId = parseDesignPreviewId(line);
+        if (previewId !== null) this.tell({ kind: 'previewed', id: previewId, ok: false });
+      }
+      return true;
+    }
     if (msg.kind === 'hello') { this.start(); return true; }
     if (!this.on) return true; // highlight / bye without a link: nothing to do
+    if (msg.kind === 'refresh') {
+      void Promise.resolve(this.deps.pane()?.refreshDesignComputed?.(msg.selector, msg.property, msg.url))
+        .catch(() => null).then(value => { if (this.on) this.tell({ kind: 'refreshed', id: msg.id, value: typeof value === 'string' ? value : null }); });
+      return true;
+    }
     if (msg.kind === 'preview') {
       void Promise.resolve(this.deps.pane()?.previewDesignStyles?.(msg.selector, msg.properties, msg.url))
         .catch(() => false).then(ok => { if (this.on) this.tell({ kind: 'previewed', id: msg.id, ok: ok === true }); });

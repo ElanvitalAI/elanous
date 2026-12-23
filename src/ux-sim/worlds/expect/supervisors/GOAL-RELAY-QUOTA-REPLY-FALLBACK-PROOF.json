@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RELAY-QUOTA-REPLY-FALLBACK-PROOF": {
+      "expect": "green",
+      "reason": "A relayed agy turn returning a provider quota notice is rejected as quota, falls back to the pinned fallback brain, and marks the pool exhausted until reset.",
+      "greenSince": "RELAY-QUOTA-REPLY-FALLBACK"
+    }
+  }
+}

@@ -174,6 +174,46 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.match(failedInstall.reason, /fixture winget failure/);
       assert.equal(wingetFailure.results.exitCode, 1);
       assert.ok(!existsSync(rg));
+      const failureText = await doctor(failureDeps, '--fix', '--yes');
+      const failureLines = failureText.split('\n');
+      assert.ok(failureLines.some(line => /rg: failed/.test(line) && /fixture winget failure/.test(line)), failureText);
+      assert.ok(!failureLines.some(line => /rg: failed/.test(line) && /provider-decision:/.test(line)), failureText);
+      assert.ok(failureLines.some(line => /provider-decision: info/.test(line)), failureText);
+      // Model a write denied inside the external installer at the process seam. This is
+      // not an actual Windows filesystem ACL test: winget itself is not executed.
+      let writeAttempts = 0;
+      const writeDeniedDeps: DoctorCliDeps = { ...deps, setExitCode: code => assert.equal(code, 1),
+        runCommand: (cmd, args) => {
+          assert.equal(cmd, winget);
+          writeAttempts++;
+          ctx.recorder.seam('winget.install.write-denied', { args }, { status: 1, stderr: 'fixture: access denied writing rg.exe' });
+          return { status: 1, stderr: 'fixture: access denied writing rg.exe' };
+        } };
+      const denied = JSON.parse(await doctor(writeDeniedDeps, '--fix', '--yes', '--json'));
+      const deniedRg = denied.results.items.find((row: { id: string }) => row.id === 'rg');
+      assert.equal(writeAttempts, 1);
+      assert.equal(deniedRg?.result, 'failed');
+      assert.match(deniedRg.reason, /access denied writing rg.exe/);
+      assert.ok(!existsSync(rg));
+      // Restart injection means a fresh doctor invocation and environment snapshot,
+      // retaining only the simulated machine filesystem; no OS reboot is performed.
+      const rebootEnv = { ...env };
+      const rebootDeps: DoctorCliDeps = { ...deps, env: rebootEnv,
+        onboardingDeps: { ...deps.onboardingDeps!, env: rebootEnv },
+        runCommand: () => assert.fail('onboarding after restart must not install') };
+      const afterReboot: OnboardingReport = JSON.parse(await doctor(rebootDeps, '--onboarding', '--json'));
+      const rebootFix = JSON.parse(await doctor({ ...writeDeniedDeps, env: rebootEnv,
+        onboardingDeps: { ...writeDeniedDeps.onboardingDeps!, env: rebootEnv } }, '--fix', '--json'));
+      const rebootRg = afterReboot.tools.find(row => row.tool === 'rg') ?? null;
+      const rebootReadinessRg = rebootFix.report.readiness.items.find((row: { id: string }) => row.id === 'rg');
+      const rebootManualCount = rebootFix.plan.manual.length;
+      assert.equal(rebootRg, null, 'onboarding tool list does not include an rg row');
+      assert.equal(rebootReadinessRg.status, 'fixable');
+      assert.equal(rebootManualCount, 0);
+      assert.equal(writeAttempts, 1, 'restart observation must not execute winget');
+      ctx.recorder.event('doctor.windows.write-denied-reboot', { writeAttempts, failure: deniedRg.result,
+        onboardingRg: rebootRg, readinessRg: rebootReadinessRg, manualCount: rebootManualCount,
+        restartModel: 'fresh-doctor-environment-snapshot', simulation: true });
       // Successful installer with no immediately visible binary must request a new shell,
       // then a simulated new shell discovers the binary without another install.
       const pendingDeps: DoctorCliDeps = { ...deps, runCommand: (cmd, args) => {
@@ -189,7 +229,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       writeFileSync(rg, '', { mode: 0o755 });
       const restarted = JSON.parse(await doctor({ ...deps, runCommand: () => assert.fail('unexpected reinstall') }, '--fix', '--yes', '--json'));
       assert.ok(!restarted.results.items.some((row: { id: string }) => row.id === 'rg'));
-      ctx.recorder.event('doctor.windows.winget-recheck', { failure: failedInstall.result, pending: pendingRg.result, recheckInNewShell: pendingRg.recheckInNewShell, newShellReinstalled: false });
+      const restartedOnboarding: OnboardingReport = JSON.parse(await doctor(deps, '--onboarding', '--json'));
+      const restartedRg = restartedOnboarding.tools.find(row => row.tool === 'rg') ?? null;
+      assert.equal(restartedRg, null, 'installed rg is not an onboarding action row');
+      const restartedFix = JSON.parse(await doctor(deps, '--fix', '--yes', '--json'));
+      const manualCount = restartedFix.plan.manual.length;
+      assert.equal(manualCount, 0);
+      ctx.recorder.event('doctor.windows.winget-recheck', { failure: failedInstall.result, pending: pendingRg.result, recheckInNewShell: pendingRg.recheckInNewShell, newShellReinstalled: false, onboardingRg: restartedRg, manualCount, simulation: true });
       ctx.recorder.event('doctor.windows.tiers', { argv, optional: optional.length, installs });
       assert.deepEqual(fallback.plan.manual, []);
       assert.ok(fallback.plan.guidance.some((r: { id: string; evidence: string }) =>

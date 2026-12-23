@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELN-COMPILED-READY": {
+      "expect": "green",
+      "greenSince": "ELN-COMPILED-AT-INSTALL",
+      "reason": "A compiled version is used only after its probes match, never under a test, another Bun or a landing command, and it is put aside when it cannot load a module."
+    },
+    "supervisors/ELN-COMPILED-DIFFERENT": {
+      "expect": "green",
+      "greenSince": "ELN-COMPILED-AT-INSTALL",
+      "reason": "A probe that answers differently keeps the source."
+    },
+    "supervisors/ELN-COMPILED-TYPE-ERROR": {
+      "expect": "green",
+      "greenSince": "ELN-COMPILED-AT-INSTALL",
+      "reason": "A build that stops keeps the source and is named in the record."
+    },
+    "supervisors/ELN-COMPILED-NEXT-INSTALL": {
+      "expect": "green",
+      "greenSince": "ELN-COMPILED-AT-INSTALL",
+      "reason": "A version replaced during its build leaves no file."
+    },
+    "supervisors/ELN-COMPILED-LITTLE-MEMORY": {
+      "expect": "green",
+      "greenSince": "ELN-COMPILED-AT-INSTALL",
+      "reason": "A server without room for the build keeps the source."
+    },
+    "supervisors/ELN-COMPILED-BUSY-THEN-FREE": {
+      "expect": "green",
+      "greenSince": "ELN-COMPILED-AT-INSTALL",
+      "reason": "A busy server waits and builds once its load is down."
+    },
+    "supervisors/ELN-COMPILED-ALWAYS-BUSY": {
+      "expect": "green",
+      "greenSince": "ELN-COMPILED-AT-INSTALL",
+      "reason": "A server that stays busy keeps the source and the wait ends."
+    },
+    "supervisors/ELN-COMPILED-NO-ANSWER": {
+      "expect": "green",
+      "greenSince": "ELN-COMPILED-AT-INSTALL",
+      "reason": "Two probes that run out of time are not taken for the same answer."
+    },
+    "supervisors/ELN-COMPILED-AS-INSTALLED": {
+      "expect": "green",
+      "reason": "A copy without tsconfig.json, as installs have it, compiles: the config stands alone.",
+      "greenSince": "2026-12-23"
+    },
+    "supervisors/ELN-COMPILED-NEXT-IS-BUILT": {
+      "expect": "green",
+      "reason": "The build that ran when a newer version was installed compiles that one too.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

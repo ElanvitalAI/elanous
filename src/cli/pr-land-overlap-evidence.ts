@@ -88,10 +88,13 @@ export type PrPushConflictForecast = {
   unmeasuredReason?: string;
 };
 export type PrPushConflictPeer = { pr: number; head: string; files: readonly string[]; owner?: string | null };
+export function prPushConflictForecastPath(home: string): string {
+  return join(home, 'elanous-hq/seat-state/OP/train-manager/conflict-forecast.jsonl');
+}
 function appendDefaultPrPushConflictForecast(row: PrPushConflictForecast): void {
   const home = process.env.HOME;
   if (!home) throw new Error('HOME is unavailable for conflict forecast');
-  const path = join(home, 'elanous-hq/seat-state/OP/train-manager/conflict-forecast.jsonl');
+  const path = prPushConflictForecastPath(home);
   mkdirSync(dirname(path), { recursive: true });
   appendFileSync(path, `${JSON.stringify(row)}\n`, { encoding: 'utf8', mode: 0o600 });
 }

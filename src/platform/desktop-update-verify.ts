@@ -11,7 +11,9 @@ import { spawnWindowsPowerShell } from './win-powershell-child.cjs';
 
 export type FeedFetch = (url: Parameters<typeof fetch>[0], init?: RequestInit) => Promise<Response>;
 
-export function verifiedFeedPointer(raw: any, keys: ReadonlyArray<{ kid: string; spki: string }> = repairPolicy().trustedKeys) {
+export type FeedTrustedKeys = ReadonlyArray<{ kid: string; spki: string }>;
+
+export function verifiedFeedPointer(raw: any, keys: FeedTrustedKeys = repairPolicy().trustedKeys) {
   const { signature, ...unsigned } = raw ?? {};
   const key = keys.find(k => k.kid === raw?.kid);
   if (raw?.v !== 1 || !key || typeof signature !== 'string' ||

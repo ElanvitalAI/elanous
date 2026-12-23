@@ -39,7 +39,8 @@ async function walk(ctx: SimWorldScenarioContext): Promise<WaveEvidence> {
   const graph = parse(readFileSync(join(ROOT, 'graphs/triggers/els-update-all.yaml'), 'utf8')) as Graph;
   const recipes = parse(readFileSync(join(ROOT, 'graphs/triggers/recipes.yaml'), 'utf8')) as Record<string, { timeout_ms?: number }>;
   const nodeBudgetMs = recipes['els-update-all-remote']?.timeout_ms ?? 0;
-  const budgetMs = loadUpdateAllPolicy().remoteUpdateTimeoutMs;
+  // ELS-UPDATE-ALL-HONEST-RC (bc9e507): one SSH request handles one seat — a silent host's step stops at the seat budget and is carried (waiting), never failed.
+  const budgetMs = loadUpdateAllPolicy().remoteSeatTimeoutMs;
   const { policy } = loadIncidentPolicy();
   if (!policy) throw new Error('incident policy unavailable');
   const io: IncidentIo = { stateRoot: ctx.universeRoot, policy, notify: () => {} };
@@ -145,38 +146,38 @@ async function walk(ctx: SimWorldScenarioContext): Promise<WaveEvidence> {
 }
 
 function prove(evidence: WaveEvidence): SimWorldScenarioOutcome {
-  const reached = evidence.trail.includes('report:ok') && evidence.trail.at(-1) === 'done';
+  const reached = evidence.trail.includes('report:waiting') && evidence.trail.at(-1) === 'done';
   const ok = reached
-    && evidence.silent?.result === 'failed' && evidence.silent.cause === 'remote-failed'
-    && evidence.silent.detail.includes('remote update timed out after 480s')
+    && evidence.silent?.result === 'waiting'
+    && evidence.silent.detail.includes(`remote seat step timed out after ${evidence.budgetMs / 1000}s`)
     && evidence.parallel && evidence.answered.every(row => row?.result === 'updated')
     && evidence.firedMs === evidence.budgetMs && evidence.elapsedMs >= evidence.firedMs
     && evidence.local?.result === 'updated'
     && evidence.attempts === 1
     && evidence.railDone
     && evidence.railOutcome === 'ok'
-    && evidence.budgetMs === 480_000 && evidence.budgetMs <= evidence.nodeBudgetMs
+    && evidence.budgetMs <= loadUpdateAllPolicy().remoteUpdateTimeoutMs && evidence.budgetMs <= evidence.nodeBudgetMs
     && evidence.nodeBudgetMs <= RAIL_NODE_BUDGET_MS
     && evidence.elapsedMs < evidence.nodeBudgetMs;
   return ok ? { ok: true } : { ok: false, diff: JSON.stringify(evidence) };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
-  { id: ID, title: 'A silent remote host fails at the policy SSH budget and the wave still records rail.done', async run(ctx) {
+  { id: ID, title: 'A silent remote host stops at the policy seat-step budget (carried, waiting) and the wave still records rail.done', async run(ctx) {
     const evidence = await walk(ctx);
     ctx.recorder.event('rail-update-all-timeout', { ...evidence, silent: evidence.silent?.result ?? null });
     return prove(evidence);
   } },
-  { id: `${ID}-EDGES`, title: 'The remote node fails the silent host once and migrate still moves the local seat', async run(ctx) {
+  { id: `${ID}-EDGES`, title: 'The remote node carries the silent host once and migrate still moves the local seat', async run(ctx) {
     const evidence = await walk(ctx);
     const ok = evidence.trail.includes('remote:ok') && evidence.trail.includes('migrate:ok')
-      && evidence.silent?.cause === 'remote-failed' && evidence.attempts === 1 && evidence.local?.result === 'updated';
+      && evidence.silent?.result === 'waiting' && evidence.attempts === 1 && evidence.local?.result === 'updated';
     ctx.recorder.event('rail-update-all-timeout-edges', { trail: evidence.trail.join(','), attempts: evidence.attempts });
     return ok ? { ok: true } : { ok: false, diff: JSON.stringify(evidence) };
   } },
   { id: `${ID}-EVENT`, title: 'The rail ledger result row is done even though one remote host stayed silent', async run(ctx) {
     const evidence = await walk(ctx);
-    const ok = evidence.railDone && evidence.railOutcome === 'ok' && evidence.trail.includes('report:ok');
+    const ok = evidence.railDone && evidence.railOutcome === 'ok' && evidence.trail.includes('report:waiting');
     ctx.recorder.event('rail-update-all-timeout-event', { railDone: evidence.railDone, railOutcome: evidence.railOutcome });
     return ok ? { ok: true } : { ok: false, diff: JSON.stringify(evidence) };
   } },

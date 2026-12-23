@@ -1,4 +1,6 @@
 import { browserDemo, type DemoDeps } from '../../cli/browser-demo.js';
+import { noteGraphScreen } from '../../rtcu/graph-screen-row.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { runWithRecipe, type RecipeRunDeps } from './computer-use-recipe.js';
 import type { GraphCapabilityProvider } from '../capabilities.js';
 
@@ -47,6 +49,7 @@ export function createUnifiedRecipeProvider(host: UnifiedRecipeHost): GraphCapab
             planner: async () => ({ ok: false, reason: 'Review the screen recipe before retrying' }),
             store: { ...host.screen.store, load: key => key === recipe.key ? recipe : null, save: () => false },
           });
+          noteGraphScreen(context.stateRoot ?? effectiveInstanceRoot(), context.runId, { status: result.outcome, part: context.nodeId });
           if (result.outcome !== 'done') return finish(result.outcome, result.reason);
         }
         completed.push(step.kind);

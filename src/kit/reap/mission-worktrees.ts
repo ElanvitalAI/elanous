@@ -74,7 +74,7 @@ export function missionProtection(tree: string, records: ReturnType<typeof missi
 
 export function reapMissionWorktrees(o: {
   fleet: string; records: ReturnType<typeof missionIndex>; cutoff: number; apply: boolean; cap: number;
-  busy: readonly string[]; deps: HandWtAgeDeps; ask: AskOrigin; removed: string[]; keep: (why: string) => void;
+  busy: readonly string[]; deps: HandWtAgeDeps; ask: AskOrigin; removed: string[]; keep: (why: string) => void; mayGo: (path: string) => boolean;
 }): void {
   const { fleet, deps, keep } = o;
   if (!existsSync(fleet)) return;
@@ -102,6 +102,7 @@ export function reapMissionWorktrees(o: {
           born: st.birthtimeMs, mtime: st.mtimeMs, cutoff: o.cutoff, capped: o.removed.length >= o.cap,
         });
         if (why) { keep(why); continue; }
+        if (!o.mayGo(tree)) continue;
         if (o.apply) {
           if (deps.busyPaths().some(b => matchesBusyEntry(tree, b))) { keep('busy'); continue; }
           const current = lstatSync(tree);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-50484-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A failed spend refresh leaves the request unconsumed, starts no machine, and reports the failure."
+    }
+  }
+}

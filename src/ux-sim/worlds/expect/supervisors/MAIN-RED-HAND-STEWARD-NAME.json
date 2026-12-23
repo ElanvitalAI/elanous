@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-RED-HAND-STEWARD-NAME": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Policy YAMLs use DSP instead of HAND-STEWARD and mail-door aliases resolve HAND-STEWARD to DSP."
+    }
+  }
+}

@@ -185,7 +185,7 @@ describe('usage runs', () => {
   });
 
   it('rejects invalid --since before reading the store', async () => {
-    expect(run(['runs', '--since', 'invalid'], () => { throw new Error('reader called'); })).rejects.toThrow('exit 2');
+    await expect(run(['runs', '--since', 'invalid'], () => { throw new Error('reader called'); })).rejects.toThrow('exit 2');
   });
 
   it('reads actual LogStore-shaped rows via its query seam and preserves the parent usage command', async () => {

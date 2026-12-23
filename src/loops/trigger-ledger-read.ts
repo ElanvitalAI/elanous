@@ -1,6 +1,7 @@
 import { effective } from './trigger-accountability.js';
 import { Database } from 'bun:sqlite';
 import { opsNumber, withOpsValues } from '../kit/ops-values/reader.js';
+import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { FireRow, FireStatus, TriggerDecl, TriggerRow, TriggerStage } from './trigger-registry.js';
 
@@ -68,6 +69,24 @@ export function latestTriggerErrors(stateRoot: string, graphIds: readonly string
   return errors;
 }
 
+/** The triggers that only wait for a slot: refused one since (tick_waits) and their last run ended well. Graph → waiting since. Read-only,
+ *  and anything unreadable is «not waiting», so a stopped loop is never hidden by a failed read. */
+export function waitingTriggers(stateRoot: string, graphIds: readonly string[]): Map<string, string> {
+  const waits = new Map<string, string>();
+  let db: Database | undefined;
+  try {
+    db = new Database(triggerRegistryPath(stateRoot), { readonly: true });
+    const since = db.query<{ since: string }, [string]>('SELECT since FROM tick_waits WHERE graph = ?');
+    const last = db.query<{ status: string }, [string]>('SELECT status FROM graph_trigger_launches WHERE graph_id = ? ORDER BY started_at DESC LIMIT 1');
+    for (const id of graphIds) {
+      const row = since.get(id);
+      if (row && last.get(id)?.status === 'done') waits.set(id, row.since);
+    }
+  } catch { return new Map(); }
+  finally { db?.close(); }
+  return waits;
+}
+
 /** Count recorded skips even if the corresponding fire was manually re-armed. */
 export function memoSkipCounts(db: Database, since: string): Map<string, number> {
   const migrated = db.query("SELECT 1 FROM pragma_table_info('graph_trigger_fires') WHERE name = 'memo_skipped_at'").get();
@@ -83,5 +102,18 @@ export function launchesSince(db: Database, since: string): { graphId: string; s
   try {
     const rows = db.query('SELECT graph_id, started_at, ended_at FROM graph_trigger_launches WHERE ended_at IS NULL OR ended_at >= ?').all(since) as Record<string, unknown>[];
     return rows.map(r => ({ graphId: String(r.graph_id), startedAt: String(r.started_at), endedAt: (r.ended_at as string | null) ?? null }));
+  } catch { return null; }
+}
+
+/** Windows no loop ran because every place was taken, since `since`. null = the registry could not be read. */
+export function foldedWindows(stateRoot: string, since: string): { windows: number; loops: number; most: string } | null {
+  if (!existsSync(triggerRegistryPath(stateRoot))) return null;
+  try {
+    const db = new Database(triggerRegistryPath(stateRoot), { readonly: true });
+    try {
+      const rows = db.query(`SELECT graph_id AS id, count(*) AS n FROM graph_trigger_fires WHERE window >= ? AND status = 'stale-skipped'
+        AND error LIKE 'coalesced: cap-deferred%' GROUP BY graph_id ORDER BY n DESC, graph_id`).all(since) as { id: string; n: number }[];
+      return { windows: rows.reduce((a, r) => a + r.n, 0), loops: rows.length, most: rows.slice(0, 3).map(r => `${r.id} ${r.n}`).join(', ') };
+    } finally { db.close(); }
   } catch { return null; }
 }

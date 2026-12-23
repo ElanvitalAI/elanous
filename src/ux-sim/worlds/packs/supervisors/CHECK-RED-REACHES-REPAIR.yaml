@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: CHECK-RED-REACHES-REPAIR, module: src/ux-sim/sim-world/supervisors/CHECK-RED-REACHES-REPAIR.ts }

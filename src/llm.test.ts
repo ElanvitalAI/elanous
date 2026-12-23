@@ -13,6 +13,7 @@ import { OverloadFailoverError } from './session-runtime/retry-api.js';
 import { getUserConfig, setUserConfigOverlay } from './user-config.js';
 import { withRealProviderFakeFetchDevice } from './ux-sim/fake-fetch.js';
 import { testFakeLlmProvider } from './ux-sim/fake-llm.js';
+import { expected as boundaryHookExpected, replay as boundaryHookReplay } from './ux-sim/sim-world/supervisors/LLM-REQUEST-BOUNDARY-HOOK.js';
 
 test('access-only remote routes explicit Codex GPT model requests to the mirrored subscription provider', () => {
   const previous = process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY;
@@ -914,11 +915,21 @@ test('GPT-6 force-synthesis: unmet (natural end · empty synthesis) vs met event
   const met = await runGpt6GuardStream({
     user: 'run it', dispatchResult: 'ok', callsPerStream: 10, maxTurns: 10,
     synthesisText: 'A substantive synthesized final answer that is comfortably longer than fifty characters.',
-    call: { name: 'Bash', args: { command: 'printf one' } },
+    call: { name: 'Bash', args: { command: 'rg --files src' } },
   });
   expect(eventNames(met.events)).toContain('tool-loop.force-synthesis-pass.emitted');
   expect(eventNames(met.events)).not.toContain('tool-loop.synthesis-ignored.hard-stop');
   expect(getGpt6CodexGuardStats()['force-synthesis']).toEqual({ wouldBlock: 1, blocked: 1 });
+
+  // TOOL-LOOP-SHELL-WORK-NOT-SEARCH — the same number of shell steps that do work run to the model's own end.
+  for (const command of ['cat src/llm.ts', 'cd src && bun test ./llm.test.ts', 'git commit -m "fix"']) {
+    const working = await runGpt6GuardStream({
+      user: 'implement it', dispatchResult: 'ok', callsPerStream: 6, maxTurns: 12, call: { name: 'Bash', args: { command } },
+      synthesisText: 'A substantive synthesized final answer that is comfortably longer than fifty characters.',
+    });
+    expect(eventNames(working.events)).not.toContain('tool-loop.force-synthesis-pass.emitted');
+    expect(working.result).toBe('done');
+  }
 });
 
 // Scope note: the GPT-6 guard counters are module-level (process-global). Two streams running
@@ -1108,3 +1119,9 @@ test('SOLAR-OPTIMIZE overload failover uses configured fallbackChain instead of 
     PROVIDERS.grok = savedGrok;
   }
 });
+
+for (const kind of ['size', 'retry', 'length', 'terminal'] as const) {
+  test(`LLM-REQUEST-BOUNDARY-HOOK ${kind}`, async () => {
+    expect(await boundaryHookReplay(kind)).toEqual(boundaryHookExpected[kind]);
+  });
+}

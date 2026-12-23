@@ -131,6 +131,15 @@ describe('SEAT-GOAL-PIN-OUTSIDE-GOAL-LOOP', () => {
     expect(pinnedGoalOf(sid)).toBe('사람 지시: 첫 행동은 이 지시를 이어서 진행한다');
   });
 
+  test('DIR-ROUTE-PIN-COORD: runTurn hands the core turn its origin — person = human · scheduled = machine · none = unknown', async () => {
+    const sid = newSession();
+    const before = coreTurnCaptured.length;
+    await turn(sid, 'WEB-APP 만들어줘', { from: { kind: 'human' }, coreTurn: true });
+    await turn(sid, '[scheduled] resource optimize (hourly) — APP-BUILD-TOOLS-IN-DAEMON-TURN', { from: { kind: 'system', origin: 'scheduled' }, coreTurn: true });
+    await turn(sid, '출처 없는 줄', { coreTurn: true });
+    expect(coreTurnCaptured.slice(before).map((ctx) => ctx.turnOrigin)).toEqual(['human', 'machine', undefined]);
+  });
+
   test("(b') a core turn (coreTurn: true) context gets the same injection", async () => {
     const sid = newSession();
     await turn(sid, '사람 지시: 첫 행동은 이 지시를 이어서 진행한다', { from: { kind: 'human' } });

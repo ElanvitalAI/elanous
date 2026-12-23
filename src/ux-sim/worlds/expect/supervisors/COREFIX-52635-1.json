@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-52635-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-52635",
+      "reason": "Pull and gateway checks whose receipt is already on HQ report ended in liveRunStates and free their seat for same-pass replacement."
+    }
+  }
+}

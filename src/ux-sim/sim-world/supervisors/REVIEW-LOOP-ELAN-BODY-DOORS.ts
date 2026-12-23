@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { liveDeskStore } from '../../../kit/gate-desk/live.js';
 import { snapshotPath } from '../../../kit/gh-governor/open-pr-snapshot.js';
@@ -36,7 +36,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     mkdirSync(dirname(path), { recursive: true });
     const head = 'b'.repeat(40);
     const snapshot = (fetchedAt: number) => writeFileSync(path, JSON.stringify({ v: 1, slug, fetchedAt,
-      prs: [41, 42, 43].map(number => ({ number, headRefOid: head, files: [{ path: 'src/work.ts' }] })) }));
+      prs: [41, 42, 43, 44].map(number => ({ number, headRefOid: head, files: [{ path: 'src/work.ts' }] })) }));
     function save(pr: number, round: number, mustFix: string[] | null) {
       const headCommit = (round === 1 ? 'a' : 'b').repeat(40);
       writeFileSync(join(dir, `pr-${pr}-${headCommit.slice(0, 12)}.json`), JSON.stringify({
@@ -69,6 +69,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.deepEqual(jobs.map(j => [j.kind, j.status, j.params.pr, j.params.head, j.params.exclude_hq]),
       [['review-repair', 'queued', '41', head, 'true']]);
     assert.ok(!rows.some(r => r.pr === 43));
+
+    // A readable alternate for the same head cannot replace the broken canonical review.
+    save(44, 1, ['Missing input validation']);
+    save(44, 2, ['Missing input validation']);
+    const canonical = join(dir, `pr-44-${head.slice(0, 12)}.json`);
+    writeFileSync(join(dir, `other-44-${head.slice(0, 12)}.json`), readFileSync(canonical));
+    writeFileSync(canonical, '{broken');
+    assert.equal((await tick()).ok, true);
+    const after = readRoundsLedger(stateRoot, policy).filter(r => r.pr === 44);
+    const observed = { required: after.some(r => r.kind === 'review-direction-required'),
+      actions: after.filter(r => r.kind === 'review-direction' || r.kind === 'review-act').length,
+      jobs: desk.list().filter(j => j.params.pr === '44').length };
+    const expected = { required: true, actions: 0, jobs: 0 };
+    if (JSON.stringify(observed) !== JSON.stringify(expected))
+      return simWorldFailure(JSON.stringify({ observed, expected }), 'Broken canonical review must request direction without action');
     return { ok: true };
   },
 }];

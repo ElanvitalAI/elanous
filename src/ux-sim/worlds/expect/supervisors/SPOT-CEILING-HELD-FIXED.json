@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-CEILING-HELD-FIXED": {
+      "expect": "green",
+      "greenSince": "SPOT-CEILING-HELD-FIXED",
+      "reason": "Fixed servers holding the ACCEL slot ceiling do not block spot launches when 0 spots are running, while spot slots reaching the ceiling are blocked."
+    }
+  }
+}

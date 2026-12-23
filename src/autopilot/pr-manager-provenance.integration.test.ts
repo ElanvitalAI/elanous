@@ -44,7 +44,7 @@ if a[:2]==['api','--paginate'] and '/pulls?' in ep:
  print(json.dumps([{'number':7,'state':'open','draft':True,'head':{'ref':'old-branch','sha':head},'labels':[],'body':body,'title':'old','updated_at':'2026-10-21T00:00:00Z'}]))
 elif a[:2]==['api','--paginate'] and '/files?' in ep:
  print(json.dumps([{'filename':'old.txt'}]))
-# The census projection asks pr list --json number,changedFiles,files (no --head);
+# The shared open-PR list asks pr list --json <fields> (no --head);
 # findPrForBranchOutcome asks --head <branch> --json url --jq '.[0].url // ""' and
 # real gh prints the url only when that head has an open PR, an empty line otherwise.
 elif a[:2]==['pr','list']:
@@ -52,7 +52,7 @@ elif a[:2]==['pr','list']:
   h=next((a[i+1] for i,x in enumerate(a) if x=='--head'),'')
   print(url if h=='old-branch' else '')
  else:
-  print(json.dumps([{'number':7,'changedFiles':1,'files':[{'path':'old.txt'}]}]))
+  print(json.dumps([{'number':7,'changedFiles':1,'files':[{'path':'old.txt'}],'headRefOid':head,'headRefName':'old-branch','baseRefName':'main','isDraft':True,'state':'OPEN','title':'old','body':body,'updatedAt':'2026-10-21T00:00:00Z','labels':[]}]))
 elif a[:2]==['pr','view']:
  print(json.dumps({'state':'OPEN','headRefOid':head,'headRefName':'old-branch','body':body,'isCrossRepository':False,'isDraft':True,'labels':[],'url':url}))
 elif a[:2]==['pr','diff']:
@@ -64,11 +64,13 @@ else:
 `;
   const ghPath = join(bin, 'gh');
   writeFileSync(ghPath, gh); chmodSync(ghPath, 0o755);
-  const saved = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+  const saved = { ELANOUS_STATE_DIR: process.env.ELANOUS_STATE_DIR, ELANOUS_STATE_DIR_SOURCE: process.env.ELANOUS_STATE_DIR_SOURCE, PATH: process.env.PATH, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
     TC_GH_CALLS: process.env.TC_GH_CALLS, TC_PR_HEAD: process.env.TC_PR_HEAD, TC_PR_BODY: process.env.TC_PR_BODY,
     ELANOUS_HARNESS_SEAT: process.env.ELANOUS_HARNESS_SEAT,
     ELANOUS_TASK_BOUND_PR: process.env.ELANOUS_TASK_BOUND_PR,
     ELANOUS_TASK_CARD_ID: process.env.ELANOUS_TASK_CARD_ID };
+  // One open-PR list per case: the shared list is a file under the state root.
+  process.env.ELANOUS_STATE_DIR = join(root, 'state'); process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
   process.env.PATH = `${bin}:${saved.PATH ?? ''}`;
   process.env.GIT_CONFIG_GLOBAL = '/dev/null';
   process.env.TC_GH_CALLS = calls;

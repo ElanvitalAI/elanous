@@ -17,7 +17,7 @@ export function tickLoadPolicy(read = () => readFileSync(join(import.meta.dir, '
   const max = bounded('max_children', 1, 64);
   let own = 0; // slots taken out of max_children by `from_ordinary` shares: the total of both never exceeds max_children
   // All graphs in a share point to the same reservation counter in tickRoom.
-  const stages = new Map<string, { name: string; max: number; dedicated?: boolean }>();
+  const stages = new Map<string, { name: string; max: number; dedicated?: boolean; first?: string; ownCpuGroup?: boolean }>();
   const council = { graphs: new Set<string>(), missed: 2, cardTo: '' };
   const shares = raw.stage_shares;
   if (shares && typeof shares === 'object' && !Array.isArray(shares)) {
@@ -38,14 +38,22 @@ export function tickLoadPolicy(read = () => readFileSync(join(import.meta.dir, '
       const limit = bounded('max_children', 0, spec.dedicated === true ? graphs.size : Math.min(max, graphs.size), spec);
       if (!limit && (!explicit || name === 'council')) continue; // a zero council slot = ordinary admission · monitoring stays (COUNCIL-RESERVED-SLOT)
       if (!graphs.size) continue;
-      const share = { name, max: limit, ...(spec.dedicated === true ? { dedicated: true } : {}) };
+      // The last ordinary slot is never taken: a share that would take it is not made, and its graphs wait with the ordinary ones.
+      if (spec.from_ordinary === true && own + limit >= max) continue;
+      const share = { name, max: limit, ...(spec.dedicated === true ? { dedicated: true } : {}),
+        ...(typeof spec.first === 'string' && graphs.has(spec.first) ? { first: spec.first } : {}),
+        ...(spec.own_cpu_group === true ? { ownCpuGroup: true } : {}) };
       for (const id of graphs) stages.set(id, share);
-      if (spec.from_ordinary === true && own + limit < max) own += limit;
+      if (spec.from_ordinary === true) own += limit;
     }
   }
   const saturation = typeof raw.saturation_card_to === 'string' && raw.saturation_card_to.trim()
     ? { cardTo: raw.saturation_card_to.trim(), windowMin: bounded('saturation_window_min', 1, 1440) } : undefined;
-  return { max: max - own, saturation, ceiling: Math.max(max - own, bounded('max_children_ceiling', max, 64) - own), stages, council, cpu: bounded('idle_cpu_percent', 1, 100),
+  const s = raw.short_runs && typeof raw.short_runs === 'object' ? raw.short_runs as Record<string, unknown> : null;
+  const short = s && bounded('max_children', 0, 64, s) ? { max: bounded('max_children', 0, 64, s), busyMax: Math.min(bounded('busy_max_children', 1, 64, s), bounded('max_children', 0, 64, s)),
+    busyLoad1: bounded('busy_load1', 1, 10_000, s), limitMs: Math.max(1, Number(s.limit_min) || 0) * 60_000, lastRuns: bounded('last_runs', 1, 50, s) } : undefined;
+  return { max: max - own, saturation, ceiling: Math.max(max - own, bounded('max_children_ceiling', max, 64) - own), stages, council, short, cpu: bounded('idle_cpu_percent', 1, 100),
+    refill: { untilSec: bounded('refill_until_sec', 0, 110), pollSec: bounded('refill_poll_sec', 1, 60) },
     windowSec, sampleSec: bounded('sample_sec', 5, windowSec / 2) };
 }
 

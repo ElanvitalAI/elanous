@@ -10,10 +10,11 @@ import type { PtyHandle, StartOpts } from '../../../pty-shell/registry.js';
 import type { SimWorldScenario } from '../types.js';
 
 type Branch = 'gnu' | 'conflict' | 'stale' | 'checksum' | 'clean' | 'existing' | 'download' | 'absent' | 'declined' | 'failed' | 'arm';
-export function windows(branch: Branch, opts: { home?: string; lang?: string } = {}) {
+export function windows(branch: Branch, opts: { home?: string; lang?: string; failAdmin?: boolean } = {}) {
   const home = opts.home ?? 'C:\\Users\\student';
   const bin = home + '\\.cargo\\bin';
   const user: string[] = [];
+  const machine = { path: 'C:\\Windows\\system32;C:\\MachineTools' };
   const approvals: string[][] = [];
   const accounts: string[] = [];
   const existing = branch === 'existing' || branch === 'gnu';
@@ -34,6 +35,10 @@ export function windows(branch: Branch, opts: { home?: string; lang?: string } =
       return ok(script.includes("GetValueKind('Path')") ? registry.kind + '\n' + registry.raw : registry.raw);
     }
     if (script.includes("SetValue('Path', $env:ELANOUS_WIN_NODE_USER_PATH")) {
+      if (script.includes('LocalMachine')) {
+        machine.path = env?.ELANOUS_WIN_NODE_USER_PATH ?? '';
+        return ok('');
+      }
       if (script.includes("CreateSubKey('Environment')")) registry.keyExists = true;
       else if (!registry.keyExists) return { code: 1, stdout: '' };
       registry.raw = env?.ELANOUS_WIN_NODE_USER_PATH ?? '';
@@ -126,7 +131,7 @@ export function windows(branch: Branch, opts: { home?: string; lang?: string } =
       if (branch !== 'declined') accounts.push('BuildTools:admin');
       assert.ok(lines.some(line => line.startsWith('winget install Microsoft.VisualStudio.2022.BuildTools') &&
         line.includes('--add Microsoft.VisualStudio.Workload.VCTools --passive --wait')));
-      linker = branch !== 'declined' && branch !== 'failed';
+      linker = branch !== 'declined' && branch !== 'failed' && !opts.failAdmin;
       return { approved: branch !== 'declined', codes: lines.map(() => linker ? 0 : 1), restartNeeded: false };
     },
   };
@@ -134,7 +139,7 @@ export function windows(branch: Branch, opts: { home?: string; lang?: string } =
     keyNames: [], exists: () => false, readdir: () => [] };
   const row = () => rustRow(probe);
   const fix = () => addWindowsRust(rustHost, () => {});
-  return { deps, row, fix, user, approvals, accounts, rustHost, registry };
+  return { deps, row, fix, user, approvals, accounts, rustHost, registry, machine };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -143,6 +148,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     for (const branch of ['clean', 'gnu', 'conflict', 'stale', 'checksum', 'existing', 'download', 'absent', 'declined', 'failed', 'arm'] as const) {
       const pc = windows(branch);
+      const machinePathBefore = pc.machine.path;
+      if (branch === 'clean') pc.registry.raw = '%USERPROFILE%\\bin;C:\\old';
       assert.ok(!planDoctorFixes(pc.deps).items.some(i => String(i.id) === 'rust'));
       assert.ok(!buildOnboardingReport(pc.rustHost.probe).tools.some(t => t.tool === 'rust'));
       const output: string[] = [];
@@ -163,6 +170,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       };
       await invoke();
       const row = pc.row();
+      assert.equal(pc.machine.path, machinePathBefore, `${branch}: machine PATH must not change`);
+      if (branch === 'download') assert.match(output.at(-1)!, /id=download code=1 reason=download_failed/);
+      if (branch === 'absent') assert.match(output.at(-1)!, /id=build-tools code=1 reason=winget_missing/);
+      if (branch === 'declined') assert.match(output.at(-1)!, /id=build-tools code=1 reason=approval_failed/);
+      if (branch === 'failed') assert.match(output.at(-1)!, /id=build-tools code=1 reason=install_failed/);
+      if (branch === 'clean') {
+        // #46923: the shipped CLI must retain raw expandable entries and their registry kind.
+        assert.equal(pc.registry.kind, 'ExpandString');
+        assert.equal(pc.registry.raw, 'C:\\Users\\student\\.cargo\\bin;%USERPROFILE%\\bin;C:\\old');
+        assert.equal(pc.registry.writes, 1);
+      }
       assert.equal(exit, ['clean', 'existing', 'stale'].includes(branch) ? 0 : 1);
       if (branch === 'clean') {
         assert.deepEqual(output.filter(line => line.startsWith('id=')), [
@@ -208,6 +226,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }
       ctx.recorder.event('doctor.rust', { branch, status: row.status, user: pc.user.length, approvals: pc.approvals.length, accounts: pc.accounts, admin: pc.approvals.flat() });
     }
+    // A failed linker install must not mask the simultaneous rustup download failure.
+    const both = windows('download', { failAdmin: true });
+    const bothOutput: string[] = [];
+    const bothProgram = new Command().exitOverride();
+    registerDoctorCommand(bothProgram, {
+      onboardingDeps: both.rustHost.probe, onboardingFixRunner: both.rustHost.run,
+      onboardingAdminRunner: both.rustHost.admin, out: { log: line => bothOutput.push(line) }, setExitCode: () => {},
+    });
+    await bothProgram.parseAsync(['doctor', '--add', 'rust', '--json'], { from: 'user' });
+    const bothResult = JSON.parse(bothOutput.at(-1)!);
+    assert.equal(bothResult.firstFailure?.id, 'download', 'download failure must take priority over Build Tools');
+    assert.equal(bothResult.firstFailure?.reason, 'download_failed', 'download failure must be disclosed');
+    assert.ok(bothResult.steps.some((step: { id: string; reason: string }) => step.id === 'build-tools' && step.reason === 'install_failed'));
     const pc = windows('clean');
     const { probe, admin } = pc.rustHost;
     // WSL is an explicit extra request in this branch only.

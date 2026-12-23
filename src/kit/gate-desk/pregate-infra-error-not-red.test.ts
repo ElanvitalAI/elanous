@@ -1,11 +1,13 @@
 // PREGATE-INFRA-ERROR-NOT-RED (OP 12-16 · #46892 · #46929 · #46933 · #46913): a pregate whose only failing step measured nothing
 // (slot refused · killed compiler · ratchet runner cut at its cap) is an infra outcome — no RED lane dir · desk re-queues elsewhere.
 import { expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isInfraOutcome } from './index.js';
-import { loadPregateRatchet, pregateUnmeasuredWhy, runPregateLightJob } from './live.js';
+import { resolveGateRemoteSettings } from '../../self-implement/gate-remote.js';
+import { dispatchOnce, fileDeskStore, finish, isInfraOutcome, parseJobKinds, requeueBusy, stepWasKilled, submit } from './index.js';
+import { buildPregateLightScript, liveRoom, loadPregateRatchet, pregateUnmeasuredWhy, runPregateLightJob } from './live.js';
 
 const HEAD = 'c'.repeat(40);
 // Source: 12-16 minim5 changed-tsc.raw (#46892 0646b041 · orphan ledger lock).
@@ -53,5 +55,248 @@ test('runPregateLightJob: an unmeasured run is an infra outcome and seals no RED
     expect(why.startsWith('infra pregate-unmeasured on minim5')).toBe(true);
     expect(isInfraOutcome({ status: 'failed', result: { rc: null, why } })).toBe(true);
     expect(existsSync(join(dir, 'RES', 'evidence', 'PREGATE-RED', `46892-${HEAD.slice(0, 12)}-minim5`))).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('stepWasKilled and pregateUnmeasuredWhy: exit 137/143/signal across all 4 steps, two kills, and real finding + kill', () => {
+  expect(stepWasKilled({ exit: 137 })).toBe(true);
+  expect(stepWasKilled({ exit: 143 })).toBe(true);
+  expect(stepWasKilled({ exit: 1, signal: 'SIGKILL' })).toBe(true);
+  expect(stepWasKilled({ exit: 1, signal: 'SIGTERM' })).toBe(true);
+  expect(stepWasKilled({ exit: 1 })).toBe(false);
+  expect(stepWasKilled({ exit: 0 })).toBe(false);
+  expect(stepWasKilled({ exit: 1, signal: 'unknown' })).toBe(false);
+
+  for (const step of ['changed-tsc', 'focused', 'ratchet', 'public-imports'] as const) {
+    expect(pregateUnmeasuredWhy([{ name: step, exit: 137 }], step, '', RATCHET_CAP_SEC)).toBeTruthy();
+    expect(pregateUnmeasuredWhy([{ name: step, exit: 143 }], step, '', RATCHET_CAP_SEC)).toBeTruthy();
+    expect(pregateUnmeasuredWhy([{ name: step, exit: 1, signal: 'SIGKILL' }], step, '', RATCHET_CAP_SEC)).toBeTruthy();
+  }
+
+  // Two killed steps in one run are unmeasured.
+  expect(pregateUnmeasuredWhy(
+    [ok('diff-check'), { name: 'changed-tsc', exit: 137 }, { name: 'ratchet', exit: 137 }],
+    'changed-tsc', '', RATCHET_CAP_SEC,
+  )).toBeTruthy();
+  expect(pregateUnmeasuredWhy(
+    [ok('diff-check'), { name: 'focused', exit: 143 }, { name: 'ratchet', exit: 1, signal: 'SIGKILL' }],
+    'focused', '', RATCHET_CAP_SEC,
+  )).toBeTruthy();
+
+  // Real finding + kill stays RED.
+  expect(pregateUnmeasuredWhy(
+    [{ name: 'changed-tsc', exit: 137 }], 'changed-tsc', 'src/a.ts(1,1): error TS2322: bad', RATCHET_CAP_SEC,
+  )).toBeNull();
+  expect(pregateUnmeasuredWhy(
+    [{ name: 'focused', exit: 137 }], 'focused', '', RATCHET_CAP_SEC, '(fail) broken test [1.2ms]\n',
+  )).toBeNull();
+  expect(pregateUnmeasuredWhy(
+    [ok('focused'), { name: 'ratchet', exit: 137 }], 'ratchet', '', RATCHET_CAP_SEC, '(fail) ratchet rule [2.0ms]\n',
+  )).toBeNull();
+  expect(pregateUnmeasuredWhy(
+    [{ name: 'focused', exit: 1 }, { name: 'ratchet', exit: 137 }], 'focused', '', RATCHET_CAP_SEC,
+  )).toBeNull();
+});
+
+test('2-host >= 16 GB free kill cap turns RED on the 2nd >= 16 GB host; < 16 GB host does not count', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pregate-2host-'));
+  try {
+    const kinds = parseJobKinds(require('node:fs').readFileSync(join(import.meta.dir, '../../../graphs/policies/job-kinds.yaml'), 'utf8'));
+    const store = fileDeskStore(dir, () => 1_700_000_000_000);
+    const base = { nowMs: 1_700_000_000_000, runnerHost: 'ctrl', alive: () => true, kill: () => {}, launch: () => process.pid };
+    const sub = submit(store, kinds, { kind: 'pregate-light', by: 'test', params: { pr: '51652', head: HEAD } }, 1_700_000_000_000);
+    const killedRatchet = {
+      head: HEAD, grade: 'L2', focused: ['src/a.test.ts'], focusedRaw: '1 pass\n',
+      steps: [ok('focused'), ok('changed-tsc'), { name: 'ratchet', exit: 137, sec: 12 }],
+      failure: 'ratchet', failureTail: '',
+    };
+    const runKilled = (job: ReturnType<typeof store.read>) => runPregateLightJob(job!, {
+      stateRoot: dir, seatState: dir, timeoutMs: 1_000, ratchet: null, ensureCommit: () => ({ ok: true }),
+      runRemote: () => ({ kind: 'done', rc: 137, stdout: `__GATE_DESK_PREGATE_BEGIN__\n${JSON.stringify(killedRatchet)}\n__GATE_DESK_PREGATE_END__`, stderr: '' }),
+    });
+
+    // 1st host has < 16 GB free (8 GB): does NOT count toward the 2-host >= 16 GB cap.
+    dispatchOnce(store, kinds, { ...base, room: () => [{ host: 'small-1', free: 1, memAvailGb: 8 }] });
+    const out1 = runKilled(store.read(sub.job.key));
+    expect('failed' in out1 && out1.failed).toBe(true);
+    finish(store, sub.job.key, 1, out1 as Exclude<typeof out1, { busy: string }>, 1_700_000_001_000);
+
+    // 2nd host has >= 16 GB free (32 GB): counts as #1.
+    const d2 = dispatchOnce(store, kinds, { ...base, nowMs: 1_700_000_002_000, room: () => [{ host: 'small-1', free: 1, memAvailGb: 8 }, { host: 'big-1', free: 1, memAvailGb: 32 }] });
+    expect(d2.launched.map((l) => l.host)).toEqual(['big-1']);
+    const out2 = runKilled(store.read(sub.job.key));
+    expect('failed' in out2 && out2.failed).toBe(true);
+    finish(store, sub.job.key, 2, out2 as Exclude<typeof out2, { busy: string }>, 1_700_000_003_000);
+
+    // 3rd host has >= 16 GB free (24 GB): counts as #2 -> becomes RED with reason.
+    const d3 = dispatchOnce(store, kinds, { ...base, nowMs: 1_700_000_004_000, room: () => [{ host: 'small-1', free: 1, memAvailGb: 8 }, { host: 'big-1', free: 1, memAvailGb: 32 }, { host: 'big-2', free: 1, memAvailGb: 24 }] });
+    expect(d3.launched.map((l) => l.host)).toEqual(['big-2']);
+    const out3 = runKilled(store.read(sub.job.key));
+    expect('failed' in out3).toBe(false);
+    expect((out3 as { rc: number; outTail?: string }).rc).toBe(1);
+    expect((out3 as { outTail?: string }).outTail).toContain('ratchet killed on two hosts with >= 16 GB free (big-1, big-2)');
+    expect(existsSync(join(dir, 'RES', 'evidence', 'PREGATE-RED', `51652-${HEAD.slice(0, 12)}-big-2`, 'receipt.json'))).toBe(true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+function setupPregateGitRepo(files: Record<string, string>, baseFiles: Record<string, string> = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'pregate-script-'));
+  const repo = join(dir, 'repo');
+  const binDir = join(dir, 'bin');
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+  const git = (args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  git(['init', '-q', '-b', 'main']);
+  git(['config', 'user.email', 'test@invalid']);
+  git(['config', 'user.name', 'Test']);
+  for (const [rel, content] of Object.entries({ 'README.md': 'base\n', ...baseFiles })) {
+    const abs = join(repo, rel);
+    mkdirSync(join(abs, '..'), { recursive: true });
+    writeFileSync(abs, content, 'utf8');
+  }
+  git(['add', '.']);
+  git(['commit', '-q', '-m', 'init']);
+  const mainSha = git(['rev-parse', 'HEAD']);
+  git(['update-ref', 'refs/remotes/origin/main', mainSha]);
+  git(['checkout', '-q', '-b', 'pr-branch']);
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = join(repo, rel);
+    mkdirSync(join(abs, '..'), { recursive: true });
+    writeFileSync(abs, content, 'utf8');
+  }
+  git(['add', '.']);
+  git(['commit', '-q', '-m', 'pr']);
+  const head = git(['rev-parse', 'HEAD']);
+  return { dir, repo, binDir, head };
+}
+
+function runGeneratedPregate(repo: string, binDir: string, bunStub: string) {
+  const bunPath = join(binDir, 'bun');
+  writeFileSync(bunPath, bunStub, 'utf8');
+  chmodSync(bunPath, 0o755);
+  const script = buildPregateLightScript(null);
+  const res = spawnSync(process.execPath, ['-e', script], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` },
+  });
+  return { kind: 'done' as const, rc: res.status ?? 1, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+}
+
+test('finding 1: generated script focused kill on 2 >= 16 GB hosts returns RED with rc 1 (not ERROR/infra)', () => {
+  const { dir, repo, binDir, head } = setupPregateGitRepo({
+    'src/foo.ts': 'export const x = 1;\n',
+    'src/foo.test.ts': 'import { expect, test } from "bun:test"; test("x", () => expect(1).toBe(1));\n',
+  });
+  try {
+    const remote = runGeneratedPregate(repo, binDir, [
+      '#!/usr/bin/env node',
+      'const a = process.argv.slice(2);',
+      'if (a[0] === "test") process.exit(137);',
+      'process.exit(0);',
+    ].join('\n'));
+    const kinds = parseJobKinds(readFileSync(join(import.meta.dir, '../../../graphs/policies/job-kinds.yaml'), 'utf8'));
+    const store = fileDeskStore(dir, () => 1_700_000_000_000);
+    const base = { nowMs: 1_700_000_000_000, runnerHost: 'ctrl', alive: () => true, kill: () => {}, launch: () => process.pid };
+    const sub = submit(store, kinds, { kind: 'pregate-light', by: 'test', params: { pr: '51799', head } }, 1_700_000_000_000);
+
+    dispatchOnce(store, kinds, { ...base, room: () => [{ host: 'big-1', free: 1, memAvailGb: 32 }] });
+    const out1 = runPregateLightJob(store.read(sub.job.key)!, {
+      stateRoot: dir, seatState: dir, timeoutMs: 5_000, ratchet: null,
+      ensureCommit: () => ({ ok: true }), runRemote: () => remote,
+    });
+    expect('failed' in out1 && out1.failed).toBe(true);
+    finish(store, sub.job.key, 1, out1 as Exclude<typeof out1, { busy: string }>, 1_700_000_001_000);
+
+    dispatchOnce(store, kinds, { ...base, nowMs: 1_700_000_002_000, room: () => [{ host: 'big-1', free: 1, memAvailGb: 32 }, { host: 'big-2', free: 1, memAvailGb: 24 }] });
+    const out2 = runPregateLightJob(store.read(sub.job.key)!, {
+      stateRoot: dir, seatState: dir, timeoutMs: 5_000, ratchet: null,
+      ensureCommit: () => ({ ok: true }), runRemote: () => remote,
+    });
+    expect('failed' in out2).toBe(false);
+    expect((out2 as { rc: number }).rc).toBe(1);
+    expect((out2 as { outTail?: string }).outTail).toContain(' · RED · ');
+    expect((out2 as { outTail?: string }).outTail).toContain('focused killed on two hosts with >= 16 GB free (big-1, big-2)');
+    const receipt = JSON.parse(readFileSync(join(dir, 'RES', 'evidence', 'PREGATE-RED', `51799-${head.slice(0, 12)}-big-2`, 'receipt.json'), 'utf8')) as { status: string };
+    expect(receipt.status).toBe('RED');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('finding 2: liveRoom / roomWithFacts keeps stale or future memAvailGb unknown', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pregate-room-facts-'));
+  try {
+    const nowMs = Date.parse('2026-12-23T01:00:00Z');
+    const store = fileDeskStore(dir, () => nowMs);
+    const settings = resolveGateRemoteSettings(undefined);
+    const mkLaneHost = (host: string) => ({ host, ok: true, why: '', load1: 0, ncpu: 8, capacity: null, active: 0 });
+    const mkFact = (host: string, loadAt: string, memAvailGb: number) => ({
+      host, hq: false, roles: ['hand'] as const, paid: false, paidApproved: false, health: 'healthy' as const, priority: 0, load1: 0, ncpu: 8, loadAt, memAvailGb, note: null, source: 'default' as const, tags: [] as const,
+    });
+    const rows = liveRoom('pregate', nowMs, dir, store, undefined, {
+      laneHosts: [mkLaneHost('stale-host'), mkLaneHost('future-host'), mkLaneHost('fresh-host')],
+      facts: [
+        mkFact('stale-host', new Date(nowMs - 60 * 60_000).toISOString(), 64),
+        mkFact('future-host', new Date(nowMs + 5 * 60_000).toISOString(), 64),
+        mkFact('fresh-host', new Date(nowMs - 5_000).toISOString(), 64),
+      ],
+      settings,
+    });
+    const byHost = new Map(rows.map((r) => [r.host, r]));
+    expect(byHost.get('stale-host')?.memAvailGb).toBeUndefined();
+    expect(byHost.get('future-host')?.memAvailGb).toBeUndefined();
+    expect(byHost.get('fresh-host')?.memAvailGb).toBe(64);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('finding 3: requeueBusy clears hostMemGb so an unmeasured next host does not inherit >= 16 GB', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pregate-busy-mem-'));
+  try {
+    const kinds = parseJobKinds(readFileSync(join(import.meta.dir, '../../../graphs/policies/job-kinds.yaml'), 'utf8'));
+    const store = fileDeskStore(dir, () => 1_700_000_000_000);
+    const base = { nowMs: 1_700_000_000_000, runnerHost: 'ctrl', alive: () => true, kill: () => {}, launch: () => process.pid };
+    const sub = submit(store, kinds, { kind: 'pregate-light', by: 'test', params: { pr: '51799', head: HEAD } }, 1_700_000_000_000);
+    dispatchOnce(store, kinds, { ...base, room: () => [{ host: 'big-1', free: 1, memAvailGb: 32 }] });
+    expect(store.read(sub.job.key)?.hostMemGb).toBe(32);
+
+    requeueBusy(store, sub.job.key, 1, 'busy', 1_700_000_001_000);
+    expect(store.read(sub.job.key)?.hostMemGb).toBeUndefined();
+
+    const d2 = dispatchOnce(store, kinds, { ...base, nowMs: 1_700_000_002_000, room: () => [{ host: 'unmeasured-1', free: 1 }] });
+    expect(d2.launched.map((l) => l.host)).toEqual(['unmeasured-1']);
+    expect(store.read(sub.job.key)?.hostMemGb).toBeUndefined();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('finding 4: generated script preserves sim failure as a separate step when bun focused is killed', () => {
+  const { dir, repo, binDir, head } = setupPregateGitRepo(
+    {
+      'src/ux-sim/sim-world/supervisors/demo-scene.ts': 'export const ok = false;\n',
+    },
+    {
+      'src/ux-sim/sim-world/supervisors/demo-scene.ts': 'export const ok = true;\n',
+      'src/ux-sim/worlds/packs/supervisors/demo-scene.yaml': 'schema: 1\nscenarios:\n  - { id: DEMO, module: src/ux-sim/sim-world/supervisors/demo-scene.ts }\n',
+      'src/ux-sim/sim-world/supervisors/demo-scene.test.ts': 'import { expect, test } from "bun:test"; test("x", () => expect(1).toBe(1));\n',
+      'scripts/ratchets/path-required-scenes.ts': '// resolver\n',
+    },
+  );
+  try {
+    const remote = runGeneratedPregate(repo, binDir, [
+      '#!/usr/bin/env node',
+      'const a = process.argv.slice(2);',
+      'if (a[0]?.endsWith("path-required-scenes.ts")) { console.log("src/ux-sim/sim-world/supervisors/demo-scene.test.ts"); process.exit(0); }',
+      'if (a[1] === "sim" && a[2] === "run") { console.log(JSON.stringify({ schema: "simkit-receipt@1", verdict: "red", totals: { pass: 0, failures: 1 } })); process.exit(1); }',
+      'if (a[0] === "test") process.exit(137);',
+      'process.exit(0);',
+    ].join('\n'));
+    const job = { schema: 1, key: 'pregate-sim-fail-bun-kill', kind: 'pregate-light', by: 'test', params: { pr: '51799', head }, status: 'running' as const, attempt: 1, submittedAt: '', queuedAt: '', updatedAt: '', host: 'big-1' };
+    const out = runPregateLightJob(job, {
+      stateRoot: dir, seatState: dir, timeoutMs: 5_000, ratchet: null,
+      ensureCommit: () => ({ ok: true }), runRemote: () => remote,
+    });
+    expect('failed' in out).toBe(false);
+    expect((out as { rc: number }).rc).toBe(1);
+    const receipt = JSON.parse(readFileSync(join(dir, 'RES', 'evidence', 'PREGATE-RED', `51799-${head.slice(0, 12)}-big-1`, 'receipt.json'), 'utf8')) as { status: string; steps: Array<{ name: string; exit: number }> };
+    expect(receipt.status).toBe('RED');
+    expect(receipt.steps.some((s) => s.name === 'focused-sim' && s.exit === 1)).toBe(true);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

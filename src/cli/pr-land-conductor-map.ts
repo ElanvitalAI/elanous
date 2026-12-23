@@ -118,3 +118,50 @@ export function reviveConductorGoal(id: string, by: string): void {
   const deps = liveDeps({ input: { vars: { stateRoot } } });
   reviveCardedGoal(deps, id, by, pr => requireOpenConductorRepair(pr, deps.ports.prView));
 }
+
+/** `eln autopilot goal repair` on the live conductor ledger. Waits for its turn between two nodes of a running conductor. */
+/** REPAIR-MANY-REST-LIST: the open PRs and their heads from one paged REST list (100 a page) · null = the list could not be read. */
+export function parseOpenPrPages(text: string): Map<number, { head: string; isDraft: boolean }> | null {
+  try {
+    const pages = JSON.parse(text) as unknown;
+    if (!Array.isArray(pages)) return null;
+    const out = new Map<number, { head: string; isDraft: boolean }>();
+    for (const p of pages.flat() as { number?: unknown; draft?: unknown; head?: { sha?: unknown } }[]) {
+      if (typeof p?.number === 'number' && typeof p.head?.sha === 'string') out.set(p.number, { head: p.head.sha, isDraft: p.draft === true });
+    }
+    return out;
+  } catch { return null; }
+}
+
+export async function repairConductorGoals(asks: readonly { pr: number; head: string; why: string; by: string }[]): Promise<import('../kit/fleet-conductor/repair-again.js').RepairAgain[]> {
+  const { liveDeps } = await import('../kit/fleet-conductor/graph-nodes.js');
+  const { repairAgainManyDoor } = await import('../kit/fleet-conductor/repair-again.js');
+  const { effectiveStateRoot } = await import('../instance/resolve.js');
+  const { seatStateRoot } = await import('../seat/seat-identity.js');
+  const { assertMsgPostLedgerWriteAllowed } = await import('../msg/ledger-write-hq-guard.js');
+  const { runGhCliWithResult } = await import('../git-fs/gh-cli.js');
+  const stateRoot = effectiveStateRoot(), seatState = process.env.ELANOUS_SEAT_STATE ?? seatStateRoot();
+  assertMsgPostLedgerWriteAllowed({ ledgerRoot: stateRoot });
+  const d = liveDeps({ input: { vars: { stateRoot } } });
+  // REPAIR-MANY-REST-LIST: one paged REST list instead of one GraphQL `pr view` per PR (12-23 a list of 24 used up a seat's hourly
+  // GraphQL budget and every ask came back «could not be read»). A PR not in the list is not open. No list = each PR is read as before.
+  const listed = asks.length > 1 ? runGhCliWithResult(['api', '--paginate', '--slurp', '/repos/{owner}/{repo}/pulls?state=open&per_page=100'],
+    { cwd: d.policy.ship.cwd.replace('{seatState}', seatState), timeoutMs: 40_000 }) : null; // not-policy: under the caller's 60 s door bound
+  const open = listed?.ok ? parseOpenPrPages(listed.stdout.toString('utf8')) : null;
+  const deps = open ? { ...d, ports: { ...d.ports, prView: (pr: number) => {
+    const o = open.get(pr);
+    return o ? { state: 'OPEN', isDraft: o.isDraft, head: o.head } : { state: 'NOT OPEN', isDraft: false, head: '' };
+  } } } : d;
+  return repairAgainManyDoor(deps, asks, seatState, 45_000); // not-policy: under the caller's 60 s door bound
+}
+
+export async function repairConductorGoal(ask: { pr: number; head: string; why: string; by: string }): Promise<import('../kit/fleet-conductor/repair-again.js').RepairAgain> {
+  const { liveDeps } = await import('../kit/fleet-conductor/graph-nodes.js');
+  const { repairAgainDoor } = await import('../kit/fleet-conductor/repair-again.js');
+  const { effectiveStateRoot } = await import('../instance/resolve.js');
+  const { seatStateRoot } = await import('../seat/seat-identity.js');
+  const { assertMsgPostLedgerWriteAllowed } = await import('../msg/ledger-write-hq-guard.js');
+  const stateRoot = effectiveStateRoot();
+  assertMsgPostLedgerWriteAllowed({ ledgerRoot: stateRoot });
+  return repairAgainDoor(liveDeps({ input: { vars: { stateRoot } } }), ask, process.env.ELANOUS_SEAT_STATE ?? seatStateRoot(), 45_000); // not-policy: under the caller's 60 s door bound
+}

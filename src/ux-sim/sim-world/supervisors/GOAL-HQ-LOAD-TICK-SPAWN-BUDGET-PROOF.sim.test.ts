@@ -32,6 +32,7 @@ function scene(n: number, isolated = 0) {
   const deps = tickDeps({ now: () => new Date(now), isolate, postCard: async () => 'card',
     launcher: { root, timeouts: { hqMax: 100, defaultSec: 300, perGraph: {}, lagWarnSec: 60, deferSec: 30 },
       start: launch, alive: isolate.alive, stop: isolate.stop } }, root, root);
+  deps.tickShort = undefined; // these loops stand for long runs: one queue
   deps.vars.seatState = root;
   mkdirSync(join(root, 'graphs/triggers'), { recursive: true });
   for (let i = 0; i < n; i++) {

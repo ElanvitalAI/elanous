@@ -25,6 +25,7 @@
 // 판단 근거 = agent.yaml task: ⊕ $policies ⊕ the world model ⊕ recalled lessons (keys cited) · 수복과 인계 = grow the next organ →
 // lift weight → proposal envelope → self-destruct incident (the world's state.health owner).
 import { organizationSummary } from '../../nexus/world/guide/organization.js';
+import { liveGoalBrief } from '../../kit/op-phase/goal-live.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -332,9 +333,10 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
   // (minim5 · spot capsules · the HQ relay brain) — one placement door; a non-code body or no conductor port = refused as before
   // Only the declared base pack can delegate placement, never a learned recipe.
   const delegate = recipesFor(base, goal.split('\n')[0]!).find(r => r.delegate === 'fleet-conductor');
+  const stays = recipesFor(base, goal).some(r => r.delegate === 'never');   // NO-PR-GOALS-STAY-HOME: refused as busy, and its own door runs it
   const code = (spec.organs.deliverable ?? 'code') === 'code';
   if (delegate && (!code || !deps.overflowFleet)) return { refused: 'fleet-conductor placement unavailable' };
-  const overflow = (delegate || slots.slots < 1) && code && deps.overflowFleet ? deps.overflowFleet : null;
+  const overflow = (delegate || slots.slots < 1) && code && !stays && deps.overflowFleet ? deps.overflowFleet : null;
   if (slots.slots < 1 && !overflow) return { refused: `no organ capacity on world host (${slots.limitedBy}: 0 slots)`, busy: true };
   const fleet = overflow ?? deps.fleet;
   const area = areaOf(spec.memory.areaKey, world, req.area ?? {});
@@ -544,7 +546,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
       const bundle = currentStepReceiptBundle(unit);
       if (bundle) lines.push(`guardian signing payload: ${guardianSigningPayload(bundle)}`);
       for (const n of notes.splice(0)) lines.push(`note: ${n}`);
-      if (world.stateRoot) lines.push(organizationSummary(world.stateRoot, deps.now()));
+      if (world.stateRoot) lines.push(liveGoalBrief(world.stateRoot, deps.now()), organizationSummary(world.stateRoot, deps.now()));
       lines.push(`done when: ${doneWhen.join(' ∧ ')}`);
       return lines.join('\n');
     };

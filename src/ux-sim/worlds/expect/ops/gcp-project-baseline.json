@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GCP-PROJECT-BASELINE": {
+      "expect": "green",
+      "reason": "GCP-PROJECT-RESTRUCTURE-1: source baseline is measured; live cloud and placement guard remain unverified.",
+      "greenSince": "2026-12-07"
+    },
+    "ops/GCP-PROJECT-BASELINE-DIVERGENT-WORKTREE": {
+      "expect": "green",
+      "reason": "Synthetic worktree differs; source is read from the recorded origin/main commit.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

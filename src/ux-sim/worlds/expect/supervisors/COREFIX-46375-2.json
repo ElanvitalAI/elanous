@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-46375-2": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "HiggsfieldClient.imageToVideo accepts playable MP4 and rejects ftyp-only, truncated, non-video, and empty-mdat containers."
+    }
+  }
+}

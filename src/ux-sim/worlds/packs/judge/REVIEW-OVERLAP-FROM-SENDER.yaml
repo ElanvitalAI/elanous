@@ -1,0 +1,4 @@
+schema: 1
+world: judge
+scenarios:
+  - { id: REVIEW-OVERLAP-FROM-SENDER, module: src/ux-sim/sim-world/judge/REVIEW-OVERLAP-FROM-SENDER.ts }

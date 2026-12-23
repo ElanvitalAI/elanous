@@ -102,8 +102,11 @@ function quoteSecurity(value: string): string {
 export function unlockMacKeychain(signing: MacSigning, runInput: InputRunner, timeoutMs: number): void {
   const password = quoteSecurity(signing.keychainPassword);
   const keychain = quoteSecurity(signing.keychainPath);
-  const script = `unlock-keychain -p ${password} ${keychain}\nset-key-partition-list -S apple-tool:,apple:,codesign: -k ${password} ${keychain}\n`;
-  if (runInput('security', ['-i'], script, timeoutMs).status !== 0) throw new Error('Mac signing keychain unlock failed');
+  // security -i reports the last command's status, so run each command separately.
+  if (runInput('security', ['-i'], `unlock-keychain -p ${password} ${keychain}\n`, timeoutMs).status !== 0)
+    throw new Error('Mac signing keychain unlock failed');
+  if (runInput('security', ['-i'], `set-key-partition-list -S apple-tool:,apple:,codesign: -k ${password} ${keychain}\n`, timeoutMs).status !== 0)
+    throw new Error('Mac signing keychain key access setup failed');
 }
 
 /** RELEASE-SIGNING-KEYCHAIN-AUTO-UNLOCK (12-18: the HQ Developer ID identity was there, yet background codesign — SSH · agents ·

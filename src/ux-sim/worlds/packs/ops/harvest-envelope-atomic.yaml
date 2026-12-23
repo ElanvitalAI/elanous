@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HARVEST-ENVELOPE-ATOMIC
+    module: src/ux-sim/sim-world/ops/harvest-envelope-atomic.ts

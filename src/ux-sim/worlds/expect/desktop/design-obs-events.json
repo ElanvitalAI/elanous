@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-OBS-EVENTS": {
+      "expect": "green",
+      "reason": "Real Design requests record their outcomes once in the existing log store.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -13,8 +13,8 @@
 #          판단 근거 = this file / 수복과 인계 = the prescription row's actor runs the door by the due time; verify closes it.
 version: 1
 
-# The first round the triage runs on (round 1 has no previous round to compare).
-from_round: 2
+# Classify the first round too; there is no previous review to compare yet.
+from_round: 1
 
 # REVIEW-DELTA-FROM-R2 (0.4.11 P0 · owner REVIEW-LOOP · OP 12-11 01:4x): from round 2 every model review of a PR is a DELTA verdict.
 # S: the delta door (assessDeltaReview: each prior must → FIXED/OPEN · new must = correctness/safety/data-loss only) exists, yet of
@@ -27,6 +27,8 @@ from_round: 2
 #    false = the old behaviour (the revert switch). Reader: src/agent-substrate/self-review-cli.ts (the review door) only.
 delta_from_r2: true
 head_retry_ms: 250
+# REVIEW-PR-FACTS-ONCE: PR facts sent along with a review are used this long; older ones are read again (the head is always checked).
+handed_view_max_age_min: 10
 
 # REVIEW-MUSTFIX-INFLATION (0.4.13 P0 · owner REVIEW-LOOP · OP 12-12): the prior-must list a delta round assesses.
 # S: a delta round asks the reviewer to judge every prior must (`DELTA-FINDING <n>: FIXED|OPEN`).

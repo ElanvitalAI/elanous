@@ -3,6 +3,8 @@ owner: GUARDIAN
 ceo_urgent_mark: CEO-urgent
 lag_card_min: 60
 facts_unknown_min: 10
+# A GREEN build that waits this long or longer for the spacing, a stopped rail or a held request is told to `handoff` once per cause.
+held_say_min: 10
 ops_paths: ['**']
 excluded: ['**/docs/**', '**/*.md', '**/*.test.*', '**/fixtures/**', 'test/**', 'src/ux-sim/**']
 risky:
@@ -25,11 +27,25 @@ council:
   members: [OP, GUARDIAN, TC, TRAIN-MANAGER]
   deadline_min: 15
   default: install
+  # RAIL-NEVER-LEFT-WAITING: a card without a default (no green canary) that nobody answered for this long past its deadline is decided by
+  # `release_seat`: a canary that failed for the servers' reasons does not hold the next build, and that build has its own canary. A canary
+  # that found a defect holds it, and the seat below gets the cause and what to do. Security files always wait for an answer.
+  release_after_min: 30
+  release_seat: RELEASE-ROCKET
+# INSTALL-ANY-TIME (CEO 12-23 22:42): the regular install is hourly, a high-leverage repair comes after 30 minutes, and an ask or an urgent patch any time.
 spacing_min: 60
+leverage_spacing_min: 30
+# `rail.now` from one of these seats without `hosts` asks for an install now: no spacing, no wait for the running canary. A question about
+# security files comes out at once. What is left: an officially GREEN commit, no other install at the same time, the answer to that question.
+ask_now: { actors: [OP, DIRECTOR, CROWN], valid_min: 60 }
+# An install waits this long at most while the cut or the publish step of the release really runs, then goes on.
+release_step_wait_min: 10
 install_slo_min: 20
 handoff: OP
-# Until departure scores ship, each matching red stage contributes one point.
-leverage_threshold: 0
+# A landing scores one point per red measure of each stage it touches (the council table), three when installs themselves are stopped
+# (a failed rail, a held canary), and one when its first line says (나): a fault that came twice. More than this is high leverage.
+# Measured on 1,769 landings of 12-22~23: 0 let 142 through, 2 lets 37 through.
+leverage_threshold: 2
 leverage_paths:
   claim: ['**/{dsp*,dispatch*,stage-owner*,claim*,tick-spawn,trigger-registry}.*', '**/{dsp,dispatch,stage-owner,hand}/**']
   pregate: ['**/{gate*,pregate*,*-gate}.*', '**/{gate,gates,gate-desk,pregate}/**']

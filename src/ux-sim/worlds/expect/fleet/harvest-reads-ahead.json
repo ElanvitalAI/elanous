@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HARVEST-READS-AHEAD": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "HARVEST-READS-AHEAD: the harvest asks all hosts at the same time before it holds the ledger, so a slow host does not keep a freed seat empty; a batch that another round harvested meanwhile is not harvested twice, and a batch that was placed again, moved or given another mission is asked again instead of judged by the old answer."
+    }
+  }
+}

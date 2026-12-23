@@ -1,11 +1,13 @@
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { startHandTurnClock, type HandTurnClock, type HandTurnEndReason, type HandTurnSummary } from '../acp/hand-turn-clock.js';
 import { join } from 'node:path';
+import { codexNextAccount, type LiveCodexHomePorts } from './codex-cli-home.js';
+import { codexAccountLine, watchCodexLine } from './codex-line-stop.js';
 import { codexPrompt, measureModel, modelArgs } from './mission-model.js';
 
 export type CodexExecResult = {
   ok: boolean;
-  reason: 'success' | 'no-session' | 'no-result' | 'cli-error' | 'timeout' | 'spawn-error' | 'wrong-model';
+  reason: 'success' | 'no-session' | 'no-result' | 'cli-error' | 'timeout' | 'spawn-error' | 'wrong-model' | 'account-at-line';
   exitCode: number | null;
   sessionId: string | null;
   result: string | null;
@@ -15,6 +17,8 @@ export type CodexExecResult = {
   endReason?: HandTurnEndReason;
   /** The model that answered, from the session file. Absent = not known. */
   answeredModel?: string;
+  /** Only for `account-at-line`: why it stopped, and who may go on (null = nobody now, with the reason). */
+  atLine?: { why: string; next: string | null; nextWhy: string };
 };
 
 type Spawn = (command: string, args: string[], options: {
@@ -27,7 +31,7 @@ type JsonObject = Record<string, unknown>;
 const object = (value: unknown): value is JsonObject => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** Run one non-interactive Codex exec turn, optionally resuming the exact thread from a prior turn. */
-export async function runCodexExec({ cwd, prompt, env, model, effort, resumeSessionId, spawn = nodeSpawn, timeoutMs, onSpawn, clock, now, checkFileActivity, ownFolder }: {
+export async function runCodexExec({ cwd, prompt, env, model, effort, resumeSessionId, spawn = nodeSpawn, timeoutMs, onSpawn, clock, now, checkFileActivity, ownFolder, homePorts }: {
   cwd: string;
   prompt: string;
   env: NodeJS.ProcessEnv;
@@ -44,6 +48,8 @@ export async function runCodexExec({ cwd, prompt, env, model, effort, resumeSess
   checkFileActivity?: (sinceMs: number) => boolean;
   /** The worktree made for this run (see hand-turn-clock): only there a copy of a cut turn's work is saved. */
   ownFolder?: string;
+  /** The accounts of this host (default: live). */
+  homePorts?: LiveCodexHomePorts;
 }): Promise<CodexExecResult> {
   if (resumeSessionId !== undefined && !resumeSessionId.trim()) throw new Error('Codex resume session id must not be empty');
   const args = modelArgs('codex', resumeSessionId === undefined
@@ -67,12 +73,18 @@ export async function runCodexExec({ cwd, prompt, env, model, effort, resumeSess
     let spawnError = false;
     let settled = false;
     let timeoutSummary: HandTurnSummary | undefined;
-    const measured = measureModel('codex', model, env.CODEX_HOME ?? (env.HOME ? join(env.HOME, '.codex') : null), () => {
+    const home = env.CODEX_HOME ?? (env.HOME ? join(env.HOME, '.codex') : null), account = env.ELANOUS_CODEX_ACCOUNT?.trim();
+    // Past the account's line the server goes on and bills its credits: the turn ends here, its folder keeps the work.
+    const accountLine = watchCodexLine(account, home, account ? codexAccountLine(account) : null, resumeSessionId ?? null, () => {
+      try { child.kill('SIGKILL'); } catch { /* Already exited. */ }
+    });
+    const measured = measureModel('codex', model, home, () => {
       try { child.kill('SIGKILL'); } catch { /* Already exited. */ }
     });
     const parseLine = (line: string): void => {
       if (!line.trim()) return;
       measured.line(line.trim());
+      accountLine.line(line.trim());
       let event: unknown;
       try { event = JSON.parse(line); }
       catch { state.malformedLines++; return; }
@@ -100,10 +112,14 @@ export async function runCodexExec({ cwd, prompt, env, model, effort, resumeSess
       state.exitCode = exitCode;
       const otherModel = measured.end(false);
       if (measured.answered) state.answeredModel = measured.answered;
-      state.reason = otherModel ? 'wrong-model' : timedOut ? 'timeout' : spawnError ? 'spawn-error'
+      state.reason = otherModel ? 'wrong-model' : accountLine.hit ? 'account-at-line' : timedOut ? 'timeout' : spawnError ? 'spawn-error'
         : exitCode !== 0 || failedTurn ? 'cli-error'
           : !sawCompletedTurn || !state.result ? 'no-result'
             : !state.sessionId ? 'no-session' : 'success';
+      if (state.reason === 'account-at-line' && accountLine.hit) {
+        const next = codexNextAccount(accountLine.hit.account, env, homePorts);
+        state.atLine = { why: accountLine.hit.message, next: next.account, nextWhy: next.why };
+      }
       state.ok = state.reason === 'success';
       if (timedOut) turnClock.keepWork();
       state.heldMs = summary.heldMs;

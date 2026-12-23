@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HARNESS-INCIDENTS-LOCK-TEST-WOBBLE
+    module: src/ux-sim/sim-world/supervisors/harness-incidents-lock-test-wobble.ts

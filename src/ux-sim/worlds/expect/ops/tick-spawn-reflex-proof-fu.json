@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TICK-SPAWN-REFLEX-PROOF-FU": {
+      "expect": "green",
+      "reason": "Six think runners block the shared lane. The reflex desk child completes job dispatch with one queued job and no hosts.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

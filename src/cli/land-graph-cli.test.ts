@@ -1,3 +1,4 @@
+import { liveGhGovernorPolicy } from '../kit/gh-governor/index.js';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -52,8 +53,8 @@ describe('land graph gh target', () => {
     const r = await tickLand(defaultLandDeps({ stateRoot: state, mode: 'shadow', post: () => {}, record: () => {} }));
     expect(r.error).toBeUndefined();
     expect(r.decisions).toEqual([]);
-    // GH-BUDGET-GOVERNOR: the list comes from the shared snapshot's one refresh — every page (limit 1000), no files field.
-    expect(readFileSync(log, 'utf8')).toContain('pr list --state open --limit 1000 --json');
+    // GH-BUDGET-GOVERNOR: the list comes from the shared snapshot's one refresh — every page, no files field.
+    expect(readFileSync(log, 'utf8')).toContain(`pr list --state open --limit ${liveGhGovernorPolicy()!.snapshot.listLimit} --json`);
     expect(readFileSync(log, 'utf8')).not.toContain(',files,');
   }, 20_000); // 출처: #46373 pregate light msb1 — one live tickLand (fake gh · snapshot refresh) measured 5.04 s under load; same bound as #43886 below
 });
@@ -62,6 +63,10 @@ test('same-head label change from gh re-judges a refused PR on the next tick', a
   // Do not let the host's HQ clone override the fake GH snapshot with real PR refs.
   process.env.HOME = nonRepo;
   setElanousConfigDir(nonRepo);
+  // Bun may cache os.homedir(), and the temporary directory may be inside the checkout.
+  // Use a separate empty git repository so local-ref refresh cannot fetch the host's origin.
+  spawnSync('git', ['init', '-q', nonRepo]);
+  writeFileSync(join(nonRepo, 'config.json'), JSON.stringify({ land: { graph: { repo: nonRepo } } }));
   const json = join(nonRepo, 'pr.json');
   const fake = join(nonRepo, 'gh.sh');
   const org = join(nonRepo, 'org.yaml');

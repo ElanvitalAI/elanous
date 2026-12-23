@@ -6,6 +6,11 @@ import { Command } from 'commander';
 import { parse } from 'yaml';
 import { parseGoalContract } from '../goal-contract/index.js';
 import { cellCheckRefusal, contractSceneGaps, retargetCell, loadCellDoorPolicy, parseCellDoorPolicy, planCellNew, proofGaps, registerCellCommands, sceneRegistry, type SceneRow } from './index.js';
+import * as cellDoorMod from './index.js';
+import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
+import { missingContractBlocks } from '../goal-contract/index.js';
+import { listChecklist } from '../../release-loop/checklist.js';
+import * as store from '../../release-loop/feature-store.js';
 
 const policy = loadCellDoorPolicy();
 const reg = (rows: Record<string, SceneRow>): ReadonlyMap<string, SceneRow> => new Map(Object.entries(rows));
@@ -144,4 +149,91 @@ describe('proof-gaps --retarget — a landed PR\'s passed focused test proves a 
     const wrong = { ...base, core: [{ ...base.core[0]!, proof: { kind: 'sim' as const, ref: 'ops/HAVE-E', status: 'exists' as const } }] };
     expect(retargetCell({ id: 'X' }, wrong, registry, ['src/a.test.ts'], policy).cls).toBe('needs-scene');
   });
+});
+
+describe('proof-gaps --retarget — contractless backfill or non-placeable (CONTRACTLESS-CELLS-BACKFILL-0413)', () => {
+  test('every yellow code cell without a complete goal-contract@1 either gets one or is marked non-placeable, and counts are reported', async () => {
+    const backfillCells = (cellDoorMod as Record<string, unknown>).backfillContractlessCells as
+      | ((items: unknown[], registry: ReadonlyMap<string, SceneRow>, passed: Map<string, string[]>, policy: ReturnType<typeof loadCellDoorPolicy>) => {
+        total: number; backfilled: number; nonPlaceable: number; alreadyNonPlaceable: number;
+        rows: Array<{ cell: string; outcome: string; contract?: unknown }>;
+      })
+      | undefined;
+    expect(typeof backfillCells).toBe('function');
+
+    const root = mkdtempSync(join(tmpdir(), 'cell-backfill-'));
+    const configDir = join(root, 'config');
+    const factsDir = join(root, 'facts');
+    mkdirSync(configDir, { recursive: true });
+    mkdirSync(factsDir, { recursive: true });
+    const V = '0.4.13';
+    const old = getElanousConfigDirOverride();
+    try {
+      setElanousConfigDir(configDir, 'programmatic');
+      store.mutate(V, store.releasedVersion(), `${V}-dev.0`, (data) => {
+        const at = '2026-12-10T00:00:00.000Z';
+        data.items.push(
+          { id: 'BF-RUN', title: 'Runnable command cell', status: 'yellow', dispatchKind: 'code', priority: 'P0', doneCriterion: '완료 경계 증거 명령: bun test src/kit/cell-door/index.test.ts', updatedAt: at, updatedBy: 'test' } as never,
+          { id: 'BF-PR', title: 'PR test cell', status: 'yellow', priority: 'P0', doneCriterion: 'no cmd in text', updatedAt: at, updatedBy: 'test' } as never,
+          { id: 'BF-INC', title: 'Incomplete contract cell', status: 'yellow', dispatchKind: 'code', priority: 'P0', doneCriterion: '완료 경계 증거 명령: bun test src/kit/cell-door/index.test.ts', contract: { contract: 'goal-contract@1', core: [{ id: 'C1', claim: 'c', security4: 'unknown', proof: { kind: 'test', ref: 'src/kit/cell-door/index.test.ts', status: 'exists' } }], edges: [] }, updatedAt: at, updatedBy: 'test' } as never,
+          { id: 'BF-LEGACY', title: 'Legacy card cell', status: 'yellow', dispatchKind: 'code', priority: 'P0', doneCriterion: 'legacy requirement preserved', doneProof: { universe: 'test', command: 'bun test src/kit/cell-door/index.test.ts' }, updatedAt: at, updatedBy: 'test' } as never,
+          { id: 'BF-NOCORE', title: 'Missing core contract cell', status: 'yellow', dispatchKind: 'code', priority: 'P0', doneCriterion: '완료 경계 증거 명령: bun test src/kit/cell-door/index.test.ts', contract: { contract: 'goal-contract@1', core: [], sim: { device: 'supervisors', status: 'exists' }, edges: [{ id: 'E-KEEP', case: 'keep edge', expect: 'pinned', proof: { kind: 'sim', ref: 'supervisors/CONTRACTLESS-CELLS-BACKFILL-0413', status: 'exists' } }], universe: [{ id: 'U-KEEP', universe: 'test', event: 'keep event', proof: { kind: 'synthetic', ref: 'bun test src/kit/cell-door/index.test.ts', status: 'exists' } }] }, updatedAt: at, updatedBy: 'test' } as never,
+          { id: 'BF-NONE', title: 'No runnable command cell', status: 'yellow', dispatchKind: 'code', priority: 'P0', doneCriterion: 'unknown manual check', updatedAt: at, updatedBy: 'test' } as never,
+          { id: 'BF-OPS', title: 'Ops cell skipped', status: 'yellow', dispatchKind: 'ops', priority: 'P0', doneCriterion: 'manual ops', updatedAt: at, updatedBy: 'test' } as never,
+          { id: 'BF-GREEN', title: 'Green cell skipped', status: 'green', dispatchKind: 'code', priority: 'P0', doneCriterion: 'done', updatedAt: at, updatedBy: 'test' } as never,
+        );
+        return true;
+      });
+      writeFileSync(join(factsDir, 'pr-facts.json'), JSON.stringify({
+        '201': { facts: { pr: 201, merged: true, body: '칸: BF-PR', receipt: { focusedExit: 0, focusedList: ['src/kit/cell-door/index.test.ts'] } } },
+      }));
+      writeFileSync(join(factsDir, 'pr-meta.json'), JSON.stringify({ '201': { title: 'fix BF-PR' } }));
+
+      const logs: string[] = [];
+      const orig = console.log;
+      console.log = (...a: unknown[]) => { logs.push(a.join(' ')); };
+      try {
+        const cli = new Command().exitOverride();
+        registerCellCommands(cli);
+        await cli.parseAsync(['node', 'x', 'cell', 'proof-gaps', '--retarget', '--apply', '--version', V, '--repo', process.cwd(), '--facts-dir', factsDir, '--json']);
+        const out = JSON.parse(logs.at(-1)!) as { backfill?: { total: number; backfilled: number; nonPlaceable: number; alreadyNonPlaceable: number } };
+        expect(out.backfill).toMatchObject({ total: 6, backfilled: 5, nonPlaceable: 1, alreadyNonPlaceable: 0 });
+
+        const items = new Map(listChecklist(V).items.map((i) => [i.id, i]));
+        for (const id of ['BF-RUN', 'BF-PR', 'BF-INC', 'BF-LEGACY', 'BF-NOCORE']) {
+          const parsed = parseGoalContract(items.get(id)?.contract);
+          expect('value' in parsed).toBe(true);
+          if ('value' in parsed) expect(missingContractBlocks(parsed.value)).toEqual([]);
+        }
+        const legacyParsed = parseGoalContract(items.get('BF-LEGACY')?.contract);
+        if ('value' in legacyParsed) {
+          expect(legacyParsed.value.core[0]?.claim).toBe('legacy requirement preserved');
+          expect(legacyParsed.value.core[0]?.security4).toBe('none');
+          expect(legacyParsed.value.core[0]?.proof).toMatchObject({ kind: 'test', ref: 'src/kit/cell-door/index.test.ts', command: 'bun test src/kit/cell-door/index.test.ts' });
+        }
+        const noCoreParsed = parseGoalContract(items.get('BF-NOCORE')?.contract);
+        if ('value' in noCoreParsed) {
+          expect(noCoreParsed.value.core[0]?.proof).toMatchObject({ kind: 'test', ref: 'src/kit/cell-door/index.test.ts' });
+          expect(noCoreParsed.value.edges[0]?.id).toBe('E-KEEP');
+          expect(noCoreParsed.value.universe?.[0]?.id).toBe('U-KEEP');
+        }
+        expect(items.get('BF-NOCORE')?.disposition).not.toBe('block');
+        expect(items.get('BF-NONE')?.disposition).toBe('block');
+        expect(items.get('BF-OPS')?.disposition).toBeUndefined();
+        expect(items.get('BF-OPS')?.contract).toBeUndefined();
+        expect(items.get('BF-GREEN')?.contract).toBeUndefined();
+
+        // Second run is idempotent: BF-NONE is already non-placeable, nothing written twice.
+        await cli.parseAsync(['node', 'x', 'cell', 'proof-gaps', '--retarget', '--apply', '--version', V, '--repo', process.cwd(), '--facts-dir', factsDir, '--json']);
+        const out2 = JSON.parse(logs.at(-1)!) as { backfill?: { total: number; backfilled: number; nonPlaceable: number; alreadyNonPlaceable: number } };
+        expect(out2.backfill).toMatchObject({ total: 1, backfilled: 0, nonPlaceable: 0, alreadyNonPlaceable: 1 });
+      } finally {
+        console.log = orig;
+      }
+    } finally {
+      resetElanousConfigDir();
+      if (old) setElanousConfigDir(old, 'programmatic');
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

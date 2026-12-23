@@ -90,7 +90,7 @@ export async function recoverMirror(dir: string, targetMin: number, p: Policy, d
         const result = await d.copy(s.target, p.timeoutMs);
         record('copy', { id: s.id, target: s.target, ...result });
         // the copier names the step that failed first on a line of its own; later steps may have failed because of it
-        const step = result.reason.split('\n').find(l => l.startsWith('step='))?.slice(0, 600);
+        const step = result.reason.split('\n').find(l => l.startsWith('step='));
         s.lastCopy = result.code === 0 ? 'done' : `failed (exit ${result.code}) ${step ?? (result.reason.trim().replace(/\s+/gu, ' ').slice(-400) || 'without a reason')}`;
         if (result.code !== 0) s.next = d.now() + Math.min(p.maxBackoffMs, p.backoffMs * 2 ** (s.attempts - 1));
       } else { s.lastCopy ??= 'waiting, no measured standby below the load limit'; record('deferred', { id: s.id, reason: 'No measured eligible standby below load limit' }); }
@@ -107,11 +107,27 @@ export async function recoverMirror(dir: string, targetMin: number, p: Policy, d
 export function boundedCopy(script: string, env: NodeJS.ProcessEnv, timeoutMs: number, event = 'mirror-recovery', forward = false): Promise<{ code: number; reason: string }> {
   return new Promise(resolve => {
     const child = spawn('/bin/bash', [script, 't1', '--event', event], { env: { ...env, HQ_BACKUP_SUPERVISED: '1' }, detached: true, stdio: ['ignore', forward ? 'inherit' : 'ignore', 'pipe'] });
-    let reason = ''; let timedOut = false;
-    child.stderr.on('data', b => { reason = (reason + String(b)).slice(-2000); });
+    let tail = ''; let stepLine: string | null = null; let lineBuf = ''; let timedOut = false;
+    child.stderr.on('data', b => {
+      const chunk = String(b);
+      tail = (tail + chunk).slice(-2000);
+      if (stepLine === null) {
+        lineBuf += chunk;
+        const lines = lineBuf.split('\n');
+        lineBuf = lines.pop()!;
+        const found = lines.find(l => l.startsWith('step='));
+        if (found !== undefined) { stepLine = found; lineBuf = ''; }
+        else if (lineBuf.length > 16384 && !lineBuf.startsWith('step=')) lineBuf = '';
+      }
+    });
     const timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid!, 'SIGKILL'); } catch {} }, timeoutMs);
     child.on('error', e => { clearTimeout(timer); resolve({ code: 1, reason: String(e) }); });
-    child.on('close', code => { clearTimeout(timer); resolve({ code: code ?? 1, reason: timedOut ? 'copy-time-budget-exceeded' : reason }); });
+    child.on('close', code => {
+      clearTimeout(timer);
+      if (stepLine === null && lineBuf.startsWith('step=')) stepLine = lineBuf;
+      const reason = stepLine !== null && !tail.split('\n').includes(stepLine) ? (tail ? `${stepLine}\n${tail}` : stepLine) : tail;
+      resolve({ code: code ?? 1, reason: timedOut ? 'copy-time-budget-exceeded' : reason });
+    });
   });
 }
 

@@ -311,6 +311,16 @@ describe('resolveGateScope — 5경로 · 풀 폴백 없음', () => {
   });
 });
 
+test('all 218 reverse importers are accounted for across the caller cap', () => {
+  const tests = Array.from({ length: 218 }, (_, i) => `test/related-${String(i).padStart(3, '0')}.test.ts`);
+  const index = { testsBySource: new Map([['src/changed.ts', tests]]), unresolvedRelativeSpecifiers: 0 };
+  const scope = resolveGateScope(['src/changed.ts'], has(...tests), index);
+  expect(scope.testArgs).toHaveLength(30);
+  expect(scope.callerTestsOverflow).toHaveLength(188);
+  expect(scope.callerTestsOverflow.map(({ file }) => file)).toContain('test/related-217.test.ts');
+  expect(scope.importerTestsNotRun?.total).toBe(188);
+});
+
 describe('GATE-CMD — registry companions outside the caller cap', () => {
   const maturity = [
     'src/maturity/feature-maturity.test.ts',

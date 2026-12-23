@@ -26,7 +26,8 @@ export function corsPreflight(allowedMethods = 'POST, PUT, DELETE, OPTIONS'): Re
     headers: {
       'access-control-allow-origin': '*',
       'access-control-allow-methods': allowedMethods,
-      'access-control-allow-headers': 'content-type, authorization',
+      // The Design page names each action, so a retry is written to the log once.
+      'access-control-allow-headers': 'content-type, authorization, x-design-operation-id, x-design-home',
       'access-control-max-age': '600',
     },
   });

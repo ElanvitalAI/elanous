@@ -31,9 +31,9 @@ export async function runHostEnvSuspectedRegression(ctx: SimWorldScenarioContext
         actor: {
           id: 'host:' + host, kind: 'host', host, mode: 'owner', registered: true, owner: 'RES',
           meta: {
-            roles: ['gate', 'test'], tags: ['role:test-shard'], preemptible: false, paidApproved: true,
+            roles: ['test'], tags: ['role:test-shard'], preemptible: false, paidApproved: true,
             health: 'healthy', registryHealth: 'ready',
-            readiness: { verdict: 'ready', at, failed: [], passed: ['base', 'pty_spawn'] },
+            readiness: { verdict: 'ready', at, failed: [], passed: ['base', 'gate_mirror', 'pty_spawn', 'data_disk'] },
             ncpu: 32, memAvailGb: 64, diskFreeMb: 65536, factsAt: at, load1: 0,
           },
         },

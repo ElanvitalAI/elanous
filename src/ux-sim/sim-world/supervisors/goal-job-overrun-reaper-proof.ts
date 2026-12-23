@@ -61,6 +61,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       hosts['sim-hand']!.registry.push({ ...reg('sim-hand', 'self-gate', 'self-gate-2400', 2400, now - 220 * ONE_MINUTE_MS, 'eln self gate --changed'), pgid: -1 });
       hosts['sim-hand']!.procs.push(proc(2400, 999, 220 * ONE_MINUTE_MS, 'eln self gate --changed', 999), proc(2401, 999, 219 * ONE_MINUTE_MS, 'bun test shard', 2400), proc(2402, 999, 219 * ONE_MINUTE_MS, 'tsgo', 2401));
       let ledgerDown = false;
+      let liveLedgerError = false;
       let dropAfterKill = false;
       const raised: Array<{ key: string; owner: string; coordinator: string }> = [];
       const killed: string[] = [];
@@ -68,9 +69,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         now: () => now,
         policy: () => policy,
         capMin: caps,
-        hosts: () => (ledgerDown ? { hosts: [{ host: 'sim-gate', factor: policy.factorDefault, local: true }], error: 'world ledger hosts unreadable: sim (nexus down)' }
+        hosts: () => (liveLedgerError ? live.liveReaperHosts({ ...policy, hostTopic: 'missing-topic' }, now)
+          : ledgerDown ? { hosts: [{ host: 'sim-gate', factor: policy.factorDefault, local: true }], error: 'world ledger hosts unreadable: sim (nexus down)' }
           : { hosts: [{ host: 'sim-gate', factor: policy.factorDefault, local: false }, { host: 'sim-hand', factor: 2, local: false }, { host: 'sim-down', factor: policy.factorDefault, local: false }] }),
-        snapshot: (h) => { const s = hosts[h.host]!; return s.reachable ? { host: h.host, reachable: true, procs: [...s.procs], registry: [...s.registry] } : { host: h.host, reachable: false, why: 'ssh ps failed (sim: host down)' }; },
+        snapshot: (h) => { const s = hosts[h.host]; if (!s) return { host: h.host, reachable: true, procs: [], registry: [] }; return s.reachable ? { host: h.host, reachable: true, procs: [...s.procs], registry: [...s.registry] } : { host: h.host, reachable: false, why: 'ssh ps failed (sim: host down)' }; },
         kill: (h, f: OverrunFinding) => {
           // the port runs the same script text the live port sends; the sim host answers it from its process table
           // the identity checks the host script makes (leader alive · command · group · born before its row), then its signal set
@@ -131,6 +133,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ledgerDown = true;
       const p4 = pass();
       ctx.recorder.event('sup:job-overrun-pass4', p4);
+      // pass 5 (47057#7) — real liveReaperHosts propagates selector/ledger lookup failure instead of silently dropping remotes
+      now += ONE_MINUTE_MS;
+      ledgerDown = false;
+      liveLedgerError = true;
+      const p5 = pass();
+      liveLedgerError = false;
+      ctx.recorder.event('sup:job-overrun-pass5', p5);
+      // 47057#1 · 47057#2 — reexecAsGroupLeader re-execs both non-leaders and psRead failures into an independent group
+      const cleanEnv = { ...process.env };
+      delete cleanEnv.ELANOUS_JOB_GROUP_LEADER;
+      delete cleanEnv.ELANOUS_JOB_GROUP_PARENT;
+      const reexecFn = (live as { reexecAsGroupLeader?: typeof live.reexecAsGroupLeader }).reexecAsGroupLeader;
+      const reexecPsFail = typeof reexecFn === 'function'
+        ? await reexecFn({ psRead: () => null, execPath: '/bin/sh', argv: ['-c', 'exit 5'], env: cleanEnv })
+        : null;
+      const reexecNonLeader = typeof reexecFn === 'function'
+        ? await reexecFn({ pid: 2400, psRead: () => ({ pgid: 999 }), execPath: '/bin/sh', argv: ['-c', 'exit 7'], env: cleanEnv })
+        : null;
       const ledger = live.readLedger(root);
       const o1 = p1.observe!; const r1 = p1.record!;
       const checks: Array<[string, boolean]> = [
@@ -154,6 +174,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           && raised.some((r) => r.key === verdicts[0]!.signature && r.owner === 'BRD' && r.coordinator === 'RUN-DOCTOR')],
         ['E3 desk holds the cell', held !== null],
         ['ledger rows: reaped ×3 (verified only)', ledger.filter((r) => r.verdict === 'reaped').length === 3],
+        ['47057#7 liveReaperHosts propagates lookup error instead of silent local-only', p5.observe?.hosts_error === 1 && p5.record?.outcome === 'red' && p5.record?.hosts_error === 1],
+        ['47057#1 reexecAsGroupLeader re-execs on psRead failure', reexecPsFail === 5],
+        ['47057#2 reexecAsGroupLeader re-execs non-leader into new group', reexecNonLeader === 7],
       ];
       const bad = checks.filter(([, ok]) => !ok).map(([name]) => name);
       return bad.length ? { ok: false, diff: `${bad.join(' | ')} :: ${JSON.stringify({ p1, p2, p3, p4, killed, raised, verdicts })}`.slice(0, 4000) } : { ok: true };

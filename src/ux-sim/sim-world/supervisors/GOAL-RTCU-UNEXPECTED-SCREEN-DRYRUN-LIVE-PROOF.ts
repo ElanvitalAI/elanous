@@ -32,6 +32,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             await device.deploy(steps, settings);
           },
           async *run() { runs++; yield* device.run(); },
+          async stop() { return true; },
           async fetch(files) {
             for (const file of files) writeFileSync(join(folder, file), file === 'timeline.json'
               ? JSON.stringify({ reason: 'recording-unavailable', steps: rows.map((row, i) => ({

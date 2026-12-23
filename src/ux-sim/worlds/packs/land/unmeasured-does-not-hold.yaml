@@ -1,0 +1,31 @@
+schema: 1
+world: land
+scenarios:
+  - id: UNMEASURED-DOES-NOT-HOLD-NO-HOST
+    module: src/ux-sim/sim-world/land/unmeasured-does-not-hold.ts
+  - id: UNMEASURED-DOES-NOT-HOLD-RED-GOES-BACK-ALONE
+    module: src/ux-sim/sim-world/land/unmeasured-does-not-hold.ts
+  - id: UNMEASURED-DOES-NOT-HOLD-PRE-CHECK-TIMEOUT
+    module: src/ux-sim/sim-world/land/unmeasured-does-not-hold.ts
+  - id: UNMEASURED-DOES-NOT-HOLD-STILL-RUNNING
+    module: src/ux-sim/sim-world/land/unmeasured-does-not-hold.ts
+  - id: UNMEASURED-DOES-NOT-HOLD-STOPPED
+    module: src/ux-sim/sim-world/land/unmeasured-does-not-hold.ts
+  - id: UNMEASURED-DOES-NOT-HOLD-SWITCHED-OFF
+    module: src/ux-sim/sim-world/land/unmeasured-does-not-hold.ts
+  - id: UNMEASURED-DOES-NOT-HOLD-MAIN-TYPES-RED
+    module: src/ux-sim/sim-world/land/unmeasured-does-not-hold.ts
+  - id: UNMEASURED-DOES-NOT-HOLD-MAIN-TYPES-RED-AND-OWN
+    module: src/ux-sim/sim-world/land/unmeasured-does-not-hold.ts
+  - id: UNMEASURED-DOES-NOT-HOLD-MAIN-TEST-RED
+    module: src/ux-sim/sim-world/land/unmeasured-does-not-hold.ts
+  - id: UNMEASURED-DOES-NOT-HOLD-SECOND-HOST-GREEN
+    module: src/ux-sim/sim-world/land/unmeasured-does-not-hold.ts
+  - id: UNMEASURED-DOES-NOT-HOLD-SECOND-HOST-RED
+    module: src/ux-sim/sim-world/land/unmeasured-does-not-hold.ts
+  - id: UNMEASURED-DOES-NOT-HOLD-RED-THEN-UNMEASURED
+    module: src/ux-sim/sim-world/land/unmeasured-does-not-hold.ts
+  - id: UNMEASURED-DOES-NOT-HOLD-LEDGER-SWITCH
+    module: src/ux-sim/sim-world/land/unmeasured-does-not-hold.ts
+  - id: UNMEASURED-DOES-NOT-HOLD-LAST-LOOK-RED
+    module: src/ux-sim/sim-world/land/unmeasured-does-not-hold.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PROBE-STARTS-ELN-TOGETHER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 PROBE-STARTS-ELN-TOGETHER",
+      "reason": "The checks that start `eln` run at the same time, and the probe still waits for every answer. A check that fails changes only its own answer."
+    }
+  }
+}

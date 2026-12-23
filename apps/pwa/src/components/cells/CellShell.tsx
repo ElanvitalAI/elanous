@@ -12,6 +12,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { FolderTree, Globe, LayoutGrid, MessageSquare, Network, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus } from 'lucide-react';
 import { workflowText } from '../../../../../src/ui/workflow-brand';
 import { useDaemon } from '@/components/providers/DaemonProvider';
+import { useWords } from '@/lib/screen-words';
 import { LauncherPicker, launcherLabel } from '@/components/terminal/LauncherPicker';
 import { XtermViewLazy as XtermView } from '@/components/terminal/XtermView.lazy';
 import { debugLog } from '@/lib/debug';
@@ -149,6 +150,7 @@ export interface CellShellProps {
 }
 
 export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = false, navigation }: CellShellProps) {
+  const t = useWords();
   const Terminal = (TerminalProp ?? XtermView) as TerminalComponent;
   const policy = cellLayoutPolicy();
   const launcherPolicy = terminalLaunchers();
@@ -872,7 +874,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
   const sideButton = (side: DesktopSide) => {
     const shown = sides[side];
     const Icon = side === 'left' ? (shown ? PanelLeftClose : PanelLeftOpen) : (shown ? PanelRightClose : PanelRightOpen);
-    const name = `${shown ? 'Hide' : 'Show'} the ${side} side`;
+    const name = t(`${shown ? 'Hide' : 'Show'} the ${side} side`);
     return (
       <button type="button" data-el={`desktop.side.${side}.toggle`} aria-pressed={!shown} aria-label={name} title={name} onClick={() => flipSide(side)}
         className={`${side === 'right' && terminalMode ? 'ml-auto ' : ''}inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground`}>
@@ -891,22 +893,22 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
           <span data-el="desktop.browser-full.title" className="truncate text-muted-foreground">{nativeTitle || 'New tab'}</span>
         </div>
       ) : (
-      <div role="group" aria-label="Desktop mode" className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1">
+      <div role="group" aria-label={t('Desktop mode')} className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1">
         {navigation && sideButton('left')}
         <button type="button" aria-pressed={!terminalMode} title={desktopSpacePolicy.toggleKey} onClick={() => changeMode({ kind: 'select', mode: 'chat' })}
-          className="rounded px-3 py-1 text-sm hover:bg-muted aria-pressed:bg-muted aria-pressed:font-semibold">Chat</button>
+          className="rounded px-3 py-1 text-sm hover:bg-muted aria-pressed:bg-muted aria-pressed:font-semibold">{t('Chat')}</button>
         <button type="button" aria-pressed={terminalMode} title={desktopSpacePolicy.toggleKey} onClick={() => changeMode({ kind: 'select', mode: 'terminal' })}
-          className="rounded px-3 py-1 text-sm hover:bg-muted aria-pressed:bg-muted aria-pressed:font-semibold">Terminal</button>
+          className="rounded px-3 py-1 text-sm hover:bg-muted aria-pressed:bg-muted aria-pressed:font-semibold">{t('Terminal')}</button>
         {!terminalMode && <details className="relative ml-auto">
-          <summary aria-label="Chat cell options" className="cursor-pointer list-none rounded px-2 hover:bg-muted">⋯</summary>
-          <button type="button" className="absolute right-0 z-30 rounded border bg-popover px-3 py-1 shadow" onClick={split}>Split</button>
+          <summary aria-label={t('Chat cell options')} className="cursor-pointer list-none rounded px-2 hover:bg-muted">⋯</summary>
+          <button type="button" className="absolute right-0 z-30 rounded border bg-popover px-3 py-1 shadow" onClick={split}>{t('Split')}</button>
         </details>}
         {sideButton('right')}
       </div>
       )}
       {notice && !browserFull && <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1 text-sm">
         <span role="status">{notice} ·</span>
-        <button type="button" className="underline" onClick={() => changeMode({ kind: 'back' })}>Back to chat</button>
+        <button type="button" className="underline" onClick={() => changeMode({ kind: 'back' })}>{t('Back to chat')}</button>
       </div>}
       <div className="flex min-h-0 flex-1">
         {navigation && !browserFull && <aside data-el="side.left" data-side-shown={sides.left ? 'true' : 'false'} data-desktop-list={view.leftList} style={{ width: policy.sidebar.widthPx }}
@@ -920,7 +922,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
           <div hidden={!terminalMode && !browserFull} className="col-start-1 row-span-2 row-start-1 min-h-0 min-w-0 overflow-hidden">
             <div className="relative flex h-full min-h-0 flex-col">
               {center}
-              {!browserFull && displayCells.length === 0 && <p className="pointer-events-none absolute inset-0 grid place-content-center text-sm text-muted-foreground">Choose a session or open a terminal</p>}
+              {!browserFull && displayCells.length === 0 && <p className="pointer-events-none absolute inset-0 grid place-content-center text-sm text-muted-foreground">{t('Choose a session or open a terminal')}</p>}
             </div>
           </div>
           <section hidden={browserFull || (terminalMode && !grid.rightColumn)} data-el={terminalMode ? 'side.right' : undefined} aria-label="Conversation" data-chat-placement={view.chatPlacement} data-chat-view={chatView} data-conversation-id={sessionId}

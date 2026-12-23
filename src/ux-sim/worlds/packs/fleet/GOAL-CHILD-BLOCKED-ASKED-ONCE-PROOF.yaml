@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-CHILD-BLOCKED-ASKED-ONCE-PROOF
+    module: src/ux-sim/sim-world/fleet/GOAL-CHILD-BLOCKED-ASKED-ONCE-PROOF.ts
+  - id: GOAL-CHILD-BLOCKED-ASKED-ONCE-PROOF-REAL-BLOCKER
+    module: src/ux-sim/sim-world/fleet/GOAL-CHILD-BLOCKED-ASKED-ONCE-PROOF.ts
+  - id: GOAL-CHILD-BLOCKED-ASKED-ONCE-PROOF-PUSH-DEPS
+    module: src/ux-sim/sim-world/fleet/GOAL-CHILD-BLOCKED-ASKED-ONCE-PROOF.ts

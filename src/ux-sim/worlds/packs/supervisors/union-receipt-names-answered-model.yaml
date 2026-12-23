@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: UNION-RECEIPT-NAMES-ANSWERED-MODEL
+    module: src/ux-sim/sim-world/supervisors/union-receipt-names-answered-model.ts

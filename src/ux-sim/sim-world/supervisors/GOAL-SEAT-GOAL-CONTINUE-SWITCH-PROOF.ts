@@ -11,7 +11,9 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     const on = parseSeatQuietPolicy({ goal_continue: {
       default: off.goalContinue.default, seats: { ...off.goalContinue.seats, OP: true },
     } });
-    let policy = off;
+    // An explicit OP override must not disable a different, enabled seat.
+    // No global environment switch is needed for this per-seat decision.
+    let policy = parseSeatQuietPolicy({ goal_continue: { default: true, seats: { OP: false } } });
     const calls: string[] = [];
     const controller = (seat: string) => createGoalContinue({
       seat, isEnabled: () => seatGoalContinueEnabled(policy, seat),
@@ -26,6 +28,12 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     const capped = { lines: ['작업을 이어가겠습니다.'], stopReason: 'max_turns' } as const;
     op.noteTurnEnded(capped);
     const initial = op.check();
+    tc.noteTurnEnded(capped);
+    const peerActive = tc.check();
+    if (initial.opened || initial.reason !== 'not-armed' || !peerActive.opened || calls.join() !== 'TC:goal-continue') {
+      return { ok: false, diff: `Per-seat goal-continue isolation failed: ${JSON.stringify({ initial, peerActive, calls })}` };
+    }
+    calls.length = 0;
     policy = on;
     tc.noteTurnEnded(capped);
     const other = tc.check();
@@ -38,9 +46,9 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     op.noteTurnEnded(capped);
     const fresh = op.check();
 
-    const trace = { initial, other, pending, cancelled, stale, fresh, calls };
+    const trace = { initial, peerActive, other, pending, cancelled, stale, fresh, calls };
     ctx.recorder.event('seat.goal-continue-switch', trace);
-    if (initial.reason !== 'not-armed' || other.reason !== 'not-armed' || !pending
+    if (other.opened || other.reason !== 'not-armed' || !pending
       || cancelled.opened || cancelled.reason !== 'Disabled'
       || stale.reason !== 'not-armed' || !fresh.opened || calls.join() !== 'OP:goal-continue') {
       return { ok: false, diff: JSON.stringify(trace) };

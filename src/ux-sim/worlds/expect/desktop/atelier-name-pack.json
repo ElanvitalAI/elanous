@@ -1,7 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/ATELIER-NAME-PACK": { "expect": "green", "reason": "The desktop surfaces and export folder use the shipped product policy.", "greenSince": "2026-12-14" },
-    "desktop/ATELIER-NAME-PACK-EDGES": { "expect": "green", "reason": "A product rename reaches the desktop surfaces and invalid fields fail on load.", "greenSince": "2026-12-14" }
-  }
-}

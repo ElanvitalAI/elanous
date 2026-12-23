@@ -1,0 +1,17 @@
+schema: 1
+world: land
+scenarios:
+  - id: TRAIN-MANAGER-ACT-STUCK-NO-PR
+    module: src/ux-sim/sim-world/land/train-manager-act-stuck.ts
+  - id: TRAIN-MANAGER-ACT-STUCK-EXPIRES
+    module: src/ux-sim/sim-world/land/train-manager-act-stuck.ts
+  - id: TRAIN-MANAGER-ACT-STUCK-RECHECK
+    module: src/ux-sim/sim-world/land/train-manager-act-stuck.ts
+  - id: TRAIN-MANAGER-ACT-STUCK-OLD-ASK
+    module: src/ux-sim/sim-world/land/train-manager-act-stuck.ts
+  - id: TRAIN-MANAGER-ACT-STUCK-SILENT
+    module: src/ux-sim/sim-world/land/train-manager-act-stuck.ts
+  - id: TRAIN-MANAGER-ACT-STUCK-NO-MAIL
+    module: src/ux-sim/sim-world/land/train-manager-act-stuck.ts
+  - id: TRAIN-MANAGER-ACT-STUCK-TWO-SILENT
+    module: src/ux-sim/sim-world/land/train-manager-act-stuck.ts

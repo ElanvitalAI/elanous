@@ -50,7 +50,7 @@ test('손 정지 domain assigns A=RUN-DOCTOR, consults GUARDIAN, and binds both 
     open_prs_decrease_per_h: 'at_least', idle_2h_prs: 'at_most', new_untriaged_prs: 'at_most',
     re_success_ratio: 'at_least',
     open_pr_inventory: "at_most", pr_age_p90_h: "at_most", draft_stale_24h: "at_most",
-    red_fail_untouched_4h: "at_most", pr_exits_per_hour: "at_least", repair_to_ready_ratio: "at_least",
+    red_fail_untouched_4h: "at_most", passed_waiting_1h: "at_most", pr_exits_per_hour: "at_least", repair_to_ready_ratio: "at_least",
     hand_stall_p50_min: 'at_most',
     stalled_hands_over_10m: 'at_most',
     stuck_hands_open: 'at_most', stuck_hand_reap_minutes: 'at_most', heal_success_ratio: 'at_least',

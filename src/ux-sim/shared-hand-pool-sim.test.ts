@@ -56,10 +56,9 @@ test('20 shared hands · cells owned by OP/TC/UX/MK · writer per cell, owner st
 test('before / after: the card ✋ line and where a burst opens a hand', () => {
   const legacy = contractCardRows(seatContract('TC-H-07', { policy, ladder, defaultLeaseMin: 45, seatsRoot: '/x/hq' }));
   const shared = contractCardRows(seatContract('HAND-07', { policy, ladder, defaultLeaseMin: 45, seatsRoot: '/x/hq' }));
-  expect([legacy[7], shared[7]]).toEqual([
-    '✋: TC (연방 사다리 부모) — 막힘 = `eln work block <칸> --on <기다리는 자리> --reason "<한 줄>"`',
-    '✋: 그 칸 주인 조율자 (주인 없는 칸 = OP) — 막힘 = `eln work block <칸> --on <기다리는 자리> --reason "<한 줄>"` (칸은 주인 보드로 돌아감)',
-  ]);
+  // abd2653dfc (DSP-DISPATCHER): ✋ 은 두 이름 모두 «그 칸 주인 조율자» 로 간다 — 옛 TC-H 줄(TC 연방 사다리 부모)은 낡았다.
+  expect(shared[7]).toBe('✋: 그 칸 주인 조율자 (주인 없는 칸 = OP) — 막힘 = `eln work block <칸> --on <기다리는 자리> --reason "<한 줄>"` (칸은 주인 보드로 돌아감)');
+  expect(legacy[7]).toBe(shared[7]);
   const burst = pickBurstHands({ bindings: hands.map((address) => ({ address, host: 'local', wake: 'none' })), policy, live: [], taken: new Set(hands),
     workspaces: [{ name: 'OP', id: 'w-op' }, { name: 'TC', id: 'w-tc', coordinatorSeat: 'TC' }, { name: 'HND', id: 'w-hnd' }], count: 22 });
   expect(new Set(burst.picks.map((p) => p.ws))).toEqual(new Set(['w-hnd']));

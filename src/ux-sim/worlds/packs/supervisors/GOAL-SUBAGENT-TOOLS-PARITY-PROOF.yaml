@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-SUBAGENT-TOOLS-PARITY-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-TOOLS-PARITY-PROOF.ts }
+  - { id: SUBAGENT-TOOLS-PARITY-MCP-DENIED, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-TOOLS-PARITY-PROOF.ts }
+  - { id: SUBAGENT-TOOLS-PARITY-BROWSER-ERROR, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-TOOLS-PARITY-PROOF.ts }

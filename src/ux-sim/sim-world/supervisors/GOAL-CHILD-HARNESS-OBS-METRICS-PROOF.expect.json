@@ -1,0 +1,66 @@
+{
+  "happy": {
+    "elapsedMs": 60000,
+    "expect": "green"
+  },
+  "timeout": {
+    "elapsedMs": 120000,
+    "expect": "green"
+  },
+  "crash": {
+    "elapsedMs": 180000,
+    "expect": "green"
+  },
+  "ok": [
+    true,
+    false,
+    false
+  ],
+  "spawn": 3,
+  "nodes": [
+    "implement",
+    "no-changes"
+  ],
+  "abort": [
+    "goal timeout: synthetic deadline",
+    "graph run printed no terminal (exit SIGKILL)"
+  ],
+  "metrics": {
+    "completed": 3,
+    "succeeded": 1,
+    "successRate": 0.3333333333333333,
+    "lostMinutes": 5
+  },
+  "checkpoint": {
+    "expect": "green",
+    "count": 1,
+    "reason": "interval",
+    "content": "durable checkpoint work"
+  },
+  "groups": [
+    {
+      "host": "host-a",
+      "brain": "brain-a",
+      "completed": 1,
+      "succeeded": 1,
+      "successRate": 1,
+      "lostMinutes": 0
+    },
+    {
+      "host": "host-a",
+      "brain": "brain-b",
+      "completed": 1,
+      "succeeded": 0,
+      "successRate": 0,
+      "lostMinutes": 2
+    },
+    {
+      "host": "host-b",
+      "brain": "brain-a",
+      "completed": 1,
+      "succeeded": 0,
+      "successRate": 0,
+      "lostMinutes": 3
+    }
+  ]
+}

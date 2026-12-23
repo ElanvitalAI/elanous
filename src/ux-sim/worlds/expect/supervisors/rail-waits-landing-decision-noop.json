@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-WAITS-LANDING-DECISION-NOOP": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The real rail entrypoint refuses missing or invalid decisions, holds rejected batches, and installs only the approved prefix."
+    }
+  }
+}

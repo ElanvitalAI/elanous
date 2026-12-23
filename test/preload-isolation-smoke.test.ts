@@ -8,7 +8,7 @@
 // 앞 테스트가 남긴 캐시와 무관하게 결정론적. afterEach 로 원복(다른 파일 무회귀).
 import { setDefaultTimeout, describe, test, expect, afterEach } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -171,6 +171,38 @@ describe('preload-isolation contract', () => {
       expect(readFixtureEnvironment(result.stdout).stateDir).toBe(explicitStateDir);
     } finally {
       rmSync(explicitStateDir, { recursive: true, force: true });
+    }
+  });
+
+  test('redirected TMPDIR inside checkout does not break CommonJS #!/usr/bin/env node shims', () => {
+    const { prodInstanceRoot } = require('../src/instance/resolve.js') as typeof import('../src/instance/resolve.js');
+    const prodTmp = join(prodInstanceRoot(), 'preload-smoke-tmp-test');
+    mkdirSync(prodTmp, { recursive: true });
+    const fixture = `
+      import { test, expect } from 'bun:test';
+      import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+      import { spawnSync } from 'node:child_process';
+      import { tmpdir } from 'node:os';
+      import { join } from 'node:path';
+      test('extensionless node shim runs with require()', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'node-shim-'));
+        const shim = join(dir, 'shim');
+        try {
+          writeFileSync(shim, '#!/usr/bin/env node\\nconst path = require("node:path");\\nconsole.log(path.basename("a/b"));\\n');
+          chmodSync(shim, 0o755);
+          const run = spawnSync(shim, [], { encoding: 'utf8' });
+          expect(run.status, run.stderr).toBe(0);
+          expect(run.stdout.trim()).toBe('b');
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      });
+    `;
+    try {
+      const result = runPreloadFixture({ TMPDIR: prodTmp }, fixture);
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    } finally {
+      rmSync(prodTmp, { recursive: true, force: true });
     }
   });
 });

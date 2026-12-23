@@ -1,0 +1,5 @@
+# NEXUS-STALL-NAMES-ITS-JOB — when a stop of the daemon's event loop becomes a log line. Reader: src/nexus/loop-stall.ts.
+stall_ms: 1000          # only a stop people feel as a freeze
+check_ms: 250           # how often the loop is looked at and unused samples are thrown away
+sample_interval_ms: 50  # no measurable CPU cost (12-24), and 20 samples in the shortest stop reported
+slept_ms: 60000         # longer than this with nothing run = the machine slept, no line

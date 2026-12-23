@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-7C22F36E47EE96DD68E4-1899-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-7C22F36E47EE96DD68E4-1899",
+      "reason": "A smart-merge of a newer main into the repair head keeps the repair diff pinned to the main it was built on."
+    }
+  }
+}

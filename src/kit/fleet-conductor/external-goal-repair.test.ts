@@ -69,7 +69,7 @@ test('a live legacy Elan row is joined only with a contract · a contractless un
   const C = 'ELAN-ELAN-LAND-REPAIR-TASK-9-PR-45282-0F92CE7E91BB-REFUSED-PREGA';
   const N = 'ELAN-ELAN-LAND-REPAIR-TASK-7-PR-45237-6B304C18E198-REFUSED-PREGA';
   const goals: Record<string, { id: string; status: string; contract?: unknown; why?: string }> = {
-    [C]: { id: C, status: 'placed', contract: elanGoalContract(C, 'done') },
+    [C]: { id: C, status: 'placed', contract: elanGoalContract(C, 'done', { edge: 'an empty list', event: 'the list is opened' }) },
     [N]: { id: N, status: 'routed' },
     'ELAN-ELAN-LAND-REPAIR-TASK-8-PR-45280-15FC1EC78AB0-REFUSED-PREGA': { id: 'ELAN-ELAN-LAND-REPAIR-TASK-8-PR-45280-15FC1EC78AB0-REFUSED-PREGA', status: 'carded' } };
   expect(liveRepairRowFor(goals, 45282, 'LAND-REPAIR-')?.id).toBe(C);
@@ -87,5 +87,6 @@ test('a non-repair Elan goal rides with the planned-scene contract (complete —
   expect(row.status).toBe('verified');
   const embedded = contractFromDocument(String(row.goal));
   expect('value' in embedded && !embedded.incomplete && !embedded.legacy).toBe(true);
-  expect(row.contract).toEqual(elanGoalContract(row.id, 'the PR is open, its pregate is green and the train can take it'));
+  expect(row.contract).toEqual(elanGoalContract(row.id, 'the PR is open, its pregate is green and the train can take it',
+    { edge: `The change is taken out again: add say lines`, event: `The shipped path is used after the change: add say lines` }));
 });

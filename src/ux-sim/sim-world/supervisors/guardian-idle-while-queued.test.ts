@@ -48,7 +48,7 @@ test('live placement consumes the expiring weight and keeps idle eligible peers 
 });
 
 
-test('confirmed urgent pregate reaches guardian once, then a refusal uses existing room', () => {
+test('confirmed urgent pregate reaches guardian; after a refusal existing room is used unless more is missing than it holds', () => {
   const now = Date.UTC(2026, 11, 21); const at = new Date(now - 60 * 60_000).toISOString();
   const jobs: Job[] = Array.from({ length: 31 }, (_, n) => ({ schema: 1, key: String(n), kind: 'pregate-light', by: 'SIM', params: {}, status: 'queued', attempt: 0, submittedAt: at, queuedAt: at, updatedAt: at }));
   const input = { jobs, kinds: loadJobKinds(), policy: loadCapacityPolicy(), room: { pregate: 5 }, nowMs: now,
@@ -59,8 +59,12 @@ test('confirmed urgent pregate reaches guardian once, then a refusal uses existi
   const refused: ResponseRow = { v: 1, id: 'synthetic-refusal', at: new Date(now).toISOString(), by: 'GUARDIAN', why: 'catalog-empty',
     type: 'response', requestId: request.id, requestKind: 'scale-up', lane: 'pregate', decision: 'refused', grantedSlots: 0, hosts: [], leaseIds: [], costEstKrw: 0 };
   const later = { ...input, nowMs: now + (input.policy.cooldownMin + 1) * 60_000, state: first.state };
-  const retry = planScale({ ...later, rows: [request, refused] });
+  // five free slots take half of ten jobs: the room is used, no host is asked for
+  const retry = planScale({ ...later, jobs: jobs.slice(0, 10), rows: [request, refused] });
   expect(retry.requests).toEqual([]);
   expect(retry.lanes.find(l => l.lane === 'pregate' && !l.jobKind)?.action).toBe('over · dispatcher underfill with usable room');
+  // DESK-ASK-WHEN-SHORT: more is missing than the room holds — hosts are short, so the ask is repeated once per cooldown
+  expect(planScale({ ...later, rows: [request, refused] }).requests).toMatchObject([{ kind: 'scale-up', lane: 'pregate', reason: { room: 5 } }]);
+  expect(planScale({ ...later, nowMs: now + (input.policy.cooldownMin - 1) * 60_000, rows: [request, refused] }).requests).toEqual([]);
   expect(planScale({ ...later, room: { pregate: 0 }, rows: [request, refused] }).requests).toHaveLength(1);
 });

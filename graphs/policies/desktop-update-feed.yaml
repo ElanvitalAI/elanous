@@ -33,8 +33,13 @@ upload_identity:
 cache_control:
   metadata: public,max-age=60,must-revalidate
   artifact: public,max-age=31536000,immutable
-# Retention target. P0 does not delete versions.
+# Retention (scripts/release-loop/release-retention.ts): the bucket keeps what the live pointer / signed doctor-remedy manifest
+# reference, then the newest releases up to this ceiling; the rest are orphans removed only after the grace period, each run
+# leaving a receipt. Applies to releases/ and feed/doctor-remedy/ alike. Never touches user files (the bucket holds none).
 keep_versions: 5
+retention:
+  orphan_grace_days: 7
+  receipts_prefix: feed/retention-receipts/
 # P1 update-svc owns staged rollout. P0 accepts only 100.
 rollout_percent: 100
 verify:

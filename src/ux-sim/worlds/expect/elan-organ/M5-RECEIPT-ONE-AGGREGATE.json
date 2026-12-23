@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M5-RECEIPT-ONE-AGGREGATE": {
+      "expect": "green",
+      "greenSince": "M5-RECEIPT-ONE-AGGREGATE",
+      "reason": "One aggregate receipt links five members; fleet faults recover and a repeated failure leads to a recalled lesson."
+    }
+  }
+}

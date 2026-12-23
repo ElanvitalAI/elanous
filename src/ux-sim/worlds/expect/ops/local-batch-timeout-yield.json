@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LOCAL-BATCH-TIMEOUT-YIELD": {
+      "expect": "green",
+      "reason": "Local elapsed time is reported independently of RSS measurements; remaining attribution and policy are not covered.",
+      "greenSince": "LOCAL-BATCH-TIMEOUT-YIELD"
+    }
+  }
+}

@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolvePowerShell } from '../platform/win-powershell-child.cjs';
-import { terminateTree } from '../shell-primitive/terminate-tree.js';
+import { terminateTree, type TerminateTreeResult } from '../shell-primitive/terminate-tree.js';
 
 export interface ChildHarnessProcessOps {
   platform: NodeJS.Platform;
@@ -37,12 +37,11 @@ export function startChildHarnessProcess(
   return child;
 }
 
-export async function stopChildHarnessProcess(child: ChildProcess, graceMs?: number): Promise<void> {
+export async function stopChildHarnessProcess(child: ChildProcess, graceMs?: number): Promise<TerminateTreeResult> {
   if (jobs.has(child)) {
     // Kill the Job owner by handle, not a PID snapshot (which misses reparented descendants).
     // The shared termination door keeps signal handling in one place; the driver awaits close.
-    await terminateTree({ kill: child.kill.bind(child) }, { group: false, platform: 'win32', firstSignal: 'SIGKILL' });
-    return;
+    return terminateTree({ kill: child.kill.bind(child) }, { group: false, platform: 'win32', firstSignal: 'SIGKILL' });
   }
-  await terminateTree(child, { group: true, descendants: true, pidFallback: true, ...(graceMs !== undefined ? { graceMs } : {}) });
+  return terminateTree(child, { group: true, descendants: true, pidFallback: true, ...(graceMs !== undefined ? { graceMs } : {}) });
 }

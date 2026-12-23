@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "simkit/ATELIER-GRANT-HIGGSFIELD-SEATS": {
+      "expect": "green",
+      "greenSince": "2026-12-22 ATELIER-GRANT-HIGGSFIELD-SEATS",
+      "reason": "Two seats share one grant: an unknown token spends nothing, one seat at its cap does not stop the other, a refused run is given back."
+    }
+  }
+}

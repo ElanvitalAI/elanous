@@ -5,3 +5,5 @@ scenarios:
     module: src/ux-sim/sim-world/ops/pr-triage-count-budget.ts
   - id: PR-TRIAGE-RAW-EDIT
     module: src/ux-sim/sim-world/ops/pr-triage-count-budget.ts
+  - id: PR-TRIAGE-COUNT-FINISHES
+    module: src/ux-sim/sim-world/ops/pr-triage-count-budget.ts

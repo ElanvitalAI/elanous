@@ -858,7 +858,11 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
         pidNow = message.pid;
         pending.shift()?.resolve(message.screen);
         // exit 방송을 놓친 채 grace 창에 붙었다: 살아 있지 않음을 이제 알았으니 종료로 기록한다.
-        if (!message.alive) fireExit();
+        if (!message.alive) {
+          lastScreen = message.screen;
+          if (typeof message.exitCode === 'number' || message.exitCode === null) exitCodeSeen = message.exitCode;
+          fireExit();
+        }
         return;
       case 'raw-output': {
         sawRawOutput = true;

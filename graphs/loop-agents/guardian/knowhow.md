@@ -4,7 +4,7 @@
 
 ## K-GUARDIAN-001 과부하 호스트는 경로부터 돌린다 — 정리는 그다음 (2026-11-27)
 - 상황: 한 호스트 load/ncpu 가 1.0 을 넘고 다른 로컬 호스트는 한가할 때.
-- 처방(힐링): 임대관이 다음 pregate·TA·게이트를 가장 한가한 로컬로 보낸다(route.json). 대식세포가 그 호스트의 고아를 정확 PID 로 걷는다. 유료 VM 은 켜지 않고 OP 에 묻는다.
+- 처방(힐링): 임대관이 다음 pregate·TA·게이트를 가장 한가한 로컬로 보낸다(route.json). 대식세포가 그 호스트의 고아를 정확 PID 로 걷는다. 로컬이 모자라면 스팟 함대 그래프가 예산 안에서 늘린다. OP 에 묻는 것은 예산 초과와 고정 VM 새 구매뿐이다.
 - 재는 명령: eln loop guardian world
 - 종류: playbook
 - 검증: 2026-11-27 참 (msb1 135/32 · minim5 1.9/18)
@@ -64,7 +64,7 @@
 - 증상: world 행의 factsAt 이 30분 넘게 그대로 · 죽은 호스트에 손이 계속 배치됨.
 - 먼저 볼 것: eln loop guardian world · ssh <host> true.
 - 처방(힐링): 3회 연속 답이 없는 호스트만 배치에서 뺀다(다른 호스트는 건드리지 않는다 · 전역 뒤집기 없음). 맥박이 아직 움직이면(진척 신호) 대신 잡지 않는다.
-- 하지 말 것: 한 호스트 문제로 전체를 unhealthy 로 만들지 않는다 · 유료 VM 을 켜지 않는다(대표 결정).
+- 하지 말 것: 한 호스트 문제로 전체를 unhealthy 로 만들지 않는다 · 고정 VM 을 새로 사지 않는다(대표 결정). 스팟은 승인된 예산 안에서 함대가 늘린다(대표 12-23).
 - 올릴 곳: 본부(HQ) 자신이 답이 없으면 off-HQ 탐침이 카드를 낸다.
 - 재는 명령: eln loop homeostasis kit guardian host-facts --by OP
 - 종류: playbook
@@ -132,3 +132,11 @@
 - 종류: heuristic
 - 검증: 2026-12-06 참 (Claude OP)
 - 출처: OPS-RULES «운영 노하우 12-06» · 상태: active
+
+## K-GUARDIAN-104 켜진 스팟 사용률·유휴 30분 초과 퇴역·근거 없는 상시 온디맨드 0시간 KPI (2026-12-23)
+- 상황: 스팟이 놀거나 종료 사인을 받은 채 유휴로 섞여 잡히고, 근거 행(`meta.justification`) 없는 상시 온디맨드 시간이 KPI로 드러나지 않아 원장 지시(`memory:spot-guardian-forecast-owns-all-1211` · `18584`)가 구멍(`hole`)으로 남았다.
+- 처방(힐링): `jointKpi`/`nodeStatus`/`nodeReport` 가 `fleet-spot-kpi/status.json` 에 켜진 스팟 일 사용률(`spotDailyUtilization`)·파킹 중(`draining`/`notice`) 분리 수(`parkingSpots`)·유휴 30분(`idle_over_min`) 초과 대수(`idleOverLimitCount`)·근거 행 없는 상시 온디맨드 시간(`unjustifiedOnDemandHours`)을 기록한다. `idleOverLimitCount > 0` 이면 `guardian-spot-workers`(`retire`)가 끄고, `unjustifiedOnDemandHours > 0` 이면 `reviewOnDemand` 가 `world-on-demand-review`(`drain-proposal`) 재심 행을 남긴다(실측 불가·깨진 줄은 `null`, 0으로 치지 않음).
+- 재는 명령: eln sim run supervisors/SPOT-UTIL-ONDEMAND-METRIC --cell SPOT-UTIL-ONDEMAND-METRIC
+- 종류: playbook
+- 검증: 2026-12-23 참 (시뮬 합성 스팟 10대 중 3대 사용 · 종료 사인 1대 파킹 · 근거 없는 온디맨드 1대)
+- 출처: SPOT-UTIL-ONDEMAND-METRIC · 상태: active

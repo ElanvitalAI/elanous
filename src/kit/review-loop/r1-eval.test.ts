@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadReviewTriagePolicy } from '../../land-graph/review-finding-triage.js';
 import {
-  evaluateRound1, findR1, gateLaterRound, loadR1EvalPolicy, openR1Core, parseR1EvalPolicy, r1Status, readPrReviewRows, rejectComment,
-  REVIEW_R1_EVAL_POLICY_FILE, sameClaimWith, writeR1Status, type LedgerRow,
+  evaluateRound1, findR1, gateLaterRound, groupCoreFindings, loadR1EvalPolicy, openR1Core, parseR1EvalPolicy, r1Status, readPrReviewRows, rejectComment,
+  renderR1Eval, renderSplitFirstAdvice, REVIEW_R1_EVAL_POLICY_FILE, sameClaimWith, writeR1Status, type LedgerRow,
 } from './r1-eval.js';
 import { readFileSync } from 'node:fs';
 
@@ -150,6 +150,8 @@ describe('r1Status — the directive sweep reads it', () => {
     expect(s.edge_reject_ratio).toBeCloseTo(2 / 3);
     expect(s.edges_all_accepted_info).toBe(false);
     expect(s.pre_land_security_waits).toBe(1);
+    expect(s.pre_land_security_wait_rows).toEqual([{ pr: 9, policy_key: 'land-review-hold.yaml#require_review.security4_path_contact' }]);
+    expect(r1Status(rows, p, now, [...land, land[1]!]).pre_land_security_waits).toBe(1);
     expect(s.edge_blocked_lands).toBe(1);
   });
   test('no land ledger = unmeasured (null), never 0', () => {
@@ -175,4 +177,32 @@ test('confirmation eligibility requires a warn, model fail, and a late finding',
   expect(isLateFindingConfirmation({ ...row, verdict: 'pass' })).toBe(false);
   expect(isLateFindingConfirmation({ ...row, modelVerdict: 'pass' })).toBe(false);
   expect(isLateFindingConfirmation({ ...row, r1Gate: { late: [] } })).toBe(false);
+});
+
+describe('REVIEW-SPLIT-FIRST-WHEN-MANY — >4 r1 cores advise split first and group by meaning', () => {
+  const many = [
+    '잠금 없이 원장 파일을 동시에 갱신해 경합이 발생한다',
+    '원장 파일 잠금 해제 전 다른 틱이 기록을 덮어쓴다',
+    '재시작 후 상태 전이 커서가 초기화되어 중복 실행된다',
+    '재시작 시 상태 전이 기록을 읽지 않고 건너뛴다',
+    '외부 저장소 쓰기 권한 검사가 빠져 있다',
+  ];
+  test('<= 4 cores returns null from renderSplitFirstAdvice', () => {
+    const e = evaluateRound1({ pr: 10, head: 'a'.repeat(40), at: '2026-12-22T10:00:00Z', mustFix: many.slice(0, 4), sceneOf }, t, p);
+    expect(e.splitGroups).toBeUndefined();
+    expect(renderSplitFirstAdvice(e, p, t.contract.tokenMin)).toBeNull();
+  });
+  test('>= 5 cores puts «나눠서 다시 내라» on the first line and groups findings by meaning', () => {
+    const e = evaluateRound1({ pr: 11, head: 'b'.repeat(40), at: '2026-12-22T10:00:00Z', mustFix: many, sceneOf }, t, p);
+    expect(e.core).toHaveLength(5);
+    if (!e.splitGroups) throw new Error('five r1 cores must produce split groups');
+    expect(e.splitGroups.length).toBeGreaterThanOrEqual(2);
+    expect(e.splitGroups.length).toBeLessThan(5);
+    const groups = groupCoreFindings(e.core, p, t.contract.tokenMin);
+    expect(groups.length).toBe(e.splitGroups.length);
+    const rendered = renderR1Eval(e, p);
+    expect(rendered.split('\n')[0]).toStartWith('나눠서 다시 내라');
+    expect(rendered).toContain('묶음 1');
+    expect(rendered).toContain('묶음 2');
+  });
 });

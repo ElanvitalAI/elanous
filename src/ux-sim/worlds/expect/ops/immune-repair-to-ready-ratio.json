@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/IMMUNE-REPAIR-TO-READY-RATIO": {
+      "expect": "green",
+      "reason": "The KPI row reports live readiness for distinct repaired heads and marks missing data unmeasured.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

@@ -15,6 +15,7 @@ import { parse } from 'yaml';
 import { registerDoctorCommand } from '../../../cli/doctor-cli.js';
 import { settleOnboardingFixes, liveOnboardingFixRunner, type OnboardingDeps } from '../../../cli/doctor-onboarding.js';
 import { pwshRuntimeDoctor, pwshRuntimeLock, PWSH_RUNTIME_FIX_LINE, type PwshRuntimeDeps } from '../../../platform/win-pwsh-runtime.js';
+import { lockStage } from '../../../platform/windows-uv-lock.js';
 import { windowsPython, type WindowsPythonRun } from '../../../platform/windows-uv.js';
 import { elanousVenvDir } from '../../../python/resolve-python.js';
 import type { SimWorldScenario } from '../types.js';
@@ -24,7 +25,7 @@ const LOCAL = 'C:\\Users\\elan\\AppData\\Local';
 const STAGING = '.venv-staging-';
 
 /** One clean arm64 user. `lock` = a scanner holds every staging folder · `venvFails` = uv leaves a half-made venv (as on 12-18). */
-function machine(root: string, seed: number) {
+export function machine(root: string, seed: number, onVenv?: (stage: string) => void) {
   const zip = Buffer.from(`official PowerShell ZIP fixture · seed ${seed}`);
   const raw = parse(readFileSync(join(import.meta.dir, '../../../../graphs/policies/win-pwsh-runtime.lock.yaml'), 'utf8'));
   const digest = createHash('sha256').update(zip).digest('hex');
@@ -56,6 +57,7 @@ function machine(root: string, seed: number) {
       if (args[0] === 'venv') {
         const scripts = join(args.at(-2)!, 'Scripts');
         mkdirSync(scripts, { recursive: true });
+        onVenv?.(args.at(-2)!);
         if (state.venvFails) return { code: 1, stdout: '' };
         writeFileSync(join(scripts, 'python.exe'), 'new');
       }
@@ -102,7 +104,7 @@ function machine(root: string, seed: number) {
 
 const fix = (m: ReturnType<typeof machine>) => settleOnboardingFixes(m.deps, m.runner, { adminUnavailable: 'sim' });
 /** The real CLI entry: `doctor --onboarding --fix --yes` in text mode — what the person sees and the exit code the shell gets. */
-async function cli(m: ReturnType<typeof machine>): Promise<{ code: number; text: string }> {
+export async function cli(m: ReturnType<typeof machine>): Promise<{ code: number; text: string }> {
   const out: string[] = [];
   let code = 0;
   const program = new Command().exitOverride();
@@ -118,6 +120,41 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const base = ctx.universeRoot || mkdtempSync(join(tmpdir(), 'win-doctor-row-iso-'));
     try {
+      // Another worker is paused inside a real repair, after creating its own staging folder.
+      // A second command must preserve that folder until the worker finishes.
+      {
+        const root = join(base, 'worker-overlap');
+        const signal = new Int32Array(new SharedArrayBuffer(4));
+        const worker = new Worker(new URL('./win-doctor-row-worker.ts', import.meta.url));
+        let stageResolve!: (stage: string) => void;
+        let finishResolve!: (code: number) => void;
+        let rejectWorker!: (reason: Error) => void;
+        let rejectFinish!: (reason: Error) => void;
+        const staged = new Promise<string>((resolve, reject) => { stageResolve = resolve; rejectWorker = reject; });
+        const finished = new Promise<number>((resolve, reject) => { finishResolve = resolve; rejectFinish = reject; });
+        worker.onmessage = event => {
+          if (event.data.kind === 'staged') stageResolve(event.data.stage);
+          if (event.data.kind === 'finished') finishResolve(event.data.code);
+        };
+        worker.onerror = event => { const error = new Error(event.message); rejectWorker(error); rejectFinish(error); };
+        worker.postMessage({ root, seed: ctx.seed, signal: signal.buffer });
+        try {
+          const stage = await staged;
+          const other = machine(root, ctx.seed);
+          other.state.lock = false;
+          const result = await cli(other);
+          assert.equal(result.code, 1, 'the second Python repair fails at uv venv');
+          assert.ok(existsSync(join(stage, 'active.bin')), 'another worker’s active staging survives the sweep');
+          assert.equal(readFileSync(join(stage, 'active.bin'), 'utf8'), 'active');
+          assert.ok(result.text.includes('Skipped locked previous staging residue'), 'the command reports the active staging');
+        } finally {
+          Atomics.store(signal, 0, 1);
+          Atomics.notify(signal, 0);
+          try { assert.equal(await finished, 1, 'the first repair finishes with its own failure'); }
+          finally { worker.terminate(); }
+        }
+      }
+
       // 1) runner isolation: the Python line throws EPERM (the 12-18 shape) → pwsh-runtime still unpacks · python = failed(EPERM) · rc 1.
       {
         const m = machine(join(base, 'raw-throw'), ctx.seed);
@@ -171,6 +208,28 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.ok(!result.ran.some(r => r.id === 'pwsh-runtime'), 'pwsh-runtime already ok — not rerun');
         assert.equal(result.exitCode, 0);
         ctx.recorder.event('doctor.fix.staging-untouched', { python: 'ok', kept: m.staging().length });
+      }
+      // 3b) Another worker's active staging folder (with an exclusive `.lock` held) must be preserved by sweep(), not deleted.
+      {
+        const w = machine(join(base, 'active-worker'), ctx.seed);
+        w.state.lock = false;
+        w.state.venvFails = false;
+        const active = w.plant(`${STAGING}worker`);
+        const releaseActive = lockStage(active, true);
+        assert.ok(releaseActive, 'active worker holds exclusive staging lock');
+        try {
+          const result = fix(w);
+          const py = result.ran.find(r => r.id === 'python');
+          assert.equal(py?.code, 0, 'current repair succeeds while another worker is active');
+          assert.ok(existsSync(active), 'active worker staging folder is preserved');
+          assert.ok(existsSync(`${active}.lock`), 'active worker lock file is preserved');
+          assert.equal(readFileSync(join(active, 'keep.bin'), 'utf8'), basename(active), 'active worker staging kept byte for byte');
+          assert.match(py?.warning ?? '', /Skipped locked previous staging residue:/, 'sweep reports skipped active staging');
+          assert.ok(py?.warning?.includes(active), 'warning names the full path of the active staging folder');
+          ctx.recorder.event('doctor.fix.active-worker-preserved', { python: 'ok', preserved: true });
+        } finally {
+          releaseActive();
+        }
       }
       // 4) the uv download folder: a lock on it keeps the real result (SHA mismatch) and names the folder in the warning.
       {

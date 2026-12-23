@@ -11,7 +11,7 @@ const pol = parsePrInventoryPolicy(readFileSync(prAgingPolicyPath(), 'utf8'));
 describe('PR-INVENTORY-KPI', () => {
   test('policy is the pr-aging.yaml inventory section · a missing key throws', () => {
     // 출처: #48237 — 이 PR 이 정한 값 그대로(착지 자동 수리 · NUMGUARD)
-    expect(pol).toEqual({ draftStaleHours: 24, untouchedAfterFailHours: 4, agePercentile: 90, maxAgeMin: 180 });
+    expect(pol).toEqual({ draftStaleHours: 24, untouchedAfterFailHours: 4, agePercentile: 90, maxAgeMin: 180, passedWaitingHours: 1 });
     expect(() => parsePrInventoryPolicy('inventory: { draft_stale_hours: 24 }')).toThrow(/untouched_after_fail_hours/);
   });
 
@@ -30,14 +30,14 @@ describe('PR-INVENTORY-KPI', () => {
 
   test('the triage file measures are null when stale or the policy is unreadable', () => {
     const inv = prInventory([], pol, NOW);
-    expect(inventoryMeasures(inv, pol, NOW)).toEqual({ openPrInventory: 0, prAgeP90H: 0, draftStale24h: 0, redFailUntouched4h: 0 });
+    expect(inventoryMeasures(inv, pol, NOW)).toEqual({ openPrInventory: 0, prAgeP90H: 0, draftStale24h: 0, redFailUntouched4h: 0, passedWaiting1h: null });
     expect(inventoryMeasures(inv, pol, NOW + (pol.maxAgeMin + 1) * 60_000)).toEqual(NO_INVENTORY);
     expect(inventoryMeasures({ at: 'x' }, pol, NOW)).toEqual(NO_INVENTORY);
   });
 
   test('the fed kpi line shows 미측정 per null and UNMEASURED when all are null', () => {
     expect(prInventoryLine(NO_INVENTORY)).toMatch(/^PR 재고 \(PR-LEAD\): UNMEASURED/);
-    expect(prInventoryLine({ openPrInventory: 819, prAgeP90H: null, draftStale24h: 3, redFailUntouched4h: 2 }, { openPrInventory: '≤150' }))
-      .toBe('PR 재고 (PR-LEAD): 열린 819/≤150 · 나이 p90 미측정 · 24h 묵은 draft 3 · RED/FAIL 4h 방치 2');
+    expect(prInventoryLine({ openPrInventory: 819, prAgeP90H: null, draftStale24h: 3, redFailUntouched4h: 2, passedWaiting1h: 4 }, { openPrInventory: '≤150' }))
+      .toBe('PR 재고 (PR-LEAD): 열린 819/≤150 · 나이 p90 미측정 · 24h 묵은 draft 3 · RED/FAIL 4h 방치 2 · 통과 뒤 1h 대기 4');
   });
 });

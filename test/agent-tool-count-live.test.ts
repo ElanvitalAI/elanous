@@ -1,7 +1,8 @@
 // 재현 — SUBAGENT-NO-NARROWING ③ 사고(10-22 · n8n 특강 세션 elanous-session-bif5y7):
 // 서브에이전트 패널이 실제로 도구를 부른 자식에 «0 tools» 를 보였다.
 // 기전: 패널은 task.messages 의 tool_use 만 셌고, messages 는 tool loop 가 «끝날 때»만
-// 자란다(llm.ts emitTurnComplete) — 도는 동안·중단·오류로 끝난 자식은 내내 0 이었다.
+// 자랐다(llm.ts emitTurnComplete) — 도는 동안·중단·오류로 끝난 자식은 내내 0 이었다.
+// 12-22: 이제 messages 도 도는 동안 쌓인다 — 패널과 기록이 같은 수를 보여야 한다.
 import { describe, expect, test } from 'bun:test';
 import { AgentRegistry } from '../src/agent/registry.js';
 import { agentTaskToSurfaceState } from '../src/display/index.js';
@@ -56,15 +57,15 @@ describe('SUBAGENT-NO-NARROWING ③ incident 10-22 — panel showed «0 tools» 
     let midRun: { history: number; panel: number } | null = null;
     for await (const ev of events) {
       if (ev.type === 'tool_result' && ++results === 2) {
-        // The incident state: history still has no tool_use (the loop has not completed).
+        // The panel and the history both tell the running child's calls (the history is written while the loop runs).
         midRun = { history: historyToolUses(task.messages), panel: agentTaskToSurfaceState(task).toolCount };
         registry.abort(task.id);
       }
     }
 
-    expect(midRun).toEqual({ history: 0, panel: 2 });
+    expect(midRun).toEqual({ history: 2, panel: 2 });
     expect(task.state).toBe('aborted');
-    expect(historyToolUses(task.messages)).toBe(0);           // aborted → history never caught up
+    expect(historyToolUses(task.messages)).toBe(2);           // an aborted child keeps the calls it made
     expect(agentTaskToSurfaceState(task).toolCount).toBe(2);  // panel still tells the truth
   });
 

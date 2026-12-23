@@ -155,6 +155,8 @@ test('recorded events reach the installed CLI facts JSON', async () => {
       const draft = await runSelfImplement({
         feature: 'retro draft birth', maxReworkRounds: 0,
         seams: seams({
+          // DRAFT-NOT-ARCHIVE: the default stop keeps a salvage branch, not a draft PR — this test needs the draft birth event.
+          draftOnStopMode: () => 'always',
           gate: async () => ({ passed: false, log: 'gate failed' }),
           preservationHasChanges: () => true,
           persistPrBodyArtifact: () => ({ path: join(dir, 'draft-body.md') }),
@@ -164,8 +166,8 @@ test('recorded events reach the installed CLI facts JSON', async () => {
       expect(draft.abandonedClassification?.classification).toBe('implementation-deficit');
       debug.flush();
       const recorded = LogStore.openReadOnly(join(stateDir, 'logs', 'logs.db'));
-      const birth = recorded.query({ sinceMs: Date.now() - 60_000, limit: 100 })
-        .find(row => row.event === 'rework-blocked-draft-pr');
+      // The run now logs more than 100 events; ask for the one event by name instead of scanning a capped window.
+      const birth = recorded.query({ sinceMs: Date.now() - 60_000, events: ['rework-blocked-draft-pr'], limit: 100 })[0];
       recorded.close();
       expect(birth).toBeDefined();
       const priorDraftRunId = JSON.parse(birth!.data ?? '{}').runId as string;

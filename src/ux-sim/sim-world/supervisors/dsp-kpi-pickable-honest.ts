@@ -11,7 +11,7 @@
 //   E2  the open snapshot is OLDER than the CLOSED check (a reopen could hide) → held pr-unconfirmed (r1b m1)
 //   E3  a legacy row (retakenFrom) retaken → the archive holds BOTH ended rows whole (failureHistory · contract) · the ledger keeps a
 //       light summary · the CLOSED answer is expired after its release (r1c m2)
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadFleetConductorPolicy, nodeRead, nodeRoute, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { simCellContract } from '../fleet/cell-contract.js';
@@ -74,7 +74,8 @@ async function twice(root: string) {
   await nodeRead(d); nodeRoute(d);
   const g = readLedger(d).goals['DONE-CLOSED'] as unknown as { status: string; retakenHistory?: { summary?: string; pr: number | null }[] };
   const terminal = JSON.parse(readFileSync(join(dir, 'pr-terminal.json'), 'utf8')) as Record<string, unknown>;
-  const archive = readFileSync(join(dir, 'retaken-rows.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { id: string; row: { summary?: string; failureHistory?: { cls: string }[]; contract?: unknown } });
+  const archivePath = join(dir, 'retaken-rows.jsonl');
+  const archive = (existsSync(archivePath) ? readFileSync(archivePath, 'utf8').trim().split('\n') : []).map(l => JSON.parse(l) as { id: string; row: { summary?: string; failureHistory?: { cls: string }[]; contract?: unknown } });
   return { status: g.status, history: (g.retakenHistory ?? []).map(h => `${h.summary} #${h.pr}`), closedExpired: !('9006' in terminal),
     archived: archive.map(a => `${a.id} ${a.row.summary} · ${a.row.failureHistory?.map(f => f.cls).join(',')} · contract ${!!a.row.contract}`) };
 }
@@ -88,13 +89,40 @@ async function archiveFails(root: string) {
   return { status: r.retaken, archiveFailedEvent: ev };
 }
 
+/** r1 m3 (47158#3): read released DONE-CLOSED, then PR 9001 reopened before route → route re-judges and keeps prior row */
+async function routeRejudges(root: string) {
+  const dir = join(root, 'loop-agents', 'fleet-conductor'); mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { 'DONE-CLOSED': row('DONE-CLOSED', 'done', 9001) }, batches: {}, pregates: {} }));
+  const board = [{ id: 'DONE-CLOSED', title: 'DONE-CLOSED', status: 'yellow', priority: 'P0', doneCriterion: 'DONE-CLOSED works', contract: simCellContract('DONE-CLOSED') }];
+  const host = { hostname: 'sim-host', cpus: 32, load1: 1, totalRamMb: 131072, freeRamMb: 120000 };
+  let openNow: number[] = [];
+  let openAt = NOW.getTime() + 30_000;
+  const ports = {
+    boards: () => ['0.4.18'], throughput: () => ({ lands: 5, target: 30 }), boardList: () => board.map(x => ({ ...x })), boardSet: () => true,
+    hosts: () => ['sim-host'], batchHost: () => host, loadPerCpu: () => 0.03, preemptible: () => false, accountPin: () => ({ account: null, why: 'sim' }),
+    brain: async () => null, launch: () => ({ ok: true, detail: 'ok' }), readBatch: () => null, pregateStart: () => ({ ok: true, detail: 'sim' }), pregatePoll: () => null, prReady: () => false, mail: () => false,
+    prView: (pr: number) => (pr === 9001 ? { state: 'CLOSED', isDraft: false, head: 'h' } : null),
+    openPrsStrict: () => ({ prs: openNow.map(number => ({ number, title: `PR ${number}`, body: '' })), fetchedAt: openAt }),
+    mergedPrs: () => new Set<number>(),
+  } as unknown as ConductorPorts;
+  const d = { dir, now: NOW, policy: loadFleetConductorPolicy(), ports, runId: 'sim-dsp-rejudge' };
+  await nodeRead(d);
+  const c = JSON.parse(readFileSync(join(dir, 'candidates.json'), 'utf8')) as { released: string[] };
+  openNow = [9001];
+  openAt = NOW.getTime() + 45_000;
+  const routed = nodeRoute({ ...d, now: new Date(NOW.getTime() + 45_000) });
+  const g = readLedger(d).goals['DONE-CLOSED']!;
+  return { readReleased: c.released, routeOutcome: routed.outcome, status: g.status };
+}
+
 export async function runDspHonest(root: string) {
   const known = await tick(join(root, 'known'), [9002]);
   const unread = await tick(join(root, 'unread'), null);
   const stale = await staleSnapshot(join(root, 'stale'));
   const second = await twice(join(root, 'twice'));
   const failed = await archiveFails(join(root, 'archive-fails'));
-  return { known, unread, stale, second, failed };
+  const rejudged = await routeRejudges(join(root, 'rejudged'));
+  return { known, unread, stale, second, failed, rejudged };
 }
 
 const EXPECTED = {
@@ -104,6 +132,7 @@ const EXPECTED = {
   second: { status: 'routed', history: ['second ended #9006'], closedExpired: true,
     archived: ['DONE-CLOSED first ended · infra · contract true', 'DONE-CLOSED second ended · pregate-red · contract true'] },
   failed: { status: 'done ← -', archiveFailedEvent: true },
+  rejudged: { readReleased: ['DONE-CLOSED'], routeOutcome: 'none', status: 'done' },
 };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

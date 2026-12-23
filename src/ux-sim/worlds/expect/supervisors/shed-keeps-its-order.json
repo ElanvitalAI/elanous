@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SHED-KEEPS-ITS-ORDER": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "SHED-KEEPS-ITS-ORDER: under the load brake the fleet, the healer, the watch, the chair and the guardian start first; the others wait and are counted."
+    }
+  }
+}

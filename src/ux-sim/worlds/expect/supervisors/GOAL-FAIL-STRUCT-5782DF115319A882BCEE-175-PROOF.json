@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-5782DF115319A882BCEE-175-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Verified mirror and lease remove stale native Codex hand copy and close open WATCH incidents; invalid or revoked leases keep the hand copy, and so does a server whose plain codex call signs in with it."
+    }
+  }
+}

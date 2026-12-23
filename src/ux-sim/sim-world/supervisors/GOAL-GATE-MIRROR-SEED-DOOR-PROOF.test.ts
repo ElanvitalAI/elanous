@@ -87,6 +87,7 @@ test('GATE-MIRROR-SEED-DOOR: RED → bundle repair → measured GREEN; hooks and
     const count = transfers;
     await tick();
     expect(transfers).toBe(count);
-    expect(readFileSync(join(state, 'host-registry/heal.jsonl'), 'utf8')).toContain('mirror-repair-held');
+    // an old report says nothing about the host now: it is named unknown, and no repair starts from it
+    expect(JSON.parse(readFileSync(join(state, 'host-registry/sanity.json'), 'utf8')).unknown).toContain('readiness synthetic-worker: Stale report');
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30000);

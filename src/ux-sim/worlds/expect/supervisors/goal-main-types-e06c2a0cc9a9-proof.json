@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-E06C2A0CC9A9-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The surviving fleet, HQ load and 50682 recovery scenarios execute successfully in separate universes."
+    }
+  }
+}

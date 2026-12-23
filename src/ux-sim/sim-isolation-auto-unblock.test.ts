@@ -1,5 +1,6 @@
 // SIM-ISOLATION-AUTO-UNBLOCK — the sandbox command says how a run is isolated; the in-process fallback blocks proxy clients.
 import { describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { APPARMOR_USERNS_SYSCTL, SIM_PROXY_BLOCK_ENV, sandboxedRunnerCommand, sandboxIsolationEvents } from './world.js';
 
@@ -27,5 +28,17 @@ describe('SIM-ISOLATION-AUTO-UNBLOCK', () => {
     expect(sandboxIsolationEvents({ command: 'unshare', args: [], isolation: 'os', lifted: 'L' })).toEqual([{ kind: 'isolation-auto-unblocked', detail: 'L' }]);
     expect(sandboxIsolationEvents({ command: 'bun', args: [], isolation: 'in-process', note: 'N', lifted: 'L' }))
       .toEqual([{ kind: 'isolation-auto-unblocked', detail: 'L' }, { kind: 'isolation-in-process', detail: 'N' }]);
+  });
+  test('os sandbox keeps 127.0.0.1 loopback reachable for local bridge scenes', () => {
+    if (process.platform !== 'darwin' && process.platform !== 'linux') return;
+    const prior = process.env.ELANOUS_SIM_NO_AUTO_UNBLOCK;
+    process.env.ELANOUS_SIM_NO_AUTO_UNBLOCK = '1';
+    let c: ReturnType<typeof sandboxedRunnerCommand>;
+    try { c = sandboxedRunnerCommand(tmpdir(), process.cwd()); }
+    finally { if (prior === undefined) delete process.env.ELANOUS_SIM_NO_AUTO_UNBLOCK; else process.env.ELANOUS_SIM_NO_AUTO_UNBLOCK = prior; }
+    if (c.isolation !== 'os') return;
+    const script = 'import{createServer}from"node:http";const s=createServer((_,r)=>r.end("ok"));await new Promise(r=>s.listen(0,"127.0.0.1",r));const p=s.address().port;const res=await fetch(`http://127.0.0.1:${p}/`);if(res.status!==200||(await res.text())!=="ok")process.exit(2);s.close();';
+    const out = spawnSync(c.command, [...c.args, '-e', script], { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, ...(c.env ?? {}) } });
+    expect(out.status).toBe(0);
   });
 });

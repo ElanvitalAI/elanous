@@ -284,7 +284,7 @@ export function parseOrganSpec(text: string, liaison?: LiaisonSource): { spec: O
     id, title: str(doc.title, 'title'), goal: str(doc.goal, 'goal'), level, ...(audience ? { audience } : {}), priority: num(doc.priority, 'priority'), members,
     form: { source: str(form.source, 'form.source'), unitsAtLeast: num(form.units_at_least, 'form.units_at_least'), windowMin: num(form.window_min, 'form.window_min'),
       ...(form.repair_progress_min === undefined ? {} : { repairProgressMin: num(form.repair_progress_min, 'form.repair_progress_min') }),
-      ...(form.body_shift_max === undefined ? {} : { bodyShiftMax: Math.max(0, Math.floor(num(form.body_shift_max, 'form.body_shift_max'))) }),
+      bodyShiftMax: form.body_shift_max === undefined ? 1 : Math.max(0, Math.floor(num(form.body_shift_max, 'form.body_shift_max'))),
       ...(form.aged_fail_min === undefined ? {} : { agedFailMin: num(form.aged_fail_min, 'form.aged_fail_min') }),
       ...(form.rx_due_min === undefined ? {} : { rxDueMin: num(form.rx_due_min, 'form.rx_due_min') }),
       ...(form.rx_ladder === undefined ? {} : { rxLadder: list(form.rx_ladder, 'form.rx_ladder').map(a => a.toUpperCase()) }),
@@ -364,32 +364,43 @@ export function resolveMembers(spec: OrganSpec, repo = REPO, packTemplates: read
   });
 }
 
+let organsCache: { organs: LoadedOrgan[]; at: number } | null = null;
 /** All declared organs (one dir per organ · organ.yaml). A refused file is returned with its errors, never dropped. */
-export function loadOrgans(repo = REPO, catalog: VerbCatalog | null = shippedVerbCatalog().catalog,
-  packs: readonly InstalledOrganPack[] = installedOrganPacks(), liaison: LiaisonSource = repoLiaisonSource(repo, defaultSnapshotDir())): LoadedOrgan[] {
-  const repoTemplates = join(repo, 'graphs', 'loop-agents', '_templates');
+export function loadOrgans(repo?: string, catalog?: VerbCatalog | null,
+  packs?: readonly InstalledOrganPack[], liaison?: LiaisonSource): LoadedOrgan[] {
+  const isDefault = repo === undefined && catalog === undefined && packs === undefined && liaison === undefined
+    && !process.env.ELANOUS_LIAISON_SNAPSHOT_DIR?.trim();
+  const nowMs = Date.now();
+  if (isDefault && organsCache && nowMs - organsCache.at < 60_000) return organsCache.organs;
+  const r = repo ?? REPO;
+  const cat = catalog === undefined ? shippedVerbCatalog().catalog : catalog;
+  const pks = packs ?? installedOrganPacks();
+  const lia = liaison ?? repoLiaisonSource(r, defaultSnapshotDir());
+  const repoTemplates = join(r, 'graphs', 'loop-agents', '_templates');
   const one = (root: string, name: string, source: string, packTemplates: readonly string[]): LoadedOrgan[] => {
     const file = join(root, name, 'organ.yaml');
     if (!existsSync(file)) return [];
-    const { spec, errors } = parseOrganSpec(readFileSync(file, 'utf8'), liaison);
+    const { spec, errors } = parseOrganSpec(readFileSync(file, 'utf8'), lia);
     const errs = spec && spec.id !== name ? [`id ${spec.id} ≠ directory ${name}`] : errors;
     if (spec?.level === 'shadow') errs.push('level: shadow is unsupported for installed organs; use live or off');
-    const ok = spec && !errs.length ? withVerbCalls(spec, catalog) : null;
-    return [{ dir: join(root, name), name, spec: ok, errors: errs, members: ok ? resolveMembers(ok, repo, packTemplates) : [], verbs: ok ? resolveVerbs(ok) : [],
+    const ok = spec && !errs.length ? withVerbCalls(spec, cat) : null;
+    return [{ dir: join(root, name), name, spec: ok, errors: errs, members: ok ? resolveMembers(ok, r, packTemplates) : [], verbs: ok ? resolveVerbs(ok) : [],
       source, templateRoots: [repoTemplates, ...packTemplates] }];
   };
-  const root = organsDir(repo);
+  const root = organsDir(r);
   const shipped = existsSync(root)
     ? readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).sort().flatMap(name => one(root, name, 'repo', []))
     : [];
   // ELAN-ORGAN-PLUGIN-PACK: then every installed organ pack — the repo wins an id clash (the pack copy is reported, never merged)
   const seen = new Set(shipped.map(o => o.name));
-  const fromPacks = packs.flatMap(p => p.organs.flatMap(o => {
+  const fromPacks = pks.flatMap(p => p.organs.flatMap(o => {
     if (seen.has(o.id)) return [{ dir: join(packOrgansDir(p.pkg), o.id), name: o.id, spec: null, errors: [`shadowed: the repo ships organ ${o.id} — plugin:${p.plugin} is not loaded`], members: [], verbs: [], source: `plugin:${p.plugin}`, templateRoots: [] }];
     seen.add(o.id);
     return one(packOrgansDir(p.pkg), o.id, `plugin:${p.plugin}`, [packTemplatesDir(p.pkg)]);
   }));
-  return audienceRoleClashes([...shipped, ...fromPacks]);
+  const out = audienceRoleClashes([...shipped, ...fromPacks]);
+  if (isDefault) organsCache = { organs: out, at: nowMs };
+  return out;
 }
 
 /** DESIGN-DEBUG-ORGAN-SPLIT (대표 12-12 ② «사용자 기관에 본부 개발 도구를 싣지 않는다»): a task role an `audience: hq` organ declares

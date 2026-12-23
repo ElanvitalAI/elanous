@@ -4,7 +4,9 @@ import { workLimitsStep } from '../../worker/work-limits.js';
 import { hqLaneHead, repairPushRight } from './foreign-pr.js';
 import type { FleetConductorPolicy } from './index.js';
 
-export type GatewayRepair = { pr: number; branch: string; head: string };
+export type GatewayRepair = { pr: number; branch: string; head: string;
+  /** It conflicts with main: the body starts from `start`, HQ's merge of main into the head, with the conflicts marked in the files */ merge?: true; start?: string;
+  /** The fleet took the branch over when its owner left it at this head (`orphan-archived`) */ adopted?: true };
 
 export function stillAuthorized(d: ConductorDeps, target: GatewayRepair) {
   const v = d.ports.prView(target.pr);
@@ -12,12 +14,16 @@ export function stillAuthorized(d: ConductorDeps, target: GatewayRepair) {
   if (!v || v.isCrossRepository !== false || v.branch !== target.branch || v.head !== target.head ||
       v.title === undefined || lane == null || v.branch === d.policy.ship.base) return false;
   return repairPushRight(target.pr, { ...v, branch: v.branch, title: v.title, labels: v.labels ?? [] },
-    hqLaneHead(lane, target.pr), d.policy.foreignPr).right === 'push';
+    hqLaneHead(lane, target.pr), d.policy.foreignPr, target.adopted && !v.isDraft ? target.head : undefined).right === 'push';
 }
 
 /** A relay mission for a spot that takes its work from the queue. */
-export const gatewayMission = (id: string, repo: string, host: string, head: string, budget: number, scope: object, goal: string) =>
-  ({ id, repo, host, head, budget, kind: 'mission' as const, steps: [{ ...scope, goal, ...workLimitsStep() }] });
+export const gatewayMission = (id: string, repo: string, host: string, head: string, budget: number, scope: object, goal: string, backend?: string) =>
+  ({ id, repo, host, head, budget, kind: 'mission' as const, steps: [{ ...scope, goal, ...(backend ? { model: `hq:${backend}` } : {}), ...workLimitsStep() }] });
+
+/** The goal text without the steps that need GitHub: the write to the pull request stays with HQ. */
+export const localRepairText = (goal: string, files: string, why?: string | null, conflicts?: readonly string[]): string => goal.replace(/The capsule note above names the PR[^]*?(?=Rules \(read|$)/,
+  () => `${conflicts?.length ? `HQ already merged main into this folder, and these files conflict: ${conflicts.join(', ')}. Where both sides changed the same lines they hold conflict markers. Resolve every one so that what the pull request does and what main does both still work. Take no test and no assertion of either side away. Run the tests of those files. Do not merge again and leave no marker.\n` : ''}Fix the reported failure within ${files}. Verify and commit locally.\n${why ? `\nWhat was refused, as the board has it (HQ pushes, so skip its steps that push or ask GitHub):\n${why}\n\n` : ''}`);
 
 export function gatewayInput(repo: string, policy: FleetConductorPolicy, id: string, host: string, target: string,
   goal: BatchGoalRow, model: string | undefined): { input: JobInput; main: string } {
@@ -39,8 +45,7 @@ export function gatewayInput(repo: string, policy: FleetConductorPolicy, id: str
       git('diff', '--no-renames', '--name-only', '-z', main + '...' + repair.head).split('\0').filter(Boolean);
     if (!files.length) throw Error('Gateway requires scoped repair');
     // Keep the PR write contract on HQ. A capsule with a pr field would try to resolve and push it itself.
-    const text = goal.goal.replace(/The capsule note above names the PR[^]*?(?=Rules \(read|$)/,
-      'Fix the reported failure within the assigned paths. Verify and commit locally.\n');
+    const text = localRepairText(goal.goal, 'the assigned paths');
     const step = { id: goal.id, cellId: goal.cellId, files, model, ...workLimitsStep(),
       goal: `Repair PR #${repair.pr} from ${repair.head}. No GitHub access. Commit locally without merging or pushing. HQ publishes the repair.\n${text}` };
     return { main, input: { ...common, head: repair.head, ref, kind: 'land-repair', steps: [step] } };

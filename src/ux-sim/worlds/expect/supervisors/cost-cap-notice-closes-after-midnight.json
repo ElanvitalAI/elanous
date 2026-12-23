@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COST-CAP-NOTICE-CLOSES-AFTER-MIDNIGHT": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COST-CAP-NOTICE-CLOSES-AFTER-MIDNIGHT",
+      "reason": "A cap notice opened before midnight while the closing door is unavailable is kept across midnight and closed by the first tick after the door is back."
+    }
+  }
+}

@@ -2,11 +2,11 @@
 // before the next batch and the shell lines that start every body are real; hosts, results and the clock are synthetic.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { bodyGate, dispatchRefusal } from '../../../kit/fleet-conductor/body-environment.js';
-import { accountPinFor } from '../../../kit/fleet-conductor/account-pin.js';
+import { accountPinFor, type CapsulePin } from '../../../kit/fleet-conductor/account-pin.js';
+import { dispatchRefusal } from '../../../kit/fleet-conductor/body-environment.js';
 import { executionYield } from '../../../kit/fleet-conductor/execution-yield.js';
 import { resolveBrain } from '../../../kit/brain-supply/live.js';
-import { loadFleetConductorPolicy, nodeHarvest, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { loadFleetConductorPolicy, nodeHarvest, nodePlace, readLedger, type ConductorDeps, type ConductorPorts, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { askedBrain } from '../../../worker/fleet-capsule-brain.js';
 import type { UniverseCapture } from '../../../worker/remote-universe.js';
 import type { SimWorldScenario } from '../types.js';
@@ -52,31 +52,90 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'BODY-ENVIRONMENT-BREAKER',
   title: 'A batch whose goals all end at once with nothing changed stops that kind of body until one goal proves it',
   async run(ctx) {
+    const dir = join(ctx.universeRoot, 'state', 'fleet-conductor');
     const policy = loadFleetConductorPolicy(), goals = Array.from({ length: 24 }, (_, i) => `g${i}`);
-    const { ledger } = harvest(join(ctx.universeRoot, 'state', 'fleet-conductor'), { a: { path: 'subagent', goals, reply: reply(goals, 'failed', `CAPSULE_NO_CHANGE {id} base=${'a'.repeat(40)}`, 0.5) } }, 1);
-    const rows = Object.values(ledger.batches), gate = (min: number, path: Path, more: typeof rows = []) => bodyGate([...rows, ...more], path, at(min), policy.environment);
-    const next = { ...rows[0]!, id: 'p', goals: ['g0'], at: at(25).toISOString(), finishedAt: undefined, outcomes: undefined, state: 'placed' } as (typeof rows)[number];
-    const proved = { ...next, state: 'harvested', finishedAt: at(40).toISOString(), outcomes: [{ ...rows[0]!.outcomes![0]!, class: 'pr' }] } as (typeof rows)[number];
-    const got = { spent: Object.values(ledger.goals).filter(g => g.attempts > 0 || g.status !== 'verified').length, soon: gate(2, 'subagent'), other: gate(2, 'capsule'),
-      later: gate(22, 'subagent'), probing: gate(26, 'subagent', [next]), proved: gate(41, 'subagent', [proved]) };
-    return verdict(got, { spent: 0, soon: 'held', other: 'open', later: 'probe', probing: 'held', proved: 'open' }, 'the next batch met the same broken body');
+    const { ledger } = harvest(dir, { a: { path: 'capsule', goals, reply: reply(goals, 'failed', `CAPSULE_NO_CHANGE {id} base=${'a'.repeat(40)}`, 0.5) } }, 1);
+    const launched: string[][] = [];
+    const ports = {
+      hosts: () => ['pad-1'],
+      batchHost: () => null,
+      accountPin: (): CapsulePin => ({ account: null, why: 'sim' }),
+      launch: (_host: string, _id: string, batchGoals: ReadonlyArray<{ id: string }>) => {
+        launched.push(batchGoals.map(g => g.id));
+        return { ok: true, detail: 'launched' };
+      },
+      mergedOnMain: () => false,
+    } as unknown as ConductorPorts;
+    const placeAt = (min: number) => {
+      const before = launched.length;
+      const out = nodePlace({ dir, now: at(min), runId: `sim-${min}`, policy, ports });
+      return { out, placed: launched.slice(before).flat() };
+    };
+    const soon = placeAt(2);
+    const later = placeAt(22);
+    const probing = placeAt(26);
+    const afterProbe = readLedger({ dir });
+    const probeBatch = Object.values(afterProbe.batches).find(b => b.state === 'placed');
+    if (probeBatch) {
+      probeBatch.state = 'harvested';
+      probeBatch.finishedAt = at(40).toISOString();
+      probeBatch.outcomes = [{ goal: probeBatch.goals[0]!, class: 'pr', reason: 'pr #1', wallMin: 5, peakRssMb: null, body: 'child-harness' }];
+      afterProbe.goals[probeBatch.goals[0]!]!.status = 'done';
+      writeFileSync(join(dir, 'ledger.json'), JSON.stringify(afterProbe));
+    }
+    const proved = placeAt(41);
+    const got = {
+      spent: goals.filter(id => ledger.goals[id]!.attempts > 0 || ledger.goals[id]!.status !== 'verified').length,
+      soon: soon.placed.length,
+      soonHold: (soon.out.holds as Array<{ code: string }> | undefined)?.some(h => h.code === 'body-environment') ?? false,
+      later: later.placed.length,
+      probing: probing.placed.length,
+      proved: proved.placed.length,
+    };
+    return verdict(got, { spent: 0, soon: 0, soonHold: true, later: 1, probing: 0, proved: 6 }, 'the next batch met the same broken body');
   },
 }, {
   id: 'BODY-BRAIN-PAIR',
   title: 'No body starts with the model of one brain and the provider of another; a relay route goes through',
   async run(ctx) {
     const prod: UniverseCapture = { patch: null, stamp: { kind: 'prod', headSha: 'a'.repeat(40), baseSha: 'a'.repeat(40), patchHash: null, patchBytes: 0, configDirId: 'x', stateRootName: 'x' } };
+    const policy = loadFleetConductorPolicy();
     const terra = resolveBrain('terra')!.model, glm = resolveBrain('glm')!.model;
-    // The relay pin is the one the conductor really writes: it names its fallback's provider beside the route, and that is not a second brain.
-    const relayEnv = accountPinFor(false, loadFleetConductorPolicy().placement.account, provider => ({ verdict: 'credits', provider, account: null, model: 'fixture/fallback', why: 'sim' }), undefined,
-      { door: 'relay', agent: 'agy', route: 'gemini-acp-medium', payer: 'agy', model: null, account: null, pace: null, why: 'sim', relayUrl: 'http://100.64.0.9:7841' }).env!;
-    const envs: Record<string, string>[] = [relayEnv, ...[['agy:gemini', 'grok'], [terra, 'glm'], [glm, 'glm'], [terra, 'openai-codex']]
-      .map(([model, provider]) => ({ ELANOUS_LLM_MODEL: model!, ELANOUS_LLM_PROVIDER: provider! }))];
-    const starts = envs.map(env => {
-      let brain = 'refused'; try { const b = askedBrain(env); brain = b.provider?.name ?? `route ${b.model}`; } catch { /* refused */ }
-      return [dispatchRefusal(prod, { ...env, ELANOUS_CAPSULE_PROD_DISPATCH: '1' }) === null, brain];
+    const relayPin = accountPinFor(false, policy.placement.account, provider => ({ verdict: 'credits', provider, account: null, model: 'fixture/fallback', why: 'sim' }), undefined,
+      { door: 'relay', agent: 'agy', route: 'gemini-acp-medium', payer: 'agy', model: null, account: null, pace: null, why: 'sim', relayUrl: 'http://100.64.0.9:7841' });
+    const cases: Array<{ name: string; pin: CapsulePin }> = [
+      { name: 'relay', pin: relayPin },
+      { name: 'wrong-pair', pin: { account: null, why: 'sim', env: { ELANOUS_LLM_MODEL: terra, ELANOUS_LLM_PROVIDER: 'glm' } } },
+      { name: 'glm', pin: { account: null, why: 'sim', env: { ELANOUS_LLM_MODEL: glm, ELANOUS_LLM_PROVIDER: 'glm' } } },
+      { name: 'codex', pin: { account: null, why: 'sim', env: { ELANOUS_LLM_MODEL: terra, ELANOUS_LLM_PROVIDER: 'openai-codex' } } },
+    ];
+    const starts = cases.map(({ name, pin }, i) => {
+      const dir = join(ctx.universeRoot, 'state', `brain-${name}`);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'ledger.json'), JSON.stringify({
+        pregates: {}, batches: {},
+        goals: { g0: { id: 'g0', title: 'g0', version: 'sim', kind: 'implement', world: 'fleet', priority: 'P0', done: '', route: 'goal', why: '', status: 'verified', attempts: 0, at: START, triedHosts: [], goal: 'Synthetic brain pair goal', isolationTags: ['verb:make'] } },
+      }));
+      let launches = 0, brain = 'refused';
+      const ports = {
+        hosts: () => ['pad-1'],
+        batchHost: () => null,
+        accountPin: () => pin,
+        launch: (_host: string, _id: string, _goals: unknown, env: Readonly<Record<string, string>>) => {
+          const unfit = dispatchRefusal(prod, { ...env, ELANOUS_CAPSULE_PROD_DISPATCH: '1' });
+          if (unfit) return { ok: false, notStarted: true, detail: unfit };
+          launches++;
+          const b = askedBrain(env);
+          brain = b.provider?.name ?? `route ${b.model}`;
+          return { ok: true, detail: 'launched' };
+        },
+        mergedOnMain: () => false,
+      } as unknown as ConductorPorts;
+      const out = nodePlace({ dir, now: at(i + 1), runId: `sim-${name}`, policy, ports });
+      return [out.outcome === 'placed', launches, brain];
     });
-    return verdict({ named: relayEnv.ELANOUS_LLM_PROVIDER !== undefined, starts }, { named: true, starts: [[true, 'route hq:agy'], [true, 'route agy:gemini'], [false, 'refused'], [true, 'glm'], [true, 'openai-codex']] },
+    return verdict({ named: relayPin.env?.ELANOUS_LLM_PROVIDER !== undefined, starts },
+      { named: true, starts: [[true, 1, 'route hq:agy'], [false, 0, 'refused'], [true, 1, 'glm'], [true, 1, 'openai-codex']] },
       'a body started with two different brains');
   },
 }];

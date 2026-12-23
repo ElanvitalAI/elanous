@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-192F31F2A888419A19A5-226-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-192F31F2A888419A19A5-226",
+      "reason": "Delegates to supervisors/GOAL-RAIL-NOLABEL-INSTALL-STALL-PROOF (landed in #49408), verifying labeled rail.now dispatch across release-graph-exec, hand-response-node, and rail-catchup, and named refusals for unlabeled emits."
+    }
+  }
+}

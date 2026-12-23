@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-DESKTOP-UPDATE-CHECK-FAILED-OPENS-TERMINAL-REPAIR": {
+      "expect": "green",
+      "greenSince": "WIN-DESKTOP-UPDATE-CHECK-FAILED-OPENS-TERMINAL-REPAIR",
+      "reason": "The real desktop update feature shows an offline feed message without diagnostic codes, retries on click and on the scheduled interval, and opens no console."
+    }
+  }
+}

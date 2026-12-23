@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BRAIN-REASON-HEALS-ITSELF": {
+      "expect": "red",
+      "reason": "BRAIN-REASON-HEALS-ITSELF: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

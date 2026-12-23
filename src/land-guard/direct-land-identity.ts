@@ -19,6 +19,7 @@ import { parseLandTrainPolicy } from '../land-graph/train/plan.js';
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitAt } from '../git-fs/smart-run.js';
+import { carryReceipt } from '../kit/receipt-carry/index.js';
 import { createReceiptIdentity, loadReceiptIdentityPolicy, type IdentityMatch, type ReceiptKind, type RecordedPatchId } from '../kit/receipt-identity/index.js';
 
 const SHA40 = /^[0-9a-f]{40}$/u;
@@ -88,10 +89,13 @@ export function runCli(argv: readonly string[], deps?: IdentityDeps): number {
     if (train?.checks === FAST_CHECKS) {
       const root = process.env.OPS_STATE_ROOT, run = process.env.OPS_RUN_DIR;
       const paths = gitAt(repo)(['diff', '--name-only', '--no-renames', '-z', main + '...' + head]);
+      // GUARD-READS-CARRIED-MAIN: the train lands a check over a main that moved without touching what the PR changes or its tests read. This
+      // guard still asked for the very same main, so on 12-23 the first system landing (#52024) stopped here: four PRs had landed in the 85 s before.
+      const covered = () => train.main === main || carryReceipt({ repo, stateRoot: root!, pr: Number(pr), kind: 'cheap-check', oldHead: head, newHead: head, mainRange: { from: train.main, to: main } }).verdict === 'carry';
       const policy = parseLandTrainPolicy(readFileSync(join(import.meta.dir, '../../graphs/policies/land-train.yaml'), 'utf8'));
-      if (!root || !run || !res.ok || train.by !== 'land-train' || train.main !== main || train.prs?.[pr] !== head ||
+      if (!root || !run || !res.ok || train.by !== 'land-train' || train.prs?.[pr] !== head ||
           !SHA40.test(train.commit) || realpathSync(a) !== join(realpathSync(root), 'land-graph', 'train-receipts', train.commit.slice(0, 12) + '.json') ||
-          paths.status !== 0 || heavyReason(paths.stdout.split('\0').filter(Boolean), policy, inCut(root, new Date()))) {
+          paths.status !== 0 || heavyReason(paths.stdout.split('\0').filter(Boolean), policy, inCut(root, new Date())) || !covered()) {
         process.stdout.write('HOLD fast receipt invalid or stale. Reboard on current main.\n');
         return 75;
       }

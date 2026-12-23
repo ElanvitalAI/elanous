@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/LANDED-RECEIPTS-RIDE-TOGETHER": {
+      "expect": "green",
+      "greenSince": "LANDED-RECEIPTS-RIDE-TOGETHER",
+      "reason": "One trip writes the green receipts of the landed PRs that waited; a red one, one that asked for its own run and an open PR stay queued."
+    }
+  }
+}

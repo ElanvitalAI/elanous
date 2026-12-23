@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-47507-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-47507",
+      "reason": "Linux doctor --fix python-managed records freeze failure and reason when an existing venv lacks a runnable bin/python, and continues setup."
+    }
+  }
+}

@@ -34,3 +34,26 @@ test('waiting on a live refresher stops at total deadline without spawning', () 
   expect(() => readOpenPrSnapshot(target, { ...s.deps, alive: () => true })).toThrow();
   expect(s.now()).toBe(started + 1000);
 });
+
+test('a pull past ttl answers from the known copy at once, held lock or not; an incomplete or too old copy still needs a refresh', () => {
+  const s = setup(); const path = snapshotPath(s.root, target); mkdirSync(dirname(path), { recursive: true });
+  const { ttlSec, staleMaxSec } = s.deps.policy.snapshot;
+  const started = s.now();
+  const put = (ageSec: number, extra: object = {}) => writeFileSync(path, JSON.stringify({ v: 1, slug: target.slug, fetchedAt: started - ageSec * 1000, prs: [], by: 1, ...extra }));
+  let asked = 0;
+  const pull: SnapshotDeps = { ...s.deps, serveStale: true, alive: () => true, run: () => { asked++; return { ok: false, exitCode: 1, stdout: '', stderr: 'slow' }; } };
+  put(ttlSec + 1);
+  expect(readOpenPrSnapshot(target, pull).source).toBe('stale');
+  writeFileSync(`${path}.lock`, `42 ${started}`);
+  expect(readOpenPrSnapshot(target, pull).source).toBe('stale');
+  expect([asked, s.now()]).toEqual([0, started]);
+  rmSync(`${path}.lock`);
+  put(staleMaxSec + 1);
+  expect(() => readOpenPrSnapshot(target, pull)).toThrow();
+  expect(asked).toBeGreaterThan(0);
+  asked = 0; rmSync(`${path}.failed`, { force: true });
+  put(ttlSec + 1, { skipped: [{ number: 1, head: 'a'.repeat(40), why: 'head-moved' }] });
+  s.advance(s.deps.policy.snapshot.failedRetrySec * 1000);
+  try { readOpenPrSnapshot(target, pull); } catch { /* the refresh fails here */ }
+  expect(asked).toBeGreaterThan(0);
+});

@@ -108,7 +108,7 @@ export interface CreateThemeServiceOptions {
  *  unknown theme name — callers fall back to DEFAULT_REGISTRY_THEME. */
 export async function readThemeConfig(
   path: string,
-  readFile: (p: string) => Promise<string> = fsp.readFile.bind(fsp) as (
+  readFile: (p: string) => Promise<string> = fsp.readFile.bind(fsp) as unknown as (
     p: string,
   ) => Promise<string>,
 ): Promise<ThemeTokens | null> {

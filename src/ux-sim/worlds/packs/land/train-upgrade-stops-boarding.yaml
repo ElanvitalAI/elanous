@@ -1,0 +1,11 @@
+schema: 1
+world: land
+scenarios:
+  - id: UPGRADE-STOPS-BOARDING-INTAKE
+    module: src/ux-sim/sim-world/land/train-upgrade-stops-boarding.ts
+  - id: UPGRADE-STOPS-BOARDING-PICK
+    module: src/ux-sim/sim-world/land/train-upgrade-stops-boarding.ts
+  - id: UPGRADE-STOPS-BOARDING-NEVER
+    module: src/ux-sim/sim-world/land/train-upgrade-stops-boarding.ts
+  - id: UPGRADE-STOPS-BOARDING-UNREADABLE
+    module: src/ux-sim/sim-world/land/train-upgrade-stops-boarding.ts

@@ -19,7 +19,7 @@ function scene() {
   const advance = (minutes: number) => now.setTime(now.getTime() + minutes * 60_000);
   const starts: string[] = [], cards: string[] = [];
   const live = new Set<number>();
-  const make = () => tickDeps({ now: () => now, hqGate: null,
+  const make = () => ({ ...tickDeps({ now: () => now, hqGate: null,
     postCard: async (to, body) => { if (body.includes('[Trigger saturation]')) cards.push(to); return 'sent'; },
     launcher: {
       root: repo, timeouts: { ...loadRunTimeoutPolicy(), reserve: undefined, startRate: undefined },
@@ -30,7 +30,7 @@ function scene() {
         return { pid, pidStartedAt: now.toISOString() };
       },
     },
-  }, repo, root);
+  }, repo, root), tickShort: undefined }); // these loops stand for long runs: one queue
   const deps = make();
   const pass = (only?: string) => tickTriggers(db, deps, { only });
   function queue(graphId: string, source = 'guardian-vm-lease') {

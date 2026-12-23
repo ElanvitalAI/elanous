@@ -62,6 +62,48 @@ describe('closed allocations past retention leave the live ledger whole', () => 
     expect(readFileSync(path, 'utf8')).toBe(partial);         // the unfinished line is kept as the tail, untouched
   });
 
+  // LEDGER-COMPACT-FINISHES (12-23): world rows arrive every few seconds, and one of them threw the whole pass away · the ledger stayed at 126 MB.
+  const offProcess = (n: number) => ({ event: 'world-actor', at: hAgo(policy.retainHours['world-actor']! + 5), by: 'sweep',
+    actor: { id: `process:${n}`, kind: 'process', mode: 'owner', registered: true, declaredState: 'off', scope: 'local', meta: {} } });
+  const actorIds = (path: string) => readResourceLedger(path).flatMap(e => e.event === 'world-actor' ? [e.actor.id] : []);
+  const runWhile = (append: unknown[]) => {
+    const dir = mkdtempSync(join(tmpdir(), 'ledger-compact-')); mkdirSync(join(dir, 'resource-ledger'));
+    const path = join(dir, 'resource-ledger', 'events.jsonl');
+    writeFileSync(path, [world, offProcess(1), offProcess(2), ...triple('old', policy.retainClosedAllocHours + 2, 'release')].map(x => `${JSON.stringify(x)}\n`).join(''));
+    const r = compactResourceLedger(path, { ...policy, minBytes: 0 }, NOW, { beforeLock: () => { const row = append.shift(); if (row) appendFileSync(path, typeof row === 'string' ? row : `${JSON.stringify(row)}\n`); } });
+    return { r, path };
+  };
+
+  test('a world row about another actor does not stop the retirement', () => {
+    const { r, path } = runWhile([{ ...world, at: hAgo(0) }]);
+    expect(r).toMatchObject({ outcome: 'compacted', retired: 2 });
+    expect(r.retireDeferred).toBeUndefined();
+    expect(actorIds(path)).toEqual(['host:minim5', 'host:minim5']);
+  });
+
+  test('an actor that comes back during the run stays with its old fields · the rest is still compacted', () => {
+    const back = { event: 'world-actor', at: hAgo(0), by: 'sweep', actor: { id: 'process:1', kind: 'process', mode: 'owner', declaredState: 'live' } };
+    const { r, path } = runWhile([back]);
+    expect(r).toMatchObject({ outcome: 'compacted', retired: 1, retireDeferred: 1, allocations: 1 });
+    expect(actorIds(path)).toEqual(['host:minim5', 'process:1', 'process:1']);
+    expect(readResourceLedger(path).some(e => e.event.startsWith('alloc.'))).toBe(false);
+  });
+
+  test('actors that keep coming back, or a row that cannot be read, defer the retirement and never the compaction', () => {
+    const back = (n: number) => ({ event: 'world-actor', at: hAgo(0), by: 'sweep', actor: { id: `process:${n}`, kind: 'process', mode: 'owner', declaredState: 'live' } });
+    const twice = runWhile([back(1), back(2)]);
+    expect(twice.r).toMatchObject({ outcome: 'compacted', retired: 0, retireDeferred: 2, allocations: 1 });
+    const torn = runWhile(['{"event":"world-actor","actor"']);
+    expect(torn.r).toMatchObject({ outcome: 'compacted', retired: 0, retireDeferred: 2, allocations: 1 });
+    expect(readFileSync(torn.path, 'utf8').endsWith('{"event":"world-actor","actor"')).toBe(true);
+    // a broken line that names no event, and a good line whose event is written with an escape
+    const broken = runWhile(['{"event":"wor\n']);
+    expect(broken.r).toMatchObject({ outcome: 'compacted', retired: 0, retireDeferred: 2 });
+    const escaped = runWhile([JSON.stringify(back(1)).replace('world-actor', 'world\\u002dactor') + '\n']);
+    expect(escaped.r).toMatchObject({ outcome: 'compacted', retired: 1, retireDeferred: 1 });
+    expect(actorIds(escaped.path)).toContain('process:1');
+  });
+
   test('below min_bytes or nothing old: the live file is not rewritten', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ledger-compact-')); mkdirSync(join(dir, 'resource-ledger'));
     const path = join(dir, 'resource-ledger', 'events.jsonl');

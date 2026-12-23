@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-SPLIT-FIRST-WHEN-MANY": {
+      "expect": "green",
+      "greenSince": "2026-12-22 REVIEW-SPLIT-FIRST-WHEN-MANY",
+      "reason": "First-round reviews with >4 cores print «나눠서 다시 내라» on the first line to the author and group findings by shared meaning without blocking."
+    }
+  }
+}

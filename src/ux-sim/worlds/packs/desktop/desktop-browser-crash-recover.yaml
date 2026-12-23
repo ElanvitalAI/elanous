@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: BROWSER-CRASH-RECOVER
-    module: src/ux-sim/sim-world/desktop/desktop-browser-crash-recover.ts

@@ -1,6 +1,6 @@
 import { readMemory, suggestReResolveEdges } from '../kit/immune/memory-ledger.js';
 import { declaredAtomicInvariant, moduleOf } from '../self-dev/goal-rubric.js';
-import type { FleetDecomposePolicy } from './fleet-decompose-policy.js';
+import { productFiles, type FleetDecomposePolicy } from './fleet-decompose-policy.js';
 
 // ---------- the cell text ----------
 
@@ -125,7 +125,7 @@ export function sizeGoal(input: {
   const b = policy.size.bigAt;
   const m = {
     past_failures: input.pastFailures,
-    named_files: input.files.length,
+    named_files: productFiles(policy, input.files).length,
     radius_files: input.radiusFiles,
     done_when_clauses: input.parsed.doneWhenClauses,
     title_scope_items: input.parsed.titleScopeItems,
@@ -133,11 +133,11 @@ export function sizeGoal(input: {
   const bound: Record<keyof typeof m, number> = { past_failures: b.pastFailures, named_files: b.namedFiles, radius_files: b.radiusFiles,
     done_when_clauses: b.doneWhenClauses, title_scope_items: b.titleScopeItems };
   const isSub = !!input.goal.parent?.trim();
-  const listed = new Set(input.goal.files ?? []).size;
+  const listed = new Set(input.goal.files ?? []).size, listedProduct = new Set(productFiles(policy, input.goal.files ?? [])).size;
   // A short file list is scoped for one capsule unless the acceptance clauses reach the split bound.
   const modules = new Set([...input.parsed.namedFiles, ...(input.goal.files ?? [])].map(moduleOf));
   const atomicInvariant = !isSub && modules.size > 1 ? input.parsed.atomicInvariant : undefined;
-  const asIs = !isSub && !atomicInvariant && listed > 0 && listed <= policy.size.asIsMaxListedFiles
+  const asIs = !isSub && !atomicInvariant && listed > 0 && listedProduct <= policy.size.asIsMaxListedFiles
     && m.done_when_clauses < b.doneWhenClauses;
   const reasons = isSub || asIs ? [] : (Object.keys(m) as (keyof typeof m)[]).filter((k) => m[k] >= bound[k]).map((k) => `${k} ${m[k]} ≥ ${bound[k]}`);
   const paths = [...input.files, ...input.parsed.namedFiles, ...(input.goal.files ?? [])];

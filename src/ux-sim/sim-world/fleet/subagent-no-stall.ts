@@ -83,3 +83,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     } finally { if (before === undefined) delete process.env.NO_STALL_OPENED; else process.env.NO_STALL_OPENED = before; }
   },
 }];
+
+/** A body on a thread that says blocked asks RUN-DOCTOR once, under the name of its own goal, and the same session gets the answer.
+ *  Only its test file runs it: the scene runner is cut after 300 s with a thread inside (main too, 12-23). */
+export async function asksDoctorOverAThread(root: string) {
+  const file = join(root, 'opened'), before = process.env.NO_STALL_OPENED; mkdirSync(root, { recursive: true }); process.env.NO_STALL_OPENED = file;
+  try {
+    const asked = { goals: [] as string[], prompts: [] as string[] };
+    await codeMemberScene(join(root, 'asks'), 'push-red', { hands: createResidenceHands(1, new URL('./subagent-no-stall-hands.ts', import.meta.url)), opened: () => [] }, asked);
+    return judge(JSON.stringify(asked.goals) === '["member"]' && !!asked.prompts[1]?.includes('Read the note of the doctor.'), asked);
+  } finally { if (before === undefined) delete process.env.NO_STALL_OPENED; else process.env.NO_STALL_OPENED = before; }
+}

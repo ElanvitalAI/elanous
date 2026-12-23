@@ -14,6 +14,8 @@ import { parseGrokBilling } from '../grok/usage.js';
 import type { GrokUsageResult } from '../grok/usage.js';
 import type { GrokCredential } from '../grok/credential.js';
 import type { UsageSnapshot } from './types.js';
+import { simWorldScenarios as openRouterUsageScene } from '../ux-sim/sim-world/supervisors/openrouter-usage-ordinary-key.js';
+import type { SimWorldScenarioContext } from '../ux-sim/sim-world/types.js';
 
 const GROK_OK = parseGrokBilling({
   creditUsagePercent: 42,
@@ -688,6 +690,13 @@ describe('openrouter 선불 크레딧 행 (2026-09-23)', () => {
   };
   const res = (status: number, body: unknown) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
 
+  it('supervisor scene exercises the ordinary key and refusal edges', async () => {
+    const events: string[] = [];
+    const ctx = { seed: 1, recorder: { event: (kind: string) => events.push(kind) } } as unknown as SimWorldScenarioContext;
+    expect(await openRouterUsageScene[0]!.run(ctx)).toEqual({ ok: true });
+    expect(events).toEqual(['sup:openrouter-usage-ordinary-key']);
+  });
+
   it('키가 없으면 행을 안 만든다 — 「없음」은 «0달러»가 아니다', async () => {
     const r = await collectUnifiedUsage({ ...noCodexGrok, openRouterKey: () => undefined, fetchOpenRouterImpl: res(200, {}) });
     expect(r.accountCounts.openrouter).toBe(0);
@@ -706,6 +715,89 @@ describe('openrouter 선불 크레딧 행 (2026-09-23)', () => {
     expect(a.rows.find((x) => x.provider === 'openrouter')!.credits).toEqual({ status: 'unauthorized' });
     const b = await collectUnifiedUsage({ ...noCodexGrok, openRouterKey: () => 'k', fetchOpenRouterImpl: res(200, { credits: 1 }) });
     expect(b.rows.find((x) => x.provider === 'openrouter')!.credits).toEqual({ status: 'error', detail: 'upstream-shape' });
+  });
+
+  it('403 on credits uses key-scoped spend without inventing an account balance', async () => {
+    const calls: string[] = [];
+    const report = await collectUnifiedUsage({
+      ...noCodexGrok, zaiKey: () => undefined, resolveClaudeToken: () => null, readAcpUsage: async () => null,
+      openRouterKey: () => 'test-key',
+      fetchOpenRouterImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push(String(input));
+        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-key');
+        return String(input).endsWith('/credits')
+          ? new Response('{}', { status: 403 })
+          : Response.json({ data: { usage: 12.34567, usage_daily: 0.12345, limit: 20, limit_remaining: 7.25 } });
+      }) as typeof fetch,
+    });
+    expect(calls).toEqual(['https://openrouter.ai/api/v1/credits', 'https://openrouter.ai/api/v1/key']);
+    const row = report.rows.find((r) => r.provider === 'openrouter')!;
+    expect(row.credits).toMatchObject({ status: 'ok', used: null, usedPercent: null, spentTodayUsd: 0.123,
+      balance: null, prepaidBalance: null, hasCredits: null, unlimited: null, monthlyLimit: null });
+    const line = formatUnifiedUsage(report).split('\n').find((l) => l.includes('openrouter') && l.includes('default'))!;
+    expect(line).toContain('이 키 오늘 사용 $0.123');
+    expect(line).toContain('이 키 총 사용 $12.346');
+    expect(line).toContain('키 한도 $20');
+    expect(line).toContain('키 한도 남은 금액 $7.25');
+    expect(line).toContain('계정 잔액은 이 키로 조회 불가');
+    const snapshot = llmUsageSnapshotFromReport(report, 1).accounts.find((a) => a.provider === 'openrouter')!;
+    expect(snapshot.spentTodayUsd).toBe(0.123);
+    expect(snapshot.leftUsd).toBeUndefined();
+    const lines: string[] = [];
+    const program = new Command();
+    registerUsageCommand(program, { collect: async () => report, creditPlan: () => null, authoringPay: () => null, out: { log: (s) => lines.push(s) } });
+    await program.parseAsync(['usage'], { from: 'user' });
+    expect(lines.join('\n')).toContain(line);
+  });
+
+  it('a null key limit is not an unlimited or zero account balance', async () => {
+    const report = await collectUnifiedUsage({
+      ...noCodexGrok, zaiKey: () => undefined, resolveClaudeToken: () => null, readAcpUsage: async () => null,
+      openRouterKey: () => 'test-key',
+      fetchOpenRouterImpl: (async (input: RequestInfo | URL) => String(input).endsWith('/credits')
+        ? new Response('{}', { status: 403 })
+        : Response.json({ data: { usage: 0, usage_daily: 0, limit: null, limit_remaining: null } })) as typeof fetch,
+    });
+    const row = report.rows.find((r) => r.provider === 'openrouter')!;
+    expect(row.credits).toMatchObject({ status: 'ok', spentTodayUsd: 0, balance: null, unlimited: null });
+    expect(row.note).toContain('이 키 오늘 사용 $0');
+    expect(row.note).toContain('이 키 총 사용 $0');
+    expect(row.note).toContain('계정 잔액은 이 키로 조회 불가');
+    expect(row.note).not.toContain('키 한도');
+  });
+
+  it.each([401, 403])('credits 403 followed by key %s remains unauthorized', async (keyStatus) => {
+    const calls: string[] = [];
+    const report = await collectUnifiedUsage({
+      ...noCodexGrok, zaiKey: () => undefined, resolveClaudeToken: () => null, readAcpUsage: async () => null,
+      openRouterKey: () => 'test-key',
+      fetchOpenRouterImpl: (async (input: RequestInfo | URL) => {
+        calls.push(String(input));
+        return new Response('{}', { status: calls.length === 1 ? 403 : keyStatus });
+      }) as typeof fetch,
+    });
+    expect(calls).toHaveLength(2);
+    expect(report.rows.find((r) => r.provider === 'openrouter')!.credits).toEqual({ status: 'unauthorized' });
+  });
+
+  it('credits 401 never calls key; a key server error or malformed response is not unauthorized', async () => {
+    for (const [creditsStatus, keyStatus, keyData, expected] of [
+      [401, 200, {}, { status: 'unauthorized' }],
+      [403, 500, {}, { status: 'error', detail: 'http-500' }],
+      [403, 200, { data: { usage: 'bad', usage_daily: null } }, { status: 'error', detail: 'upstream-shape' }],
+    ] as const) {
+      const calls: string[] = [];
+      const report = await collectUnifiedUsage({
+        ...noCodexGrok, zaiKey: () => undefined, resolveClaudeToken: () => null, readAcpUsage: async () => null,
+        openRouterKey: () => 'test-key',
+        fetchOpenRouterImpl: (async (input: RequestInfo | URL) => {
+          calls.push(String(input));
+          return new Response(JSON.stringify(calls.length === 1 ? {} : keyData), { status: calls.length === 1 ? creditsStatus : keyStatus });
+        }) as typeof fetch,
+      });
+      expect(calls).toHaveLength(creditsStatus === 401 ? 1 : 2);
+      expect(report.rows.find((r) => r.provider === 'openrouter')!.credits).toEqual(expected);
+    }
   });
 
   it('CREDIT-READOUT: OpenRouter 숫자 키 한도 남은 금액을 기존 credits 행 note에 추가한다', async () => {

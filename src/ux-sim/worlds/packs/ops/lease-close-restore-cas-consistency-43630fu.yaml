@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: LEASE-CLOSE-RESTORE-CAS-CONSISTENCY-43630FU
+    module: src/ux-sim/sim-world/ops/lease-close-restore-cas-consistency-43630fu.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-51288-2": {
+      "expect": "green",
+      "reason": "Rewritten tracking refs that discard old commits share the max_per_run budget and recovery log with deletions.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

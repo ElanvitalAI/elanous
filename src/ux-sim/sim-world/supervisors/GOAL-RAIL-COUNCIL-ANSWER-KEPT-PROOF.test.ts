@@ -5,7 +5,7 @@ import { mainCheck, scene } from './GOAL-RAIL-EVENT-DRIVEN-INSTALL-PROOF.test.js
 const SECRET = 'src/secret/codex-cli-mirror.ts';
 const p = landingPolicy(), due = p.spacing_min;
 
-for (const answer of ['approve', 'timeout'] as const) test('main keeps moving while the council is asked · ' + answer + ' still installs the asked range', async () => {
+for (const answer of ['approve', 'timeout'] as const) test('main keeps moving while the council is asked · ' + (answer === 'approve' ? 'approve still installs the asked range' : 'a timeout installs no security file'), async () => {
   const s = scene();
   s.land(0, SECRET);
   await s.tick(due);
@@ -19,8 +19,8 @@ for (const answer of ['approve', 'timeout'] as const) test('main keeps moving wh
   expect(s.ledger.list({ status: 'open' }).map(c => c.id)).toEqual([card!.id]); // one question, not one per landing
   if (answer === 'approve') s.ledger.decide(card!.id, 'a', { kind: 'auto', agent: 'OP', delegation: 'simulation' }, 'read ' + SECRET);
   await s.tick(answer === 'approve' ? due + 5 : due + p.council.deadline_min);
-  expect(s.decisions()).toEqual([answer === 'approve' ? 'council-approve' : 'council-timeout-default']);
-  expect(s.calls.map(c => c.sha)).toEqual([asked]); // the tail nobody was asked about waits
+  expect(s.decisions()).toEqual(answer === 'approve' ? ['council-approve'] : []); // RAIL-SECURITY-CARD-ASKS-AGAIN: no answer is no approval
+  expect(s.calls.map(c => c.sha)).toEqual(answer === 'approve' ? [asked] : []); // the tail nobody was asked about waits
 }, 60000);
 
 test('the question names the newest GREEN commit, and that commit is what gets installed', async () => {
@@ -68,6 +68,36 @@ test('after a reject the next landing gets its own question', async () => {
   expect(open[0]!.id).not.toBe(first!.id);
   expect(s.calls).toEqual([]);
 }, 60000);
+
+// RAIL-ASKS-AFTER-ROLLBACK (12-23): the approved commit could not be installed on HQ and was rolled back. The repair landed, and nobody could be asked about it.
+test('an approved commit that was rolled back lets go of the question, and the repair gets its own', async () => {
+  const s = scene();
+  const approve = (id: string, m: number) => { s.ledger.decide(id, 'a', { kind: 'auto', agent: 'OP', delegation: 'simulation' }, 'read ' + SECRET); return s.tick(m); };
+  s.land(0);
+  await s.tick(due);
+  s.info.commit = s.main(); s.info.installedAt = new Date(Date.UTC(2026, 11, 19, 0, due)).toISOString();
+  const first = s.calls.length, t = 2 * due + 1;
+  expect(first).toBe(1);
+  s.land(due + 1, SECRET);
+  const bad = s.main();
+  await s.tick(t);
+  const card = s.ledger.list({ status: 'open' })[0]!.id;
+  s.ledger.decide(card, 'a', { kind: 'auto', agent: 'OP', delegation: 'simulation' }, 'read ' + SECRET);
+  await s.tick(t + 1, { hqFail: 'the checkout is dirty' });
+  expect(s.calls).toHaveLength(first);
+  await s.tick(t + 3);
+  expect(s.ledger.list({ status: 'open' })).toEqual([]); // the same commit is not asked about again
+  s.land(t + 4); // the repair, with no security file of its own
+  await s.tick(t + 5);
+  const next = s.ledger.list({ status: 'open' })[0]!;
+  expect(next.id).not.toBe(card);
+  expect(next.title).toContain(s.main().slice(0, 12));
+  expect(s.ledger.show(next.id).scqa.c).toContain(SECRET);
+  expect(s.calls).toHaveLength(first); // nothing installs before the new answer
+  await approve(next.id, t + 6);
+  expect(s.calls.slice(first).map(c => c.sha)).toEqual([s.main()]);
+  expect(s.main()).not.toBe(bad);
+}, 90000);
 
 // RAIL-COUNCIL-SEES-LOGIN-FILES: D-20261222-02 listed three security files; two more in the same range were found only by reading it by hand.
 for (const file of ['src/agent-mission/codex-cli-home.ts', 'graphs/policies/security-review.yaml', 'src/acp/codex-auth.ts', 'src/nexus/api/outbound-tokens.ts'])

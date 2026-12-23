@@ -456,6 +456,11 @@ export function cachedMergeLog(repo: string): { ok: boolean; log: string; shallo
   } catch { return compute(); }
 }
 
+/** The PRs origin/main's subjects name as landed: the squash number that ENDS a subject — a PR quoted inside one is not landed by it. Pure. */
+export function mergedPrNumbers(log: string): ReadonlySet<number> {
+  return new Set([...log.matchAll(/\(#(\d+)\)[ \t]*$/gm)].map((m) => Number(m[1])));
+}
+
 /** First full-history checkout among cwd and the HQ repo; a shallow one is used only when nothing better exists (and is flagged). */
 export function defaultGreenTriageGitLog(candidates: readonly string[] = [process.cwd(), HQ_REPO_DIR]): { log: string; repo: string; shallow: boolean } {
   let fallback: { log: string; repo: string; shallow: boolean } | undefined;

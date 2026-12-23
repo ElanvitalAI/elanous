@@ -14,36 +14,45 @@
 //          checkpoint-pull-failed · resume-seeded · resume-seed-failed / 판단 근거 = the ledger's placed preemptible batches ⊕ the
 //          going-away facts ⊕ the checkpoint commit message (reason ⊕ base) / 수복과 인계 = a failed pull is retried next tick · a failed
 //          seed places the goal from main as before.
-import { spawnSync } from 'node:child_process';
+import { copyDue, copyHosts, leftNames, noteCopy, type CopyLine, type LeftFile, type MissionCopies } from './mission-copy.js';
+import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { NOTE_SUFFIX, noteForNextBody, readHandoverNote, type HandoverNote } from '../../worker/handover-note.js';
 import { parseCheckpointMessage, type SpotCheckpointPolicy } from '../../worker/spot-checkpoint.js';
 
 export interface CheckpointRow {
   readonly branch?: string; readonly step?: string;
   readonly host: string; readonly goal: string; readonly ref: string; readonly head: string;
   readonly base: string | null; readonly reason: string | null; readonly at: string;
+  /** what the body knew at this save (worker/handover-note.ts) */
+  readonly note?: HandoverNote;
 }
 export interface CheckpointState {
   safety?: ReturnType<typeof import('../../worker/spot-park.js').spotSafety> & { lost_work: number; missing: string[] };
   hosts: Record<string, { pulledAt: string; ok: boolean; refs?: number; why?: string }>;
   goals: Record<string, CheckpointRow>;
+  missionCopies?: MissionCopies;
 }
 export const emptyCheckpointState = (): CheckpointState => ({ hosts: {}, goals: {} });
 
-export interface PulledRef { readonly goal: string; readonly head: string; readonly base: string | null; readonly reason: string | null }
+export interface PulledRef { readonly goal: string; readonly head: string; readonly base: string | null; readonly reason: string | null; readonly note?: HandoverNote }
 export interface CheckpointPorts {
   /** fetch every checkpoint ref of one host into the store · the refs now there for that host */
   fetchCheckpoints(host: string): { ok: true; refs: readonly PulledRef[] } | { ok: false; detail: string };
   /** the host has a going-away fact now (guardian-spot-watch) */
   goingAway(host: string): boolean;
+  /** a mission on this host may lose its server: HQ asks the host for a snapshot of its folder before the pull */
+  savesMission?(host: string): boolean;
+  /** what each snapshot cost · null = the host did not do it */
+  saveMissions?(host: string, bodies: readonly { readonly batch: string; readonly goal: string }[]): { readonly copies: readonly CopyLine[]; readonly left: readonly LeftFile[]; readonly late?: boolean } | null;
   /** wall clock ms (the tick budget) */
   clock?(): number;
 }
 /** the slice of the conductor ledger the pull reads (never written here) */
 export interface LedgerView {
   readonly batches: Record<string, { readonly host: string; readonly state: string; readonly ship?: boolean; readonly executionPath?: string; readonly goals: readonly string[]; readonly lostAt?: string }>;
-  readonly goals: Record<string, { readonly status: string; readonly host?: string; readonly batch?: string }>;
+  readonly goals: Record<string, { readonly status: string; readonly host?: string; readonly batch?: string; readonly summary?: string }>;
 }
 export interface PullEvent { readonly kind: string; readonly [k: string]: unknown }
 
@@ -56,8 +65,8 @@ export const keepsCheckpoint = (b: { readonly ship?: boolean; readonly execution
 
 /** The hosts to pull now: each host of a placed batch whose bodies keep checkpoints — or one the conductor lost less than `after_lost_min` ago (a host
  *  that answers again still hands over its last checkpoint) — due by `every_min` (`notice_every_min` under a going-away fact). */
-export function hostsDue(l: LedgerView, s: CheckpointState, p: SpotCheckpointPolicy['hq'], now: Date, ports: Pick<CheckpointPorts, 'goingAway'>): string[] {
-  const live = (b: LedgerView['batches'][string]): boolean => (keepsCheckpoint(b) || (b.executionPath === 'mission' && ports.goingAway(b.host))) &&
+export function hostsDue(l: LedgerView, s: CheckpointState, p: SpotCheckpointPolicy['hq'], now: Date, ports: Pick<CheckpointPorts, 'goingAway' | 'savesMission'>): string[] {
+  const live = (b: LedgerView['batches'][string]): boolean => (keepsCheckpoint(b) || (b.executionPath === 'mission' && (ports.goingAway(b.host) || ports.savesMission?.(b.host) === true))) &&
     (b.state === 'placed' || (b.state === 'lost' && minutesSince(now, b.lostAt) < p.afterLostMin));
   const hosts = [...new Set(Object.values(l.batches).filter(live).map(b => b.host))];
   const due = hosts.filter(h => minutesSince(now, s.hosts[h]?.pulledAt) >= (ports.goingAway(h) ? p.noticeEveryMin : p.everyMin));
@@ -69,7 +78,7 @@ export function hostsDue(l: LedgerView, s: CheckpointState, p: SpotCheckpointPol
 
 export const checkpointRow = (p: Pick<SpotCheckpointPolicy['hq'], 'fetchRefPrefix'>, host: string, ref: PulledRef, now: Date): CheckpointRow => ({ host,
   branch: parkBranch(ref.goal, ref.head), step: ref.reason ?? 'checkpoint', goal: ref.goal, ref: `${p.fetchRefPrefix}${host}/${ref.goal}`,
-  head: ref.head, base: ref.base, reason: ref.reason, at: now.toISOString() });
+  head: ref.head, base: ref.base, reason: ref.reason, at: now.toISOString(), ...(ref.note ? { note: ref.note } : {}) });
 
 /** One pull tick. Mutates `s` · returns the events. A checkpoint is kept only for a goal still placed on that host. */
 export function checkpointPass(input: { ledger: LedgerView; state: CheckpointState; policy: SpotCheckpointPolicy['hq']; now: Date; ports: CheckpointPorts }):
@@ -78,9 +87,29 @@ export function checkpointPass(input: { ledger: LedgerView; state: CheckpointSta
   const clock = ports.clock ?? Date.now;
   const start = clock();
   const events: PullEvent[] = []; const pulled: string[] = []; const failed: string[] = []; const deferred: string[] = [];
-  for (const host of hostsDue(l, s, p, now, ports)) {
+  const copies = copyHosts(l, s, p.missionCopy, now, h => ports.savesMission?.(h) === true);
+  events.push(...copies.events);
+  for (const host of hostsDue(l, s, p, now, { goingAway: ports.goingAway, savesMission: h => copies.hosts.has(h) && copyDue(s, h, p.missionCopy, now) })) {
     if ((clock() - start) / 1000 >= p.budgetSec) { deferred.push(host); continue; }
+    // A mission leaves no copy by itself. Under a notice its own last snapshot was asked for already.
+    let copied: Omit<Parameters<typeof noteCopy>[3], 'hqSec'> | null = null;
+    let left: readonly LeftFile[] = [];
+    const asked = clock();
+    if (copies.hosts.has(host) && !ports.goingAway(host) && copyDue(s, host, p.missionCopy, now)) {
+      const bodies = Object.entries(l.batches).filter(([, b]) => b.host === host && b.state === 'placed' && b.executionPath === 'mission')
+        .flatMap(([batch, b]) => b.goals.filter(id => l.goals[id]?.batch === batch && l.goals[id]?.status === 'placed').map(goal => ({ batch, goal })));
+      const said = bodies.length ? ports.saveMissions?.(host, bodies) ?? null : null, lines = said?.copies ?? null;
+      left = said?.left ?? [];
+      if (bodies.length) copied = { late: said?.late === true, ok: lines !== null && !said?.late && lines.length === bodies.length, lines: lines ?? [], goals: bodies.map(x => x.goal) };
+    }
     const r = ports.fetchCheckpoints(host);
+    if (copied) {
+      const row = noteCopy(s, host, now, { ...copied, ok: copied.ok && r.ok, late: r.ok && copied.late, gone: !r.ok && !copied.lines.length, // no answer to either question = the server is gone, the copy was not slow
+        hqSec: (clock() - asked) / 1000 });
+      events.push({ kind: 'mission-copy', host, ok: row.ok, sec: row.sec, ...(row.late ? { late: true } : {}), bytes: row.bytes, hqSec: row.hqSec, copies: copied.lines.map(x => `${x.goal} ${x.state} ${x.bytes}`),
+        // what stayed on the server: every size by kind, and the names
+        ...(left.length ? { left: leftNames(left), leftBytes: left.reduce<Record<string, number>>((n, x) => ({ ...n, [x.kind]: (n[x.kind] ?? 0) + x.bytes }), {}) } : {}) });
+    }
     if (!r.ok) {
       s.hosts[host] = { pulledAt: now.toISOString(), ok: false, why: r.detail.slice(0, 200) };
       failed.push(host);
@@ -96,19 +125,24 @@ export function checkpointPass(input: { ledger: LedgerView; state: CheckpointSta
       // a checkpoint of the goal's current placement — or of the one just lost there, before it is placed again
       if (!g || g.host !== host || (g.status !== 'placed' && g.status !== 'verified')) continue;
       const prev = s.goals[ref.goal];
-      if (prev && prev.host === host && prev.head === ref.head) continue;
-      s.goals[ref.goal] = checkpointRow(p, host, ref, now);
+      if (prev && prev.host === host && prev.head === ref.head) {
+        if (ref.note) s.goals[ref.goal] = { ...prev, note: { ...prev.note, ...ref.note } };   // the files are the same, the body knows more
+        continue;
+      }
+      // a body that has not written down a plan yet still goes on with the plan of the one before it
+      s.goals[ref.goal] = checkpointRow(p, host, prev?.note ? { ...ref, note: { ...prev.note, ...ref.note } as HandoverNote } : ref, now);
       const notice = (ref.reason ?? '').startsWith('interruption-notice');
-      events.push({ kind: notice ? 'checkpoint-notice' : 'checkpoint', host, cell: ref.goal, head: ref.head, reason: ref.reason });
+      events.push({ kind: notice ? 'checkpoint-notice' : 'checkpoint', host, cell: ref.goal, head: ref.head, reason: ref.reason, ...(ref.note ? { noted: true } : {}) });
     }
   }
   return { pulled, failed, deferred, events };
 }
 
 /** The checkpoint a re-placed goal resumes from: a host-fault re-place (cls infra) ⊕ a checkpoint taken on ANOTHER host. A goal
- *  promoted to a heavier body continues from the lighter body's work on any host, its own included. */
-export function resumeFor(s: CheckpointState, g: { readonly id: string; readonly cls?: string; readonly promotion?: unknown }, host: string): CheckpointRow | null {
+ *  promoted to a heavier body continues from the lighter body's work on any host, its own included · so does one whose body was cut. */
+export function resumeFor(s: CheckpointState, g: { readonly id: string; readonly cls?: string; readonly promotion?: unknown; readonly goesOn?: boolean }, host: string): CheckpointRow | null {
   const ck = s.goals[g.id];
+  if (ck && g.goesOn) return ck;
   if (!ck || g.cls !== 'infra' || (ck.host === host && !g.promotion)) return null;
   return ck;
 }
@@ -126,7 +160,7 @@ export function resumeGoalText(p: SpotCheckpointPolicy['hq'], ck: CheckpointRow,
     .replaceAll('{head}', ck.head)
     .replaceAll('{ref}', resumeRefOf(p, ck))
     .replaceAll('{base}', ck.base ?? 'HEAD');
-  return `${fill}\n\n${text}`;
+  return [fill, ...(ck.note ? [noteForNextBody(ck.note)] : []), text].join('\n\n');
 }
 
 /** Drop the checkpoints of goals that ended (done · failed · carded) — the store refs stay for autopsy until pruned by git. */
@@ -143,7 +177,7 @@ export function pruneCheckpoints(s: CheckpointState, l: LedgerView): string[] {
 const SAFE = /^[A-Za-z0-9._-]+$/;
 type Git = (args: readonly string[]) => { status: number | null; stdout: string; stderr: string };
 const gitIn = (gitDir: string, p: SpotCheckpointPolicy['hq']): Git => (args) => {
-  const r = spawnSync('git', ['--git-dir', gitDir, ...args], { encoding: 'utf8', timeout: p.timeoutSec * 1000, env: { ...process.env, GIT_SSH_COMMAND: p.gitSsh } });
+  const r = spawnSync('git', ['--git-dir', gitDir, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: p.timeoutSec * 1000, env: { ...process.env, GIT_SSH_COMMAND: p.gitSsh } });
   return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr || r.error || '') };
 };
 const why = (step: string, r: ReturnType<Git>): string => `${step}: ${r.stderr.trim().split('\n').slice(-2).join(' ').slice(0, 200) || `exit ${r.status}`}`;
@@ -162,31 +196,64 @@ export function ensureCheckpointStore(storeAbs: string, objectsFromAbs: string):
   return { ok: true };
 }
 
+type Steps<T> = Generator<readonly string[], T, ReturnType<Git>>;
 /** fetch `<host>:<repo> +<capsule ref prefix>*:<fetch prefix><host>/*` into the store → the refs with their reason ⊕ base. */
-export function liveFetchCheckpoints(host: string, input: { policy: SpotCheckpointPolicy; storeAbs: string; objectsFromAbs: string; remoteRepo: string;
+export function liveFetchCheckpoints(host: string, input: Parameters<typeof fetchSteps>[1]): ReturnType<CheckpointPorts['fetchCheckpoints']> {
+  const git = gitIn(input.storeAbs, input.policy.hq), steps = fetchSteps(host, input);
+  for (let at = steps.next(); ; at = steps.next(git(at.value))) if (at.done) return at.value;
+}
+/** The same fetch without holding this process: many servers at once. */
+export async function liveFetchCheckpointsAsync(host: string, input: Parameters<typeof fetchSteps>[1]): Promise<ReturnType<CheckpointPorts['fetchCheckpoints']>> {
+  const p = input.policy.hq, steps = fetchSteps(host, input);
+  for (let at = steps.next(); ;) {
+    if (at.done) return at.value;
+    const args = at.value;
+    at = steps.next(await new Promise<ReturnType<Git>>(done => execFile('git', ['--git-dir', input.storeAbs, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: p.timeoutSec * 1000, env: { ...process.env, GIT_SSH_COMMAND: p.gitSsh } },
+      (error, stdout, stderr) => done({ status: !error ? 0 : typeof error.code === 'number' ? error.code : null, stdout, stderr: stderr || String(error ?? '') }))));
+  }
+}
+function* fetchSteps(host: string, input: { policy: SpotCheckpointPolicy; storeAbs: string; objectsFromAbs: string; remoteRepo: string;
   /** the git URL of the host's fleet checkout — default `<host>:<repo>` over HQ's ssh alias (a sim passes a local path) */
-  url?: (host: string) => string }):
-  ReturnType<CheckpointPorts['fetchCheckpoints']> {
+  url?: (host: string) => string }): Steps<ReturnType<CheckpointPorts['fetchCheckpoints']>> {
   if (!SAFE.test(host)) return { ok: false, detail: 'unsafe host' };
   const made = ensureCheckpointStore(input.storeAbs, input.objectsFromAbs);
   if (!made.ok) return made;
   const p = input.policy.hq;
-  const git = gitIn(input.storeAbs, p);
   const ns = `${p.fetchRefPrefix}${host}/`;
   const repo = input.remoteRepo.replace(/^~\//, '');
-  const f = git(['fetch', '-q', '--prune', input.url ? input.url(host) : `${host}:${repo}`, `+${input.policy.capsule.refPrefix}*:${ns}*`]);
+  // The store borrows the HQ repository's objects, and by default git reads every ref there first (12-23: 87,298 refs, 7.5 s of a 20 s
+  // limit on a quiet minute). main alone names enough history; the borrowed objects stay readable either way.
+  const f = yield ['-c', 'core.alternateRefsPrefixes=refs/heads/main', 'fetch', '-q', '--prune', input.url ? input.url(host) : `${host}:${repo}`, `+${input.policy.capsule.refPrefix}*:${ns}*`];
   if (f.status !== 0) return { ok: false, detail: why('fetch', f) };
-  const list = git(['for-each-ref', '--format=%(refname) %(objectname)', ns]);
+  const list = yield ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(parent)%00%(contents)%00', ns];   // one call: a host can hold 100+ refs
   if (list.status !== 0) return { ok: false, detail: why('for-each-ref', list) };
   const refs: PulledRef[] = [];
-  for (const line of list.stdout.split('\n').filter(Boolean)) {
-    const [name, head] = line.split(' ');
-    const goal = name!.slice(ns.length);
+  const cells = list.stdout.split('\0'), notes = new Map<string, { of: string; text: string }>();
+  for (let i = 0; i + 3 < cells.length; i += 4) {
+    const goal = cells[i]!.trimStart().slice(ns.length), head = cells[i + 1];
     if (!SAFE.test(goal) || !/^[0-9a-f]{40}$/.test(head ?? '')) continue;
-    const m = parseCheckpointMessage(git(['log', '-1', '--format=%B', head!]).stdout);
+    if (goal.endsWith(NOTE_SUFFIX)) { notes.set(goal.slice(0, -NOTE_SUFFIX.length), { of: cells[i + 2]!, text: cells[i + 3]! }); continue; }
+    const m = parseCheckpointMessage(cells[i + 3]!);
     refs.push({ goal, head: head!, base: m.base, reason: m.reason });
   }
-  return { ok: true, refs };
+  // a note counts only for the save it was written on
+  return { ok: true, refs: refs.map(r => {
+    const left = notes.get(r.goal), note = left?.of === r.head ? readHandoverNote(left.text, r.goal) : null;
+    return note ? { ...r, note } : r;
+  }) };
+}
+
+function isCheckpointBroken(git: Git, storeAbs: string, ck: Pick<CheckpointRow, 'head' | 'base'>): boolean {
+  if (!existsSync(storeAbs)) return false;
+  const head = git(['cat-file', '-e', `${ck.head}^{commit}`]);
+  if (head.status === null) return false;
+  if (head.status !== 0) return true;
+  if (ck.base) {
+    const base = git(['cat-file', '-e', `${ck.base}^{commit}`]);
+    if (base.status !== 0) return false;
+  }
+  const rev = git(['rev-list', '--objects', '--quiet', ck.head, ...(ck.base ? ['--not', ck.base] : [])]);
+  return rev.status !== null && rev.status !== 0;
 }
 
 /** push the checkpoint commit from the store into the next host's fleet checkout (HQ's ssh · a new ref per head · never forced). */
@@ -194,9 +261,11 @@ export function liveSeedResume(host: string, ck: CheckpointRow, input: { policy:
   { ok: true; ref: string } | { ok: false; detail: string; broken?: true } {
   if (!SAFE.test(host) || !SAFE.test(ck.goal) || !/^[0-9a-f]{40}$/.test(ck.head)) return { ok: false, detail: 'unsafe host, goal or head' };
   const ref = resumeRefOf(input.policy.hq, ck);
-  const r = gitIn(input.storeAbs, input.policy.hq)(['push', '-q', input.url ? input.url(host) : `${host}:${input.remoteRepo.replace(/^~\//, '')}`, `${ck.head}:${ref}`, ...(ck.branch ? [`${ck.head}:refs/heads/${parkBranch(ck.goal, ck.head)}`] : [])]);
+  const git = gitIn(input.storeAbs, input.policy.hq);
+  const r = git(['push', '-q', input.url ? input.url(host) : `${host}:${input.remoteRepo.replace(/^~\//, '')}`, `${ck.head}:${ref}`, ...(ck.branch ? [`${ck.head}:refs/heads/${parkBranch(ck.goal, ck.head)}`] : [])]);
   if (r.status === 0) return { ok: true, ref };
   // A door that is shut opens again; work HQ cannot read any more never comes back, on this host or another.
-  const gone = gitIn(input.storeAbs, input.policy.hq)(['rev-list', '--objects', '--quiet', ck.head, ...(ck.base ? ['--not', ck.base] : [])]).status !== 0 && existsSync(input.storeAbs);
+  // Only mark broken when git confirms object loss; timeouts, spawn failures, or unreadable base preserve the checkpoint for retry.
+  const gone = isCheckpointBroken(git, input.storeAbs, ck);
   return { ok: false, detail: why('push', r), ...(gone ? { broken: true as const } : {}) };
 }

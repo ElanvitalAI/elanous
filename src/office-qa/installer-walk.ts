@@ -11,7 +11,7 @@ export const feedPolicy = {
   pollMs: bounded(policy.feed.pollMs, 1000),
   maxPolls: bounded(policy.feed.maxPolls, 30),
 };
-export const officeRecipes = ['installer', 'onboarding', 'auto-update'] as const;
+const officeRecipes = ['installer', 'onboarding', 'auto-update'] as const;
 export type OfficeRecipe = typeof officeRecipes[number];
 export interface WalkRow {
   cloneHandle: string;
@@ -39,7 +39,7 @@ export interface OfficeClone {
 }
 class Halt extends Error {}
 
-export async function walkOfficeClone(clone: OfficeClone) {
+async function walkOfficeClone(clone: OfficeClone) {
   const results: WalkRow[] = [];
   for (const recipe of officeRecipes) {
     const row = (event: WalkRow['event'], reason: string, extra: Partial<WalkRow> = {}): WalkRow =>
@@ -62,16 +62,19 @@ export async function walkOfficeClone(clone: OfficeClone) {
           for (let attempt = 0; attempt < feedPolicy.maxPolls; attempt++) {
             if (controller.signal.aborted) throw new Halt('update-feed-timeout');
             await guard();
+            if (controller.signal.aborted) throw new Halt('update-feed-timeout');
             const ready = await clone.feedReady(controller.signal);
             if (controller.signal.aborted) throw new Halt('update-feed-timeout');
             if (ready) return;
             await clone.emit(row('wait', 'update-feed-pending'));
+            if (controller.signal.aborted) throw new Halt('update-feed-timeout');
             await clone.wait(feedPolicy.pollMs, controller.signal);
           }
           throw new Halt('update-feed-timeout');
         };
-        try { await Promise.race([poll(), timeout]); }
-        finally { clearTimeout(timer!); controller.abort(); }
+        const pollPromise = poll();
+        try { await Promise.race([pollPromise, timeout]); }
+        finally { clearTimeout(timer!); controller.abort(); await pollPromise.catch(() => {}); }
       }
       const deps = clone.deps(recipe);
       let stepNumber = 0;

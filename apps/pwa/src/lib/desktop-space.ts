@@ -1,5 +1,5 @@
 import { parse } from 'yaml';
-import layoutPack from '../../../../graphs/policies/desktop-layout.yaml';
+import modesPack from '../../../../graphs/policies/desktop-modes.yaml';
 
 export type DesktopSpace = 'chat' | 'terminal';
 type StorageLike = Pick<Storage, 'getItem' | 'setItem'>;
@@ -8,7 +8,7 @@ function isSpace(value: unknown): value is DesktopSpace {
   return value === 'chat' || value === 'terminal';
 }
 
-const pack = (typeof layoutPack === 'string' ? parse(layoutPack) : layoutPack) as {
+const pack = (typeof modesPack === 'string' ? parse(modesPack) : modesPack) as {
   modes?: { default?: unknown; storage_key?: unknown; toggle_key?: unknown; transition_ms?: unknown; chat_height_ratio?: unknown; right_width_ratio?: unknown };
 };
 const config = pack.modes;

@@ -155,6 +155,8 @@ export function badge(store: GrantStore, grant: GrantRow, seat?: SeatRow, jobs?:
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+class RebindRefused extends Error {}
+
 export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request, onLongRun?: () => void): Promise<Response> } {
   const now = deps.now ?? Date.now;
   let queue: ReturnType<typeof spotJobs> | undefined;
@@ -174,6 +176,11 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
       subagentSlots: status.ready ? status.subagent.slots : 0, draining: !!status.notice };
   }
   const bundles = new ClassBundles(deps.store);
+  // a seat first used before this relay started may have been served by an older one that did not record it
+  deps.store.closeRebinds();
+  /** the redeem being answered per code ⊕ device: the same try sent twice waits its turn (the last answer holds the working token) ·
+   *  another try meanwhile is told «busy» */
+  const redeeming = new Map<string, { key: string | undefined; done: Promise<void> }>();
   const deviceFailures = new Map<string, number[]>();
   const peerFailures = new Map<string, number[]>();
   const failureMapCap = 10_000;
@@ -208,6 +215,46 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
   const retryAfterMs = (attempts: readonly number[], cap: number, time: number) => {
     const oldest = attempts[attempts.length - cap] ?? attempts[0] ?? time;
     return Math.max(1, 60_000 - (time - oldest));
+  };
+  /** Every live key of these seats is known to its provider with nothing spent. Not sure (no client · no answer · a lost mint) = used.
+   *  A key its holder can spend without us is switched off first and read again, so nobody spends it between the answer and the rebind;
+   *  `closed` lists those — `reopen` switches them on again when the seat was not taken back. */
+  type ClosedKey = { seat: SeatRow; keyId: string; hash: string; client: LlmKeysClient };
+  const keysUnused = async (seats: SeatRow[], closed: ClosedKey[]): Promise<boolean> => {
+    for (const seat of seats) {
+      const live = deps.store.keys(seat.grant_id, { seatId: seat.id });
+      if (!live.length) continue;
+      try {
+        const client = await deps.llmKeysFor?.(deps.store.grant(seat.grant_id)!);
+        for (const key of live) {
+          if (key.disabled_at) { if (key.final_usage_micros !== 0) return false; continue; }
+          const info = key.provider_hash && client ? await client.get(key.provider_hash) : null;
+          if (!info || info.usageUsd > 0) return false;
+          // relay delivery: only this relay holds the key, and every use marks the seat before the write lock looks again
+          if (info.disabled || deps.policy().llmKeys[deps.store.grant(seat.grant_id)!.provider]?.delivery === 'relay') continue;
+          closed.push({ seat, keyId: key.id, hash: key.provider_hash!, client: client! });
+          await client!.disable(key.provider_hash!);
+          const after = await client!.get(key.provider_hash!);
+          if (!after || after.usageUsd > 0) return false;
+        }
+      } catch { return false; }
+    }
+    return true;
+  };
+  const reopen = async ({ seat, keyId, hash, client }: ClosedKey): Promise<void> => {
+    // still the holder's: same token, not stopped, and the ledger never closed the key
+    const theirs = () => {
+      const s = deps.store.seats(seat.grant_id).find((x) => x.id === seat.id);
+      return s?.token_sha256 === seat.token_sha256 && !s.revoked_at && deps.store.grant(seat.grant_id)?.status !== 'revoked' && !deps.store.key(keyId)?.disabled_at;
+    };
+    for (let tries = 0; tries < 3 && theirs(); tries++) {
+      try {
+        await client.enable(hash);
+        if (!theirs()) await client.disable(hash); // stopped while we were switching it on
+        return;
+      } catch { /* again · if it stays off, the holder's own retry key makes a new one with what is left */ }
+    }
+    if (theirs()) audit({ event: 'redeem', grant: seat.grant_id, seat: seat.id, outcome: 'error', code: 'key-not-reopened' });
   };
   const redeemRateLimitRetryMs = (
     peerKey: string,
@@ -437,8 +484,24 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
         if (!/^[A-Za-z0-9-]{8,64}$/.test(install)) return failed(refuseError('bad-install', 400, 'Missing device id.'));
         const name = String(body.name ?? '').replace(/[^\p{L}\p{N} ._'-]/gu, '').slice(0, 60) || 'member';
         const redeemKey = typeof body.redeemKey === 'string' && /^egr_[A-Za-z0-9_-]{32,64}$/.test(body.redeemKey) ? body.redeemKey : undefined;
+        // CLASS-REDEEM-REBIND-UNUSED — the device's answer was lost together with its retry key: it may take its own seats back, all of
+        // the code's seats or none, and only if nobody has used any of them. The provider is asked too: a key can be used without us.
+        const slot = `${code}\0${install}`;
+        for (let running = redeeming.get(slot); running; running = redeeming.get(slot)) {
+          if (!redeemKey || running.key !== redeemKey) { audit({ event, grant: primary.id, outcome: 'refused', code: 'busy', peer }); return refuse('busy'); }
+          await running.done;
+        }
+        let finished!: () => void;
+        redeeming.set(slot, { key: redeemKey, done: new Promise<void>((go) => { finished = go; }) });
+        const closed: ClosedKey[] = [];
+        try {
+        const seatsHere = [code, ...members.map((member) => member.code)].map((c) => ({ code: c, seat: deps.store.seatOfDevice(c, install) })).filter((s) => s.seat);
+        const lost = redeemKey && seatsHere.length > 0 && !seatsHere.some((s) => deps.store.holdsRetryKey(s.seat!, redeemKey))
+          && seatsHere.every((s) => deps.store.rebindable(s.code, install, policy.relay.redeemRebindMs));
+        const rebindMs = lost && await keysUnused(seatsHere.map((s) => s.seat!), closed) ? policy.relay.redeemRebindMs : 0;
         const redeemMember = async (memberCode: string, grant: GrantRow, reserved?: ReturnType<GrantStore['redeem']>): Promise<Response> => {
-          const r = reserved ?? deps.store.redeem(memberCode, install, name, redeemKey);
+          const r = reserved ?? deps.store.redeem(memberCode, install, name, redeemKey, rebindMs);
+          if (r.ok && r.rebound) audit({ event, grant: grant.id, seat: r.seat.id, outcome: 'ok', peer, detail: 'rebound' });
           if (!r.ok) { audit({ event, grant: grant.id, outcome: 'refused', code: r.refusal, peer }); return refuse(r.refusal); }
           const spec = policy.llmKeys[grant.provider];
           if (spec?.delivery === 'relay') {
@@ -526,6 +589,7 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
           unavailable: RefusalCode | null;
           reserved: ReturnType<GrantStore['redeem']> | null;
         }> = [];
+        try {
         deps.store.db.transaction(() => {
           for (const member of [{ code, grant_id: primary.id, provider: primary.provider }, ...members]) {
             const grant = deps.store.grant(member.grant_id)!;
@@ -533,9 +597,16 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
             const unavailable: RefusalCode | null = grant.status === 'paused' ? 'grant-paused'
               : grant.valid_from && Date.parse(grant.valid_from) > now() ? 'not-yet-open' : null;
             if (unavailable) { planned.push({ member, grant, unavailable, reserved: null }); continue; }
-            planned.push({ member, grant, unavailable: null, reserved: deps.store.redeem(member.code, install, name, redeemKey) });
+            planned.push({ member, grant, unavailable: null, reserved: deps.store.redeem(member.code, install, name, redeemKey, rebindMs) });
           }
+          // a seat taken back comes back whole: one part refused → no token of any part is replaced
+          if (rebindMs && planned.some((item) => item.reserved && !item.reserved.ok)) throw new RebindRefused();
         }).immediate();
+        } catch (err) {
+          if (!(err instanceof RebindRefused)) throw err;
+          audit({ event, grant: primary.id, outcome: 'refused', code: 'already-redeemed', peer });
+          return failed(refuse('already-redeemed'));
+        }
         // Provider I/O stays outside the write lock. Clean up fresh seats if minting throws.
         try {
           for (const item of planned) {
@@ -553,6 +624,8 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
           }
           throw err;
         }
+        // the same for a key that could not be made: not a partial success · a 5xx keeps the device's retry key, which owns the seats now
+        if (rebindMs && missing.length) return refuseError('unavailable', 503, 'Could not prepare your access right now — try again in a minute.');
         if (!seats.length && !firstFailure) return nothingWanted(skipped);
         if (!seats.length) {
           const response = firstFailure!;
@@ -560,6 +633,11 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
           return response.status < 500 ? failed(result) : result;
         }
         return json({ ...seats[0], seats, missing, ...(skipped.length ? { skipped } : {}) });
+        } finally {
+          for (const key of closed) await reopen(key).catch(() => { /* the answer stands */ });
+          redeeming.delete(slot);
+          finished();
+        }
       }
 
       if (url.pathname === '/v1/grant/me' && request.method === 'GET') {

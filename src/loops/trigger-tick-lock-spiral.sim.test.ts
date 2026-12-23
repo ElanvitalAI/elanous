@@ -276,7 +276,11 @@ test('supervisors/GOAL-LAND-REPAIR-45772-PROOF: the real full tick archives only
     archive.close();
   }
   const fullLog = readFileSync(join(state, 'loop-logs', 'elanous-loop-graph-trigger-tick.log'), 'utf8').trim().split('\n');
-  expect(JSON.parse(fullLog[1]).pruned).toMatchObject({ fires: 1, maxBytes: 250_000_000, sizePressure: false });
+  // #48594 emits tick-think-cap before completion; retention belongs to exactly one completed full pass.
+  const completed = fullLog.map(line => JSON.parse(line) as { pruned?: unknown })
+    .filter(row => row.pruned !== undefined);
+  expect(completed).toHaveLength(1);
+  expect(completed[0]!.pruned).toMatchObject({ fires: 1, maxBytes: 250_000_000, sizePressure: false });
 }, 60_000);
 
 test('retention: old terminal history goes in batches · the newest row per trigger and every open row stay', () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-WIN-UIA-RUNNER-PRODUCT": {
+      "expect": "green",
+      "reason": "Chat entry refuses unsafe Windows requests and reused approvals without further input.",
+      "greenSince": "RTCU-WIN-UIA-RUNNER-PRODUCT"
+    }
+  }
+}

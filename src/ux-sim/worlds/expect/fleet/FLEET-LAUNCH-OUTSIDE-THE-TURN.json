@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-LAUNCH-OUTSIDE-THE-TURN": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FLEET-LAUNCH-OUTSIDE-THE-TURN",
+      "reason": "The place node reserves batches and writes launch files under a short turn, then launches run side by side outside the turn while harvests, checkpoints, and other rounds proceed."
+    }
+  }
+}

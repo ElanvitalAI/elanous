@@ -10,7 +10,14 @@
 // Fakes: the fleet (spawn records the host and stops there), the remote dispatch, the host facts · seeds 1..2: the spot by tag /
 //   by the `preemptible` fact.
 // Literal expectations · no ssh · no LLM · no shadow mode.
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { loadFleetConductorPolicy } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { loadShipToHqPolicy } from '../../../worker/capsule-ship-to-hq.js';
+import { liveBatchRemote } from '../../../worker/fleet-batch-remote.js';
 import { loadFleetBatchPolicy, runFleetBatch, type BatchBodyKinds, type RunFleetBatchInput } from '../../../worker/fleet-batch.js';
+import { workerFleetPolicyPath } from '../../../worker/fleet-policy.js';
 import { isSpotHost } from '../../../kit/resource-facts/spot-host.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
@@ -70,7 +77,64 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       out = await remote({ 'hq-box': { idle: 9, working: 0 }, [spot]: { idle: 8, working: 0 } });
       if (calls.length || out.envelopes[0]?.state !== 'refused' || !out.envelopes[0]!.summary.includes('SPOT-DIRECT-BATCH-NO-HARVEST'))
         return simWorldFailure(JSON.stringify({ seed, calls, env: out.envelopes[0] }), 'a spot-only census is refused before launch');
-      ctx.recorder.event(`spot-direct-batch-seed-${seed}`, { spot, refused: true });
+
+      // ⑥ U1: with HQ harvest enabled (shipSpots), a spot capsule commit is fetched by HQ over SSH, plain-pushed, and opened as a draft PR
+      const uRoot = join(ctx.universeRoot, `u1-${seed}`);
+      const origin = join(uRoot, 'origin.git');
+      const hqRepo = join(uRoot, 'hq');
+      const spotHome = join(uRoot, 'spot-home');
+      const spotCheckout = join(spotHome, 'fleet-repo');
+      const ssh = join(uRoot, 'ssh');
+      mkdirSync(origin, { recursive: true }); mkdirSync(spotHome, { recursive: true });
+      const gitEnv = { ...process.env, GIT_AUTHOR_NAME: 'sim', GIT_AUTHOR_EMAIL: 'sim@sim', GIT_COMMITTER_NAME: 'sim', GIT_COMMITTER_EMAIL: 'sim@sim' };
+      const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', env: gitEnv }).trim();
+      git(origin, 'init', '-q', '--bare', '-b', 'main');
+      git(uRoot, 'clone', '-q', origin, spotCheckout);
+      git(spotCheckout, 'commit', '-q', '--allow-empty', '-m', 'base');
+      git(spotCheckout, 'push', '-q', 'origin', 'main');
+      git(uRoot, 'clone', '-q', origin, hqRepo);
+      const branch = `${loadShipToHqPolicy(workerFleetPolicyPath()).branchPrefix}spot-work-${seed}`;
+      git(spotCheckout, 'checkout', '-q', '-b', branch);
+      writeFileSync(join(spotCheckout, 'spot-work.ts'), `export const spotWork = ${seed};\n`);
+      git(spotCheckout, 'add', '-A');
+      git(spotCheckout, 'commit', '-q', '-m', 'spot work');
+      const commitHead = git(spotCheckout, 'rev-parse', 'HEAD');
+      git(spotCheckout, 'checkout', '-q', 'main');
+      writeFileSync(ssh, `#!/bin/sh\nwhile [ $# -gt 1 ]; do shift; done\ncd ${spotHome} && eval "$1"\n`);
+      chmodSync(ssh, 0o755);
+      const shipped = loadFleetConductorPolicy();
+      const conductorPolicy = { ...shipped, placement: { ...shipped.placement, remoteRepo: '~/fleet-repo' }, ship: { ...shipped.ship, gitSsh: ssh } };
+      const ghCalls: string[][] = [];
+      const gh = ((args: string[]) => {
+        ghCalls.push(args);
+        if (args[1] === 'list') return { ok: true, stdout: Buffer.from('[]'), stderr: Buffer.from('') };
+        return { ok: true, stdout: Buffer.from('https://github.com/acme/repo/pull/901\n'), stderr: Buffer.from('') };
+      }) as NonNullable<Parameters<typeof liveBatchRemote>[2]>['gh'];
+      const shipRemote = liveBatchRemote(origin, 1, {
+        policy: conductorPolicy, gh,
+        // The worker is synthetic: its brain availability is a fixed scene fact, not this server's logins.
+        pin: () => ({ account: null, why: 'scene brain', env: { ELANOUS_LLM_PROVIDER: 'fake', ELANOUS_LLM_MODEL: 'fake' } }),
+        exec: (argv) => {
+          const command = argv.at(-1)!;
+          if (command.includes('eln fleet batch --goals-file')) {
+            return spawn(process.execPath, ['-e', `let s='';process.stdin.on('data',c=>{s+=c;if(!s.includes('\\n'))return;const [g]=JSON.parse(s.split('\\n')[0]);console.log(JSON.stringify({envelopes:[{id:g.id,goal:g.goal,lane:'remote',workerId:'child-1',state:'done',summary:'CAPSULE_SHIP '+g.id+' branch=${branch} head=${commitHead}',left:[]}]}));process.exit(0);});`], { cwd: uRoot, env: gitEnv });
+          }
+          return spawn('sh', ['-c', command.replace(/^bash -lc /, 'sh -c ')], { cwd: uRoot, env: { ...gitEnv, HOME: spotHome } });
+        },
+      }, { shipSpots: true, repo: hqRepo, bodyKinds: KINDS, facts: { hosts: [{ host: spot, preemptible: true, health: 'healthy', source: 'ledger', cpus: 4, totalRamMb: 8192, freeRamMb: 6000, load1: 0, hq: false }] } as never });
+      out = await runFleetBatch({
+        goals: [{ id: 'impl', goal: 'Implement the cell' }], kind: 'child-harness', host: { hostname: 'hq-box', totalRamMb: 4096, freeRamMb: 0, cpus: 4, load1: 4 },
+        hqHost: 'hq-box', hqIdentity: 'hq', byHost: { 'hq-box': { idle: 9, working: 0 }, [spot]: { idle: 8, working: 0 } }, policy: loadFleetBatchPolicy(),
+        fleet: fleetOn('hq-box'), bodyKinds: KINDS, spotHost, remote: shipRemote,
+      });
+      const prCreate = ghCalls.find(a => a[0] === 'pr' && a[1] === 'create');
+      if (out.envelopes[0]?.state !== 'done' || !out.envelopes[0]!.summary.includes('pr=901') || !out.envelopes[0]!.summary.includes('via HQ')
+        || !prCreate?.includes('--draft'))
+        return simWorldFailure(JSON.stringify({ seed, env: out.envelopes[0], prCreate, ghCalls }), 'HQ harvests spot commit via SSH, plain-pushes, and opens draft PR');
+      const pushedHead = git(origin, 'rev-parse', `refs/heads/${branch}`);
+      if (pushedHead !== commitHead)
+        return simWorldFailure(JSON.stringify({ seed, pushedHead, commitHead }), 'HQ plain-pushed the spot commit to origin');
+      ctx.recorder.event(`spot-direct-batch-seed-${seed}`, { spot, refused: true, harvestedPr: 901 });
     }
     return { ok: true };
   },

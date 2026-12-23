@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-DESKTOP-LAYOUT-3DDA0F": {
+      "expect": "green",
+      "greenSince": "HOT-FILE-SPLIT-DESKTOP-LAYOUT-3DDA0F",
+      "reason": "Layout holds cell policy while the default mode and scale consumers load independent policy modules."
+    }
+  }
+}

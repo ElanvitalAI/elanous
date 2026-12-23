@@ -6,15 +6,16 @@ import { readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
 import { mainStatus, watchMainStatus } from './main-status.js';
 import { recordGreen } from './main-red-state.js';
 import { mainRedStatePath } from '../../kit/silence-sources/index.js';
-import { checkMainWebBuild } from './main-web-build.js';
+import { checkMainWebBuild, webBuildPath, type WebBuildRow } from './main-web-build.js';
+import { checkMainTypes } from './main-types.js';
 import type { MainVerifier } from './main-red-kpi.js';
+import { MAIN_GATE_LINE as unavailable } from './main-gate-ask.js';
 
 const pollMs = (root: string) => opsNumber('main-red.yaml#poll_sec', root) * 1000;
-const unavailable = 'Main verification gate host unavailable';
-async function report(root: string, now: Date, head: string, reason: unknown) {
+async function report(root: string, now: Date, head: string, reason: unknown, more: Record<string, unknown> = {}) {
   const { submitFailure } = await import('../../kit/failure-inbox/index.js');
   await submitFailure(unavailable, { kind: 'host', ref: 'fleet-capacity', by: 'TRAIN-MANAGER',
-    evidence: JSON.stringify({ head, reason: String(reason) }) }, root, +now);
+    evidence: JSON.stringify({ head, reason: String(reason), ...more }) }, root, +now);
 }
 
 // Serve, manager and the independent breach action contend for the same measurement.
@@ -48,9 +49,16 @@ export async function refreshMain(root: string, verifier: MainVerifier, stop?: A
       catch (error) { controller.abort(); console.error('Main verify lock unavailable', error); }
     }, pollMs(root));
     const before = readJson<{ checkedAt?: string }>(mainRedStatePath(root))?.checkedAt;
-    const run = await verifier.check(head, period * 60_000, signal);
+    const run = await verifier.check(head, opsNumber('main-red.yaml#check_limit_min', root) * 60_000, signal);
     if (signal.aborted || !lock.stillHeld()) return;
-    if (!run || ![0, 1].includes(run.rc) || run.out.includes('RATCHET_INCOMPLETE')) throw Error('No measured gate result');
+    // A missing or unfinished measurement is not evidence that the gate host is down.
+    // Report it once as unmeasured so the same head is not filed as a recurring host failure.
+    if (!run || ![0, 1].includes(run.rc) || run.out.includes('RATCHET_INCOMPLETE')) {
+      const { submitFailure } = await import('../../kit/failure-inbox/index.js');
+      await submitFailure('Main verification gate result unmeasured', { kind: 'host', ref: 'main-unmeasured:' + head,
+        by: 'TRAIN-MANAGER', evidence: JSON.stringify({ head, reason: 'No measured gate result' }) }, root, +clock());
+      return;
+    }
     if (gate.tip() === head) await gate.measured(head, run);
     // Moved tip: the verdict belongs to the measured commit, and only when no other writer (a merged repair, a newer check) wrote during the run.
     else if (readJson<{ checkedAt?: string }>(mainRedStatePath(root))?.checkedAt !== before) return;
@@ -77,6 +85,8 @@ export function serveMainStatus(root: string, verifier: MainVerifier) {
   const interval = pollMs(root);
   let active: { cancel: AbortController; done: Promise<void> } | undefined;
   let polling: Promise<void> | undefined;
+  const from = +verifier.clock();
+  let askedAt = 0;
   const sample = async () => {
     const fresh = await verifier.poll?.(interval);
     if (stop.signal.aborted) return;
@@ -91,7 +101,31 @@ export function serveMainStatus(root: string, verifier: MainVerifier) {
       active = { cancel, done };
     }
     if (verifier.web && /^[a-f0-9]{40}$/i.test(head)) void checkMainWebBuild(root, head, verifier.web).catch(console.error);
-    const { age, limit, status } = mainStatus(root, now, head);
+    if (verifier.types && /^[a-f0-9]{40}$/i.test(head)) void checkMainTypes(root, head, verifier.types).catch(console.error);
+    if (verifier.landed) void verifier.landed().catch(console.error);
+    const { age, limit, status, row } = mainStatus(root, now, head);
+    // MAIN-ASKS-FOR-A-GATE: no result for so long, whatever became of the checks. Told again at the pace of the check itself.
+    const without = Number.isFinite(age) ? age : (+now - from) / 60_000;   // never a result: counted from the start of this service
+    if (verifier.refusals && without > opsNumber('main-red.yaml#result_overdue_min', root) && +now - askedAt >= opsNumber('main-red.yaml#period_min', root) * 60_000) {
+      askedAt = +now;
+      const minutes = Math.round(without);
+      try {
+        await report(root, now, head, `No result for main for ${minutes} min`,
+          { ageMin: minutes, last: row?.head ?? null, refused: verifier.refusals() });
+      } catch (error) { console.error('Main gate request will retry', error); }
+    }
+    // The web screen: broken for as long is said the same way, once (12-23 23:54: 45 minutes, 42 records, nobody knew).
+    const web = readJson<WebBuildRow>(webBuildPath(root));
+    const since = web?.since ?? (web?.ok === false ? web.at : undefined);   // a row of an older version has no start
+    if (web && since && +now - Date.parse(since) > opsNumber('main-red.yaml#result_overdue_min', root) * 60_000) {
+      const { openMsgStore } = await import('../../msg/msg-store.js'), { appendOnce } = await import('../../msg/append-once.js');
+      mkdirSync(join(root, 'msg'), { recursive: true });
+      const mail = openMsgStore(join(root, 'msg', 'messages.db'));
+      try {
+        appendOnce(mail, `main-web-broken:${since}`, () => ({ from: 'TRAIN-MANAGER', to: 'TC', intent: 'request', needsAck: true, refs: ['main-web-build'],
+          body: `Main cannot build the web screen since ${since}. Last tried commit ${web.commit}. The failure inbox has the build output (ref main-web-build).` }));
+      } catch (error) { console.error('Web build notice will retry', error); } finally { mail.close(); }
+    }
     const samples = (readJson<{ samples: (number | null)[] }>(file)?.samples ?? []).slice(1 - Math.ceil(3_600_000 / interval));
     samples.push(Number.isFinite(age) && age >= 0 ? age : null);
     const sorted = samples.filter((x): x is number => x !== null).sort((a, b) => a - b);

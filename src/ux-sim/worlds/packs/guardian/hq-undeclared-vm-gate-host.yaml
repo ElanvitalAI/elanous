@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: HQ-UNDECLARED-VM-GATE-HOST
+    module: src/ux-sim/sim-world/guardian/hq-undeclared-vm-gate-host.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-COORD-REQUEST-TO-CELLS-PROOF": {
+      "expect": "green",
+      "greenSince": "COORD-REQUEST-TO-CELLS",
+      "reason": "A real inbox request registers three distinct unowned repair cells and a repeated request preserves their original sources."
+    }
+  }
+}

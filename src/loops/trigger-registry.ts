@@ -32,7 +32,7 @@ import { debug } from '../debug/log.js';
 import { nextLoopWindow, previousLoopFire, triggerTickSchedule } from './schedule-due.js';
 import { registerGraphTriggerDispatchBinding } from './graph-trigger-dispatch-lease.js';
 import { evaluatePredicate, type ConditionProbes, type Predicate } from './trigger-conditions.js';
-import { lateIncident, readLateness } from './trigger-lateness.js';
+import { lateIncident, medianRunMin, readLateness } from './trigger-lateness.js';
 import { graphDigest, type parseMemoPolicy, readMemoStreak, warnMemo, ensureTriggerHealth, loadTriggerHealthPolicy, notifyTriggerHealth, readTriggerExceptionStreak, repairsLastHour, syncTriggerHealth, TRIGGER_HEALTH_DOMAIN } from './trigger-memo.js';
 import { clipWhy, NO_REASON } from '../graph-runner/failure-reason.js';
 import type { OutcomeProbe } from './outcome-alarms.js';
@@ -60,6 +60,7 @@ export interface HqTickGate { run: boolean; reason: string; holder?: string; gen
 
 import { cardTarget, incident, recordChange, validateGroup, validateOwner, type Reason } from './trigger-accountability.js';
 import { loadRunTimeoutPolicy, sizeGroupOf, type GroupBudget } from './trigger-launch.js';
+import { coveredRetriesStepAside } from './trigger-retry-aside.js';
 
 export interface TriggerRow extends TriggerDecl {
   declaredOwner?: string;
@@ -102,6 +103,8 @@ export interface TickRunResult { status: string; runId: string; error?: string }
 export interface TriggerLauncher {
   /** The package root pinned for this tick (realpath of the install · null = unresolvable now → every launch defers). */
   root: string | null;
+  /** The graph file one trigger runs from. Absent = the shipped path under `root`. */
+  graphPath?(file: string): string;
   timeouts: RunTimeoutPolicy;
   /** Start the detached runner of one claimed launch row; never waits for the run. */
   start(launch: LaunchRow): Promise<LaunchedProcess>;
@@ -124,7 +127,9 @@ export interface TriggerTickDeps {
   saturation?: ReturnType<typeof tickLoadPolicy>['saturation'] & { subject: string };
   tickThink?: { ceiling: number; report: (row: object) => void };
   council?: ReturnType<typeof tickLoadPolicy>['council'];
-  tickStages?: ReadonlyMap<string, { name: string; max: number; dedicated?: boolean }>;
+  tickStages?: ReadonlyMap<string, { name: string; max: number; dedicated?: boolean; first?: string }>;
+  /** SHORT-RUNS-OWN-LANE: loops whose runs are short wait in a lane of their own · absent = one queue for all */
+  tickShort?: ReturnType<typeof tickLoadPolicy>['short'];
   now: () => Date;
   /** Run one graph for a window; the engine never spawns on its own so sims inject a virtual runner. */
   runGraph: (decl: TriggerDecl, input: TriggerRunInput, runId: string) => Promise<TickRunResult>;
@@ -165,6 +170,8 @@ export interface TriggerTickDeps {
   launcher?: TriggerLauncher;
   /** TRIGGER-LAUNCH-CAP: this tick's start-rate gate (set by tickTriggers from timeouts.startRate · absent = unbounded). */
   launchBudget?: StartRateGate;
+  /** SHED-KEEPS-ITS-ORDER: the graphs the start gate held back in this pass, with the reason. */
+  launchHeld?: Map<string, string>;
   launchGroups?: LaunchGroups;
   /** TRIGGER-ROW-ISOLATE: per-trigger process boundary for rows that keep holding the tick. Absent = every row in-process. */
   isolate?: RowIsolateDeps;
@@ -202,7 +209,7 @@ export interface TickEvent {
   cause?: FireCause;
   graphId: string;
   window?: string;
-  event: 'fired' | 'deduped' | 'stale-skipped' | 'memo-skipped' | 'done' | 'retry-scheduled' | 'exception' | 'cutover' | 'cutover-failed' | 'goal-pending'
+  event: 'fired' | 'deduped' | 'refused' | 'stale-skipped' | 'memo-skipped' | 'done' | 'retry-scheduled' | 'exception' | 'cutover' | 'cutover-failed' | 'goal-pending'
     | 'expired' | 'cooldown-held' | 'max-wait-card' | 'condition-error' | 'outcome-alarm' | 'unknown-alarm'
     | 'skipped-in-flight' | 'stale-in-flight' | 'hq-fenced' | 'quiet-window-skipped' | 'retry-read-error' | 'retry-write-error'
     | 'launched' | 'deferred' | 'run-timeout' | 'run-lost' | 'shed' | 'supervisor-starved' | 'launch-cap'
@@ -283,6 +290,7 @@ export function openTriggerRegistry(stateRoot: string, packageRoot = PACKAGE_ROO
   )`);
   // TRIGGER-PRED-ABSENCE-MISMATCH: the predicate's evaluation memory (a `mismatch` streak) — JSON, one row per trigger.
   try { db.exec('ALTER TABLE graph_trigger_conditions ADD COLUMN pred_memo TEXT'); } catch { /* already there */ }
+  try { db.exec('ALTER TABLE graph_trigger_conditions ADD COLUMN fire_window TEXT'); } catch { /* already there */ }
   // OUTCOME-DONE-ALARMS: the latest outcome reading per graph ⊕ the episode it is in ⊕ the last alarm (dedupe).
   db.exec(`CREATE TABLE IF NOT EXISTS graph_trigger_outcomes (
     graph_id TEXT PRIMARY KEY,
@@ -458,7 +466,7 @@ export function changeTrigger(db: Database, id: string, field: 'owner' | 'group'
  * New triggers start in `shadow` when they declare a legacy path, otherwise `live`. With the default
  * `cutoverAfter` 0 the shadow row only lasts until the next tick, which disables the legacy path and then runs live.
  */
-export function registerTrigger(db: Database, decl: TriggerDecl, options: { now?: Date; update?: boolean; packageRoot?: string; expectedLiveSha?: string } = {}): { created: boolean; updated: boolean; row: TriggerRow; retired: string[] } {
+export function registerTrigger(db: Database, decl: TriggerDecl, options: { now?: Date; update?: boolean; packageRoot?: string; expectedLiveSha?: string; expectedOwner?: string; onRegistered?: (updated: boolean) => void } = {}): { created: boolean; updated: boolean; row: TriggerRow; retired: string[] } {
   decl = { ...decl, file: stableTriggerFile(decl.file, options.packageRoot ?? PACKAGE_ROOT) };
   const json = JSON.stringify(decl);
   const declSha = sha(json);
@@ -469,6 +477,8 @@ export function registerTrigger(db: Database, decl: TriggerDecl, options: { now?
     if (options.expectedLiveSha !== undefined && (existing?.decl_sha !== options.expectedLiveSha || existing?.stage !== 'live'))
       throw new Error('Trigger changed since drift observation; retain the existing owner handoff');
     const before = existing ? rowFrom(existing, db) : undefined;
+    if (options.expectedOwner !== undefined && before?.owner !== options.expectedOwner)
+      throw new Error('Trigger owner changed since drift observation; retain the existing owner handoff');
     let created = false; let updated = false;
     if (!existing) {
       db.query(`INSERT INTO graph_trigger_registry (graph_id, decl_json, decl_sha, stage, shadow_successes, registered_at, updated_at)
@@ -492,6 +502,7 @@ export function registerTrigger(db: Database, decl: TriggerDecl, options: { now?
       if (row.owner !== decl.owner) validateOwner(row, row.owner);
       admitCron(db, row, before);
     }
+    options.onRegistered?.(updated);
     db.exec('COMMIT');
     debug.log('loops.trigger-registry', 'register', { graphId: decl.graphId, created, updated, stage: row.stage, retired });
     return { created, updated, row, retired };
@@ -722,7 +733,7 @@ function memoSkip(db: Database, row: TriggerRow, deps: TriggerTickDeps, reason: 
   // Failures must never hide behind memo-skipped; only identical successful (`done`) runs skip.
   if (!repeated || repeated.last.status !== 'done') return null;
   const { last, streak, interval } = repeated;
-  const graphPath = pinnedGraphPath(deps.launcher.root, row.file);
+  const graphPath = deps.launcher.graphPath?.(row.file) ?? pinnedGraphPath(deps.launcher.root, row.file);
   const modified = statSync(graphPath, { throwIfNoEntry: false })?.mtimeMs;
   // An edit is EITHER a content change (digest differs, whatever the mtime) OR a moved mtime (forward or back, same bytes).
   // A row launched before these columns (NULL digest or mtime) is treated as changed: the next window runs once and records both.
@@ -930,7 +941,7 @@ function supervisorStarvation(db: Database, rows: readonly TriggerRow[], deps: T
 async function launch(db: Database, row: TriggerRow, window: string, attempt: number, input: TriggerRunInput,
   launcher: TriggerLauncher, deps: TriggerTickDeps, events: TickEvent[], cause: FireCause, liveness: string | null): Promise<void> {
   const now = deps.now(); const at = now.toISOString();
-  const graphPath = launcher.root ? pinnedGraphPath(launcher.root, row.file) : null;
+  const graphPath = launcher.root ? launcher.graphPath?.(row.file) ?? pinnedGraphPath(launcher.root, row.file) : null;
   const defer = (why: string, retryAt: string, detail = why): void => {
     if (!setFire(db, row.graphId, window, { status: 'retry-wait', attempt: attempt - 1, next_retry_at: retryAt, run_id: null, error: `deferred: ${why}` }, at, { status: 'running', attempt })) return;
     events.push({ graphId: row.graphId, window, event: 'deferred', cause, detail: `${detail} — retry at ${retryAt}, attempt not spent` });
@@ -963,9 +974,12 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
     // The open-run slot check still applies the graph's own lane and supervisor classification.
     const supervisor = attempt <= 1 && (launcher.timeouts.reserve?.graphs.includes(row.graphId) ?? false);
     const capacity = attempt <= 1 && (launcher.timeouts.startRate?.capacityReserve?.includes(row.graphId) ?? false);
+    // SHED-KEEPS-ITS-ORDER: under the load brake the listed graphs take any free start, a retry too, but none over the brake's total (12-23
+    // 10:00–12:20: two starts a minute were left for some 30 supervisors, and the conductor that places the fleet's work finished 3 of 22 windows).
+    const ahead = shedFirst(deps).includes(row.graphId);
     // TRIGGER-START-RATE-DEFERS-GATE-DESK: a desk or train first attempt takes the supervisor start share ahead of the others.
     const priority = attempt <= 1 && (launcher.timeouts.startRate?.priorityReserve?.includes(row.graphId) ?? false);
-    const reservedStart = supervisor || capacity || priority;
+    const reservedStart = supervisor || capacity || priority || ahead;
     // GATE-DESK-DISPATCH-STARVED: a reflex run (bounded by reflex_lane.max ⊕ its run cap) skips the start gate when the pack says so —
     // in the ordinary share it sat behind every reserve start of the pass (gate-desk 0 passes 02:56Z→03:40Z 12-11).
     const startExempt = lane === 'reflex' && !!launcher.timeouts.reflex?.startRateExempt;
@@ -974,7 +988,7 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
     const groupVerdict = startExempt || reservedStart ? null : deps.launchGroups?.admit(row) ?? null;
     groupRef.v = groupVerdict?.group ?? null;
     const groupRefused = groupVerdict?.refused ?? null;
-    let capped = startExempt ? null : groupRefused ?? deps.launchBudget?.admit(reservedStart, capacity, priority) ?? null;
+    let capped = startExempt ? null : groupRefused ?? deps.launchBudget?.admit(reservedStart, capacity || ahead, priority) ?? null;
     // TRIGGER-ORDINARY-SHARE-STARVATION C3: an ordinary trigger refused `starved_after` windows in a row since its last start gets one
     // start over the share — while the shared ledger holds fewer than force_max forced starts in the start_rate window (re-read inside
     // the claim transaction · recorded with the claim). Only the start gate is passed over: the lane / hq_max check below still holds.
@@ -985,14 +999,15 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
     // waiting starved_after whole windows only feeds the load (12-14 04:27–04:57Z: four spot windows coalesced while msb1 dropped
     // out · the spot door ran 05:14). The same force_max bound holds; supervisors keep their own share and are never forced.
     // A group over its own budget is not starved by others — its members are not forced over the share (split the group instead).
-    if (capped && !groupRefused && (!reservedStart || capacity) && aging && launcher.timeouts.startRate) {
+    // A graph that goes first already takes any free start of the brake; a forced one would come on top of its total.
+    if (capped && !groupRefused && !ahead && (!reservedStart || capacity) && aging && launcher.timeouts.startRate) {
       const streak = capDeferredSinceLastStart(db, row.graphId);
       const starvedAfter = capacity ? 0 : aging.starvedAfter;
       if (streak >= starvedAfter && recentForcedStarts(db, deps.now().getTime(), launcher.timeouts.startRate.windowSec) < aging.forceMax) {
         forcedRef.v = { streak, refused: capped, starvedAfter }; capped = null;
       }
     }
-    if (capped) { defer(capped, at); return true; }
+    if (capped) { deps.launchHeld?.set(row.graphId, capped); defer(capped, at); return true; }
     const verdict = admitLaneLaunch(launcher.timeouts, row.graphId, lane, slotHolders(db, launcher).filter(h => !deps.tickStages?.get(h.graphId)?.dedicated), attempt);
     if (verdict.ok) return false;
     defer(verdict.why, at);
@@ -1122,9 +1137,18 @@ async function fail(db: Database, row: TriggerRow, window: string, attempt: numb
   const now = deps.now();
   const at = now.toISOString();
   // An event producer with its own recovery clock owns retries across registry restarts.
-  const fire = db.query<{ event_input: string | null }, [string, string]>(
-    'SELECT event_input FROM graph_trigger_fires WHERE graph_id=? AND window=?').get(row.graphId, window);
+  const fire = db.query<{ event_input: string | null; run_id: string | null; dispatched_at: string | null; updated_at: string }, [string, string]>(
+    'SELECT event_input, run_id, dispatched_at, updated_at FROM graph_trigger_fires WHERE graph_id=? AND window=?').get(row.graphId, window);
   const managed = fire?.event_input && JSON.parse(fire.event_input).recovery_key;
+  // RAIL-REFUSED-NOT-RETRIED: 12-23 14:35 the rail refused a request nobody had decided, tried it again 15 min later, and installed the few
+  // PRs that had an `auto` decision by then, six seconds before the vote on the whole build. The decision itself sends the next request.
+  const refusal = row.condition?.refusedAs?.find(words => why.includes(words));
+  if (refusal) {
+    if (!setFire(db, row.graphId, window, { status: 'stale-skipped', next_retry_at: null, error: `refused, not tried again: ${why}` }, at, { status: 'running', attempt })) return;
+    events.push({ graphId: row.graphId, window, event: 'refused', detail: why });
+    debug.log('loops.trigger-registry', 'refused-not-retried', { graphId: row.graphId, window, attempt, why });
+    return;
+  }
   if (attempt < row.maxAttempts && !options.final && !managed) {
     const backoff = row.backoffSec[Math.min(attempt - 1, row.backoffSec.length - 1)] ?? 60;
     try {
@@ -1147,8 +1171,12 @@ async function fail(db: Database, row: TriggerRow, window: string, attempt: numb
     debug.log('loops.trigger-registry', 'retry-write-error', { graphId: row.graphId, window, attempt, why: msg }, { level: 'warn' });
     return;
   }
+  const launchRow = fire?.run_id ? readLaunch(db, fire.run_id) : null;
+  const runId = fire?.run_id ?? 'none';
+  const runAt = launchRow?.startedAt ?? fire?.dispatched_at ?? fire?.updated_at ?? at;
   const streak = readTriggerExceptionStreak(db, row.graphId);
   const body = `[graph-trigger exception] ${row.graphId} window ${window} (${row.stage}) failed ${attempt}/${row.maxAttempts} attempts: ${why}. `
+    + `Run: ${runId} at ${runAt}. `
     + `Consecutive exceptions: ${streak.count}, first recorded: ${streak.firstAt ?? 'unknown'}. `
     + `Goal: ${row.goal.kind} ${row.goal.path}. Re-run: eln loop trigger retry ${row.graphId} --window ${window}`
     + (row.supervisor ? `. Owner supervisor: loop:${row.supervisor}` : '');
@@ -1346,12 +1374,74 @@ async function inFlightHold(open: OpenRun[], row: TriggerRow, deps: TriggerTickD
   return false;
 }
 
-interface ConditionState { fired_key: string | null; last_fire_at: string | null; max_wait_done: string | null; pred_memo: string | null; last_eval_at: string | null; last_met: number | null }
+interface ConditionState { fired_key: string | null; last_fire_at: string | null; max_wait_done: string | null; pred_memo: string | null; last_eval_at: string | null; last_met: number | null; fire_window: string | null }
 
-/** Claim a condition fire with compare-and-set on the state row, so two concurrent ticks fire one run. */
-function claimConditionFire(db: Database, graphId: string, prev: ConditionState, next: { key: string; at: string }): boolean {
-  return db.query(`UPDATE graph_trigger_conditions SET fired_key = ?, last_fire_at = ? WHERE graph_id = ?
-    AND fired_key IS ? AND last_fire_at IS ?`).run(next.key, next.at, graphId, prev.fired_key, prev.last_fire_at).changes === 1;
+/**
+ * Claim a condition fire and insert its fire row in one transaction. The CAS on the state row still lets only one of
+ * two concurrent ticks win. Committing `last_fire_at` before the fire row existed left a claim with no run: a crash in
+ * that gap, then a restart, hit `if (cond.maxWaitAt && state.last_fire_at) return` and never fired again.
+ * `fire.updatedAt` is the real creation instant of the fire row (distinct from `next.at`, which may be a past
+ * `maxWaitAt` deadline) so a concurrent tick during late recovery does not mistake the fresh `running` row for stale.
+ */
+function claimConditionFire(db: Database, graphId: string, prev: ConditionState, next: { key: string; at: string },
+  fire: { window: string; stage: string; updatedAt: string; reason: string; cause: string; eventInput: string | null }): boolean {
+  return db.transaction(() => {
+    const claimed = db.query(`UPDATE graph_trigger_conditions SET fired_key = ?, last_fire_at = ?, fire_window = ? WHERE graph_id = ?
+      AND fired_key IS ? AND last_fire_at IS ?`).run(next.key, next.at, fire.window, graphId, prev.fired_key, prev.last_fire_at).changes === 1;
+    if (!claimed) return false;
+    const inserted = db.query(`INSERT OR IGNORE INTO graph_trigger_fires (graph_id, window, stage, status, attempt, updated_at, reason, cause, event_input)
+      VALUES (?, ?, ?, 'running', 1, ?, ?, ?, ?)`).run(graphId, fire.window, fire.stage, fire.updatedAt, fire.reason, fire.cause, fire.eventInput).changes === 1;
+    // INSERT OR IGNORE does not raise, so a window that already fired would commit the claim alone. Aborting here
+    // rolls the claim back with it; the caller then re-reads and un-claims only a claim that won the race afterwards.
+    if (!inserted) throw new Error('condition fire window already taken');
+    return true;
+  }).immediate();
+}
+
+/** The absolute deadline, or the relative one measured from the last fire (else registration). */
+function deadlineOf(cond: ConditionDecl, state: ConditionState, row: TriggerRow): string | null {
+  if (cond.maxWaitAt) return cond.maxWaitAt;
+  if (cond.maxWaitMin === undefined) return null;
+  const base = state.last_fire_at ?? row.registeredAt;
+  return new Date(Date.parse(base) + cond.maxWaitMin * 60_000).toISOString();
+}
+
+/**
+ * A claim that committed without its fire row (a process that stopped on the old non-atomic path) is not a fire.
+ * Drop it so the edge is pending again. Identify the claim's own fire (by `fire_window` when recorded, else a fire
+ * row at or after `last_fire_at`'s minute bucket) rather than any historical fire of the graph, so a graph with prior
+ * fire history still recovers a later orphan claim while an already-advanced phase is never run twice.
+ */
+function releaseOrphanConditionClaim(db: Database, graphId: string, state: ConditionState): boolean {
+  if (!state.last_fire_at) return false;
+  if (state.fire_window) {
+    if (db.query('SELECT 1 FROM graph_trigger_fires WHERE graph_id = ? AND window = ? LIMIT 1').get(graphId, state.fire_window)) return false;
+  } else {
+    const fireMs = Date.parse(state.last_fire_at);
+    if (!Number.isFinite(fireMs)) return false;
+    const minWindow = new Date(Math.floor(fireMs / 60_000) * 60_000).toISOString();
+    if (db.query('SELECT 1 FROM graph_trigger_fires WHERE graph_id = ? AND window >= ? LIMIT 1').get(graphId, minWindow)) return false;
+  }
+  return db.query(`UPDATE graph_trigger_conditions SET fired_key = NULL, last_fire_at = NULL, fire_window = NULL
+    WHERE graph_id = ? AND fired_key IS ? AND last_fire_at IS ?`).run(graphId, state.fired_key, state.last_fire_at).changes === 1;
+}
+
+/** Before the due retries of this tick, so a retry a newer request covers never runs ahead of it, whether another run is on or not. */
+async function stepAside(db: Database, row: TriggerRow, deps: TriggerTickDeps, events: TickEvent[]): Promise<void> {
+  const cond = row.condition;
+  if (!cond?.coalescePending || !db.query("SELECT 1 FROM graph_trigger_fires WHERE graph_id = ? AND status = 'retry-wait'").get(row.graphId)) return;
+  const state = db.query('SELECT fired_key, last_fire_at FROM graph_trigger_conditions WHERE graph_id = ?').get(row.graphId) as { fired_key: string | null; last_fire_at: string | null } | null;
+  let pending: { key: string; fields: Record<string, unknown> } | undefined;
+  try {
+    // A look only: the condition step below still owns this request, its cooldown and its memo.
+    const seen = deps.probes && await evaluatePredicate(cond.predicate, deps.probes, { expand: s => expandTemplate(s, deps.vars, deps.now().toISOString(), row.timeZone),
+      sinceIso: state?.last_fire_at ?? row.registeredAt, memo: {} });
+    if (seen && seen.eventInput && !state?.fired_key?.split('&').includes(seen.eventInput.key)) pending = seen.eventInput;
+  } catch (error) { debug.log('loops.trigger-registry', 'step-aside-unread', { graphId: row.graphId, why: String(error) }, { level: 'warn' }); }
+  for (const window of coveredRetriesStepAside(db, row.graphId, cond, deps.now().toISOString(), pending)) {
+    events.push({ graphId: row.graphId, window, event: 'stale-skipped', detail: 'a newer request covers this retry' });
+    debug.log('loops.trigger-registry', 'retry-stepped-aside', { graphId: row.graphId, window, pending: pending?.key ?? null });
+  }
 }
 
 /**
@@ -1362,7 +1452,7 @@ async function conditionStep(db: Database, row: TriggerRow, cond: ConditionDecl,
   const now = deps.now();
   const at = now.toISOString();
   db.query('INSERT OR IGNORE INTO graph_trigger_conditions (graph_id) VALUES (?)').run(row.graphId);
-  const state = db.query('SELECT fired_key, last_fire_at, max_wait_done, pred_memo, last_eval_at, last_met FROM graph_trigger_conditions WHERE graph_id = ?').get(row.graphId) as ConditionState;
+  const state = { ...db.query('SELECT fired_key, last_fire_at, max_wait_done, pred_memo, last_eval_at, last_met, fire_window FROM graph_trigger_conditions WHERE graph_id = ?').get(row.graphId) as ConditionState };
   if (cond.edgeRecheckMin !== undefined) {
     if (state.last_eval_at && now.getTime() - Date.parse(state.last_eval_at) < cond.edgeRecheckMin * 60_000) return;
     // Reserve this evaluation before awaiting probes; simultaneous ticks cannot evaluate or fire it twice.
@@ -1400,6 +1490,13 @@ async function conditionStep(db: Database, row: TriggerRow, cond: ConditionDecl,
       return;
     }
   }
+  // An absolute phase clock treats last_fire_at as «already advanced». A claim with no fire row never advanced —
+  // release it before the edge and the fallback clock, or a restart returns forever from that guard.
+  if (cond.maxWaitAt && releaseOrphanConditionClaim(db, row.graphId, state)) {
+    state.last_fire_at = null;
+    state.fired_key = null;
+    state.fire_window = null;
+  }
   const sinceFire = !cond.cooldownFile && state.last_fire_at ? now.getTime() - Date.parse(state.last_fire_at) : Infinity;
   const fire = async (key: string, reason: string, cause: FireCause) => {
     const window = new Date(Math.floor(now.getTime() / 60_000) * 60_000).toISOString();
@@ -1419,20 +1516,30 @@ async function conditionStep(db: Database, row: TriggerRow, cond: ConditionDecl,
         return;
       }
     }
-    if (!claimConditionFire(db, row.graphId, state, { key, at })) { events.push({ graphId: row.graphId, window, event: 'deduped', detail: 'another tick claimed this edge' }); return; }
     // Snapshot the matching event for retries. A clock edge must never reuse an old target.
     const event = cause === 'predicate' ? result?.eventInput : undefined;
     const eventInput = event && !state.fired_key?.split('&').includes(event.key) ? JSON.stringify(event.fields) : null;
-    const inserted = db.query(`INSERT OR IGNORE INTO graph_trigger_fires (graph_id, window, stage, status, attempt, updated_at, reason, cause, event_input)
-      VALUES (?, ?, ?, 'running', 1, ?, ?, ?, ?)`).run(row.graphId, window, row.stage, at, reason, cause, eventInput).changes === 1;
-    const unclaim = () => db.query(`UPDATE graph_trigger_conditions SET fired_key = ?, last_fire_at = ?, max_wait_done = ?
+    // The claim and the fire row commit together. A crash before this returns leaves the previous state, so a restart
+    // evaluates the edge again instead of keeping a claim that never ran.
+    // An absolute phase clock anchors the claim at its deadline, not the tick time. The deadline is already past on
+    // the tick that recovers a claim left without a fire row; stamping `now` there would leave the same deadline due
+    // again and advance the phase twice.
+    const claimedAt = cond.maxWaitAt && cause === 'max-wait' ? deadlineOf(cond, state, row) ?? at : at;
+    let claimed = false;
+    try {
+      claimed = claimConditionFire(db, row.graphId, state, { key, at: claimedAt },
+        { window, stage: row.stage, updatedAt: at, reason, cause, eventInput });
+    } catch (error) {
+      // A window already fired aborts the claim transaction, so the claim rolls back with the ignored insert.
+      if (!(error instanceof Error) || !error.message.startsWith('condition fire window already taken')) throw error;
+    }
+    if (!claimed) { events.push({ graphId: row.graphId, window, event: 'deduped', detail: 'another tick claimed this edge' }); return; }
+    const unclaim = () => db.query(`UPDATE graph_trigger_conditions SET fired_key = ?, last_fire_at = ?, max_wait_done = ?, fire_window = ?
       WHERE graph_id = ? AND fired_key = ? AND last_fire_at = ?`)
-      .run(state.fired_key, state.last_fire_at, state.max_wait_done, row.graphId, key, at);
-    // A neutral window or a second edge inside the same minute window (fire rows are per minute) leaves the condition
-    // pending: un-claim so the next tick fires it — otherwise the new key is consumed with no run (lost edge).
-    if (inserted) { await dispatch(db, row, window, 1, deps, events, false, unclaim); return; }
-    unclaim();
-    events.push({ graphId: row.graphId, window, event: 'deduped', detail: `edge ${key} deferred to the next minute (window already fired)` });
+      .run(state.fired_key, state.last_fire_at, state.max_wait_done, state.fire_window, row.graphId, key, claimedAt);
+    // A window that already fired aborts the claim above, so this row is the one just inserted. Dispatch it; a memo
+    // skip releases the claim so the edge stays pending instead of being consumed with no run.
+    await dispatch(db, row, window, 1, deps, events, false, unclaim);
   };
   if (result?.blocked) {
     const key = `blocked:${result.key}`;
@@ -1458,8 +1565,7 @@ async function conditionStep(db: Database, row: TriggerRow, cond: ConditionDecl,
   }
   // Fallback clock. An absolute phase clock (maxWaitAt) only matters until the phase has advanced once.
   if (cond.maxWaitAt && state.last_fire_at) return;
-  const base = state.last_fire_at ?? row.registeredAt;
-  const deadline = cond.maxWaitAt ?? (cond.maxWaitMin !== undefined ? new Date(Date.parse(base) + cond.maxWaitMin * 60_000).toISOString() : null);
+  const deadline = deadlineOf(cond, state, row);
   if (!deadline || now.getTime() < Date.parse(deadline)) return;
   const waitKey = `max-wait@${deadline}`;
   const evidence = result?.evidence ?? 'predicate could not be measured';
@@ -1554,6 +1660,12 @@ function launchGroups(db: Database, rows: readonly TriggerRow[], rate: StartRate
   };
 }
 
+const aheadLimit = (): Promise<void> => new Promise(r => setTimeout(r, 2_000));   // one that hangs holds nobody else for longer than this
+/** The graphs that go first while the load brake is on (start_rate.shed.first) · none without the brake. */
+function shedFirst(deps: TriggerTickDeps): readonly string[] {
+  return deps.launchBudget?.summary().shedding ? deps.launcher?.timeouts.startRate?.shed?.first ?? [] : [];
+}
+
 function lastLaunchStarts(db: Database): Map<string, string> {
   ensureLaunchTable(db);
   const rows = db.query('SELECT graph_id, MAX(started_at) AS m FROM graph_trigger_launches GROUP BY graph_id').all() as Array<{ graph_id: string; m: string }>;
@@ -1589,7 +1701,83 @@ function occupiedTick(deps: TriggerTickDeps, graphId: string) {
 // The full pass, emitters and --only children share the host registry. Read
 // both ledgers INSIDE the immediate transaction which publishes the reservation.
 // A graph can report done before its process group empties, so retain its PID.
+const FIRST_ASK_FRESH_MS = 15 * 60_000; // not-policy: a waiting graph asks again on every pass (2 to 5 min); one that stopped asking no longer waits
 function tickRoom(db: Database, deps: TriggerTickDeps, graphId: string | undefined, isolated: boolean) {
+  const use = laneUse(db, deps, graphId, isolated);
+  if (!use) return null;
+  if ('held' in use) return use.held;
+  const { target, used, limit } = use;
+  // The cron window can predate the first refusal. Persist that refusal across
+  // retries, coalescing and wrapper-only deferrals inside the reservation lock.
+  if (graphId !== undefined && target !== 'reflex') {
+    if (used >= limit) db.query('INSERT OR IGNORE INTO tick_waits VALUES (?, ?)').run(graphId, deps.now().toISOString());
+    else db.query('DELETE FROM tick_waits WHERE graph = ?').run(graphId);
+  }
+  // The graph the share names `first` takes a freed slot before the others for as long as it keeps asking. `tick_waits` keeps the first
+  // refusal, so the last one is recorded apart.
+  const first = typeof target === 'object' ? target.first : undefined;
+  if (first && graphId === first) {
+    if (used >= limit) db.query('INSERT OR REPLACE INTO tick_asks VALUES (?, ?)').run(first, deps.now().toISOString());
+    else db.query('DELETE FROM tick_asks WHERE graph = ?').run(first);
+  } else if (used < limit && first && graphId !== undefined) {
+    const ask = db.query('SELECT at FROM tick_asks WHERE graph = ?').get(first) as { at: string } | null;
+    if (ask && deps.now().getTime() - Date.parse(ask.at) < FIRST_ASK_FRESH_MS) return `run_concurrency.${(target as { name: string }).name}_share: ${first} goes first`;
+  }
+  if (used < limit) return null;
+  if (typeof target === 'object') return `run_concurrency.${target.name}_share: ${used}/${limit} children`;
+  return target === 'reflex' ? `run_concurrency.reflex_lane.max=${limit} reached (${used} children)`
+    : `run_concurrency.tick_spawn: ${used}/${limit} children`;
+}
+
+const SHORT = 'short';
+/** SHORT-RUNS-OWN-LANE: every loop of the ordinary queue whose last runs were short (median), or that never ran, shares the short slots. A run
+ *  that is over the limit now is a long one from this moment, so it gives its short slot back. Loops with a slot of their own are not touched. */
+function withShortLane(db: Database, deps: TriggerTickDeps, rows: readonly TriggerRow[], load1: number | null): TriggerTickDeps['tickStages'] {
+  const p = deps.tickShort;
+  if (!p || deps.tickLimit === undefined) return deps.tickStages;
+  const now = deps.now().getTime(), stages = new Map(deps.tickStages);
+  const over = new Set(openLaunches(db).filter(l => now - Date.parse(l.startedAt) > p.limitMs).map(l => l.graphId));
+  const lane = { name: SHORT, max: load1 === null || load1 > p.busyLoad1 ? p.busyMax : p.max, dedicated: true };
+  for (const { graphId, lane: own } of rows)
+    if (own !== 'reflex' && !stages.has(graphId) && !over.has(graphId) && (medianRunMin(db, graphId, p.lastRuns) ?? 0) * 60_000 <= p.limitMs) stages.set(graphId, lane);
+  return stages;
+}
+
+/** The ordinary limit of this moment: the floor plus one slot per waiting think loop, as far as the load allows (thinkBudget). */
+function widenedCap(db: Database, deps: TriggerTickDeps, rows: readonly TriggerRow[], load: { load1: number | null; ncpu: number }) {
+  const waitingIds = new Set(listDueRetryWait(db, deps.now()).map(f => f.graphId));
+  const waiting = rows.filter(row => waitingIds.has(row.graphId) && row.lane !== 'reflex' && !deps.tickStages?.has(row.graphId)).length;
+  // The short lane is part of the one ceiling, so the ordinary queue widens that much less while the lane is on.
+  const ceiling = Math.max(deps.tickLimit!, deps.tickThink!.ceiling - (deps.tickShort?.max ?? 0));
+  return { waitingIds, budget: thinkBudget(deps.tickLimit!, ceiling, waiting, load) };
+}
+
+/** TRIGGER-SLOT-REFILL: the waiting graphs a slot is free for now, longest wait first, no more per lane than its free slots. */
+export function refillable(db: Database, tickDeps: TriggerTickDeps, skip: ReadonlySet<string> = new Set()): string[] {
+  const deps = { ...launchAwareDeps(db, tickDeps) };
+  if (!deps.tickLimit || !db.query("SELECT 1 FROM sqlite_master WHERE name = 'tick_waits'").get()) return [];
+  const free = new Map<string, number>(); const out: string[] = [];
+  const active = listTriggers(db).filter(row => row.stage !== 'retired'); const live = new Set(active.map(row => row.graphId));
+  if (deps.tickThink) { // the same limit the pass that starts them uses
+    let load: { load1: number | null; ncpu: number } = { load1: null, ncpu: 1 };
+    try { load = deps.launcher?.load?.() ?? load; } catch { /* unknown load keeps the floor */ }
+    deps.tickStages = withShortLane(db, deps, active, load.load1);
+    deps.tickLimit = widenedCap(db, deps, active, load).budget.cap;
+  }
+  for (const { graph } of db.query('SELECT graph FROM tick_waits ORDER BY since, graph').all() as { graph: string }[]) {
+    if (skip.has(graph) || !live.has(graph)) continue;
+    const use = laneUse(db, deps, graph, false);
+    if (!use || 'held' in use) continue;
+    const lane = typeof use.target === 'object' ? use.target.name : use.target;
+    const left = free.get(lane) ?? use.limit - use.used;
+    if (left > 0) out.push(graph);
+    free.set(lane, left - 1);
+  }
+  return out;
+}
+
+/** The lane one graph starts in, its slots and how many are taken now · `held` = the graph's own previous run still has one. */
+function laneUse(db: Database, deps: TriggerTickDeps, graphId: string | undefined, isolated: boolean) {
   if (deps.tickLimit === undefined) return null;
   // Keep wrapper handoffs and completed-but-live groups in the same lane as
   // their runner. Stage owners retain all think timeouts and downstream gates.
@@ -1609,7 +1797,7 @@ function tickRoom(db: Database, deps: TriggerTickDeps, graphId: string | undefin
       seen.add(l.runId);
       if (!sameLane(l.graphId)) continue;
       if (l.pid && l.pidStartedAt && !deps.launcher.alive(l.pid, l.pidStartedAt)) continue;
-      if (!isolated && l.graphId === graphId) return occupiedTick(deps, graphId);
+      if (!isolated && l.graphId === graphId) return { held: occupiedTick(deps, graphId) };
       runners.add(l.graphId);
       used++;
     }
@@ -1620,7 +1808,7 @@ function tickRoom(db: Database, deps: TriggerTickDeps, graphId: string | undefin
         continue;
       }
       if (!sameLane(r.graph)) continue;
-      if (!isolated && r.graph === graphId) return occupiedTick(deps, graphId);
+      if (!isolated && r.graph === graphId) return { held: occupiedTick(deps, graphId) };
       runners.add(r.graph);
       used++;
     }
@@ -1632,22 +1820,18 @@ function tickRoom(db: Database, deps: TriggerTickDeps, graphId: string | undefin
     // The wrapper and its runner share one reservation. Only the registered
     // owner can spend it, and other passes count it once during handoff.
     if (r.graphId === graphId) {
-      if (isolated || r.childPid !== (deps.isolate.selfPid ?? process.pid)) return occupiedTick(deps, graphId);
+      if (isolated || r.childPid !== (deps.isolate.selfPid ?? process.pid)) return { held: occupiedTick(deps, graphId) };
       continue;
     }
     if (runners.has(r.graphId)) continue;
     used++;
   }
-  // The cron window can predate the first refusal. Persist that refusal across
-  // retries, coalescing and wrapper-only deferrals inside the reservation lock.
-  if (graphId !== undefined && target !== 'reflex') {
-    if (used >= limit) db.query('INSERT OR IGNORE INTO tick_waits VALUES (?, ?)').run(graphId, deps.now().toISOString());
-    else db.query('DELETE FROM tick_waits WHERE graph = ?').run(graphId);
+  // Runs that turned out long stand in the ordinary lane, over its limit if need be: the short lane then starts that many fewer.
+  if (typeof target === 'object' && target.name === SHORT) {
+    const long = laneUse(db, deps, undefined, isolated);
+    if (long && !('held' in long)) used += Math.max(0, long.used - long.limit);
   }
-  if (used < limit) return null;
-  if (typeof target === 'object') return `run_concurrency.${target.name}_share: ${used}/${limit} children`;
-  return target === 'reflex' ? `run_concurrency.reflex_lane.max=${limit} reached (${used} children)`
-    : `run_concurrency.tick_spawn: ${used}/${limit} children`;
+  return { target, used, limit };
 }
 
 /** True if a wrapper owns this row or must wait. Failed spawns fall back to in-process execution. */
@@ -1716,8 +1900,9 @@ async function handOffIsolated(db: Database, row: TriggerRow, deps: TriggerTickD
  * newest window is covered by that newer one (one pass of a graph = the latest state; restart catch-up already fires only the
  * latest window): it is recorded `stale-skipped` once and never replayed. The newest window keeps waiting for room.
  */
-function coalesceCapDeferred(db: Database, deps: TriggerTickDeps, graphId: string, rows: Record<string, unknown>[], events: TickEvent[]): Record<string, unknown>[] {
-  const capDeferred = (raw: Record<string, unknown>): boolean => raw.status === 'retry-wait' && String(raw.error ?? '').startsWith('deferred: run_concurrency');
+function coalesceCapDeferred(db: Database, deps: TriggerTickDeps, graphId: string, rows: Record<string, unknown>[], events: TickEvent[], keepRequests = false): Record<string, unknown>[] {
+  // A window that carries a request names its hosts: only a request that covers them takes its place (coveredRetriesStepAside).
+  const capDeferred = (raw: Record<string, unknown>): boolean => raw.status === 'retry-wait' && !(keepRequests && raw.event_input) && String(raw.error ?? '').startsWith('deferred: run_concurrency');
   if (!rows.some(capDeferred)) return rows;
   const coverage = deps.council?.graphs.has(graphId) ? " AND status = 'done'" : '';
   const newest = (db.query('SELECT MAX(window) AS w FROM graph_trigger_fires WHERE graph_id = ?' + coverage).get(graphId) as { w: string | null } | null)?.w ?? null;
@@ -1745,12 +1930,15 @@ async function councilIncident(db: Database, row: TriggerRow, deps: TriggerTickD
   let window = previousLoopFire(row.cron, deps.now(), row.timeZone);
   const read = db.query<{ status: FireStatus; error: string | null }, [string, string]>(
     'SELECT status, error FROM graph_trigger_fires WHERE graph_id = ? AND window = ?');
+  // Windows from before the last stop or start of this trigger are not misses: nobody asked it to run then (12-23: a council stopped by
+  // the CEO's order was reported as «missed» ten minutes after it was started again).
+  const since = (db.query('SELECT updated_at AS at FROM graph_trigger_registry WHERE graph_id = ?').get(graphId) as { at: string } | null)?.at ?? row.registeredAt;
   const causes: string[] = [];
   const current = window;
   let through = '';
   while (window && causes.length < missed) {
     const fire = read.get(graphId, window);
-    if (!fire && window < row.registeredAt) return;
+    if (window < since) return;
     if (fire?.status === 'done') return;
     const hold = window !== current ? undefined : events.find(e => e.graphId === graphId && e.event === 'deferred'
       && (!e.window || e.window === window))?.detail;
@@ -1801,15 +1989,17 @@ async function observeThinkSlots(db: Database, deps: TriggerTickDeps, events: Ti
 }
 
 /** One tick over every registered trigger. Safe to run concurrently: every state change is a guarded update. */
-export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, options: { only?: string } = {}): Promise<TickEvent[]> {
+export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, options: { only?: string; /** a refill pass: the full pass's rules on these rows alone, none of its registry-wide duties */ rows?: readonly string[] } = {}): Promise<TickEvent[]> {
   const events: TickEvent[] = [];
   const deps = { ...launchAwareDeps(db, tickDeps) };
   if (deps.tickLimit) db.exec(`CREATE TABLE IF NOT EXISTS tick_groups (id TEXT PRIMARY KEY, graph TEXT, pid INTEGER, started TEXT);
-    CREATE TABLE IF NOT EXISTS tick_waits (graph TEXT PRIMARY KEY, since TEXT NOT NULL)`);
+    CREATE TABLE IF NOT EXISTS tick_waits (graph TEXT PRIMARY KEY, since TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS tick_asks (graph TEXT PRIMARY KEY, at TEXT NOT NULL)`);
   // Independent graphs must not wait for another graph's runner or card I/O. Each row still
   // processes its own windows in order; allSettled keeps the DB alive even on an unexpected error.
   const active = listTriggers(db).filter(row => row.stage !== 'retired');
-  const candidates = options.only ? active.filter(row => options.only === row.graphId) : active;
+  const candidates = options.only ? active.filter(row => options.only === row.graphId)
+    : options.rows ? active.filter(row => options.rows!.includes(row.graphId)) : active;
   // SUPERVISOR-RESERVE-RESHAPE: the reserve's candidates are classed from the registered declarations once per tick — a reflex-lane
   // trigger keeps its own lane, a batch (run cap > supervisor_reserve.batch_over_sec) runs in the ordinary share under its cap.
   // Classed over EVERY registered trigger (not the `--only` subset) so an isolated child counts the shares exactly like the full pass.
@@ -1821,7 +2011,7 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
   // No await unless a gate is asked: callers rely on the first claim happening synchronously (overlapping ticks dedupe).
   const hqAllowed = !deps.hqGate || !candidates.some(row => triggerScope(row) === 'hq') ? true : await hqShareAllowed(candidates, deps, events);
   const allowed = candidates.filter(row => hqAllowed || triggerScope(row) === 'host');
-  const guardian = !options.only && allowed.find(row => deps.tickStages?.get(row.graphId)?.name === 'facts' && row.stage === 'live');
+  const guardian = !options.only && !options.rows && allowed.find(row => deps.tickStages?.get(row.graphId)?.name === 'facts' && row.stage === 'live');
   if (guardian) {
     try { deps.watchFacts?.(deps.now(), guardian.registeredAt); }
     catch (error) { debug.log('loops.trigger-registry', 'facts-watch-failed', { error: String(error) }); }
@@ -1839,11 +2029,9 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
   if (deps.tickThink && deps.tickLimit !== undefined) {
     // Count the registry-wide queue even for --only. Coalesced windows need just one slot per graph.
     const now = deps.now();
-    const waitingIds = new Set(listDueRetryWait(db, now).map(f => f.graphId));
+    deps.tickStages = withShortLane(db, deps, active, load.load1);
+    const { budget, waitingIds } = widenedCap(db, deps, active.filter(row => hqAllowed || triggerScope(row) === 'host'), load);
     due = waitingIds;
-    const waiting = active.filter(row => waitingIds.has(row.graphId) && row.lane !== 'reflex'
-      && !deps.tickStages?.has(row.graphId) && (hqAllowed || triggerScope(row) === 'host')).length;
-    const budget = thinkBudget(deps.tickLimit, deps.tickThink.ceiling, waiting, load);
     deps.tickLimit = budget.cap;
     try { deps.tickThink.report({ at: now.toISOString(), event: 'tick-think-cap', only: options.only, ...budget }); }
     catch (error) { debug.log('loops.trigger-registry', 'tick-think-cap-log-error', { error: String(error) }); }
@@ -1851,6 +2039,7 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
   if (startRate) {
     const reservedSet = new Set([...(deps.launcher!.timeouts.reserve?.graphs ?? []), ...(startRate.priorityReserve ?? [])]);
     const prioritySet = new Set(startRate.priorityReserve ?? []);
+    deps.launchHeld = new Map();
     deps.launchBudget = startRateGate(startRate, load, () => recentLaunchStarts(db, deps.now().getTime(), startRate.windowSec),
       () => recentReservedStarts(db, deps.now().getTime(), startRate.windowSec, reservedSet),
       () => recentPriorityStarts(db, deps.now().getTime(), startRate.windowSec, prioritySet));
@@ -1903,8 +2092,10 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
     byAge(r => r.lane !== 'reflex' && (ready.has(r.graphId) || isolation?.get(r.graphId)?.isolated)
       ? oldest.get(r.graphId) : undefined);
   }
+  const first = shedFirst(deps);
+  if (first.length) rows.sort((a, b) => Number(first.includes(b.graphId)) - Number(first.includes(a.graphId)));
   // Isolation delegates execution only. The full pass still owns alarms for deferred --only windows.
-  const starvationCards = options.only ? null : supervisorStarvation(db, allowed, deps, events);
+  const starvationCards = options.only || options.rows ? null : supervisorStarvation(db, allowed, deps, events);
   const durations = new Map<string, number>();
   const passStarted = Date.now();
   // TRIGGER-ROW-ISOLATE: with isolation on, a full pass runs its in-process rows one after another so each row's time is its own
@@ -1973,6 +2164,7 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
       const current = rowFrom(db.query('SELECT * FROM graph_trigger_registry WHERE graph_id = ?').get(row.graphId) as Record<string, unknown>, db);
       await dispatch(db, { ...current, stage: String(raw.stage) as TriggerStage }, w, attempt + 1, deps, events, true);
     };
+    if (row.condition?.coalescePending) await stepAside(db, row, deps, events);
     let dueRetries: Record<string, unknown>[] = [];
     try { dueRetries = readOpenRows(db, deps, row.graphId, ['retry-wait']); }
     catch (error) {
@@ -1980,7 +2172,7 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
       events.push({ graphId: row.graphId, event: 'retry-read-error', detail: why });
       debug.log('loops.trigger-registry', 'retry-read-error', { graphId: row.graphId, why }, { level: 'warn' });
     }
-    dueRetries = coalesceCapDeferred(db, deps, row.graphId, dueRetries, events);
+    dueRetries = coalesceCapDeferred(db, deps, row.graphId, dueRetries, events, !!row.condition?.coalescePending);
     for (const raw of dueRetries) await runDueRetry(raw);
     // 1. due window (cron) or predicate edge (condition)
     if (row.condition) await conditionStep(db, row, row.condition, deps, events);
@@ -2018,7 +2210,7 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
       events.push({ graphId: row.graphId, event: 'retry-read-error', detail: why });
       debug.log('loops.trigger-registry', 'retry-read-error', { graphId: row.graphId, why }, { level: 'warn' });
     }
-    open = coalesceCapDeferred(db, deps, row.graphId, open, events); // this tick's own new window may have just deferred too
+    open = coalesceCapDeferred(db, deps, row.graphId, open, events, !!row.condition?.coalescePending); // this tick's own new window may have just deferred too
     for (const raw of open) {
       const w = String(raw.window); const attempt = Number(raw.attempt);
       if (retriedWindows.has(w) || events.some(e => e.graphId === row.graphId && e.window === w && e.event === 'deferred')) continue;
@@ -2056,23 +2248,31 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
   let results: PromiseSettledResult<void>[];
   if (serial) {
     results = [];
+    const ahead: Promise<void>[] = [];
     for (const row of rows) {
       const entry = isolation?.get(row.graphId);
       if (entry && (entry.isolated || entry.childPid !== null) && await handOffIsolated(db, row, deps, events, entry)) {
         isolated.add(row.graphId);
         continue;
       }
-      results.push(...await Promise.allSettled([stepRow(row)]));
+      const step = Promise.allSettled([stepRow(row)]).then(r => { results.push(...r); });
+      if (first.includes(row.graphId)) { ahead.push(step); await Promise.race([step, aheadLimit()]); } else await step;
     }
-  } else results = await Promise.allSettled(rows.map(stepRow));
+    await Promise.all(ahead);
+  } else {   // side by side, but the graphs that go first under the load brake ask for their starts before the others
+    const ahead = rows.filter(r => first.includes(r.graphId)).map(stepRow);
+    if (ahead.length) await Promise.race([Promise.allSettled(ahead), aheadLimit()]);
+    results = await Promise.allSettled([...ahead, ...rows.filter(r => !first.includes(r.graphId)).map(stepRow)]);
+  }
   const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+  if (options.rows) { if (rejected) throw rejected.reason; return events; }
   const healthPolicy = loadTriggerHealthPolicy();
   // R&R C of 트리거 건강 (TRIGGER-OWNER = each trigger's owner) — the liaison map is the one source of who is consulted.
   const healthConsulted = (await import('../kit/liaison/index.js')).loadLiaisonMap()?.rnr.domains.get(TRIGGER_HEALTH_DOMAIN)?.C ?? null;
   let repairs = (healthPolicy.repairsPerHour ?? 0) - repairsLastHour(db, deps.now());
   const file = deps.fileFailure;
   const repair = file && healthPolicy.repairsPerHour ? (episode: Parameters<typeof file>[0]): boolean => {
-    if (repairs < 1) return false; // the rest waits: an old backlog must not flood the inbox
+    if (repairs < 1 && !healthPolicy.repairAtOnce?.includes(episode.graphId)) return false; // the rest waits: an old backlog must not flood the inbox
     repairs -= 1; file(episode); return true;
   } : undefined;
   for (const row of allowed) {
@@ -2133,10 +2333,11 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
       const since = new Date(deps.now().getTime() - startRate!.windowSec * 1000).toISOString();
       const holders = db.query(`SELECT graph_id, COUNT(*) AS n FROM graph_trigger_launches WHERE started_at > ?
         GROUP BY graph_id ORDER BY n DESC, graph_id LIMIT 5`).all(since) as { graph_id: string; n: number }[];
+      const held = [...deps.launchHeld ?? []].map(([graph, why]) => ({ graph, why }));
       const top = holders.map(h => `${h.graph_id}×${h.n}`).join(', ');
-      const detail = `started ${b.started} · window ${b.recent}/${b.max} · deferred ${b.deferred}${b.shedding ? ` · shed (load1 ${b.load1?.toFixed(1)} on ${b.ncpu} cores)` : ''} · top 5 starts: ${top || '—'}`;
+      const detail = `started ${b.started} · window ${b.recent}/${b.max} · deferred ${b.deferred}${b.shedding ? ` · shed (load1 ${b.load1?.toFixed(1)} on ${b.ncpu} cores) · ${held.length} behind` : ''} · top 5 starts: ${top || '—'}`;
       events.push({ graphId: options.only ?? 'launch-cap', event: 'launch-cap', detail });
-      debug.log('loops.trigger-registry', 'launch-cap', { ...b, holders, only: options.only ?? null }, { level: b.shedding ? 'warn' : 'info' });
+      debug.log('loops.trigger-registry', 'launch-cap', { ...b, holders, held: held.length, heldSample: held.slice(0, 40), only: options.only ?? null }, { level: b.shedding ? 'warn' : 'info' });
     }
   }
   if (rejected) throw rejected.reason;

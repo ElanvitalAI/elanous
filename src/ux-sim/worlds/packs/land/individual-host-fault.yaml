@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: INDIVIDUAL-HOST-FAULT
+    module: src/ux-sim/sim-world/land/individual-host-fault.ts

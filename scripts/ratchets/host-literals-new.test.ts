@@ -27,6 +27,7 @@ test('comments, tests, sims, the registry seed and paths outside src/graphs pass
   expect(newHostLiterals(diff('docs/conductor/X.md', ['aws1 was deleted']))).toEqual([]);
   expect(exempt('graphs/policies/host-registry.yaml')).toBe(true);
   expect(exempt('graphs/policies/host-device-protect.yaml')).toBe(true);
+  expect(exempt('graphs/policies/seat-assign.yaml')).toBe(true);
 });
 test('the vocabulary includes the registry seed names', () => {
   expect(hostPattern(['customhost7']).test("x = 'customhost7'")).toBe(true);

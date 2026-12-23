@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: MISSION-ASKS-TEST-FIRST
+    module: src/ux-sim/sim-world/fleet/MISSION-ASKS-TEST-FIRST.ts

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { gitAt } from '../git-fs/smart-run.js';
 import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { gateRemoteHostCap, realGateRemoteRunner, resolveGateRemoteSettings, runOnRemote, type GateRemoteRunner, type GateRemoteSettings } from '../self-implement/gate-remote.js';
 import { parseJobKinds } from '../kit/gate-desk/index.js';
@@ -196,6 +197,17 @@ const nodePackageFs: EvidencePackageFs = {
   exists: (path) => existsSync(path),
   realpath: (path) => realpathSync(path),
 };
+/** The same view of `root`, read from the commit the test host will check out. A failed read throws: it is not an absent package. */
+export function committedPackageFs(root: string, repo: string, commit: () => string | null): EvidencePackageFs {
+  const typeOf = (path: string): string => {
+    const at = relative(resolve(root), resolve(path)).split(sep).join('/');
+    if (!at || at.startsWith('..')) return '';
+    const r = gitAt(repo)(['--literal-pathspecs', 'ls-tree', commit() ?? '', '--', at]);
+    if (r.status !== 0) throw new CliUserError(`Package folders are unreadable at the evidence commit: ${r.stderr.trim().slice(0, 200)}`);
+    return r.stdout.split(' ')[1] ?? '';
+  };
+  return { isFile: (path) => typeOf(path) === 'blob', exists: (path) => typeOf(path) !== '', realpath: (path) => path };
+}
 /** The package's own lockfiles (bun text and binary forms): a package with one is installed on its own — the root has no workspaces. */
 const PACKAGE_LOCKFILES = ['bun.lock', 'bun.lockb'] as const;
 /** Install argv for a package whose dependencies are absent on the test host checkout (no shell · lockfile only). */

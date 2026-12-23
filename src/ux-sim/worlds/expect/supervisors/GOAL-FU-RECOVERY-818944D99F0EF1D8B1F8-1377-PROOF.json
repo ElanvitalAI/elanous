@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-818944D99F0EF1D8B1F8-1377-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-818944D99F0EF1D8B1F8-1377",
+      "reason": "An instance-only failure record holds as no-detail until the error text is reported; the retry then keeps the original file pin through PR harvest."
+    }
+  }
+}

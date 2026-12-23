@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RX-LEASE-END-TELLS-TRUTH": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Lease outcome and recovery are recorded after execution"
+    }
+  }
+}

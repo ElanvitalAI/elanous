@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/RED-REPAIR-STARTS-NOW": {
+      "expect": "green",
+      "greenSince": "2026-12-23 RED-REPAIR-STARTS-NOW",
+      "reason": "Every red pull request of the fleet that a light body may repair gets one in the next round, the newest first, and a repair that makes a test ask for less is not pushed."
+    }
+  }
+}

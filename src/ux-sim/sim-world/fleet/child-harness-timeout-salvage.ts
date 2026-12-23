@@ -45,7 +45,7 @@ async function trial(ctx: SimWorldScenarioContext, name: typeof TRIALS[number]):
   const drafts: string[] = [];
   const host: ChildHarnessHost = {
     git(cwd, args) {
-      if (args[0] === 'push') {
+      if (args.includes('push')) {
         const refspec = args.at(-1)!;
         pushes.push(refspec);
         ctx.recorder.event('salvage.push-attempt', { name, refspec });
@@ -68,6 +68,7 @@ async function trial(ctx: SimWorldScenarioContext, name: typeof TRIALS[number]):
         stderr: new EventEmitter(),
         kill() { queueMicrotask(() => child.emit('close', 143)); return true; },
       });
+      queueMicrotask(() => child.emit('spawn'));
       return child as unknown as ChildProcess;
     },
     rssBytes: () => null,
@@ -81,7 +82,7 @@ async function trial(ctx: SimWorldScenarioContext, name: typeof TRIALS[number]):
 
   const store = new WorkerRegistryStore(':memory:');
   try {
-    const driver = createChildHarnessFleetDriver(host, { afterDone: null, rulesGatePolicy: null, salvagePushPolicy: salvagePolicy });
+    const driver = createChildHarnessFleetDriver(host, { afterDone: null, rulesGatePolicy: null, salvagePushPolicy: salvagePolicy, stopGraceMs: 0 });
     const fleet = createWorkerFleet({ store, policy: fleetPolicy, drivers: [driver] });
     const { envelopes } = await runFleetBatch({
       goals: [{ id: CELL, goal: 'Preserve capsule work' }],

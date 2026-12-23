@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-SDK-TS-CLIENT-PROOF": {
+      "expect": "green",
+      "greenSince": "BROWSER-SDK-TS-CLIENT",
+      "reason": "Graph code executes one SDK state verb through the existing runtime."
+    },
+    "supervisors/BROWSER-SDK-TS-CLIENT-INVALID-INPUT": {
+      "expect": "green",
+      "greenSince": "BROWSER-SDK-TS-CLIENT",
+      "reason": "Missing selector is rejected before bridge dispatch."
+    },
+    "supervisors/BROWSER-SDK-TS-CLIENT-HOST-LOSS": {
+      "expect": "green",
+      "greenSince": "BROWSER-SDK-TS-CLIENT",
+      "reason": "Host loss preserves the existing actionable failure result."
+    }
+  }
+}

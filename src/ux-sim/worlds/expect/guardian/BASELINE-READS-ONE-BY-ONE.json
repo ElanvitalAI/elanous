@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/BASELINE-READS-ONE-BY-ONE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A baseline reading that comes late on HQ is asked item by item; only the item that stays late is not measured, the rest are judged and fixed."
+    }
+  }
+}

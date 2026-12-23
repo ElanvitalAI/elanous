@@ -1,5 +1,0 @@
-schema: 1
-world: elan-organ
-scenarios:
-  - id: ELANOUS-INSTALLER-STUDIO-MCP-BUNDLE
-    module: src/ux-sim/sim-world/elan-organ/elanous-installer-studio-mcp-bundle.ts

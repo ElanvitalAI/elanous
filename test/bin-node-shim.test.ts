@@ -11,6 +11,7 @@ setDefaultTimeout(60_000);
 
 const ROOT = resolve(import.meta.dir, '..');
 const SHIM = join(ROOT, 'bin', 'elanous.cjs');
+const bunPin = readFileSync(join(ROOT, '.bun-version'), 'utf8').trim();
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version: string; bin: Record<string, string> };
 
 /** A real Node.js only — some images (the Linux gate pod) ship `node` as a symlink to Bun, where «no Bun» cannot be staged. */
@@ -65,7 +66,7 @@ describe.skipIf(!node)('bin/elanous.cjs (npm entry)', () => {
   test('first-run bootstrap keeps JSON command stdout clean', () => {
     const dir = mkdtempSync(join(tmpdir(), 'r6-json-bootstrap-'));
     const fakeBun = join(dir, 'bun');
-    writeFileSync(fakeBun, `#!${node}\nif (process.argv[2] === '--version') { console.log('1.4.2'); process.exit(0); }\nif (process.argv[3] === 'bootstrap') { console.log('Bootstrap ready'); process.exit(0); }\nconsole.log(JSON.stringify([{ market: 'elanous', plugin: { name: 'sample' } }]));\n`);
+    writeFileSync(fakeBun, `#!${node}\nif (process.argv[2] === '--version') { console.log('${bunPin}'); process.exit(0); }\nif (process.argv[3] === 'bootstrap') { console.log('Bootstrap ready'); process.exit(0); }\nconsole.log(JSON.stringify([{ market: 'elanous', plugin: { name: 'sample' } }]));\n`);
     chmodSync(fakeBun, 0o755);
     const r = runNodeShim(['plugin', 'market', 'list', '--all', '--json'], {
       env: { ...noBunEnv(), ELANOUS_BUN: fakeBun }, encoding: 'utf8', timeout: 60_000, // 출처: #37152 — reuse this file’s existing 60 s subprocess budget.

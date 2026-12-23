@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SPOT-PREP-ACROSS-INSTALL, module: src/ux-sim/sim-world/supervisors/SPOT-PREP-ACROSS-INSTALL.ts, tools: [zstd, git, python3, jq] }

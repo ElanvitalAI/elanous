@@ -1,6 +1,0 @@
-schema: 1
-world: browser
-scenarios:
-  - id: BROWSER-PAGE-UNTRUSTED-NEXT
-    module: src/ux-sim/sim-world/browser/browser-page-untrusted-next.ts
-    packages: [apps/desktop]

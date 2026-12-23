@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TSC-SLOT-COUNTS-REAL-MEMORY": {
+      "expect": "green",
+      "reason": "Measured admission keeps the host reserve free.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { linkGraphRun, noteRun } from '../rtcu/run-surfaces.js';
 import { debug } from '../debug/log.js';
 import { notifyExecRequestTransition } from '../web-push/notify-exec-request.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -264,8 +265,10 @@ export class ExecRequestRunner {
     }
   }
 
-  submit(text: string, attachments?: ExecAttachment[]): ExecRequest {
-    const item = this.store.create(text, attachments);
+  submit(text: string, attachments?: ExecAttachment[], from?: ExecRequest['from']): ExecRequest {
+    const item = this.store.create(text, attachments, from);
+    // The request's own id is its run number; the watch never makes one.
+    if (from === 'watch') noteRun(this.root, { run: item.id, surface: 'watch', what: 'asked' });
     void this.execute(item.id).catch(error => {
       const current = this.store.get(item.id);
       if (!current) return;
@@ -324,6 +327,7 @@ export class ExecRequestRunner {
       runId: plan.reason || !byId.has(plan.graphId) ? '' : randomUUID(), inputs: plan.inputs, ...(plan.output ? { output: plan.output } : {}), ...(plan.after?.length ? { after: plan.after } : {}),
       ...(plan.reason || !byId.has(plan.graphId) ? { reason: plan.reason ?? `${plan.seat}: 요청에 맞는 설치된 실행 그래프가 없습니다` } : {}) }));
     item.status = 'running';
+    for (const seat of item.seats) if (seat.runId) linkGraphRun(this.root, id, seat.runId);
     debug.log('exec-requests', 'planned', { id, seats: item.seats.map(seat => ({ seat: seat.seat, graphId: seat.graphId, status: seat.status })) });
     this.store.save(item);
     // A5b — a seat that needs earlier results waits for them and starts with them in its `context`;

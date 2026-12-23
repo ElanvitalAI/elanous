@@ -1,0 +1,5 @@
+schema: 1
+world: hands
+scenarios:
+  - id: IMMUNE-HANDOFF-BODY-FALLBACK
+    module: src/ux-sim/sim-world/hands/immune-handoff-body-fallback.ts

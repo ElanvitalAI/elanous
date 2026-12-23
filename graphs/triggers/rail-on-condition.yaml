@@ -22,6 +22,7 @@ loop:
           - { kind: fact, fact: rail.recoveryDue, equals: true }
           - { kind: fact, fact: rail.lagDue, equals: true }
           - { kind: fact, fact: rail.docsOnly, equals: true }
+          - { kind: fact, fact: rail.heldDue, equals: true }
           # Incident only. The deadline identifies one continuous outage across ticks.
           - kind: all
             of:

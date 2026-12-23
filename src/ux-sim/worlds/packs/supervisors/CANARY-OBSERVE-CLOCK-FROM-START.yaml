@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: CANARY-OBSERVE-CLOCK-FROM-START, module: src/ux-sim/sim-world/supervisors/CANARY-OBSERVE-CLOCK-FROM-START.ts }

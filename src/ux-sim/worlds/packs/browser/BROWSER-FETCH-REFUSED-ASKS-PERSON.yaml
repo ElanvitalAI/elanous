@@ -1,0 +1,5 @@
+schema: 1
+world: browser
+scenarios:
+  - id: BROWSER-FETCH-REFUSED-ASKS-PERSON
+    module: src/ux-sim/sim-world/browser/BROWSER-FETCH-REFUSED-ASKS-PERSON.ts

@@ -28,20 +28,38 @@ export interface ProcRow {
   readonly stat: string;
   readonly tty: string;
   readonly rssKb: number;
+  readonly elapsedSec?: number;
   readonly command: string;
 }
 
-/** `ps -axo pid=,ppid=,pgid=,stat=,tty=,rss=,command=` — the one process table every judgement here reads. */
-export const PS_TABLE_ARGS: readonly string[] = ['-axww', '-o', 'pid=,ppid=,pgid=,stat=,tty=,rss=,command='];
+/** Parse ps `etime` (`[[dd-]hh:]mm:ss`) into seconds, or undefined when not an etime token. */
+export function parsePsEtime(token: string): number | undefined {
+  const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(token.trim());
+  if (!m) return undefined;
+  const days = m[1] ? Number(m[1]) : 0;
+  const hours = m[2] ? Number(m[2]) : 0;
+  const mins = Number(m[3]);
+  const secs = Number(m[4]);
+  if (![days, hours, mins, secs].every(Number.isFinite)) return undefined;
+  return days * 86_400 + hours * 3_600 + mins * 60 + secs;
+}
+
+/** `ps -axo pid=,ppid=,pgid=,stat=,tty=,rss=,etime=,command=` — the one process table every judgement here reads. */
+export const PS_TABLE_ARGS: readonly string[] = ['-axww', '-o', 'pid=,ppid=,pgid=,stat=,tty=,rss=,etime=,command='];
 
 export function parsePsTable(text: string): ProcRow[] {
   const rows: ProcRow[] = [];
   for (const line of text.split('\n')) {
     const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(.*)$/.exec(line);
     if (!match) continue;
+    const rest = match[7]!.trim();
+    const etimeMatch = /^(\S+)\s+(.*)$/.exec(rest);
+    const elapsedSec = etimeMatch ? parsePsEtime(etimeMatch[1]!) : undefined;
     rows.push({
       pid: Number(match[1]), ppid: Number(match[2]), pgid: Number(match[3]), stat: match[4]!, tty: match[5]!,
-      rssKb: Number(match[6]), command: match[7]!.trim(),
+      rssKb: Number(match[6]),
+      ...(elapsedSec !== undefined ? { elapsedSec } : {}),
+      command: elapsedSec !== undefined ? etimeMatch![2]!.trim() : rest,
     });
   }
   return rows;

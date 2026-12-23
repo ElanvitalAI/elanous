@@ -11,6 +11,11 @@
       "greenSince": "OFFICE-STOP-ALL-LATCH",
       "reason": "One unreachable target remains pending until reconnect"
     },
+    "desktop/OFFICE-STOP-ALL-LATCH-REPAIR": {
+      "expect": "green",
+      "greenSince": "SC-692",
+      "reason": "Closing an active run stops all targets and retries an unreachable PC"
+    },
     "desktop/OFFICE-STOP-ALL-LATCH-OWNER": {
       "expect": "green",
       "greenSince": "OFFICE-STOP-ALL-LATCH",

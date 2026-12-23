@@ -1,6 +1,5 @@
 // SPOT-PULL-PREGATE-RECEIPT — HQ brain-relay handlers for detached pregate pull (long-poll envelope + receipt upload).
 // Reuses the same tailnet peer + active non-HQ fleet host authorization boundary as mission-shipping.ts.
-import { parseTailnetPeers, type TailnetPeer } from '../../kit/resource-facts/availability.js';
 import { resourceFacts } from '../../kit/resource-facts/index.js';
 import {
   acceptPullReceipt,
@@ -9,15 +8,10 @@ import {
   longPollPullEnvelope,
   type PregatePullReceiptUpload,
 } from '../../kit/gate-desk/pull.js';
+import { collectFrom, readPeers, type CollectDeps } from './collect-peer.js';
 import type { BrainRelayDeps } from './server.js';
 
 const refuse = (code: string, status: number, detail?: string) => ({ ok: false as const, code, status, ...(detail ? { detail } : {}) });
-
-async function readPeers(signal: AbortSignal): Promise<TailnetPeer[]> {
-  const ts = Bun.spawn(['tailscale', 'status', '--json'], { stdout: 'pipe', stderr: 'ignore', signal });
-  const [code, output] = await Promise.all([ts.exited, new Response(ts.stdout).text()]);
-  return code === 0 ? parseTailnetPeers(output) : [];
-}
 
 function defaultStateRoot(): string {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -36,6 +30,7 @@ export interface PregatePullHandlerDeps {
   readonly peers?: typeof readPeers;
   readonly hosts?: () => readonly (Pick<ReturnType<typeof resourceFacts>['hosts'][number], 'host' | 'state' | 'hq'> &
     Partial<Pick<ReturnType<typeof resourceFacts>['hosts'][number], 'tags' | 'preemptible'>>)[];
+  readonly spots?: CollectDeps['spots'];
   readonly settle?: (stateRoot: string, upload: PregatePullReceiptUpload) => string | undefined;
   readonly now?: () => number;
   readonly healSpot?: typeof import('../../worker/spot-park.js').healSpot;
@@ -52,7 +47,7 @@ export function makePregatePullHandlers(deps: PregatePullHandlerDeps = {}): Pick
   };
 
   return {
-    async spotNotice(peer, body, signal) {
+    async spotNotice(peer, body, signal, own) {
       const checked = await verifyPeerHost(peer, body.host, signal);
       if (!checked.ok) return checked;
       const { isSpotFact } = await import('../../kit/resource-facts/spot-fact.js');
@@ -60,6 +55,15 @@ export function makePregatePullHandlers(deps: PregatePullHandlerDeps = {}): Pick
       // The spot's own readiness check: same door, same identity checks, no work is taken back.
       if (body.signal === 'test') return { ok: true };
       if ((body.signal !== 'interrupt' && body.signal !== 'rebalance') || typeof body.time !== 'string' || !Number.isFinite(Date.parse(body.time))) return refuse('invalid-notice', 400);
+      if (own) {
+        // The machine's word alone moves and stops nothing. A reclaim makes HQ ask the cloud about this machine on its next pass
+        // (askLeavingSpots). Advice gives it no new work for a time, and it ends by itself: such a machine often runs on for hours.
+        const { adviseLeaving, sayLeaving } = await import('../../worker/spot-park.js');
+        const root = (deps.stateRoot ?? defaultStateRoot)(), now = (deps.now ?? Date.now)();
+        if (body.signal === 'interrupt') sayLeaving(root, checked.host, now + own.askMs);
+        else adviseLeaving(root, checked.host, body.time, now, now + own.adviceMs);
+        return { ok: true };
+      }
       const { healSpot } = await import('../../worker/spot-park.js');
       await (deps.healSpot ?? healSpot)((deps.stateRoot ?? defaultStateRoot)(), checked.host, body.signal, body.time,
         { provider: body.provider === 'gcp' ? 'gcp' : 'aws' });
@@ -83,8 +87,10 @@ export function makePregatePullHandlers(deps: PregatePullHandlerDeps = {}): Pick
     },
 
     async uploadPregateReceipt(peer, body, signal) {
-      const checked = await verifyPeerHost(peer, body.host, signal);
-      if (!checked.ok) return checked;
+      // A finished gate's receipt is taken back like a finished mission: identity only (collect-peer.ts). Handing out work above still asks for an active host.
+      if (typeof body.host !== 'string' || !isValidPullHost(body.host)) return refuse('invalid-host', 400);
+      const from = await collectFrom(peer, body.host, deps, signal);
+      if (!from.ok) return refuse(`pregate-${from.code}`, from.status, from.detail);
       const root = (deps.stateRoot ?? defaultStateRoot)();
       let settledStatus: string | undefined;
       const accepted = acceptPullReceipt(root, body, {

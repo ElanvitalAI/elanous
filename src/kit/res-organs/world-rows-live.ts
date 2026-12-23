@@ -78,15 +78,41 @@ function readHosts(stateRoot: string, i: LiveHostInputs, at: string, record = tr
   return hostViews(stateRoot, i, at, rf.resourceFacts().hosts, record);
 }
 
+export interface SpotOnboardFailure { readonly at: string; readonly line: string }
+
+/** Latest `spot-onboard` failure per host from guardian acts (`ok !== true` with no newer `ok === true`). Pure. */
+export function spotOnboardFailuresFromActs(acts: readonly ActRow[]): Map<string, SpotOnboardFailure> {
+  const latest = new Map<string, { at: string; ok: boolean; line: string }>();
+  for (const a of acts) {
+    if (a.action !== 'spot-onboard' || !a.target) continue;
+    const at = typeof a.at === 'string' ? a.at : '';
+    const prev = latest.get(a.target);
+    if (!prev || at >= prev.at) latest.set(a.target, { at, ok: a.ok === true, line: typeof a.line === 'string' ? a.line : '' });
+  }
+  const out = new Map<string, SpotOnboardFailure>();
+  for (const [host, row] of latest) {
+    if (!row.ok) out.set(host, { at: row.at, line: row.line || 'spot-onboard failed' });
+  }
+  return out;
+}
+
+/** Read unhealed `spot-onboard` failure receipts from guardian `world-actions.jsonl`. Never throws. */
+export function readSpotOnboardFailures(stateRoot: string): Map<string, SpotOnboardFailure> {
+  if (!stateRoot || !existsSync(worldActionsPath(stateRoot))) return new Map();
+  return spotOnboardFailuresFromActs(readActs(stateRoot, 4000).acts);
+}
+
 export function hostViews(stateRoot: string, i: LiveHostInputs, at: string, hosts: readonly (Pick<HostFact, 'host'> & Partial<HostFact>)[], record = true): HostView[] {
   const seen = record ? recordSeen(stateRoot, i.probes, at) : readJson<Record<string, string>>(hostSeenPath(stateRoot), {});
   const probed = new Set(i.probes.map(p => p.host));
+  const onboardFailures = readSpotOnboardFailures(stateRoot);
   const { spotOnboardBlock } = require('../onboard-done/index.js') as typeof import('../onboard-done/index.js');
   const leaseOf = new Map<string, { state: string; requestedAt: string; stoppedAt?: string }>();
   for (const l of i.leases) { const o = leaseOf.get(l.host); if (!o || o.requestedAt < l.requestedAt) leaseOf.set(l.host, l); }
   return hosts.map((h): HostView => {
     const tags = h.tags ?? [];
     const why = h.readiness ? spotOnboardBlock(h) : null;
+    const actFail = onboardFailures.get(h.host);
     const probe = i.probes.find(p => p.host === h.host);
     const loadAt = h.loadAt ?? null;
     const lastSeenAt = [seen[h.host] ?? null, probe?.reachable ? at : null].filter((x): x is string => !!x).sort().pop() ?? (probed.has(h.host) ? null : loadAt);
@@ -96,7 +122,9 @@ export function hostViews(stateRoot: string, i: LiveHostInputs, at: string, host
       liveHealth: h.health,
       lastSeenAt, probed: probed.has(h.host), reachable: probe?.reachable, leaseState: leaseOf.get(h.host)?.state ?? null, leaseAt: leaseOf.get(h.host)?.stoppedAt ?? leaseOf.get(h.host)?.requestedAt ?? null,
       load1: probe?.load1 ?? h.load1 ?? null, ncpu: probe?.ncpu ?? h.ncpu ?? null,
-      onboard: h.readiness ? { at: h.readiness.at, ok: !why, failed: why ? [why] : [] } : null,
+      onboard: actFail
+        ? { at: actFail.at, ok: false, failed: [why ?? actFail.line] }
+        : h.readiness ? { at: h.readiness.at, ok: !why, failed: why ? [why] : [] } : null,
     };
   });
 }
@@ -151,9 +179,8 @@ function readTicks(stateRoot: string, graphs: readonly string[]): TickView[] {
 }
 /** The world ledger's body counts per kind (eln world anomalies' fold) ⊕ the newest discovery sweep. */
 function readBodies(nowMs: number): BodiesView {
-  const rl = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
-  const wr = require('../../resource-ledger/world-registry.js') as typeof import('../../resource-ledger/world-registry.js');
-  const view = wr.foldWorld(rl.readResourceLedgerShared() as Parameters<typeof wr.foldWorld>[0], new Date(nowMs));
+  const rv = require('../../resource-ledger/room-view.js') as typeof import('../../resource-ledger/room-view.js');
+  const view = rv.readWorldView(undefined, new Date(nowMs));
   const kinds: Record<string, { live: number; zombie: number; unregistered: number; noOwner: number }> = {};
   for (const a of view.actors) {
     const k = (kinds[a.kind] ??= { live: 0, zombie: 0, unregistered: 0, noOwner: 0 });

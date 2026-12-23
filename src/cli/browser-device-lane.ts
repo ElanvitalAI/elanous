@@ -1,5 +1,6 @@
 import { registerDeviceDaily, deviceAttemptPath } from './browser-device-daily.js';
 import { demoBackupStatus } from './browser-demo-backup.js';
+import { runParallelsSceneARehearsal, type ParallelsRehearsalDeps } from './browser-device-parallels.js';
 import type { Command } from 'commander';
 import { createHash } from 'node:crypto';
 import { appendFileSync, createReadStream, readFileSync, statSync } from 'node:fs';
@@ -7,6 +8,7 @@ import policy from '../../graphs/policies/browser-real-device.yaml';
 import { bindRecipeBridge } from '../tool-runtime/desktop-browser-runtimes.js';
 
 const platforms = ['darwin', 'win32'];
+const archs = ['arm64', 'x64', 'x86_64'];
 const scenes = ['A', 'B', 'C'];
 const dailyScenes = [...scenes, 'D'];
 type Row = Record<string, unknown>;
@@ -25,6 +27,8 @@ function bounds() {
 
 export function validateDeviceReceipt(r: Row) {
   if (r.packaged !== true || !platforms.includes(String(r.platform)) || typeof r.platform !== 'string'
+    || (r.arch !== undefined && (typeof r.arch !== 'string' || !archs.includes(r.arch)))
+    || (r.auxiliary !== undefined && (r.auxiliary !== 'parallels' || r.platform !== 'win32' || r.arch !== 'arm64'))
     || !digest(r.device) || typeof r.launch !== 'string' || !/^[a-f0-9-]{36}$/.test(r.launch)
     || typeof r.version !== 'string' || !/^\d+\.\d+\.\d+([+-][\w.-]+)?$/.test(r.version)
     || typeof r.scene !== 'string' || !dailyScenes.includes(r.scene)
@@ -52,7 +56,8 @@ function gate(rows: Row[]) {
   const matrix = scenes.flatMap(scene => {
     let recorded = false;
     const lanes = platforms.map(platform => {
-      const attempts = rows.filter(r => r.scene === scene && r.platform === platform);
+      // Auxiliary arm64 Parallels rehearsals never substitute for primary x64 release-gate streaks.
+      const attempts = rows.filter(r => r.scene === scene && r.platform === platform && r.auxiliary !== 'parallels');
       const streak: Row[] = [];
       let reason: string | null = 'Missing attempt';
       for (const r of attempts) {
@@ -68,8 +73,11 @@ function gate(rows: Row[]) {
     });
     return lanes.map(l => ({ ...l, reason: l.reason ?? (recorded ? null : 'Back up a recording') }));
   });
+  const auxRows = rows.filter(r => r.auxiliary === 'parallels');
+  const auxSceneA = auxRows.filter(r => r.scene === 'A' && !deviceReceiptFailure(r, b)).length;
   const replay = scenes.filter(scene => matrix.some(l => l.scene === scene && l.reason));
   return { ok: !replay.length, required: b.runs, matrix, replay,
+    ...(auxRows.length ? { auxiliary: { parallelsArm64SceneA: auxSceneA } } : {}),
     next: replay.length ? 'Use SimKit replay for listed scenes and document the recovery plan.' : 'Ready for live demonstration.' };
 }
 
@@ -80,10 +88,11 @@ function readReceipts(files: string[]) {
     for (const line of readFileSync(file, 'utf8').trim().split(/\r?\n/)) {
       const row: Row = JSON.parse(line);
       validateDeviceReceipt(row);
-      const prev = last.get(row.platform);
+      const key = `${row.platform}:${row.auxiliary ?? 'primary'}`;
+      const prev = last.get(key);
       if ((rows.length && rows[0]!.version !== row.version) ||
         (prev && (prev.device !== row.device || Number(prev.at) >= Number(row.at)))) throw new Error('Mixed evidence');
-      last.set(row.platform, row);
+      last.set(key, row);
       rows.push(row);
     }
   }
@@ -109,7 +118,12 @@ async function recordingHash(path: string) {
   return hash.digest('hex');
 }
 
-export function registerDeviceLane(browser: Command, log: (s: string) => void, exit: (n: number) => void) {
+export function registerDeviceLane(
+  browser: Command,
+  log: (s: string) => void,
+  exit: (n: number) => void,
+  parallelsDeps?: ParallelsRehearsalDeps,
+) {
   const lane = browser.command('device-lane').description('Record signed desktop rehearsals and check the Mac and Windows release gate');
   function report<T extends { ok: boolean }>(result: T) {
     log(JSON.stringify(result));
@@ -136,8 +150,9 @@ export function registerDeviceLane(browser: Command, log: (s: string) => void, e
         const m = JSON.parse(readFileSync(opts.metrics === '-' ? 0 : opts.metrics, 'utf8'));
         const state = await bindRecipeBridge(opts.instance)('desktop_browser_state', { rehearsal: true });
         if (state.ok !== true) throw new Error('Unavailable');
-        const { packaged, version, platform, launch, device } = state;
-        const row: Row = { packaged, version, platform, launch, device, at: Date.now(), scene: opts.scene,
+        const { packaged, version, platform, arch, launch, device } = state;
+        const row: Row = { packaged, version, platform, ...(typeof arch === 'string' ? { arch } : {}),
+          launch, device, at: Date.now(), scene: opts.scene,
           signatureVerified: opts.signatureVerified === true, completed: m.completed === true };
         // Never persist arbitrary operator text, page data or bridge credentials.
         for (const key of ['canaries', 'seconds', 'taps', 'modelCalls', 'secretFrames']) {
@@ -155,6 +170,23 @@ export function registerDeviceLane(browser: Command, log: (s: string) => void, e
         report({ ok: false, reason: 'Attempt not recorded. Check packaged desktop, metrics, recording and ledger.' });
       }
     });
+  lane.command('rehearse-parallels [ledger]').description('Run Scene A auxiliary rehearsal on an arm64 Parallels VM inside snapshot rollback')
+    .option('--signature-verified', 'Attest that the installed build signature was checked')
+    .option('--recording <file>', 'Hash a backed-up recording')
+    .option('--ledger-path <path>', 'Resource ledger path for Parallels host selection')
+    .action(async (ledger, opts) => {
+      ledger ??= deviceAttemptPath();
+      const result = await runParallelsSceneARehearsal({
+        ledgerFile: ledger,
+        signatureVerified: opts.signatureVerified === true,
+        recording: opts.recording,
+        validateReceipt: validateDeviceReceipt,
+        receiptFailure: deviceReceiptFailure,
+        lastAt,
+        recordingHash,
+      }, { ...parallelsDeps, ...(opts.ledgerPath ? { ledgerPath: opts.ledgerPath } : {}) });
+      report(result);
+    });
   lane.command('check <ledger>').description('Check one scene against the connected packaged desktop')
     .requiredOption('--scene <id>', 'A, B or C')
     .requiredOption('--platform <platform>', 'win32 or darwin')
@@ -165,7 +197,7 @@ export function registerDeviceLane(browser: Command, log: (s: string) => void, e
         const state = await bindRecipeBridge(opts.instance)('desktop_browser_state', { rehearsal: true });
         if (state.ok !== true || state.packaged !== true || state.platform !== opts.platform ||
           !platforms.includes(opts.platform) || !scenes.includes(opts.scene)) throw new Error('Wrong desktop or scene');
-        const local = rows.filter(r => r.platform === opts.platform);
+        const local = rows.filter(r => r.platform === opts.platform && r.auxiliary !== 'parallels');
         if (!local.length || local[0]!.device !== state.device || local[0]!.version !== state.version) {
           return report({ ok: false, reason: 'Use receipts from this installed device and version.' });
         }

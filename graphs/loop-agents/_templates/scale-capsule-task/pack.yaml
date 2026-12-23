@@ -12,6 +12,7 @@ recipes:
     when: [capsule, pregate, review]
     steps: ["run the exact command in the goal once from the repository root", "do not edit, commit or push", "finish with the command's last output lines verbatim"]
     rung: child-harness
+    delegate: never   # no pull request can come of it, and the command exists only at HQ
 verbs:
   execute: door-once
 capabilities: []

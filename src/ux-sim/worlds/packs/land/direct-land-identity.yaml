@@ -3,3 +3,5 @@ world: land
 scenarios:
   - id: DIRECT-LAND-IDENTITY
     module: src/ux-sim/sim-world/land/direct-land-identity.ts
+  - id: GUARD-READS-CARRIED-MAIN
+    module: src/ux-sim/sim-world/land/direct-land-identity.ts

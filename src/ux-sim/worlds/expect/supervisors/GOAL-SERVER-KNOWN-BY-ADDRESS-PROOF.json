@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SERVER-KNOWN-BY-ADDRESS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 SERVER-KNOWN-BY-ADDRESS",
+      "reason": "A rented server is known by the address in its rental record. It passes when an old machine holds its name, and another machine with the same name does not pass."
+    }
+  }
+}

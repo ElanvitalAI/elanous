@@ -18,6 +18,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
+import { liveResearchL0Runner, researchL0Envelope } from './fleet-research-l0.js';
 import { resourceFacts } from '../kit/resource-facts/facts.js';
 import { probeCliBodies, runCliBody, type CliProbeFact } from './fleet-pool-cli-body.js';
 import { parse as parseYaml } from 'yaml';
@@ -236,6 +237,8 @@ export interface StepTask {
 }
 
 export interface CliTask {
+  /** Explicit lightweight body; currently only the research verb is supported. */
+  readonly body?: 'subagent';
   readonly id: string;
   readonly shape?: WorkShape;
   readonly prompt: string;
@@ -335,7 +338,10 @@ export async function runFleetPool(input: {
   const { liveBatchHost } = await import('./fleet-batch.js');
   const h = liveBatchHost();
   const localHost = input.local === false ? null : shortHost(hostname());
-  const cliTasks = input.tasks.filter((t) => 'prompt' in t);
+  const cliTasks = input.tasks.filter((t) => 'prompt' in t && t.body !== 'subagent');
+  for (const t of input.tasks) if ('prompt' in t && t.body === 'subagent') researchL0Envelope({
+    taskId: t.id, description: t.id, prompt: t.prompt, workKind: t.workKind, payer: t.payer ?? null, universe: t.universe ?? input.universe ?? 'prod',
+  });
   const stepTasks = input.tasks.filter((t) => 'steps' in t);
   const world = createLiveWorld({
     hosts: input.hosts, universe: input.universe ?? 'prod', policy, joinFile: input.joinFile ?? (policy.joinFile ? join(seatStateRoot(), policy.joinFile) : undefined),
@@ -352,13 +358,15 @@ export async function runFleetPool(input: {
   const store = new Map<string, string>();
   await world.refresh(new Set());
   const runStep = liveStepRunner(byId, (taskId, host, pid) => { pids.push({ taskId, host, pid }); say(`pid ${taskId} ${host} ${pid}`); });
+  const runResearch = liveResearchL0Runner();
+  const researchIds = new Set(input.tasks.filter(t => 'prompt' in t && t.body === 'subagent').map(t => t.id));
   const pool: FleetPool = createFleetPool({
     captain: `fleet-pool-${process.pid}`, policy,
     deliver: (n) => { notes.push(n); say(`done ${n.taskId} ok=${n.ok} body=${n.body} ranOn=${n.ranOn} attempts=${n.attempts}${n.resumedFrom ? ` resumedFrom=${n.resumedFrom}` : ''}${n.workspace ? ` workspace=${JSON.stringify(n.workspace)}` : ''}`); },
     ports: {
       bodies: () => world.bodies(),
       account: liveAccountGate(policy),
-      run: (env, body, ctx) => body.kind === 'hetero-cli'
+      run: (env, body, ctx) => researchIds.has(env.taskId) ? runResearch(env, body, ctx) : body.kind === 'hetero-cli'
         ? runCliBody(env, body, ctx, policy.cliCommands, body.host === localHost, Math.min(policy.tickS, policy.leaseTtlS / 2) * 1000)
         : runStep(env, body, ctx),
       event: (event) => {
@@ -375,7 +383,7 @@ export async function runFleetPool(input: {
     const env: PoolEnvelope = { taskId: t.id, description: t.id, prompt: 'prompt' in t ? t.prompt : t.id,
       payer: t.payer ?? null, universe: t.universe ?? input.universe ?? 'prod', ...(t.shape ? { shape: t.shape } : {}) };
     const a = pool.launch('prompt' in t
-      ? { ...env, workKind: t.workKind, bodies: ['hetero-cli'] }
+      ? t.body === 'subagent' ? researchL0Envelope({ ...env, workKind: t.workKind }) : { ...env, workKind: t.workKind, bodies: ['hetero-cli'] }
       : { ...env, bodies: shapeOrder(env, policy).filter((kind) => kind !== 'hetero-cli') });
     say(`launch ${t.id} ${a.accepted ? (a.placement.kind === 'run' ? `→ ${a.placement.body.id}` : `waits: ${a.placement.reason}`) : `refused: ${a.reason}`}`);
   }
@@ -389,7 +397,7 @@ export async function runFleetPool(input: {
     say(`tick live ${s.live} queued ${s.queued} by body ${JSON.stringify(s.liveByBody)} delivered ${s.delivered}`);
   }
   const s = pool.snapshot();
-  for (const n of notes) if (n.ok && n.ref) input.onOutput?.(n.taskId, store.get(n.ref.slice("mem://".length)) ?? "");
+  for (const n of notes) if (n.ref) input.onOutput?.(n.taskId, store.get(n.ref.slice("mem://".length)) ?? "");
   const wallSec = Math.round((Date.now() - t0) / 1000);
   const total = stepTasks.reduce((n, t) => n + t.steps * t.stepSec, 0);
   return {

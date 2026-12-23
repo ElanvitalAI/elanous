@@ -70,29 +70,43 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     for (const [fault, message, delays, execs] of [
       ['timeout', 'guest mkdir timeout', [], 1],
       ['denied', 'guest mkdir', [], 1],
-      ['script', 'guest script (prlctl transient, execution outcome unknown; not retried)', [], 2],
+      // The guest really runs the script and it fails: a plain non-zero answer, no transient text, no output file.
+      ['script', 'guest script', [], 2],
+      ['script-lost', 'guest script (prlctl transient, execution outcome unknown; not retried)', [], 2],
       ['exhausted', 'guest mkdir (prlctl transient, retries exhausted)', [500, 1000, 2000, 4000], 5],
     ] as const) {
-      const vm = fakePrl();
+      const vm = fakePrl(fault === 'script' ? { fail: 'script' } : {});
       const sleeps: number[] = [];
       const run: PrlRun = (args, ms) => {
         const result = vm.run(args, ms);
         if (args[0] !== 'exec') return result;
+        // A real script failure comes from the guest itself, so pass every answer through unchanged.
+        if (fault === 'script') return result;
         // Let the readiness probe succeed, then lose the reply after the script ran.
-        if (fault === 'script' && args.at(-1) === 'exit 0') return result;
+        if (fault === 'script-lost' && args.at(-1) === 'exit 0') return result;
         if (fault === 'timeout') return { ...transient, status: null, timedOut: true };
         if (fault === 'denied') return { status: 1, stdout: '', stderr: 'Access denied' };
         return transient;
       };
       const out = await withSnapshot(target, run, async () => {
         const device = guest(run, 'vm', 1000, undefined, { retry, sleep: ms => sleeps.push(ms) });
-        if (fault === 'script') device.script('probe.ps1');
+        if (fault.startsWith('script')) device.script('probe.ps1');
         else device.mkdir();
       });
       assert.equal(out.error, message);
       assert.deepEqual(sleeps, delays);
       assert.equal(vm.execs(), execs);
-      if (fault === 'script') assert.ok(vm.files.has('probe.json'));
+      if (fault.startsWith('script')) {
+        // The script body reached the guest exactly once (never retried).
+        assert.equal(vm.calls.filter(a => a[0] === 'exec' && a.at(-1)!.includes("'probe.ps1'")).length, 1);
+      }
+      // A failed script leaves no output; a lost reply hides a script that did run.
+      if (fault === 'script') assert.equal(vm.files.has('probe.json'), false);
+      if (fault === 'script-lost') assert.ok(vm.files.has('probe.json'));
+      // Restoration happens after the failure: the last exec is followed by a snapshot switch back to base.
+      const lastExec = vm.calls.map(a => a[0]).lastIndexOf('exec');
+      assert.ok(vm.calls.slice(lastExec + 1).some(a => a.join(' ') === 'snapshot-switch vm --id base'));
+      assert.equal(out.restore.switched, true);
       assert.equal(out.restore.ok, true);
       assert.equal(vm.state(), 'suspended');
       ctx.recorder.event('ops.prl-restore', { fault, error: out.error, state: vm.state() });

@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/OFFICE-UNION-INSTALL-L1": {
+      "expect": "red",
+      "reason": "Acceptance target; blocked until OFFICE-FANOUT-JOB binds the real desktop office entry. No GREEN evidence yet.",
+      "redReason": "blocked=needs OFFICE-FANOUT-JOB"
+    },
+    "desktop/OFFICE-UNION-INSTALL-HOST-LOSS": {
+      "expect": "red",
+      "reason": "Acceptance target; blocked until OFFICE-FANOUT-JOB binds the real desktop office entry. No GREEN evidence yet.",
+      "redReason": "blocked=needs OFFICE-FANOUT-JOB"
+    },
+    "desktop/OFFICE-UNION-INSTALL-SECURE-DESKTOP": {
+      "expect": "red",
+      "reason": "Acceptance target; blocked until OFFICE-FANOUT-JOB binds the real desktop office entry. No GREEN evidence yet.",
+      "redReason": "blocked=needs OFFICE-FANOUT-JOB"
+    },
+    "desktop/OFFICE-UNION-RELAY-L1": {
+      "expect": "red",
+      "reason": "Acceptance target; blocked until OFFICE-FANOUT-JOB binds the real desktop office entry. No GREEN evidence yet.",
+      "redReason": "blocked=needs OFFICE-FANOUT-JOB"
+    },
+    "desktop/OFFICE-UNION-RELAY-APPROVAL-TIMEOUT": {
+      "expect": "red",
+      "reason": "Acceptance target; blocked until OFFICE-FANOUT-JOB binds the real desktop office entry. No GREEN evidence yet.",
+      "redReason": "blocked=needs OFFICE-FANOUT-JOB"
+    },
+    "desktop/OFFICE-UNION-RELAY-STALE-HEAD": {
+      "expect": "red",
+      "reason": "Acceptance target; blocked until OFFICE-FANOUT-JOB binds the real desktop office entry. No GREEN evidence yet.",
+      "redReason": "blocked=needs OFFICE-FANOUT-JOB"
+    },
+    "desktop/OFFICE-UNION-HELPDESK-L1": {
+      "expect": "red",
+      "reason": "Acceptance target; blocked until OFFICE-FANOUT-JOB binds the real desktop office entry. No GREEN evidence yet.",
+      "redReason": "blocked=needs OFFICE-FANOUT-JOB"
+    },
+    "desktop/OFFICE-UNION-HELPDESK-STOP-LATCH": {
+      "expect": "red",
+      "reason": "Acceptance target; blocked until OFFICE-FANOUT-JOB binds the real desktop office entry. No GREEN evidence yet.",
+      "redReason": "blocked=needs OFFICE-FANOUT-JOB"
+    },
+    "desktop/OFFICE-UNION-HELPDESK-REPAIR-FAILED": {
+      "expect": "red",
+      "reason": "Acceptance target; blocked until OFFICE-FANOUT-JOB binds the real desktop office entry. No GREEN evidence yet.",
+      "redReason": "blocked=needs OFFICE-FANOUT-JOB"
+    },
+    "desktop/OFFICE-UNION-QA-L1": {
+      "expect": "red",
+      "reason": "Acceptance target; blocked until OFFICE-FANOUT-JOB binds the real desktop office entry. No GREEN evidence yet.",
+      "redReason": "blocked=needs OFFICE-FANOUT-JOB"
+    },
+    "desktop/OFFICE-UNION-QA-CLONE-UNAVAILABLE": {
+      "expect": "red",
+      "reason": "Acceptance target; blocked until OFFICE-FANOUT-JOB binds the real desktop office entry. No GREEN evidence yet.",
+      "redReason": "blocked=needs OFFICE-FANOUT-JOB"
+    },
+    "desktop/OFFICE-UNION-QA-DIRTY-CLONE": {
+      "expect": "red",
+      "reason": "Acceptance target; blocked until OFFICE-FANOUT-JOB binds the real desktop office entry. No GREEN evidence yet.",
+      "redReason": "blocked=needs OFFICE-FANOUT-JOB"
+    },
+    "desktop/OFFICE-UNION-DEMO-L1": {
+      "expect": "red",
+      "reason": "Acceptance target; blocked until OFFICE-FANOUT-JOB binds the real desktop office entry. No GREEN evidence yet.",
+      "redReason": "blocked=needs OFFICE-FANOUT-JOB"
+    },
+    "desktop/OFFICE-UNION-DEMO-HOST-LOSS": {
+      "expect": "red",
+      "reason": "Acceptance target; blocked until OFFICE-FANOUT-JOB binds the real desktop office entry. No GREEN evidence yet.",
+      "redReason": "blocked=needs OFFICE-FANOUT-JOB"
+    },
+    "desktop/OFFICE-UNION-DEMO-STOP-LATCH": {
+      "expect": "red",
+      "reason": "Acceptance target; blocked until OFFICE-FANOUT-JOB binds the real desktop office entry. No GREEN evidence yet.",
+      "redReason": "blocked=needs OFFICE-FANOUT-JOB"
+    },
+    "desktop/GOAL-OFFICE-SIM-PACK-FIVE-SCENES-PROOF": {
+      "expect": "red",
+      "reason": "Acceptance target; blocked until OFFICE-FANOUT-JOB binds the real desktop office entry. No GREEN evidence yet.",
+      "redReason": "blocked=needs OFFICE-FANOUT-JOB"
+    }
+  }
+}

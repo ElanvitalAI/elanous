@@ -126,6 +126,7 @@ policies:
   scale_max_parallel: 8
   scale_per_host: 4
   scale_lease_ttl_min: 2
+  scale_outside_tick: 1            # JUDGE-SCALE-OUTSIDE-TICK: 1 = the leased runs go on after the tick has ended (12-23: they held it for 10 min)
   # PIPELINE-RNR-ONE-STREAM (대표 12-02 17:0x «10시간 아무도 몰랐다»): capsule success over the last contract capsule.success_window receipts
   capsule_success_ratio_min: 0.8
   # SCALE-POISON-PARK (12-06 · success 0.02/0 over 50 · the same 12 failing shards re-leased >1100 times while the rest waited):

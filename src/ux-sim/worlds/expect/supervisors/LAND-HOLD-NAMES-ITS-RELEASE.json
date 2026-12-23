@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-HOLD-NAMES-ITS-RELEASE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 LAND-HOLD-NAMES-ITS-RELEASE",
+      "reason": "Conditional land holds end when all conditions are met; DIRECTOR, unconditional, and unreadable holds stay."
+    }
+  }
+}

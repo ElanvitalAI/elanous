@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-READS-EDGE-RULING": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The edge ruling for the landed head frees the cell; security, another head and a doubt about the proof do not"
+    }
+  }
+}

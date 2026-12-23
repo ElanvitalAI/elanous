@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TRAIN-ROUNDCAP-IGNORES-OP-WAIVER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 TRAIN-ROUNDCAP-IGNORES-OP-WAIVER",
+      "reason": "GREEN intake and train status identify missing, non-carrying and pre-FAIL stamps while the cap stays enforced."
+    }
+  }
+}

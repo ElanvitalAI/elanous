@@ -71,7 +71,9 @@ export function compareFailures(head: TestRun, base?: TestRun | null, ratchet = 
       else if (m[2] === 'testcase') {
         if (m[1]) continue;
         const file = attr('file').replace(/^\.\//u, '');
-        failed = false; ran.add(file);
+        failed = false; key = '';
+        if (attr('name') === '(unhandled error)' && !attr('line')) continue; // Bun 1.5 also gives an error outside any test a row; it is read from the text below, as with 1.4
+        ran.add(file);
         key = file + ' > ' + [...names.slice(1), attr('name')].join(' > ').replace(/\s+/gu, ' ').trim(); // names[0] is the file
         const nth = (times.get(key) ?? 0) + 1;
         times.set(key, nth);

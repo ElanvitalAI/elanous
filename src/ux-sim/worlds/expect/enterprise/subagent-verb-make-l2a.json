@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/SUBAGENT-VERB-MAKE-L2A": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "L2a edit-only subagent make runs on virtual write layer, generates patch and plumbing commit, records disk KB, refuses outside allowed paths, and records no-change outcome on empty patch."
+    }
+  }
+}

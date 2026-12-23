@@ -217,11 +217,14 @@ export interface DoctorOptions extends Pick<DoctorFixDeps, 'home' | 'lstat'> {
   ghAuthStatus?: () => number | null;
   /** `gh --version` 의 판(예: "2.45.0") · null = 못 쟀다(시험 seam). */
   ghVersion?: () => string | null;
+  codexVersion?: () => string | null;
   /** Claude Desktop probe inputs or precomputed result (test seam). */
   claudeDesktop?: ClaudeDesktopProbeDeps | ClaudeDesktopProbeResult | null;
 }
 
-export interface DoctorCliDeps extends DoctorOptions, Pick<DoctorFixDeps, 'arch' | 'readdir' | 'appendFile' | 'writeFile' | 'mkdir' | 'chmod' | 'rename' | 'remove' | 'temporaryPath' | 'installStaticTool' | 'smokeCheck' | 'pythonSetup' | 'recheckPythonEnv' | 'runCommand' | 'verifyNodePty' | 'runWindowsPython'> {
+export interface DoctorCliDeps extends DoctorOptions, Pick<DoctorFixDeps, 'arch' | 'readdir' | 'appendFile' | 'writeFile' | 'mkdir' | 'chmod' | 'rename' | 'remove' | 'temporaryPath' | 'installStaticTool' | 'smokeCheck' | 'pythonSetup' | 'recheckPythonEnv' | 'runCommand' | 'verifyNodePty' | 'runWindowsPython' | 'winNode'> {
+  fetchArchive?: (url: string) => Promise<Response>;
+  winGit?: Partial<import('../platform/win-user-git.js').WinUserGitDeps>;
   /** Shared catalog and part-fetch policy/transport; defaults to the production policy and fetch. */
   remedyDeps?: Pick<import('../../apps/desktop/src/doctor-remedy.js').FindDeps, 'policy' | 'fetchImpl'>;
   queryWslService?: import('../../apps/desktop/src/daemon-probe.js').ServiceQuery;
@@ -367,12 +370,19 @@ function defaultFetchHealth(resolveEndpoint: (opts?: ResolveDaemonEndpointOpts) 
   }
 }
 
+function probeToolVersion(command: string, env?: NodeJS.ProcessEnv): string | null {
+  const probe = spawnSync(command, ['--version'], { encoding: 'utf8', timeout: 8000, ...(env ? { env } : {}) });
+  return probe.error || probe.status !== 0 ? null : probe.stdout ?? null;
+}
+
 /** `gh --version` → "2.45.0" · 못 돌리거나 못 읽으면 null. */
 export function defaultGhVersion(commandExists: (name: string) => boolean): string | null {
   if (!commandExists('gh')) return null;
-  const probe = spawnSync('gh', ['--version'], { encoding: 'utf8', timeout: 8000 });
-  if (probe.error || probe.status !== 0) return null;
-  return /gh version (\d+\.\d+(?:\.\d+)?)/.exec(probe.stdout ?? '')?.[1] ?? null;
+  return /gh version (\d+\.\d+(?:\.\d+)?)/.exec(probeToolVersion('gh') ?? '')?.[1] ?? null;
+}
+
+export function defaultCodexVersion(env: NodeJS.ProcessEnv): string | null {
+  return /^codex-cli (\d+\.\d+\.\d+)\s*$/.exec(probeToolVersion('codex', env) ?? '')?.[1] ?? null;
 }
 
 function defaultGhAuthStatus(commandExists: (name: string) => boolean): number | null {
@@ -434,6 +444,7 @@ interface ReadinessLookup {
   readInstallPrefix: () => string | null | undefined;
   ghAuthStatus: () => number | null;
   ghVersion?: () => string | null;
+  codexVersion?: () => string | null;
   tmpdirSameFsAsBunCache: () => boolean | null;
   /** 경로가 git 작업 트리 안인가(시험 seam) — 기본은 위로 올라가며 `.git` 을 찾는다. */
   isInsideGitTree?: (path: string) => boolean;
@@ -512,6 +523,8 @@ function resolveReadinessDeps(lookup: ReadinessLookup): ReadinessDeps {
   };
   const rgOnPath = commandOnPath('rg');
   const codexOnPath = commandOnPath('codex');
+  let codexVersion: string | null = null;
+  try { if (codexOnPath) codexVersion = (lookup.codexVersion ?? (() => defaultCodexVersion(lookup.env)))(); } catch { codexVersion = null; }
   const nodeOnPath = commandOnPath('node');
   // codex 가 npm 스크립트(`#!/usr/bin/env node`)인가, 정적 바이너리인가 — 바이너리면 node 가 필요 없다
   // (📏 2026-09-25 amazonlinux:2: doctor --fix 가 정적 codex 를 넣었는데 「codex requires node」로 남았다).
@@ -582,6 +595,7 @@ function resolveReadinessDeps(lookup: ReadinessLookup): ReadinessDeps {
     ghVersion,
     rgOnPath,
     codexOnPath,
+    codexVersion,
     nodeOnPath,
     codexNeedsNode,
     codexCodeModeHost,
@@ -826,6 +840,7 @@ export function runBootstrap(deps: DoctorCliDeps = {}): { ok: boolean; marker: s
     readInstallPrefix: deps.readInstallPrefix ?? (() => prefix),
     ghAuthStatus: deps.ghAuthStatus ?? (() => null),
     ghVersion: deps.ghVersion ?? (() => defaultGhVersion(commandExists)),
+    codexVersion: deps.codexVersion,
     tmpdirSameFsAsBunCache: deps.tmpdirSameFsAsBunCache ?? (() => defaultTmpdirSameFsAsBunCache(env)),
     probeHostEnvironment: () => null,
     ...(deps.claudeDesktop !== undefined ? { claudeDesktop: deps.claudeDesktop } : {}),
@@ -1244,6 +1259,7 @@ export function runDoctor(options: DoctorOptions = {}): DoctorReport {
         bunPin: options.bunPin ?? (() => readBunPin(root)),
         ghAuthStatus: options.ghAuthStatus ?? (() => defaultGhAuthStatus(commandExists)),
         ghVersion: options.ghVersion ?? (() => defaultGhVersion(commandExists)),
+        codexVersion: options.codexVersion,
         tmpdirSameFsAsBunCache: options.tmpdirSameFsAsBunCache ?? (() => defaultTmpdirSameFsAsBunCache(env)),
         nodePty: nodePtyStatus(externalCommands.commands),
         ...(options.probeBuildToolchain ? { probeBuildToolchain: options.probeBuildToolchain } : {}),
@@ -2046,6 +2062,7 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
           ghAuthStatus: deps.ghAuthStatus ?? (() => null),
           // gh 판은 수리 계획에 쓰인다(낡은 gh → 정적 gh) — 🩸 09-25: 여기서 안 재서 계획은 보고서에만 뜨고 적용이 안 됐다.
           ghVersion: deps.ghVersion ?? (() => defaultGhVersion((name) => (deps.env ?? process.env).PATH?.split(deps.pathDelimiter ?? delimiter).some((dir) => existsSync(join(dir, name))) ?? false)),
+          codexVersion: deps.codexVersion,
           tmpdirSameFsAsBunCache: deps.tmpdirSameFsAsBunCache ?? (() => defaultTmpdirSameFsAsBunCache(deps.env ?? process.env)),
           ...(source.ok ? { nodePty: nodePtyStatus(source.externalCommands) } : {}),
           // L0 칸(substrate·docker·kubernetes·memory)은 «정보성·선택 기능»이라 수리 계획에 싣지 않는다 —
@@ -2074,6 +2091,7 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
         smokeCheck: deps.smokeCheck,
         pythonSetup: deps.pythonSetup,
         recheckPythonEnv: deps.recheckPythonEnv,
+        winNode: deps.winNode,
         // 키 캐시에서 다룰 이름 = doctor 가 보고하는 자격 이름(같은 `.env.example` · 소문자) — 다른 프로그램 캐시는 안 건드린다.
         keyNames: fixKeyNames(deps),
       });
@@ -2118,6 +2136,8 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
         confirm: deps.confirmGitInstall,
         run: deps.runGitInstallCommand,
         ...(gitPlan?.minGit ? { env: deps.env } : {}),
+        ...(deps.fetchArchive ? { fetchArchive: deps.fetchArchive } : {}),
+        ...(deps.winGit ? { winGit: deps.winGit } : {}),
         platform: deps.platform ?? process.platform,
         json: opts.json,
       });

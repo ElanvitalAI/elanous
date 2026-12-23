@@ -17,6 +17,7 @@ import { contractUnregisteredScenes, type SceneWorlds } from '../requirement-jud
 import { simWorldScenes } from '../requirement-judge/sim-evidence-scenes.js';
 import { loadPullPolicy } from '../work-pull/index.js';
 import type { SelfLever } from './self-breach-act.js';
+import { draftRows } from '../goal-contract/copied-rows.js';
 
 type Cell = { id: string; status: string; evidence?: string; contract?: GoalContract };
 type Board = { version: string; cells: readonly Cell[]; add(item: ChecklistAddInput): void };
@@ -70,7 +71,7 @@ function workItem(cell: string, source: GoalContract, id: string, ref: string, d
     doneCriterion, contract: {
       contract: 'goal-contract@1', goal: id, sim: { device, status: 'exists' },
       core: [{ id: 'C1', claim, security4: 'none', proof }],
-      edges: [{ id: 'E1', case: 'Disabling the implementation makes this scene fail', expect: 'pinned', proof }],
+      edges: [{ id: 'E1', case: draftRows(`${ref} for ${cell}`).edge, expect: 'pinned', proof }],
       universe: [{ id: 'U1', universe: 'test', event: `Inject the events for ${scene} at the real entry point`, proof }],
     },
   };

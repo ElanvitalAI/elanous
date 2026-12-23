@@ -119,13 +119,14 @@ describe('one retire moves every consumer', () => {
     for (const h of ['vmA', 'vmB', 'boxR']) w({ op: 'set', host: h, health: 'ready' });
     // #45105 also selects role:hand; closed facts exclude unrelated default hosts.
     let f = closedFacts();
-    expect(mirrorTargets(f, schema).targets).toEqual(['vmA', 'vmB']);
+    // Isolate this registry test from the machine's spot fleet ledger.
+    expect(mirrorTargets(f, schema, () => false).targets).toEqual(['vmA', 'vmB']);
     expect(hostsFor('tsc', { facts: f, capacity: null })).toEqual(expect.arrayContaining(['vmA', 'vmB']));
     expect(trafficHostsFromRegistry(f, schema)).toMatchObject({ release: 'boxR', absorb: 'vmA' });
 
     w({ op: 'retire', host: 'vmA', reason: 'VM deleted' });
     f = closedFacts();
-    expect(mirrorTargets(f, schema).targets).toEqual(['vmB']);
+    expect(mirrorTargets(f, schema, () => false).targets).toEqual(['vmB']);
     expect(hostsFor('tsc', { facts: f, capacity: null })).not.toContain('vmA');
     expect(hostsFor('pregate', { facts: f, capacity: null })).not.toContain('vmA');
     expect(trafficHostsFromRegistry(f, schema).absorb).toBe('vmB');

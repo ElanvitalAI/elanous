@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CELL-PR-LINK-READ-BY-ASSIGN
+    module: src/ux-sim/sim-world/supervisors/cell-pr-link-read-by-assign.ts

@@ -8,7 +8,7 @@ import { resetElanousConfigDir, setElanousConfigDir } from '../../src/elanous-co
 import { addItem, setItem } from '../../src/release-loop/checklist.js';
 import { debug } from '../../src/debug/log.js';
 import { publishRelease, type ReleaseManifest, type Runner } from '../../src/cli/release-cli.js';
-import { runGraph } from '../../src/graph-runner/runner.js';
+import { decideGraphApproval, runGraph, type GraphRunOptions } from '../../src/graph-runner/runner.js';
 import { runVaultNote } from './vault-note-node.js';
 import type { GraphContext } from './node-verdict.js';
 
@@ -202,7 +202,7 @@ test('real checklist ledger supplies only green cells to the note', () => fixtur
   try {
     addItem(version, { id: 'L1', title: '기록: 발행 내역을 확인한다', owner: 'TC' });
     addItem(version, { id: 'L2', title: '미완료 기능', owner: 'MK' });
-    setItem(version, 'L1', { status: 'green' }, 'TC');
+    setItem(version, 'L1', { status: 'green' }, 'JUD-fixture');
     expect(runVaultNote(context, { instanceRoot: root, productionRoot: root, vaultRoot: vault }).outcome).toBe('ok');
     const content = readFileSync(note, 'utf8');
     expect(content).toContain('- L1 — 기록: 발행 내역을 확인한다');
@@ -462,7 +462,7 @@ test('release graph runner writes note before later ops-upgrade results in its r
   };
   const saved = process.env.ELANOUS_GRAPH_CONTEXT;
   try {
-    const state = await runGraph(graphPath, { runId, input: context.input, deps: { root, log: () => {}, runBash: async (_body, options) => {
+    const deps: NonNullable<GraphRunOptions['deps']> = { root, log: () => {}, runBash: async (_body, options) => {
       const location = options.env!.ELANOUS_GRAPH_CONTEXT!;
       const nodeId = JSON.parse(readFileSync(location, 'utf8')).nodeId as string;
       if (nodeId === 'vault-note') {
@@ -482,7 +482,14 @@ test('release graph runner writes note before later ops-upgrade results in its r
       if (nodeId === 'known-issues') return output(nodeId, { outcome: 'ok', count: 0 });
       if (nodeId === 'ops-upgrade') return output(nodeId, { outcome: 'ok', hosts: [{ ok: true }, { ok: false }] });
       return output(nodeId, { outcome: 'ok' });
-    } } });
+    } };
+    const pending = await runGraph(graphPath, { runId, input: context.input, deps });
+    expect(pending.status).toBe('awaiting-approval');
+    expect(pending.pending?.nodeId).toBe('approve-win-signed-upload');
+    decideGraphApproval(pending.graphId, pending.runId, 'approved', 'OP', root);
+    const state = await runGraph(graphPath, { resumeRunId: runId, deps });
+    expect(state.path).toContain('vault-note');
+    expect(state.path).toContain('ops-upgrade');
     expect(state.path.indexOf('vault-note')).toBeLessThan(state.path.indexOf('ops-upgrade'));
     const ledger = JSON.parse(readFileSync(join(root, 'graph-runs', 'release-loop', `${runId}.json`), 'utf8')) as { nodes: Array<{ nodeId: string; output?: string }> };
     expect(readFileSync(note, 'utf8')).toContain('안정: 게이트 introduced 0 · preexisting 0 · 재컷 ? · 호스트 판올림 성공 ?');

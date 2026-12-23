@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-AEB3D1C8AA59086E78C1-80": {
+      "expect": "green",
+      "reason": "A new capacity council goal gets its own observation window and a stopped heartbeat still reaches RECOVERY.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

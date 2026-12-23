@@ -1,7 +1,6 @@
 import { handRoot, liveHandWorkspaceDeps, shortHost } from '../hand-workspace/index.js';
 import { diskHoldOf, loadHandWtAgePolicy } from '../reap/hand-wt-age.js';
-import { readResourceLedgerShared } from '../../resource-ledger/resource-ledger.js';
-import { foldWorld } from '../../resource-ledger/world-registry.js';
+import { readWorldView } from '../../resource-ledger/room-view.js';
 import type { WorldActor } from '../../resource-ledger/world-types.js';
 import type { WorkNextDiskSnapshot } from '../../steward/space/work-next.js';
 
@@ -31,6 +30,6 @@ export function liveWorkNextDisk(now: number): WorkNextDiskSnapshot {
   const host = remote || shortHost();
   const floor = loadHandWtAgePolicy().hold.freeMbBelow;
   const localFree = remote ? undefined : liveHandWorkspaceDeps.freeMb(handRoot());
-  const { actors } = foldWorld(readResourceLedgerShared(), new Date(now));
+  const { actors } = readWorldView(undefined, new Date(now));
   return workNextDiskSnapshot(host, actors, floor, localFree);
 }

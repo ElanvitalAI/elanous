@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-FETCH-REFUSED-ASKS-PERSON": {
+      "expect": "green",
+      "greenSince": "BROWSER-FETCH-REFUSED-ASKS-PERSON",
+      "reason": "A failed plain read requires a person's approval before the browser opens that address."
+    }
+  }
+}

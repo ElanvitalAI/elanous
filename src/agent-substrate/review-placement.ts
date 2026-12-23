@@ -6,7 +6,10 @@
 import { isRoutePurpose, type RoutePurpose } from '../kit/resource-facts/route.js';
 import { gatewayHost } from '../kit/compute-grant/spot-hq.js';
 import { gatePlacement } from '../kit/gate-desk/placement.js';
+import { KNOB, knobOf, liveKnobLookup } from '../kit/resource-facts/cap-knobs.js';
 import { readOpReviewOverCapAllow, JUD_SIGN_OUTBOX_FILE } from './review-transfer.js';
+import { PR_VIEW_FIELDS, prViewFile } from './pr-view-rest.js';
+import { overlapToSend } from './review-context-pack.js';
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { parse } from 'yaml';
@@ -14,7 +17,7 @@ import { clampOpsNumber, withOpsValues } from '../kit/ops-values/reader.js';
 import { REVIEW_HOST_CAPS_POLICY_FILE } from '../kit/review-host-caps/index.js';
 import { REVIEW_BRAIN_ENV, RELAY_REVIEW_ACCOUNT, RELAY_REVIEW_REFUSAL, explicitReviewerOf, relayFailureCode, type PlacedReviewBrain, type ReviewBrainRequest } from './review-brain-placement.js';
 import { readAuthorSource, reviewAuthors } from '../kit/review-mix/author.js';
-import { decideReviewer, loadReviewMixPolicy, REVIEWERS, reviewerModel, weightOf, type ReviewMixPolicy, type Reviewer, type StickyReview } from '../kit/review-mix/index.js';
+import { authorFamilies, decideReviewer, loadReviewMixPolicy, reviewerModel, weightOf, type ReviewMixPolicy, type Reviewer, type StickyReview } from '../kit/review-mix/index.js';
 import { OVERLOAD_RE } from '../kit/review-loop/index.js';
 import { liveGrokQuotaIo, weeklyPlacementBlock, livePrHeadRetrySpent, liveReviewFailureBlocks, liveStickyReview, reconcileStickyReassignment, recordStickyReassignment, type GrokQuotaIo, type ReassignmentRemote, type ReassignmentState } from '../kit/review-mix/live.js';
 import { projectLegacyReviewResult, projectReviewLedger } from '../kit/stage-ledger/review.js';
@@ -25,7 +28,25 @@ import { DEFAULT_HQ_REPO_SEGMENTS } from '../kit/resource-facts/defaults.js';
 
 export const REVIEW_PLACED_ENV = 'ELANOUS_REVIEW_PLACED';
 export const REVIEW_LOOP_MIX_ENV = 'ELANOUS_REVIEW_LOOP_MIX';
-const LOCAL_SLOT_REVIEWERS: readonly Reviewer[] = REVIEWERS;
+// REVIEW-NO-HARDCODED-REVIEWERS B3a: a placement key names a reviewer by its review.yaml key — checked here by form only (the parse is
+//   on the CLI's start path · reading the review policy there cost the SIGTERM scene its one-second bound); that every shipped key IS a
+//   policy reviewer is the static guard in review-placement.test (placement keys ⊆ review.yaml reviewers).
+//   #47157 r1 should ①: a key naming a FORBIDDEN family (the llm pack's uses.forbid — GLM …) is refused here too — the forbid list is read
+//   from the raw pack (one cached read · the cheap part · the composed review policy is the slow one).
+const REVIEWER_KEY = /^[a-z][a-z0-9-]{0,63}$/u;
+let forbidMemo: readonly string[] | null = null;
+const forbiddenFamilies = (): readonly string[] => {
+  if (forbidMemo) return forbidMemo;
+  const { loadLlmPack } = require('../kit/resource-facts/llm-pack.js') as typeof import('../kit/resource-facts/llm-pack.js');
+  const raw = loadLlmPack().raw?.uses as { forbid?: unknown } | undefined;
+  const list = Array.isArray(raw?.forbid) ? raw.forbid.filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim().toLowerCase()) : [];
+  if (!list.length) throw new Error('review-host-caps: the llm pack forbid list is unreadable — placement keys cannot be checked (fail-closed)');
+  return (forbidMemo = list);
+};
+const LOCAL_SLOT_REVIEWERS = {
+  includes: (r: Reviewer) => REVIEWER_KEY.test(r) && !forbiddenFamilies().some((f) => r.toLowerCase().includes(f)),
+  join: () => 'review.yaml reviewers.<key> · never a forbidden family',
+};
 export const EX_TEMPFAIL = 75;
 
 /** Door result row emitted when placement ends with EX_TEMPFAIL — always carries a non-empty failureReason. */
@@ -70,7 +91,7 @@ function parseRelayPlacement(raw: unknown): ReviewRelayPlacement | undefined {
   if (!b || typeof b !== 'object' || Array.isArray(b)) throw new Error('review-host-caps: placement.relay.backends must be a map reviewer → hq_relay backend');
   const backends: Partial<Record<Reviewer, string>> = {};
   for (const [reviewer, backend] of Object.entries(b)) {
-    if (!LOCAL_SLOT_REVIEWERS.includes(reviewer as Reviewer)) throw new Error(`review-host-caps: placement.relay.backends.${reviewer} is not a reviewer (${LOCAL_SLOT_REVIEWERS.join(' · ')})`);
+    if (!LOCAL_SLOT_REVIEWERS.includes(reviewer as Reviewer)) throw new Error(`review-host-caps: placement.relay.backends.${reviewer} is not a reviewer (${LOCAL_SLOT_REVIEWERS.join()})`);
     if (typeof backend !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/u.test(backend)) throw new Error(`review-host-caps: placement.relay.backends.${reviewer} must be an hq_relay backend id`);
     backends[reviewer as Reviewer] = backend;
   }
@@ -98,13 +119,13 @@ export function parseReviewPlacementPolicy(doc: unknown): ReviewPlacementPolicy 
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('review-host-caps: acp_local_slots must be a map reviewer → slots');
   const localSlots: Partial<Record<Reviewer, number>> = {};
   for (const [reviewer, n] of Object.entries(raw)) {
-    if (!LOCAL_SLOT_REVIEWERS.includes(reviewer as Reviewer)) throw new Error(`review-host-caps: acp_local_slots.${reviewer} is not a reviewer (${LOCAL_SLOT_REVIEWERS.join(' · ')})`);
+    if (!LOCAL_SLOT_REVIEWERS.includes(reviewer as Reviewer)) throw new Error(`review-host-caps: acp_local_slots.${reviewer} is not a reviewer (${LOCAL_SLOT_REVIEWERS.join()})`);
     if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) throw new Error(`review-host-caps: acp_local_slots.${reviewer} must be a nonnegative integer`);
     localSlots[reviewer as Reviewer] = n;
   }
   return {
     localSlots,
-    ...(p.loop_body_limit_sec === undefined ? {} : { loopBodyLimitSec: Math.min(420, Math.max(1, Math.floor(num(p.loop_body_limit_sec, 'loop_body_limit_sec', 0)))) }),
+    ...(p.loop_body_limit_sec === undefined ? {} : { loopBodyLimitSec: Math.min(840, Math.max(1, Math.floor(num(p.loop_body_limit_sec, 'loop_body_limit_sec', 0)))) }),
     remoteEntry: str(p.remote_entry, 'remote_entry'), remoteConfigDir: str(p.remote_config_dir, 'remote_config_dir'), remoteCwd: `$HOME/${DEFAULT_HQ_REPO_SEGMENTS.join('/')}`, // the host's HQ bare repo (the `eln hq seat` layout)
     sshConnectTimeoutSec: num(p.ssh_connect_timeout_sec, 'ssh_connect_timeout_sec', 1), hostsTriedMax: num(p.hosts_tried_max, 'hosts_tried_max', 1),
     waitPollSec: num(p.wait_poll_sec, 'wait_poll_sec', 1), waitMaxMin: num(p.wait_max_min, 'wait_max_min', 0),
@@ -138,7 +159,7 @@ export type ReviewPlacement =
   | { readonly kind: 'wait'; readonly why: string };
 
 /** Where does this review body run? `localCap` = this host's POOL-CAPS review_cap (null = no row / unreadable). */
-export function decideReviewPlacement(i: { localHost: string; localCap: number | null; hosts: readonly PlacementHost[]; env: NodeJS.ProcessEnv; hostsTriedMax: number; ineligibleWhy?: (host: string) => string | undefined }, place = gatePlacement()): ReviewPlacement {
+export function decideReviewPlacement(i: { localHost: string; localCap: number | null; hosts: readonly PlacementHost[]; env: NodeJS.ProcessEnv; hostsTriedMax: number; /** filled by the placement door: the reviews each host can start now (cap, reviews in flight and free RAM) */ starts?: Record<string, number>; ineligibleWhy?: (host: string) => string | undefined }, place = gatePlacement()): ReviewPlacement {
   if (i.env[REVIEW_PLACED_ENV] === '1') return { kind: 'local', why: 'placed here by the caller host' };
   // no row = not governed by the switch (dev machines · test universes) — the old behaviour
   const localWhy = i.ineligibleWhy?.(i.localHost);
@@ -167,7 +188,7 @@ export function decideReviewPlacement(i: { localHost: string; localCap: number |
   }
   candidates.sort((a, b) => (perCpu(a) + busy(a)) - (perCpu(b) + busy(b)) || a.host.localeCompare(b.host));
   const order = place({ kind: 'review-body', purpose: 'review',
-    candidates: candidates.map(h => ({ host: h.host, route: h.route, inflight: h.inflight, free: h.cap! - (h.inflight ?? 0) })) });
+    candidates: candidates.map(h => ({ host: h.host, route: h.route, inflight: h.inflight, free: h.cap! - (h.inflight ?? 0) })), ...(i.starts ? { starts: i.starts } : {}) });
   if (!order.length && candidates.length) excluded.push('waiting for guardian capacity');
   const ok = order.slice(0, i.hostsTriedMax);
   for (const host of order.slice(i.hostsTriedMax)) {
@@ -183,9 +204,10 @@ export function decideReviewPlacement(i: { localHost: string; localCap: number |
  *  on this host (`loopBody` → local cap 0), so this host's own cap is no room · an upper bound: whether a host is signed in for the
  *  picked reviewer is still decided when the body starts. */
 export function placementRoom(i: { localHost: string; hosts: readonly PlacementHost[] }, place = gatePlacement()): number {
-  const d = decideReviewPlacement({ ...i, localCap: 0, env: {} as NodeJS.ProcessEnv, hostsTriedMax: Number.POSITIVE_INFINITY }, place);
+  const starts: Record<string, number> = {};
+  const d = decideReviewPlacement({ ...i, localCap: 0, env: {} as NodeJS.ProcessEnv, hostsTriedMax: Number.POSITIVE_INFINITY, starts }, place);
   if (d.kind !== 'remote') return 0;
-  return d.hosts.reduce((sum, name) => { const h = i.hosts.find(x => x.host === name); return sum + (h?.cap ?? 0) - (h?.inflight ?? 0); }, 0);
+  return d.hosts.reduce((sum, name) => { const h = i.hosts.find(x => x.host === name); return sum + (starts[name] ?? (h?.cap ?? 0) - (h?.inflight ?? 0)); }, 0);
 }
 
 /** PR numbers named by the argv (numbers · #N · PR URLs · comma lists) — the saved review files that travel with the call. */
@@ -219,7 +241,7 @@ export const hostRefused = (rc: number | null): boolean => rc === null || rc ===
 
 interface OutboxReviewRun { readonly pr: number; readonly reviewer: Reviewer; readonly runId: string }
 
-type SshResult = { rc: number | null; stdout?: Buffer };
+type SshResult = { rc: number | null; stdout?: Buffer; /** why there is no result, when it was not the connection */ why?: string };
 
 import { spotDrain, trackSpotBody } from '../worker/spot-park.js';
 export interface PlacementRunDeps {
@@ -261,7 +283,7 @@ export interface PlacementRunDeps {
   /** REVIEW-REMOTE-HQ-VERDICTS: the caller host's OP over-cap allowlist (traffic.json) · null = none readable (no grant). */
   readonly overCapAllow: () => readonly number[] | null;
   /** REVIEW-REMOTE-OUTBOX: tar of the caller's ledger rows for these PRs (what the body reads before it writes) · null = none. */
-  readonly seedOutbox: (prs: readonly number[]) => Buffer | null;
+  readonly seedOutbox: (prs: readonly number[]) => Buffer | null | Promise<Buffer | null>;
   /** Append the returned rows to the caller's ledgers (exact-row dedupe · retry-safe) and sign/save the JUD rows here. */
   readonly mergeOutbox: (tar: Buffer, run?: OutboxReviewRun) => Promise<{ appended: Record<string, number>; jud: Array<{ pr: string; ok: boolean; error?: string }> }>;
   readonly callId: () => string;
@@ -663,7 +685,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
         const sent = files ? await d.ssh(host, `mkdir -p ${rpath(remoteDir)} && tar -C ${rpath(remoteDir)} -xf - --keep-newer-files 2>/dev/null`, { input: files }) : undefined;
         const allow = (d.overCapAllow() ?? []).filter(n => prs.includes(n));
         // REVIEW-REMOTE-OUTBOX: a per-call outbox seeded with the caller's rows for these PRs
-        const seed = d.seedOutbox(prs);
+        const seed = await d.seedOutbox(prs);
         const stageRows = rpath(`${outbox}/${OUTBOX_LEDGERS[0]}`);
         // Capture the seed boundary before the remote body can append any result rows.
         const markSeed = handoff
@@ -693,7 +715,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
           continue;
         }
         if (hostRefused(r.rc)) {
-          const why = `ssh ${r.rc ?? 'unavailable'}`;
+          const why = r.why ?? `ssh ${r.rc ?? 'unavailable'}`;
           refusals.push(`${host}: ${why}`);
           if (pin && brain) {
             dispatchRefused = true;
@@ -938,7 +960,13 @@ export function livePlacementDeps(stateRoot: string, o: { readonly loopRoute?: '
     isHq: () => declaredHqHost() === localHost,
     brainChoices: () => {
       const door = liveBrainDoor();
-      const rows = door.status();
+      // BRAIN-CHOICE-READS-ITS-ROWS: a review asks for the few hosts it could run on. The whole table is every host ever seen (458 on 12-23).
+      const table = new Map<string, ReturnType<typeof door.status>>();
+      const rowsOf = (host: string) => {
+        const known = table.get(host) ?? door.status({ host });
+        table.set(host, known);
+        return known;
+      };
       const mix = loadReviewMixPolicy();
       // REVIEW-CLAUDE-THIRD-1213: claude-acp thinks only with a review account of llm/accounts.yaml (claude.accounts.*.review) —
       // the host-wide '*' sign-in reads as «default», and default is out of the pool while it is spent.
@@ -948,7 +976,7 @@ export function livePlacementDeps(stateRoot: string, o: { readonly loopRoute?: '
       } catch { return [] as string[]; } })(); // unreadable policy → empty pool (no claude-acp placement · never an unrestricted default)
       // REVIEW-NO-HARDCODED-REVIEWERS B4: a measured window is required for a weekly-capped reviewer (its blocked rule) · a pooled reviewer
       //   thinks only with its pool's review accounts — both read from the reviewer's policy rows.
-      return (host, reviewer) => door.forHostRoute(host, mix.reviewers[reviewer].engine, rows, mix.blockRules[reviewer]?.weeklyCapPercent !== undefined,
+      return (host, reviewer) => door.forHostRoute(host, mix.reviewers[reviewer].engine, rowsOf(host), mix.blockRules[reviewer]?.weeklyCapPercent !== undefined,
         mix.reviewers[reviewer].accountPool === 'claude' ? claudePool : undefined);
     },
     relayFor: () => liveRelayFor(policy),
@@ -1013,7 +1041,9 @@ export function livePlacementDeps(stateRoot: string, o: { readonly loopRoute?: '
         const inputs = rhc.liveReviewHostCapsInputs(stateRoot, o.loopRoute);
         if (inputs) {
           const caps = reviewCapsOf(JSON.parse(readFileSync(rhc.resolveSeatPath(inputs.policy.poolCapsFile), 'utf8'))) ?? {};
-          localCap = typeof caps[localHost] === 'number' ? caps[localHost]! : null;
+          // REVIEW-ROOM-BY-CAP: GUARDIAN's per-host value in the world ledger wins over the POOL-CAPS row, on this host too.
+          const knobs = liveKnobLookup(), ledgerCap = (host: string) => knobOf(knobs(host), KNOB.reviewCap);
+          localCap = ledgerCap(localHost) ?? (typeof caps[localHost] === 'number' ? caps[localHost]! : null);
           const placed = placedReviewsByHost();
           const route = o.loopRoute ?? (isRoutePurpose(inputs.policy.routePurpose) ? inputs.policy.routePurpose : undefined);
           hosts = inputs.hosts.map(h => ({ host: h.host, preemptible: h.preemptible, route, cap: h.cap, load1: h.load1, ncpu: h.ncpu, inflight: placed.get(h.host) ?? 0 }));
@@ -1021,26 +1051,15 @@ export function livePlacementDeps(stateRoot: string, o: { readonly loopRoute?: '
           if (policy.relay) hosts = withRelayHosts(hosts, liveRouteReviewHosts(false, policy.relay.routePurposes, caps, placed), policy.relay.cap);
           // REVIEW-ROOM-OWN-LOGIN: the hand hosts signed in themselves join too (a preemptible body still needs the relay: relayRequired)
           if (policy.ownLogin) hosts = withRelayHosts(hosts, liveRouteReviewHosts(true, policy.ownLogin.routePurposes, caps, placed), policy.ownLogin.cap);
-          if (o.loopRoute) {
-            const { liveRoom, liveDeskStore, loadJobKinds } = require('../kit/gate-desk/live.js') as typeof import('../kit/gate-desk/live.js');
-            const { dispatchLaneRoom } = require('../kit/gate-desk/index.js') as typeof import('../kit/gate-desk/index.js');
-            const running = liveDeskStore(stateRoot).list().filter(j => j.status === 'running');
-            // Each host is measured in the room of the route that offered it (12-22: only the `review` room was read, so every
-            // hand host the policy names was dropped and two overloaded hosts left the loop with no room at all).
-            const rooms = new Map<string, ReadonlyMap<string, number>>();
-            const freeOn = (h: PlacementHost) => {
-              const lane = h.route ?? o.loopRoute!;
-              if (!rooms.has(lane)) rooms.set(lane, dispatchLaneRoom(lane, liveRoom(lane, Date.now(), stateRoot).filter(r => r.hq === false && r.host !== localHost), running, loadJobKinds()).free);
-              return rooms.get(lane)!.get(h.host) ?? 0;
-            };
-            hosts = hosts.filter(h => freeOn(h) > 0);
-          }
+          // The lane room is not read here: a review waits for a model, so its room is this cap minus the reviews in flight, and
+          // gatePlacement keeps RAM and disk.
+          hosts = hosts.map(h => ({ ...h, cap: ledgerCap(h.host) ?? h.cap }));
         }
       } catch { if (o.loopRoute) hosts = []; /* Unknown cap blocks loop fallback. Manual placement retains its no-row behavior. */ }
       return { localCap, hosts: hosts.filter(h => !spotDrain(stateRoot, h.host)) };
     },
     overCapAllow: () => readOpReviewOverCapAllow(),
-    seedOutbox: (prs) => seedOutboxTar(stateRoot, prs),
+    seedOutbox: async (prs) => { const views = await readPrViews(prs); let open = null; try { open = overlapToSend(stateRoot, process.cwd(), prs); } catch { /* the review says «not measured» */ } return seedOutboxTar(stateRoot, prs, views, open); },
     mergeOutbox: async (tar, run) => {
       const { mkdtempSync, rmSync } = require('node:fs') as typeof import('node:fs');
       const dir = mkdtempSync(join(require('node:os').tmpdir(), 'review-outbox-'));
@@ -1085,7 +1104,19 @@ export function rowForPrs(line: string, prs: readonly number[]): boolean {
 }
 
 /** Seed: the caller's rows of these PRs, so the body reads what the caller's ledgers say (a tar · null = no rows). */
-export function seedOutboxTar(stateRoot: string, prs: readonly number[]): Buffer | null {
+/** What this host reads about the PRs goes along, so the review body asks GitHub nothing about them. An unanswered read hands nothing. */
+export async function readPrViews(prs: readonly number[], view: (pr: number) => Promise<string> = async pr => {
+  const { runGhCliWithResultAsync } = await import('../git-fs/gh-cli.js');
+  const r = await runGhCliWithResultAsync(['pr', 'view', String(pr), '--json', PR_VIEW_FIELDS.join(',')], { timeoutMs: 15_000, singleAttempt: true });
+  if (r.exitCode !== 0) throw new Error(`gh pr view ${pr}: exit ${r.exitCode}`);
+  return r.stdout.toString('utf8');
+}): Promise<ReadonlyMap<number, string>> {
+  const out = new Map<number, string>();
+  for (const pr of prs) try { out.set(pr, JSON.stringify({ at: Date.now(), view: JSON.parse(await view(pr)) })); } catch { /* the body asks by itself */ }
+  return out;
+}
+
+export function seedOutboxTar(stateRoot: string, prs: readonly number[], views: ReadonlyMap<number, string> = new Map(), open: { name: string; text: string } | null = null): Buffer | null {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs') as typeof import('node:fs');
   const { join, dirname } = require('node:path') as typeof import('node:path');
@@ -1101,6 +1132,8 @@ export function seedOutboxTar(stateRoot: string, prs: readonly number[]): Buffer
       mkdirSync(dirname(join(dir, rel)), { recursive: true });
       writeFileSync(join(dir, rel), `${lines.join('\n')}\n`); any = true;
     }
+    for (const [pr, text] of views) { const file = prViewFile(dir, pr); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); any = true; }
+    if (open) { writeFileSync(join(dir, open.name), open.text); any = true; }
     if (!any) return null;
     const t = spawnSync('tar', ['-C', dir, '-cf', '-', '.'], { maxBuffer: 64 * 1024 * 1024 });
     return t.status === 0 && t.stdout ? (t.stdout as Buffer) : null;

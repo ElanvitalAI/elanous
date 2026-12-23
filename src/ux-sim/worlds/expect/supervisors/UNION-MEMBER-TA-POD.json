@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNION-MEMBER-TA-POD": {
+      "expect": "green",
+      "greenSince": "UNION-MEMBER-TA-POD",
+      "reason": "A ta Pod member only launches for memory-heavy work, returns its CODE slice and brain receipt to the captain, and leaves 0 Pods behind."
+    }
+  }
+}

@@ -1,0 +1,68 @@
+# compiled-cli (src/version/directory-lease.ts · compiled-cli-build.ts) — ELN-COMPILED-AT-INSTALL (CEO 12-23, by DIRECTOR).
+# S: about 120 `eln` processes stand on headquarters at a time. C: each one reads and compiles thousands of source files before its first
+#    line of work (3–7 CPU seconds, 300–390 MB). A: after an install on our own machines a background job compiles the installed version
+#    once (`bun compile`, about a minute, 4 GB, lowest priority), and a command listed here then runs that file under the same Bun.
+#    Measured on one server, twenty `policy show` at once: 5.1 GB and 97 CPU seconds from source, 1.1 GB and 12 CPU seconds compiled.
+# Customers: nothing is compiled there. Only the dev rail of our own machines starts the job.
+# Three faces: observe = <install root>/compiled-cli.json (last build: outcome, why, seconds) and `compiled-cli` in the logs · judge = the
+#    `probes` below give the same output and exit code from source and compiled, or the file is not used · heal = no file, another Bun, a
+#    failed build or a module the file cannot load = the source runs as before; one such module also puts the file aside for later runs.
+# The file only runs under the exact Bun that wrote it (server-bun.yaml moves that). Bun 1.4 has no `bun compile`: the build stops, the source runs.
+# Off: `eln ops-value set compiled-cli.yaml#enabled false --why '…'` stops the next build; on one machine at once: remove
+#    <install root>/current/compiled/ready.json. One command from source: ELANOUS_COMPILED_CLI=0.
+version: 1
+enabled: true
+timeout_min: 15
+min_free_gb: 8             # a server with less memory left keeps the source (the build takes 4 GB)
+max_load_per_core: 4       # one-minute load; above it, or under the memory line, the build waits …
+wait_min: 40               # … this long, then this version stays on source
+spread_min: 6              # our machines install in the same minutes: each starts at its own place in this span
+# Commands that run compiled, by their first words. Of `release`, `land`, `hold`, `seat` and `side` only the ones that read are here.
+# Everything else runs from source: services, the TUI, `graph`, what lands and publishes,
+# and a command with flags before its name.
+roots:
+  - host
+  - job
+  - loop
+  - msg
+  - ops-value
+  - policy
+  - usage
+  - work
+  - release checklist status
+  - release checklist list
+  - release checklist load
+  - release checklist history
+  - hold ls
+  - seat contract
+  - seat pool
+  - seat duty ls
+  - land train share
+  - side ls
+  - side read
+  - side pane read
+  - side pane list
+entries:                   # files whose path is built at run time, besides the light routes of cli-lazy-import.yaml
+  - src/loop-agent/bodies/*.ts
+  - src/guardian-agent/subagents.ts
+  - src/kit/host-readiness/rail-canary.ts
+probes:                    # read-only, run in an empty state folder
+  - [loop, --help]
+  - [loop, trigger, list]
+  - [loop, agent, list, --json]
+  - [loop, body, watchers-check, show, --json]
+  - [job, status, --json]
+  - [host, list]
+  - [ops-value, show]
+  - [policy, show]
+  - [msg, list, --to, COMPILED-CLI-PROBE, --json]
+  - [release, checklist, status, --json]
+  - [release, checklist, list, --json]
+  - [release, checklist, history, COMPILED-CLI-PROBE]
+  - [hold, ls, --json]
+  - [seat, contract, --json]
+  - [seat, pool, --json]
+  - [land, train, share]
+  - [seat, duty, ls]
+  - [side, ls, --json]
+  - [side, pane, list]

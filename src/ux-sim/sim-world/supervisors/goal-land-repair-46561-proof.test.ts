@@ -10,7 +10,7 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-test.each(['GOAL-LAND-REPAIR-46561-PROOF', 'GOAL-REPAIR-48546-PROOF'])('%s accepts duplicate GREEN after settlement without restarting', async id => {
+test.each(['GOAL-LAND-REPAIR-46561-PROOF', 'GOAL-REPAIR-48546-PROOF', 'GOAL-LAND-REPAIR-48546-PROOF'])('%s accepts duplicate GREEN after settlement without restarting', async id => {
   const parent = mkdtempSync(join(isInsideOpsRoot(tmpdir()) ? process.cwd() : tmpdir(), 'sim-land-repair-46561-'));
   tempDirs.push(parent);
   const result = await runSimKit({

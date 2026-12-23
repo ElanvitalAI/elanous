@@ -7,6 +7,7 @@ import { judgeCap, judgeRoom } from '../kit/elan-organ/judge-caps.js';
 import { loadSelfAuthority } from '../kit/elan-organ/self-breach-act.js';
 import { countRefusal, refusalCode, registerUpstream, type signOrders } from '../kit/judge-standards/sign-orders.js';
 import { budget, createPhaseClock, tickRead, withTickBudget, TickBudgetExpired } from '../kit/tick-clock/index.js';
+import { readTickRecord, writeTickRecord } from '../kit/tick-clock/progress.js';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -34,9 +35,10 @@ import { appendRefusalCache, baselineFingerprint, changedParts, emptyRefusalCach
 // 수복과 인계 = a failed verify / security-4 / judgment it cannot make → one card to JUD (L0); 30-min digest to OP.
 import type { BoardJudgmentInput, CriterionDecomposition, SplitJudgment } from '../kit/requirement-judge/index.js';
 import { liveProofState, type LiveProofWait } from '../kit/requirement-judge/live-proof.js';
+import { copiedRows, copiedRowsWhy, CopiedRowsRefused } from '../kit/goal-contract/copied-rows.js';
 import { assessCriterionForSign, loadJudgingSignPolicy } from '../kit/requirement-judge/sign-decision.js';
 import { requiredSimRuns } from '../kit/requirement-judge/sim-link.js';
-import { assessSimEvidence, currentSimE4Receipts, loadSimEvidencePolicy, mainBaselineHead, scenesNamed, simSceneIndex, type MainRedScene, type SceneSourceAt, type SimCarry, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
+import { assessSimEvidence, currentSimE4Receipts, loadSimEvidencePolicy, mainBaselineHead, type MainRedScene, type SceneSourceAt, type SimCarry, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
 import { remeasureToken, selfRunKey } from '../kit/requirement-judge/sim-run.js';
 import { boundPrs } from '../land-graph/pr-binding.js';
 import type { ExpireRow, Hold, HoldBlock } from '../hold-ledger/hold-ledger.js';
@@ -161,8 +163,10 @@ export const cellFingerprint = (cell: string, v: Verdict): string =>
 /** JUDGE-BUTLER-E4-RESIGN-SCOPE: JUD (A · any JUD* seat but the butler itself) wrote the cell last — an independent verdict. */
 export const isIndependentJudge = (by: string | undefined): boolean => { const s = (by ?? '').trim().toUpperCase(); return /^JUD/u.test(s) && s !== BUTLER_SEAT; };
 
+interface ReadyRow { readonly key: string; readonly reason: QueueReason; readonly at: number }
+
 /** Pure: one observation → the closed set of L1 actions (order = execution order). */
-export function planTick(view: ButlerView, state: ButlerState, evidenceStd: EvidenceStandard | null = null, opts: { e4Changed?: (cell: CellIn) => boolean; desk?: boolean; securityReviewLoop?: boolean; readiness?: (cell: CellIn) => QueueReason } = {}): { actions: Action[]; verdicts: Map<string, Verdict>; frozen: Map<string, string>; e4: { candidates: number; noCommand: number; cooldown: number; cap: number }; values: Map<string, ValueRow> } {
+export function planTick(view: ButlerView, state: ButlerState, evidenceStd: EvidenceStandard | null = null, opts: { e4Changed?: (cell: CellIn) => boolean; copied?: (cell: CellIn) => boolean; desk?: boolean; securityReviewLoop?: boolean; readiness?: (cell: CellIn) => QueueReason } = {}): { actions: Action[]; verdicts: Map<string, Verdict>; frozen: Map<string, string>; e4: { candidates: number; noCommand: number; cooldown: number; cap: number; copiedRows: number }; values: Map<string, ValueRow> } {
   const now = view.now; const nowMs = now.getTime();
   const order = valueOrder();
   const values = new Map<string, ValueRow>();
@@ -229,7 +233,7 @@ export function planTick(view: ButlerView, state: ButlerState, evidenceStd: Evid
   }
   // E4 opportunistic (GREEN-DEFINITION-ONE): a signable cell without an E4 line with an executable evidence command gets one
   // run before the sign (≤3 per tick · once an hour per cell). Every other signable-without-E4 cell is counted by reason.
-  const e4 = { candidates: 0, noCommand: 0, cooldown: 0, cap: 0 };
+  const e4 = { candidates: 0, noCommand: 0, cooldown: 0, cap: 0, copiedRows: 0 }; // copiedRows: no run is sent, its rows will change or are still to be written (JUDGE-COPIED-ROWS-NOT-SIGNED)
   // GATE-DESK: with the desk these are submissions (cheap · idempotent), not runs in this tick
   const e4Cap = opts.desk ? pv('desk_submit_per_tick', 40) : pv('e4_runs_per_tick', E4_RUNS_PER_TICK);
   for (const a of actions) {
@@ -238,6 +242,7 @@ export function planTick(view: ButlerView, state: ButlerState, evidenceStd: Evid
     if (!v || !signWithoutE4(v)) continue;
     const c = byId.get(a.cell.toUpperCase());
     if (!c || !evidenceCommandOf(c)) { e4.noCommand++; continue; }
+    if (c.noRows || opts.copied?.(c)) { e4.copiedRows++; continue; }
     const at = opts.e4Changed?.(c) ? undefined : state.sent[selfRunKey('e4', a.cell, view.build)];
     if (at && nowMs - Date.parse(at) < pv('e4_retry_min', E4_RETRY_MS / 60_000) * 60_000) { e4.cooldown++; continue; }
     if (e4.candidates >= e4Cap) { e4.cap++; continue; }
@@ -252,6 +257,7 @@ export function planTick(view: ButlerView, state: ButlerState, evidenceStd: Evid
     const waitingGreen = c.status === 'green' && !isE4Cell(c.id) && hasE4Wait(c) && !simEvidenceLine(c);
     if (!needsOwnE4 && !waitingGreen) continue;
     if (!evidenceCommandOf(c)) { e4.noCommand++; continue; }
+    if ((c.noRows && c.status === 'yellow') || opts.copied?.(c)) { e4.copiedRows++; continue; }
     const at = opts.e4Changed?.(c) ? undefined : state.sent[selfRunKey('e4', c.id, view.build)];
     if (at && nowMs - Date.parse(at) < pv('e4_retry_min', E4_RETRY_MS / 60_000) * 60_000) { e4.cooldown++; continue; }
     if (e4.candidates >= e4Cap) { e4.cap++; continue; }
@@ -435,13 +441,16 @@ export interface ButlerPorts {
   readCell(cell: string): JudgeEvidenceCell | null;
   /** Bypass the per-tick snapshot when reconciling another writer's reservation. */
   recoverCell?(cell: string): JudgeEvidenceCell | null;
+  /** When this cell's contract rows were last written (ms) · null = never since it was added. */
+  rowsChangedAt?(cell: string): number | null;
   /** AUTHOR-RESOLVE test seam — the writer rules (absent = the land-steward pack · kit/writer-seat/live). */
   readonly writerRules?: WriterRules;
   /** CELL-WRITER-LEASE-LEDGER — active nexus lease seat for a cell, checked before checklist/owner fallback. */
   readonly leaseOf?: (cellId: string) => string | undefined;
   /** An idle desk permits a bounded inline retry after all cached decisions. */
   retryIdleFacts?(cell: CellIn): ReadonlyMap<number, PrFacts>;
-  enqueueFacts?(prs: ReadonlySet<number>): void;
+  /** What it returns goes into the tick report as `factsReader`. */
+  enqueueFacts?(prs: ReadonlySet<number>): unknown;
   pendingFacts?(pr: number): boolean;
   /** Fresh PR facts (receipt · focused · files/security-4 · Terra) for a cell's cited PRs — read immediately before signing. */
   freshFacts(cell: CellIn, previous?: ReadonlyMap<number, PrFacts>): ReadonlyMap<number, PrFacts>;
@@ -558,7 +567,10 @@ export interface TickReport {
   readonly planned: number;
   readonly digest: number | null;
   /** E4 runs (opportunistic before a sign ⊕ «E4 대기» greens): tried/ok/fail · greens signed with «E4 대기» · why the rest were not tried. */
-  readonly e4: { tried: number; ok: number; fail: number; waiting: number; noCommand: number; cooldown: number; cap: number };
+  readonly e4: { tried: number; ok: number; fail: number; waiting: number; noCommand: number; cooldown: number; cap: number;
+    /** Evidence runs not sent, because the cell still carries a copied row. */ copiedRows?: number };
+  /** Set back earlier, judged from the start now, because their rows were written again since. */
+  readonly vetoLifted?: string[];
   /** Door blocks and holds this tick. */
   readonly doorBlocked?: Array<{ cell: string; reason: DoorReason }>;
   readonly doorHeld?: Array<{ cell: string; reason: DoorReason }>;
@@ -566,6 +578,8 @@ export interface TickReport {
   readonly gone?: string[];
   /** Own runs deferred by the tick budget and elapsed seconds. */
   readonly partial?: true;
+  /** cells the clock left unread this tick: they still wait, and `queue` does not list them */
+  readonly queueUnread?: number;
   readonly budget?: { phases?: Record<string, number>; limitSec: number; usedSec: number; deferredRuns: number; /** JUDGE-TICK-COMPLETE: signs past view.signDeadlineMs */ deferredSigns?: number };
   /** JUD-LOOP-SIGN: the judge queue — one lane per judged, unsigned yellow cell (butler · jud · evidence) · green-triage reads it. */
   readonly queue?: QueueRow[];
@@ -694,6 +708,9 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   // prelude and the non-sign work only · the sign pass keeps the runner's sign deadline (tick_sign_min_sec from the body start).
   const signEndMs = Math.min(view.workDeadlineMs ?? Infinity, view.signDeadlineMs ?? Infinity);
   const signs = wall.slice(signEndMs === Infinity ? Infinity : signEndMs - clock());
+  // JUDGE-LANDED-RECEIPT-STARVED (12-22): planning alone took 45–129 s, so the classify slice was gone before the first request and
+  // no landed PR was measured again for 34 h. A request is one desk row: it shares the sign pass's clock.
+  const clockOf = (a: Action) => (a.kind === 'sign' || a.kind === 'pregate-light' ? signs : work);
   const floorMs = pv('self_run_floor_sec', 90) * 1000;
   const roomMs = (): number => Math.min(selfRunBudget.remainingMs(), signs.remainingMs());
   const pc = createPhaseClock(clock);
@@ -709,7 +726,20 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     if (!state.sent[key]) { state.sent[key] = now.toISOString(); mem.appendCase(kase('off-target', view.version ?? '?', view.targetWhy ?? 'not the target release', now)); persist(); }
     return empty;
   }
+  // JUDGE-VETO-LIFTS-ON-NEW-ROWS: a cell that was set back is not signed again on what was judged then. Rows written after that signature
+  // are another question on the same landed PR, so the cell is judged from the start. Without new rows the set-back stands as before.
+  const vetoLifted: string[] = [];
+  for (const { id, status } of view.cells) {
+    const judged = state.signed[id] ?? state.reversed[id];
+    if (!judged || status !== 'yellow' || !((ports.rowsChangedAt?.(id) ?? 0) > Date.parse(judged))) continue;
+    for (const field of ['signed', 'signedFp', 'reversed', 'vetoFp'] as const) delete state[field]?.[id];
+    vetoLifted.push(id);
+  }
   // Keep partial evidence out of planning, including a cached PR paired with a missing one.
+  const board = [...view.cells, ...(view.factsWaiting ?? [])]; // a cell that waits for facts still shares its rows
+  let copies: ReturnType<typeof copiedRows> | undefined;
+  /** The board as the tick began. The write asks once more, on the board it writes to. */
+  const copiedWhy = (cell: CellIn | null | undefined): string | null => copiedRowsWhy(cell, board, copies ??= copiedRows(board));
   const misses = new Set<number>();
   const deferredFacts = new Map<string, CellIn>();
   const missing = (cell: CellIn, facts: ReadonlyMap<number, PrFacts>) =>
@@ -731,20 +761,26 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   try { std = loadJudgeStandards(); } catch (e) { stdErr = (e instanceof Error ? e.message : String(e)).slice(0, 160); }
   let sceneIndex: ReadonlyMap<number, readonly string[]> | undefined;
   let mainBaseline: string | undefined;
+  const retryMs = pv('e4_retry_min', E4_RETRY_MS / 60_000) * 60_000;
+  /** Scope refusal/door keys to `view.build` only while a self-run cooldown for that build is active,
+   *  so a build update re-opens cells whose self-run failed on the old build without churning every refused cell. */
+  const activeSelfRunKey = (id: string): string | null => {
+    if (!view.build) return null;
+    const simKey = selfRunKey('sim-run', id, view.build);
+    const e4k = selfRunKey('e4', id, view.build);
+    const active = (at: string | undefined) => !!at && now.getTime() - Date.parse(at) < retryMs;
+    return active(state.sent[simKey]) || active(state.sent[e4k]) ? simKey : null;
+  };
   /** The cell's contract with planned scene names read as the scenes that shipped (CONTRACT-SCENE-PLANNED-NAME) — for judging only;
    *  the signature is checked against the stored contract. */
   const contractOf = (c: CellIn) => c.contract ? bindPlannedScenes(c.contract, c.id, ports.sceneWorlds) : undefined;
   /** JUDGE-REFUSAL-KEY-SCENE-REGISTRY (12-18 초록 0: 14 칸이 설치본에 이미 등록된 장면을 «계약 장면 미등록» 으로 최대 180분 carry):
    *  the judging-rules part of the refusal key and the door fingerprint ⊕ which contract scenes the running build has not registered. */
-  const rulesFor = (c: CellIn): string => {
+  const rulesFor = (c: CellIn, includeSelfRun = true): string => {
     const reg = contractSceneRegistrationKey(c.contract, ports.sceneWorlds, c.id);
     const rules = reg ? `${RULES_VERSION}|unreg:${reg}` : RULES_VERSION;
-    // Both refusal and door checks precede selfRun. Scope them to its build for runnable cells.
-    if (!view.build) return rules;
-    const runnable = evidenceCommandOf(c) || c.contract
-      || evidencePrRefs(c.evidence ?? '').some(pr => view.prFacts.get(pr)?.scenes?.length)
-      || (c.doneCriterion && scenesNamed(c.doneCriterion, simSceneIndex()).length);
-    return runnable ? `${rules}|${selfRunKey('sim-run', c.id, view.build)}` : rules;
+    const runKey = includeSelfRun ? activeSelfRunKey(c.id) : null;
+    return runKey ? `${rules}|${runKey}` : rules;
   };
   const refusalKeyOf = (c: JudgeEvidenceCell, e4 = false): RefusalKey => {
     if (!sceneIndex) {
@@ -759,7 +795,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       evidence: (c.evidence ?? '').split(/\r?\n|⏎/u).filter(l => !l.startsWith('🟢 판정 집사 서명 ') && !l.startsWith(E4_WAIT_MARK)).join('\n'),
     } : c;
     return refusalKey({ cell, prs: evidencePrRefs(cell.evidence ?? ''), facts: view.prFacts,
-      scenes: pr => sceneIndex?.get(pr) ?? [], mainBaseline: e4 ? undefined : mainBaseline, rules: rulesFor(c) });
+      scenes: pr => sceneIndex?.get(pr) ?? [], mainBaseline: e4 ? undefined : mainBaseline, rules: rulesFor(c, !e4) });
   };
   // Compare with the inputs at submission, not the latest refusal (which can move while capped).
   // A main baseline or our own sign/wait lines are not new inputs to this cell's command.
@@ -807,7 +843,17 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     }
     return 'signable';
   };
-  const plan = pc.time('plan', () => planTick(view, state, std?.evidence ?? null, { e4Changed, readiness, desk: !!ports.desk, securityReviewLoop: !!std?.security4.reviewRequest && !!ports.requestSecurityReview }));
+  // Assessing every signable cell against every scene summary was most of a 45–129 s planning (12-22). Unchanged inputs give the same
+  // answer; it only orders the cells, the sign pass assesses again. Same key and age as a carried refusal.
+  const readyFile = join(mem.root, 'readiness.json'), readyAgeMs = pv('refusal_cache_max_age_min', 0) * 60_000; // not-policy: unit conversion
+  const readyBefore = readyAgeMs > 0 ? readTickRecord<Record<string, ReadyRow>>(readyFile) ?? {} : {}, readyNow: Record<string, ReadyRow> = {};
+  const readinessOnce = (c: CellIn): QueueReason => {
+    if (!(readyAgeMs > 0)) return readiness(c);
+    const key = refusalKeyOf(c).key, row = readyBefore[c.id];
+    return (readyNow[c.id] = row?.key === key && now.getTime() - row.at < readyAgeMs ? row : { key, reason: readiness(c), at: now.getTime() }).reason;
+  };
+  const plan = pc.time('plan', () => planTick(view, state, std?.evidence ?? null, { e4Changed, copied: c => copiedWhy(c) !== null, readiness: readinessOnce, desk: !!ports.desk, securityReviewLoop: !!std?.security4.reviewRequest && !!ports.requestSecurityReview }));
+  if (readyAgeMs > 0 && !opts.signOnly) try { mkdirSync(mem.root, { recursive: true }); writeTickRecord(readyFile, readyNow); } catch { /* assessed again next tick */ }
   // Replan fresh evidence and rights before replaying a cursor. Keep prerequisites in the same lane as their cell.
   const carry = new Set(wall.resumeFrom() ?? []);
   const actionKey = (a: Action): string => JSON.stringify([a.kind, 'cell' in a ? a.cell : 'key' in a ? a.key : 'hand' in a ? a.hand.id : null]);
@@ -862,10 +908,12 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   };
   const order = valueOrder();
   const actionCell = (a: Action) => 'cell' in a ? a.cell : a.kind === 'answer-hand' ? a.afterSign : undefined;
+  // Receipt requests go after the signs, so they never cost one · among them, the ones an earlier tick could not make go first.
+  const late = (a: Action): number => (a.kind !== 'pregate-light' ? 0 : workCarry.has(actionKey(a)) ? 1 : 2);
   plan.actions.sort((a, b) => {
     const av = plan.values.get(actionCell(a) ?? ''), bv = plan.values.get(actionCell(b) ?? '');
     // Global control actions stay ahead of cell work. All actions of one cell move together.
-    return (av && bv ? compareValue(av, bv, order) : Number(!!av) - Number(!!bv))
+    return late(a) - late(b) || (av && bv ? compareValue(av, bv, order) : Number(!!av) - Number(!!bv))
       || rankOf(a) - rankOf(b) || Number(carried(b)) - Number(carried(a));
   });
   /** Record a refusal on these inputs (the cell as judged ⊕ the view's PR facts and scene summaries) — one ledger line. */
@@ -883,7 +931,8 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   const pendingWork: string[] = [];
   const signCarry: string[] = [];
   const deferSign = (cell: string) => { deferredSigns++; signCarry.push(cell); };
-  const r = { ...empty, notSigned: [] as Array<{ cell: string; why: string; waitsOn?: readonly number[] }>, gone: [] as string[], planned: plan.actions.length, frozenHands: plan.frozen.size, e4: { ...empty.e4, noCommand: plan.e4.noCommand, cooldown: plan.e4.cooldown, cap: plan.e4.cap } };
+  const r = { ...empty, notSigned: [] as Array<{ cell: string; why: string; waitsOn?: readonly number[] }>, gone: [] as string[], planned: plan.actions.length, frozenHands: plan.frozen.size, e4: { ...empty.e4, noCommand: plan.e4.noCommand, cooldown: plan.e4.cooldown, cap: plan.e4.cap, ...(plan.e4.copiedRows ? { copiedRows: plan.e4.copiedRows } : {}) } };
+  if (vetoLifted.length) Object.assign(r, { vetoLifted });
   if (level === 'shadow') return r;
   const shardDemand = new Set(view.cells.filter(c => c.status === 'yellow' && (!opts.signOnly || opts.signOnly === c.id)).map(c => c.id));
   const stageInputs = ports.stageInputs?.() ?? { evidenceBacklog: 0, cacheHitRatio: null, availableBodies: 0, busyBodies: 0, costLastHour: null };
@@ -1012,14 +1061,19 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       else { r.e4.fail++; state.sent[deskFailKey(jobKind, subject)] = `의뢰 ${j.key} ${j.status}(${j.result?.why ?? '?'}) 재의뢰 상한`; mem.appendCase(kase('verify-failed', subject, `의뢰 ${j.key} ${what} ${j.status}(${j.result?.why ?? '?'}) — 재의뢰 상한(${j.attempt}회) · 칸 주인에게 남은 실행 요청`, now, [`job:${j.key}`])); }
     }
   }
+  /** Requests the desk took in this tick · each lane has the whole cap. */
+  const asked = { receipts: 0, runs: 0 };
   /** GATE-DESK submit: one job (idempotent) — the note for the case line, or null when this tick's submit cap is spent. */
   const deskSubmit = (kind: DeskJobKind, params: Record<string, string>): string | null => {
     if (!ports.desk) return null;
-    if (desk.submitted + desk.reused >= pv('desk_submit_per_tick', 40)) return null;
+    // JUDGE-RECEIPT-OWN-ROOM (12-23): receipt requests go last, and the runs before them had used the whole cap on every tick.
+    const lane = kind === 'pregate-light' ? 'receipts' : 'runs';
+    if (asked[lane] >= pv('desk_submit_per_tick', 40)) return null;
     try {
       // A finished job is deduped by cell/build. Only a new input token reopens it.
       if (kind === 'e4-evidence' && params.cell) params = { ...params, regate: e4Inputs(params.cell) };
       const s = ports.desk.submit(kind, params);
+      asked[lane]++; // only a request the desk took
       if (s.reused) desk.reused++; else desk.submitted++;
       // A still-running job has not accepted the changed inputs. Retry after collection.
       if (kind === 'e4-evidence' && s.reused && params.cell && e4Changed(cellsById.get(params.cell)!)) return null;
@@ -1164,7 +1218,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   }
   // SUPERVISORS-EXECUTE-NOT-PROPOSE: the butler's own evidence runs this tick (E4 ⊕ named scenes) share one cap (agent.yaml policies)
   let selfRuns = plan.e4.candidates;
-  const runsCap = pv('e4_runs_per_tick', E4_RUNS_PER_TICK); const retryMs = pv('e4_retry_min', E4_RETRY_MS / 60_000) * 60_000;
+  const runsCap = pv('e4_runs_per_tick', E4_RUNS_PER_TICK);
   // JUDGE-DOOR-BLOCK-REPEAT: the door holds an unchanged refusal for its own window (agent.yaml door_hold_min) — no longer the
   // self-run retry window (60 min re-judged every unchanged cell 6× per 6 h) · absent = the retry window (bodies outside v3).
   const doorHoldMs = ports.doorHoldMs ?? pv('door_hold_min', retryMs / 60_000) * 60_000; // not-policy: unit conversion
@@ -1172,6 +1226,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   /** The run the criterion asks for, executed by the butler (cap · once per retry window per cell) — the new assessment, or the
    *  reason it did not run / did not close it. An E4 run writes the cell's evidence → the sign waits for the next tick's fresh read. */
   const selfRun = (cellId: string, cell: CellIn, sim: Extract<ReturnType<typeof assessSimEvidence>, { need: 'missing' }>, prs: Parameters<typeof assessSimEvidence>[0]['prs'], ledgerHead?: string): { sim: ReturnType<typeof assessSimEvidence>; note: string } => {
+    if (sim.supplyScenes?.length && !sim.runs?.scenes.length) return { sim, note: 'Waiting for a scene supply PR' };
     const key = selfRunKey('sim-run', cellId, view.build); const at = state.sent[key];
     if (at && (sim.runs || !e4Changed(cell)) && now.getTime() - Date.parse(at) < retryMs) return { sim, note: `자체 실행 ${at.slice(11, 16)}Z 뒤 대기(재시도 창)` };
     if (!ports.desk && selfRuns >= runsCap) return { sim, note: `자체 실행 상한 ${runsCap}/틱 — 다음 틱` }; // GATE-DESK: submits have their own cap
@@ -1231,8 +1286,16 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       const bodies = ports.desk?.sceneBodies?.();
       if (bodies) {
         const previous = new Set((state.sent[capacityKey] ?? '').split(',').filter(Boolean));
+        // SIM-INFRA-SAME-WORDS-NOT-HOST (12-23): every new spot opened a new cycle, and scenes that are red on any host ran up to 58 times.
+        // One more cycle on new hosts that says the same words again is not about the hosts: the scene needs a repair, not a run.
+        const saidKey = `sim-infra-said:${cellId}:${head12}`;
+        if (infra.said && state.sent[saidKey] === infra.said) {
+          r.notSigned.push({ cell: cellId, why: `${sim.why} · the same failure on every host, so no more runs: «${infra.said}» · repair the scene` });
+          return;
+        }
         if (bodies.some(h => !previous.has(h))) {
           tried = 0;
+          if (infra.said) state.sent[saidKey] = infra.said;
           delete state.sent[key];
           for (const x of scenes) delete state.sent[simHostKey(x.scene, String(runs.pr), runs.head)];
         }
@@ -1334,10 +1397,13 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     /** A refusal that will repeat on these inputs: close the door (one `door-block` case) · a transient one stays a sign-refused. */
     const closeDoor = (why: string, caseWhy = why): void => {
       if (!doorFp || doorHoldMs <= 0) { appendRefusalCase('sign-refused', cellId, caseWhy, toExtra(writerOfCell(cellId, fresh, facts)), why); return; }
+      // selfRun may have persisted a build-scoped retry mark after the precheck. Store that
+      // post-run input so a new build opens this door even when the refusal cache is off.
+      const closedFp = fresh ? doorFingerprint({ ...fresh, facts: facts.entries(), rules: rulesFor(fresh) }) : doorFp;
       const reason = doorReasonOf(why);
-      state.door = { ...(state.door ?? {}), [cellId]: { reason, fp: doorFp, at: now.toISOString(), why } };
+      state.door = { ...(state.door ?? {}), [cellId]: { reason, fp: closedFp, at: now.toISOString(), why } };
       r.doorBlocked!.push({ cell: cellId, reason });
-      recordRefusal(kase('door-block', cellId, `${reason} · ${caseWhy}`, now, [`cell:${cellId}`, `door:${reason}`, `fp:${doorFp}`], toExtra(writerOfCell(cellId, fresh, facts))), why);
+      recordRefusal(kase('door-block', cellId, `${reason} · ${caseWhy}`, now, [`cell:${cellId}`, `door:${reason}`, `fp:${closedFp}`], toExtra(writerOfCell(cellId, fresh, facts))), why);
     };
     const v = fresh && fresh.status === 'yellow' ? judgeCell(fresh, facts) : null;
     if (!fresh || !v || v.kind !== 'sign') {
@@ -1346,6 +1412,13 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       r.signRefused.push({ cell: cellId, why });
       if (v && v.kind === 'missing') { closeDoor(why); rememberRefusal(cellId, fresh, why); } else appendRefusalCase('sign-refused', cellId, why, toExtra(writerOfCell(cellId, fresh, facts)));
       if (v?.kind === 'security' && !state.sent[`security:${cellId}`]) { const id = standSecurity(cellId, v, `security:${cellId}`); if (id !== null && id !== 'loop') state.sent[`security:${cellId}`] = now.toISOString(); }
+      return false;
+    }
+    // JUDGE-NO-ROWS-NO-SIGN: on 12-23 nine cells without completion rows were signed on a pull request receipt alone, no scene run.
+    if (fresh.noRows) {
+      await turn;
+      const why = 'no completion rows: write C1, E1 and U1 with a scene that measures them';
+      r.signRefused.push({ cell: cellId, why }); rememberRefusal(cellId, fresh, why);
       return false;
     }
     /** `carry` = a judgment on these inputs (JUDGE-SIGN-BUDGET-REFUSAL-CACHE) · `mailWhy` = the owner-request key text (a reason that
@@ -1508,7 +1581,9 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       rememberRefusal(cellId, fresh, live.why, live.wait);
       return false;
     }
-    const notes = decision.notes.map(n => n.line);
+    const notes = [...decision.notes.map(n => n.line), ...[...facts.values()].flatMap(f => f.reviewEdgeRuled
+      ? [...(f.reviewEdgeRuled.count ? [`#${f.pr} 엣지로 넘긴 지적 ${f.reviewEdgeRuled.count}건(DIRECTOR 행 ${f.reviewEdgeRuled.at})`] : []),
+        ...(f.reviewEdgeRuled.fixed ? [`#${f.pr} 고쳐진 지적 ${f.reviewEdgeRuled.fixed.count}건, 증명은 DIRECTOR 가 읽음(행 ${f.reviewEdgeRuled.fixed.at})`] : [])] : [])];
     const semanticEvidence = `${grade ? ' · grade=' + grade : ''} · ${decision.semantic}${sim.need === 'met' ? ` · ${sim.note}` : ''}${notes.length ? ` · ${notes.join(' · ')}` : ''}`;
     const current = ports.readCell(cellId);
     if (!current || current.status !== fresh.status || current.title !== fresh.title || current.evidence !== fresh.evidence || current.doneCriterion !== fresh.doneCriterion || !isDeepStrictEqual(current.contract, fresh.contract) ||
@@ -1551,6 +1626,8 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       if (failure && after) {
         const { error } = failure;
         if (error instanceof TickBudgetExpired) throw error;
+        // Not remembered as a refusal: the other cells' rows are not in this cell's key.
+        if (error instanceof CopiedRowsRefused) { r.notSigned.push({ cell: cellId, why: error.message }); return false; }
         const why = error instanceof Error ? error.message : String(error);
         r.signRefused.push({ cell: cellId, why });
         appendRefusalCase('sign-refused', cellId, why, toExtra(writerOfCell(cellId, fresh, facts)));
@@ -1630,6 +1707,11 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     if (a.kind !== 'sign' || pending.length >= (degraded ? parallelPolicy.degrade_concurrency : parallelPolicy.concurrency)) await flushSigns();
     if ('cell' in a && linked.has(a.cell) && (a.kind === 'sign' || a.kind === 'e4-attach')) continue; // judge the new snapshot next tick
     if (opts.signOnly && !((a.kind === 'sign' || a.kind === 'lesson' || a.kind === 'dispute') && a.cell === opts.signOnly)) continue;
+    // Before any run or judgment. Not remembered as a refusal: the other cells' rows are not in this cell's key.
+    if (a.kind === 'sign') {
+      const why = copiedWhy(board.find(c => c.id === a.cell));
+      if (why) { r.notSigned.push({ cell: a.cell, why }); continue; }
+    }
     // JUDGE-SIGN-BUDGET-REFUSAL-CACHE C1: the refusal stands on unchanged inputs — its reason, no read, no judgment, no budget
     if (a.kind === 'sign' && waiting.has(a.cell)) continue;
     if (a.kind === 'sign' && rcStats && decided.get(a.cell) === 'carry') {
@@ -1643,7 +1725,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       rcStats.carried++; rcStats.oldestCarriedMin = Math.max(rcStats.oldestCarriedMin ?? 0, ageMin);
       continue;
     }
-    if (!(a.kind === 'sign' ? signs : work).hasTime()) {
+    if (!clockOf(a).hasTime()) {
       partial = true;
       if (a.kind === 'sign') {
         deferSign(a.cell);
@@ -1905,7 +1987,8 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     Object.assign(r, { postLandReviews: pc.time('reviews.request', () => supplyPostLandReviews(reviews, postLandReviewAsks(view.cells, view.prFacts))) });
   } catch (error) { mem.appendCase(kase('verify-failed', 'post-land-reviews', String(error), now)); }
   const enqueue = ports.enqueueFacts;
-  if (enqueue) pc.time('facts.submit', () => enqueue(misses));
+  const factsReader = enqueue && pc.time('facts.submit', () => enqueue(misses));
+  if (factsReader) Object.assign(r, { factsReader });
   if (opts.eventDemand) { persist(); return r; }
   const reportStarted = clock();
   pc.add('actions', reportStarted - actionsStarted);
@@ -2085,7 +2168,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     const eligible = evidenceCommandPresent ? { ...row, evidenceCommandPresent, ...(path ? { scenePath: path } : {}) } : row;
     return bound.length ? bound.map(binding => ({ ...eligible, ...binding })) : [eligible];
   });
-  Object.assign(r, { fleetGoals, deviceTopics, queue: qPlan.rows, scaleQueue, queueKpi: { ...qPlan.kpi, woken: Object.keys(wakeLedger).length }, capsuleEvidence, woke });
+  Object.assign(r, { fleetGoals, deviceTopics, queue: qPlan.rows, ...(pendingQueueReads.length ? { queueUnread: pendingQueueReads.length } : {}), scaleQueue, queueKpi: { ...qPlan.kpi, woken: Object.keys(wakeLedger).length }, capsuleEvidence, woke });
   finishJudgeStage(mem.root, stageDecision, state.signTimes ?? Object.values(state.signed).map(Date.parse), qPlan.rows.map(row => (now.getTime() - Date.parse(row.since)) / 60_000));
   state.frozenLast = Object.fromEntries(plan.frozen);
   // report: one OP digest per 30 min, only when something closed or stuck

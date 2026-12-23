@@ -22,7 +22,8 @@ export function managerPolicy(root: string) {
   const actors = parse(readFileSync(join(policiesDir(), 'liaison-map.yaml'), 'utf8')).actors;
   const owner = (name: string) => Object.keys(actors).find(id => id === name || actors[id].display === name);
   const route = (act: SuperviseAct): Route => {
-    const r = doc.codes[act.code] ?? doc.routes[act.category] ?? doc.routes.unknown;
+    const named = doc.codes[act.code] ?? doc.routes[act.category] ?? doc.routes.unknown;
+    const r = act.prIds?.length || named.door === 'fail-host' ? named : doc.no_pr;
     const id = owner(r.owner);
     if (!id) throw Error('Missing R&R owner: ' + r.owner);
     return { door: r.door, owner: id };
@@ -33,13 +34,20 @@ export function managerPolicy(root: string) {
 }
 export const managerTailBytes = (root: string) => opsNumber('train-manager-act.yaml#ledger_tail_bytes', root);
 
+/** A door that neither answers nor refuses ends with its task's own deadline: the caller holds the act lock while it waits. */
+async function untilDeadline<T>(answer: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { return await Promise.race([answer, new Promise<never>((_, no) => { timer = setTimeout(() => no(Error('No answer before the deadline')), Math.max(1, ms)); })]); }
+  finally { clearTimeout(timer); }
+}
+
 export async function managerAct(root: string, acts: readonly SuperviseAct[], counts: readonly { code: string; count: number }[],
   now: Date, doors = liveManagerDoors(root, now)) {
   const file = join(root, 'land-graph', 'manager-act.json');
   const release = tryAdvisoryFileLock(file + '.lock');
   if (!release) return;
   try {
-    const p = managerPolicy(root), at = +now;
+    const p = managerPolicy(root), at = +now, began = performance.now();   // an earlier door may have used up the time of a later one
     const ledger = join(root, 'land-graph', 'manager-prescriptions.jsonl');
     const recorded = existsSync(ledger) ? readTailRows(ledger, managerTailBytes(root)) : [];
     const log = (row: { id?: string; [key: string]: unknown }) => {
@@ -48,7 +56,15 @@ export async function managerAct(root: string, acts: readonly SuperviseAct[], co
     let state = readJson<State>(file);
     if (existsSync(file) && !state) throw Error('Prescription state unreadable');
     const total = counts.reduce((sum, c) => sum + c.count, 0);
-    if (state?.leader && !state.checked && at >= state.at + p.period) {
+    // 12-22: one door that could never answer stayed pending for 16 h, and no new prescription is made while anything is pending.
+    // A task past its own deadline ends with one row, before anything else can fail; the next round reads the refusals afresh.
+    const late = state?.pending.filter(t => at >= Date.parse(t.deadline)) ?? [];
+    if (state && late.length) {
+      for (const task of late) log({ id: task.id + ':expired', event: 'prescription-expired', reason: task.reason, count: task.count, door: task.door, owner: task.owner, deadline: task.deadline });
+      state.pending = state.pending.filter(t => !late.includes(t));
+      writeJsonAtomic(file, state);
+    }
+    if (state?.leader && !state.checked && at >= state.at + p.period) try {
       const before = state.leader, count = counts.find(c => c.code === before.reason)?.count ?? 0;
       if (count >= before.count) {
         const up = p.up(before.owner);
@@ -59,7 +75,7 @@ export async function managerAct(root: string, acts: readonly SuperviseAct[], co
       }
       state.checked = true;
       writeJsonAtomic(file, state);
-    }
+    } catch (error) { log({ event: 'escalation-error', reason: state.leader.reason, owner: state.leader.owner, error: String(error) }); }
     const due = !state || at >= state.at + p.period;
     const spike = state && total >= Math.max(p.spike, state.total * p.ratio) && total > state.total;
     if ((!state || !state.pending.length) && (due || spike)) {
@@ -75,7 +91,7 @@ export async function managerAct(root: string, acts: readonly SuperviseAct[], co
     for (const task of state.pending.slice(0, p.cap)) {
       if (!tickHasTime()) break;
       try {
-        const requestId = recorded.find(r => r.id === task.id)?.requestId ?? await doors.execute(task);
+        const requestId = recorded.find(r => r.id === task.id)?.requestId ?? await untilDeadline(doors.execute(task), Date.parse(task.deadline) - at - (performance.now() - began));
         if (typeof requestId !== 'string' || !requestId) throw Error('Door returned no receipt');
         log({ id: task.id, event: 'prescription', reason: task.reason, count: task.count, door: task.door, owner: task.owner, requestId, deadline: task.deadline });
         if (state.leader?.id === task.id) state.leader.requestId = requestId;
@@ -115,6 +131,11 @@ export function liveManagerDoors(root: string, now: Date, headFor?: (pr: number)
         ids.push('fail:' + row.id);
       }
       return ids.join(',');
+    }
+    if (task.door === 'train-recheck') {
+      const { askTrainRecheck } = await import('./recheck.js');
+      askTrainRecheck(root, { id: task.id, at: +now, reason: task.reason, hosts: task.act.hosts });
+      return task.id;
     }
     if (task.door === 'train-drop') {
       const { fileQueueStore, landTrainQueuePath } = await import('./queue.js');

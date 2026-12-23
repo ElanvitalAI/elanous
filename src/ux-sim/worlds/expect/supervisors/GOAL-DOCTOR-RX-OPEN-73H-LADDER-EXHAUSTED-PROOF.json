@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-DOCTOR-RX-OPEN-73H-LADDER-EXHAUSTED-PROOF": {
+      "expect": "green",
+      "greenSince": "DOCTOR-RX-OPEN-73H-LADDER-EXHAUSTED",
+      "reason": "An exhausted 73-hour episode sends one actionable order to the responsible door."
+    }
+  }
+}

@@ -12,6 +12,7 @@ import {
   type ConfirmOpts,
   type ConfirmResult,
 } from '../hitl/confirm.js';
+import { EVERY_OPEN_PR } from '../git-fs/every-open-pr.js';
 import { forbidFullTypecheckOnLocal, isHeadquartersTypecheckShell, runGate as runChangedTypecheckGate, typecheckDispatchFlags } from '../../scripts/ci-typecheck-changed.js';
 import { runIsolationHardcodeGate } from '../../scripts/ci-isolation-hardcode-gate.js';
 import { androidFilesIn, runAndroidUnitTestGate } from '../../scripts/ci-android-unit-tests.js';
@@ -1585,7 +1586,7 @@ export async function verifyPinnedOverlapDecision(input: {
   return accepted;
 }
 
-const SOURCE_SPLIT_PR_LIST_LIMIT = 200;
+const SOURCE_SPLIT_PR_LIST_LIMIT = EVERY_OPEN_PR;
 /**
  * merged 조회의 «폭주 방지» 절대 상한 — ⛔ 창을 덮는 값이 «아니라» 그 위의 천장이다.
  * ⚠️ `SOURCE_SPLIT_PR_LIST_LIMIT`(열린 PR 축)과 «같은 상수를 쓰면 안 된다» —

@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { initialHistoryScroll } from '../../../loop-agent/v3/loop-history.js';
 import { colorizeLoopView, loopViewSession, organBar } from '../../../loop-agent/v3/loop-view-cli.js';
 import { loadLoopViewPolicy, type LoopViewSnapshot } from '../../../loop-agent/v3/loop-view.js';
-import { collectOrganView, findOrganView, loadOrganViewPolicy, type OrganViewSnapshot } from '../../../loop-agent/v3/organ-view.js';
+import { collectOrganView, findOrganView, loadOrganViewPolicy, readOrganMembers, type OrganViewSnapshot } from '../../../loop-agent/v3/organ-view.js';
 import { historyFrame, memberChip, organHeader } from '../../../tui/widgets/scenes/loop-agent-view.js';
 import type { SimWorldRecorder } from '../types.js';
 
@@ -43,9 +43,9 @@ function seedOrganTree(repo: string): void {
   // ORGAN-MEMBERS-FROM-LIAISON: OP members are generated from liaison-map up: OP — the seeded tree carries the real map
   mkdirSync(join(repo, 'graphs', 'policies'), { recursive: true });
   copyFileSync(join(REPO, 'graphs', 'policies', 'liaison-map.yaml'), join(repo, 'graphs', 'policies', 'liaison-map.yaml'));
-  for (const agent of ['steward-mail', 'bottleneck-doctor', 'fed-auditor', 'run-doctor']) {
+  for (const { agent } of readOrganMembers(REPO, 'op', null).members) {
     mkdirSync(join(repo, 'graphs', 'loop-agents', agent), { recursive: true });
-    writeFileSync(join(repo, 'graphs', 'loop-agents', agent, 'agent.yaml'), `id: ${agent}\n`);
+    copyFileSync(join(REPO, 'graphs', 'loop-agents', agent, 'agent.yaml'), join(repo, 'graphs', 'loop-agents', agent, 'agent.yaml'));
   }
   mkdirSync(join(repo, 'graphs', 'triggers'), { recursive: true });
   writeFileSync(join(repo, 'graphs', 'triggers', 'stage-meter.yaml'), 'graph_id: stage-meter\n'); // the doctor feed = TC stage meter (대표 12-21)
@@ -126,34 +126,49 @@ export async function probeOpElanViewMembers(root: string, recorder?: SimWorldRe
     git: () => ({ branch: 'master', dirty: true }),
   });
 
+  // 178a1e3097: resident membership comes from the live liaison rule, not a historical roster.
+  // 878141c057: the TC meter remains a timeline/KPI feed, never an OP member.
+  const residents = readOrganMembers(REPO, op.id, null).members;
+  check(residents.some(m => m.agent === op.captain), 'live membership must include the captain');
+  const expectedResidents = residents.map(m => ({
+    ref: `resident:${m.agent}`,
+    label: op.feeds.find(f => f.agent === m.agent && !f.read)?.label ?? m.label,
+    captain: m.agent === op.captain,
+  }));
+  const extraFeeds = op.feeds.filter(f => !f.read && !residents.some(m => m.agent === f.agent));
+  const feedProof: Record<string, { state: string; chip: string; corrupt: string }> = {
+    landing: { state: 'stalled', chip: '✕ 착지감사 2시간', corrupt: '○ 착지감사 틱 없음' },
+    ceo: { state: 'unlanded', chip: '[아직 착지 전 · CEO틱 OP-ELAN-THINK-LAYER]', corrupt: '[아직 착지 전 · CEO틱 OP-ELAN-THINK-LAYER]' },
+    inspector: { state: 'unlanded', chip: '[아직 착지 전 · 감독 OP-ELAN-INSPECTOR]', corrupt: '[아직 착지 전 · 감독 OP-ELAN-INSPECTOR]' },
+  };
+  for (const feed of extraFeeds) check(feedProof[feed.id] !== undefined, `seed a state proof for feed ${feed.id}`);
+  const expectedRefs = [...expectedResidents.map(m => m.ref), ...extraFeeds.map(f => f.trigger ? `trigger:${f.trigger}` : `resident:${f.agent ?? f.id}`)];
+  checkEqual(unionSnap.members.map(m => m.ref), expectedRefs, 'live resident/feed union');
+  const expectedStates = [
+    ...expectedResidents.map(m => `${m.label}:${m.captain ? 'alive' : 'never'}`),
+    ...extraFeeds.map(f => `${f.label}:${feedProof[f.id]!.state}`),
+  ];
+  const expectedChips = [
+    ...expectedResidents.map(m => m.captain ? `● ${m.label} 3분` : `○ ${m.label} 틱 없음`),
+    ...extraFeeds.map(f => feedProof[f.id]!.chip),
+  ];
   const unionStates = unionSnap.members.map(m => `${m.label}:${m.state}`);
-  checkEqual(
-    unionStates,
-    ['COS:alive', 'Org:alive', '착지감사:stalled', 'CEO틱:unlanded', '감독:unlanded'],
-    'union member states',
-  );
+  checkEqual(unionStates, expectedStates, 'union member states');
   const unionChips = unionSnap.members.map(memberChip);
-  checkEqual(
-    unionChips,
-    [
-      '● COS 3분',
-      '● Org 1분',
-      '✕ 착지감사 2시간',
-      '[아직 착지 전 · CEO틱 OP-ELAN-THINK-LAYER]',
-      '[아직 착지 전 · 감독 OP-ELAN-INSPECTOR]',
-    ],
-    'union member chips',
-  );
+  checkEqual(unionChips, expectedChips, 'union member chips');
+  const alive = expectedResidents.filter(m => m.captain).length;
+  const unlanded = extraFeeds.filter(f => feedProof[f.id]!.state === 'unlanded').length;
+  const total = expectedRefs.length;
 
   const headLines = organHeader(unionSnap, 150);
   checkEqual(
     headLines,
     [
-      '● OP * master · COO · 멤버 2/3 살아 있음 (+2 착지 전) [● 살아 있음]',
+      `● OP * master · COO · 멤버 ${alive}/${total - unlanded} 살아 있음 (+${unlanded} 착지 전) [● 살아 있음]`,
       '  캡틴 COS · 공간 OP · 대화 = COS 접수 (crown 우편은 Director) · 정의 graphs/loop-agents/_organs/op/organ.yaml',
       '  KPI [✕ 착지/h 11 (목표 ≥50)] [✕ 초록/h 9 (목표 ≥10)] [✕ 미답 2 (목표 =0)] [✓ 1]',
       '  ✓ 지금 막힘 없음 (열린 처방 0)',
-      '  멤버 ● COS 3분 · ● Org 1분 · ✕ 착지감사 2시간 · [아직 착지 전 · CEO틱 OP-ELAN-THINK-LAYER] · [아직 착지 전 · 감독 OP-ELAN-INSPECTOR]',
+      `  멤버 ${expectedChips.join(' · ')}`,
     ],
     'organHeader lines',
   );
@@ -175,7 +190,7 @@ export async function probeOpElanViewMembers(root: string, recorder?: SimWorldRe
   const sessionFrame = session.frame(150, 30);
   check(sessionFrame[0] === headLines[0], `loopViewSession header[0] mismatch: ${sessionFrame[0]}`);
   check(sessionFrame[4] === headLines[4], 'loopViewSession member strip mismatch');
-  check(sessionFrame.at(-1)!.startsWith('기관 OP · 멤버 2/5 · 캡틴 COS 마지막 틱 3분 전'), `unexpected organ status bar: ${sessionFrame.at(-1)}`);
+  check(sessionFrame.at(-1)!.startsWith(`기관 OP · 멤버 ${alive}/${total} · 캡틴 COS 마지막 틱 3분 전`), `unexpected organ status bar: ${sessionFrame.at(-1)}`);
   recorder?.event('op-elan-view.members-union', { unionStates, unionChips });
 
   // 2) E1 edge case: missing and unreadable ledgers draw NO false alive, while remaining members merge cleanly
@@ -210,19 +225,22 @@ export async function probeOpElanViewMembers(root: string, recorder?: SimWorldRe
   const corruptStates = corruptSnap.members.map(m => `${m.label}:${m.state}`);
   checkEqual(
     corruptStates,
-    ['COS:never', 'Org:alive', '착지감사:never', 'CEO틱:unlanded', '감독:unlanded'],
+    [...expectedResidents.map(m => `${m.label}:never`), ...extraFeeds.map(f => `${f.label}:${feedProof[f.id]!.state === 'unlanded' ? 'unlanded' : 'never'}`)],
     'corrupt/missing ledger member states',
   );
   checkEqual(corruptSnap.state, 'never', 'organ state must be never when captain ledger is unreadable');
+  checkEqual(corruptSnap.members.map(m => m.ref), expectedRefs, 'corrupt live resident/feed union');
+  const corruptChips = [...expectedResidents.map(m => `○ ${m.label} 틱 없음`), ...extraFeeds.map(f => feedProof[f.id]!.corrupt)];
+  checkEqual(corruptSnap.members.map(memberChip), corruptChips, 'corrupt member chips');
   const corruptHead = organHeader(corruptSnap, 150);
   checkEqual(
     corruptHead,
     [
-      '○ OP · COO · 멤버 1/3 살아 있음 (+2 착지 전) [○ 틱 없음]',
+      `○ OP · COO · 멤버 0/${total - unlanded} 살아 있음 (+${unlanded} 착지 전) [○ 틱 없음]`,
       '  캡틴 COS · 공간 OP · 대화 = COS 접수 (crown 우편은 Director) · 정의 graphs/loop-agents/_organs/op/organ.yaml',
       '  KPI [✕ 착지/h 11 (목표 ≥20)] [✕ 초록/h 9 (목표 ≥10)] [? 2]',
       '  ✓ 지금 막힘 없음 (열린 처방 0)',
-      '  멤버 ○ COS 틱 없음 · ● Org 1분 · ○ 착지감사 틱 없음 · [아직 착지 전 · CEO틱 OP-ELAN-THINK-LAYER] · [아직 착지 전 · 감독 OP-ELAN-INSPECTOR]',
+      `  멤버 ${corruptChips.join(' · ')}`,
     ],
     'corrupt organHeader lines',
   );

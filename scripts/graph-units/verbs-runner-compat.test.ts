@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runGraph } from '../../src/graph-runner/runner';
+import { createTaDecideHandler, createTaMakeHandler } from '../../src/graph-runner/ta-decide-make-handlers.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -18,7 +19,7 @@ function executeActualRecipe(body: string, env?: Record<string, string | undefin
   return { stdout: output, stderr: '', exitCode: 0 };
 }
 
-test('verb-make converts an outcome-less model response into its declared failed exit', async () => {
+test('verb-make routes a maker without an artifact through its declared failed exit', async () => {
   const root = mkdtempSync(join(tmpdir(), 'verbs-make-exit-'));
   roots.push(root);
   const units = join(root, 'units');
@@ -48,21 +49,32 @@ edges:
     map: { done: done, rework: failed, needs-human: failed, failed: failed }
 `);
 
-  let seenPrompt = '';
+  let seenInput: unknown;
+  let makerCalled = false;
+  const make = createTaMakeHandler({ makers: { card: () => {
+    makerCalled = true;
+    return { ok: true, ref: null, checks: { complete: true } };
+  } } });
   const run = await runGraph(graph, {
-    input: { ask: 'make a result', context: {}, prior: {} },
-    deps: { root, callLLM: async prompt => { seenPrompt = prompt; return '{"result":"partial","evidence":{}}'; } },
+    input: { ask: 'make a result', context: { kind: 'card', doneWhen: ['complete'] }, prior: {} },
+    deps: { root, inProcessHandlers: { 'ta-make': async context => {
+      seenInput = context.input;
+      const result = await make(context);
+      expect(result.ok).toBe(false);
+      expect(result.outcome).toBe('failed');
+      return result;
+    } } },
   });
 
-  expect(seenPrompt).toContain('"skill":"absorb/card"');
-  expect(seenPrompt).toContain('"type":"make"');
+  expect(makerCalled).toBe(true);
+  expect(seenInput).toMatchObject({ context: { graphNode: { skill: 'absorb/card', type: 'make' } } });
   expect(run.status).toBe('failed');
-  expect(run.path).toEqual(['make', 'failed']);
+  expect(run.path, JSON.stringify(run.nodes)).toEqual(['make', 'failed']);
   expect(run.unitCalls?.[0]).toMatchObject({ unit: 'verb-make', exit: 'failed' });
   expect(run.nodes.find(node => node.nodeId === 'make')?.output).toContain('"outcome":"failed"');
 });
 
-test('verb-decide runs a prompt and carries graph-v2 skill metadata through its unit context', async () => {
+test('verb-decide runs a capability and carries graph-v2 skill metadata through its unit context', async () => {
   const root = mkdtempSync(join(tmpdir(), 'verbs-decide-context-'));
   roots.push(root);
   const units = join(root, 'units');
@@ -92,19 +104,30 @@ edges:
     map: { done: done, rework: failed, needs-human: failed, failed: failed }
 `);
 
-  let seenPrompt = '';
+  let seenInput: unknown;
+  let deciderCalled = false;
+  const decide = createTaDecideHandler({ deciders: { briefing: request => {
+    deciderCalled = true;
+    expect(request.ask).toBe('summarize the cards');
+    expect(request.prior).toEqual({ cards: ['card-1'] });
+    return { choice: 'brief', why: 'cards available' };
+  } } });
   const run = await runGraph(graph, {
-    input: { ask: 'summarize the cards', context: { memberId: 'member-demo' }, prior: { cards: ['card-1'] } },
-    deps: { root, callLLM: async prompt => { seenPrompt = prompt; return JSON.stringify({ outcome: 'done', result: { briefing: true }, evidence: { briefing: true } }); } },
+    input: { ask: 'summarize the cards', context: { memberId: 'member-demo', options: ['brief'], decider: 'briefing' }, prior: { cards: ['card-1'] } },
+    deps: { root, inProcessHandlers: { 'ta-decide': context => {
+      seenInput = context.input;
+      return decide(context);
+    } } },
   });
 
-  expect(seenPrompt).toContain('"skill":"absorb/brief"');
+  expect(deciderCalled).toBe(true);
+  expect(seenInput).toMatchObject({ context: { memberId: 'member-demo', graphNode: { skill: 'absorb/brief', type: 'decide' } } });
   expect(run.status).toBe('done');
   expect(run.path).toEqual(['decide', 'done']);
   expect(run.unitCalls?.[0]).toMatchObject({ unit: 'verb-decide', exit: 'done' });
 });
 
-test('verb-decide routes an outcome-less prompt response through its declared failed exit', async () => {
+test('verb-decide routes an off-menu capability choice through its declared failed exit', async () => {
   const root = mkdtempSync(join(tmpdir(), 'verbs-decide-exit-'));
   roots.push(root);
   const units = join(root, 'units');
@@ -134,13 +157,25 @@ edges:
     map: { done: done, rework: failed, needs-human: failed, failed: failed }
 `);
 
+  let deciderCalled = false;
+  const decide = createTaDecideHandler({ deciders: { briefing: () => {
+    deciderCalled = true;
+    return { choice: 'undeclared', why: 'invalid choice' };
+  } } });
   const run = await runGraph(graph, {
-    input: { ask: 'summarize the cards', context: { memberId: 'member-demo' }, prior: { cards: ['card-1'] } },
-    deps: { root, callLLM: async () => JSON.stringify({ result: { briefing: true }, evidence: { briefing: true } }) },
+    input: { ask: 'summarize the cards', context: { memberId: 'member-demo', options: ['brief'], decider: 'briefing' }, prior: { cards: ['card-1'] } },
+    deps: { root, inProcessHandlers: { 'ta-decide': async context => {
+      const result = await decide(context);
+      expect(result.ok).toBe(false);
+      expect(result.outcome).toBe('failed');
+      return result;
+    } } },
   });
 
+  expect(deciderCalled).toBe(true);
+
   expect(run.status).toBe('failed');
-  expect(run.path).toEqual(['brief', 'failed']);
+  expect(run.path, JSON.stringify(run.nodes)).toEqual(['brief', 'failed']);
   expect(run.unitCalls?.[0]).toMatchObject({ unit: 'verb-decide', exit: 'failed' });
   expect(run.nodes.find(node => node.nodeId === 'brief')?.output).toContain('"outcome":"failed"');
 });

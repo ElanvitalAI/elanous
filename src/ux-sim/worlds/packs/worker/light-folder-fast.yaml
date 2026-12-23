@@ -1,0 +1,7 @@
+schema: 1
+world: worker
+scenarios:
+  - id: LIGHT-FOLDER-ONE-ROW
+    module: src/ux-sim/sim-world/worker/light-folder-fast.ts
+  - id: LIGHT-FOLDER-LINK-LEAVES
+    module: src/ux-sim/sim-world/worker/light-folder-fast.ts

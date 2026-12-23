@@ -26,6 +26,10 @@ describe('RUNNER-SPLIT-BUDGET (src/graph-runner/runner/budget.ts)', () => {
     expect(reportedCostUsd(JSON.stringify({ ok: true }))).toEqual({ invalid: false });
     expect(reportedCostUsd(JSON.stringify({ costUsd: -1 }))).toEqual({ invalid: true });
     expect(reportedCostUsd(JSON.stringify({ costUsd: 'free' }))).toEqual({ invalid: true });
+    expect(reportedCostUsd(JSON.stringify({ exit: 'done', mediaRef: 'media:one', provider: 'first', cost: { usd: 0.25, credits: null, payer: 'owner' } }))).toEqual({ costUsd: 0.25 });
+    expect(reportedCostUsd(JSON.stringify({ exit: 'done', cost: { usd: null } }))).toEqual({ invalid: false });
+    expect(reportedCostUsd(JSON.stringify({ exit: 'done', cost: { usd: -1 } }))).toEqual({ invalid: true });
+    expect(reportedCostUsd(JSON.stringify({ exit: 'done', costUsd: null, cost: { usd: null } }))).toEqual({ invalid: true });
   });
 
   test('kstCalendarDay and validKstCalendarDay preserve Asia/Seoul calendar semantics', () => {

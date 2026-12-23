@@ -8,7 +8,7 @@ import {
   graphRunActor, observeGhCall, isActorKey, isGovernorRefusal, laneCapNow, laneOf, ledgerPath, noteRateLimit, parseGhGovernorPolicy, type GhGovernorPolicy, type GovernorDeps, type RawGhRun,
 } from './index.js';
 import { readRateWindowFile, writeRateWindowFile } from './rate-window.js';
-import { invalidateOpenPrSnapshot, readOpenPrSnapshot, snapshotPath, type SnapshotDeps, type SnapshotRun } from './open-pr-snapshot.js';
+import { invalidateOpenPrSnapshot, localGitLatestPath, readOpenPrSnapshot, readOpenPrSnapshotFile, snapshotPath, type SnapshotDeps, type SnapshotRun } from './open-pr-snapshot.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
@@ -21,7 +21,7 @@ const LIMIT = 'GraphQL: API rate limit already exceeded for user ID 19355785.';
 describe('policy (graphs/policies/gh-governor.yaml)', () => {
   test('the shipped YAML parses with the incident numbers', () => {
     const p = policy();
-    expect([p.snapshot.ttlSec, p.snapshot.staleMaxSec, p.snapshot.waitForRefresherSec, p.snapshot.listLimit, p.snapshot.filesBatch]).toEqual([60, 900, 20, 1000, 25]);
+    expect([p.snapshot.ttlSec, p.snapshot.staleMaxSec, p.snapshot.waitForRefresherSec, p.snapshot.listLimit, p.snapshot.filesBatch]).toEqual([60, 900, 20, 3000, 25]);
     expect([p.cooldown.defaultSec, p.cooldown.maxSec, p.cooldown.escalateFactor, p.cooldown.escalateWindowSec]).toEqual([120, 900, 2, 600]);
     expect(p.budget.graphqlPerSeatPerHour).toBe(2000);
     expect(p.budget.graphqlPerActorPerHour).toBe(1000);
@@ -50,6 +50,15 @@ describe('classify', () => {
   test('GraphQL vs REST · read vs write · meta', () => {
     expect(classifyGhCall(['api', 'graphql', '--paginate', '-f', 'query=query { viewer { login } }'])).toEqual({ kind: 'graphql', write: false, label: 'api graphql' });
     expect(classifyGhCall(['api', 'graphql', '-f', 'query=mutation { x }'])).toEqual({ kind: 'graphql', write: true, label: 'api graphql' });
+    // a body with no method is a POST: the read cache must never answer it
+    expect(classifyGhCall(['api', 'repos/o/r/pulls', '--input', '-']).write).toBe(true);
+    expect(classifyGhCall(['api', 'repos/o/r/pulls', '--input=body.json']).write).toBe(true);
+    expect(classifyGhCall(['api', 'graphql', '--input', '-']).write).toBe(true);
+    expect(classifyGhCall(['api', '--method', 'GET', 'repos/o/r/pulls', '--input', '-']).write).toBe(false);
+    expect(classifyGhCall(['api', 'graphql', '--method', 'GET', '--input', 'body.json']).write).toBe(false);
+    expect(classifyGhCall(['api', '--input', 'rate_limit', 'repos/o/r/pulls'])).toMatchObject({ kind: 'rest', write: true, route: expect.any(String) });
+    const plain = classifyGhCall(['api', 'repos/o/r/pulls']);
+    for (const flag of ['-R', '--repo']) expect(classifyGhCall(['api', flag, 'owner/repo', 'repos/o/r/pulls'])).toEqual(plain);
     expect(classifyGhCall(['pr', 'view', '40001', '--json', 'number'])).toEqual({ kind: 'graphql', write: false, label: 'pr view' });
     expect(classifyGhCall(['pr', 'ready', '40001'])).toEqual({ kind: 'graphql', write: true, label: 'pr ready' });
     expect(classifyGhCall(['api', 'repos/o/n/compare/a...b'])).toEqual({ kind: 'rest', write: false, label: 'api rest', route: 'compare/a...b' });
@@ -70,9 +79,9 @@ describe('secondary-limit detection', () => {
 const gov = (root: string, seat: string, now: () => number, p = policy()): GovernorDeps => ({ stateRoot: root, now, seat, policy: p });
 
 describe('global cooldown', () => {
-  test('a limit answer to one seat cools every seat: no spawn, exit 75, the ledger row says cooldown', () => {
+  test('a secondary limit answered to one seat cools every seat: no spawn, exit 75, the ledger row says cooldown', () => {
     const root = tmp(); let now = T0; let spawned = 0;
-    const exec = () => { spawned++; return { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from(LIMIT) }; };
+    const exec = () => { spawned++; return { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('HTTP 403: You have exceeded a secondary rate limit.') }; };
     expect(governGhRun(gov(root, 'HAND-A', () => now), ['pr', 'list'], exec).status).toBe(1);
     expect(spawned).toBe(1);
     expect(JSON.parse(readFileSync(cooldownPath(root), 'utf8'))).toMatchObject({ durationSec: 120, firstHitBy: 'HAND-A', label: 'pr list', hits: 1, until: T0 + 120_000 });
@@ -103,6 +112,22 @@ describe('global cooldown', () => {
     expect(readRateWindowFile(root)?.graphql?.remaining).toBe(0);
     expect(governGhRun(d, ['api', 'repos/o/r'], () => ok('{}')).status).toBe(0);
   });
+  test('GH-GRAPHQL-REFUSAL-KEEPS-REST: six processes at the end of a GraphQL hold → one asks GitHub', async () => {
+    const root = tmp(); const at = Date.now();
+    mkdirSync(join(root, 'gh-governor'), { recursive: true });
+    writeFileSync(join(root, 'gh-governor', 'cooldown-graphql.json'), JSON.stringify({ until: at - 1, at: at - 15_001, durationSec: 15, reason: LIMIT, firstHitBy: 'x', label: 'pr view', hits: 1 }));
+    writeFileSync(join(root, 'ask.ts'), `
+      import { appendFileSync, readFileSync } from 'node:fs';
+      import { ghGovernorPolicyPath, governGhRun, parseGhGovernorPolicy } from ${JSON.stringify(join(import.meta.dir, 'index.ts'))};
+      const d = { stateRoot: ${JSON.stringify(root)}, now: Date.now, seat: 'S' + process.argv[2], policy: parseGhGovernorPolicy(readFileSync(ghGovernorPolicyPath(), 'utf8')) };
+      while (Date.now() < ${at + 2_500}) { /* all start together */ }
+      governGhRun(d, ['pr', 'view', process.argv[2]!], () => { appendFileSync(${JSON.stringify(join(root, 'asked'))}, 'x'); Bun.sleepSync(1_500); return { status: 0, stdout: Buffer.from('{}'), stderr: Buffer.alloc(0) }; });
+    `);
+    const ends = await Promise.all([1, 2, 3, 4, 5, 6].map(n => Bun.spawn([process.execPath, join(root, 'ask.ts'), String(n)], { stderr: 'inherit' }).exited));
+    expect(ends).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(readFileSync(join(root, 'asked'), 'utf8')).toBe('x');
+    expect(existsSync(join(root, 'gh-governor', 'cooldown-graphql.json'))).toBe(false);
+  }, 20_000);
   test('records the first observer and shows the gap between quota consumption and the ledger', () => {
     const root = tmp();
     const rateWindow = { at: T0, core: null, graphql: { remaining: 4600, reset: T0 / 1000 + 1800, limit: 5000 } }; // source: 내부 문서 `AGENT-PLUGIN-GRAPH-WORKFLOW-full-1129`, synthetic quota sample for the secondary-limit incident
@@ -119,6 +144,23 @@ describe('global cooldown', () => {
     expect(saved).toMatchObject({ firstHitBy: 'observer', label: 'pr list', hits: 2 });
     expect(saved.seat).toBeUndefined();
     expect(saved.reason).toContain('possible raw-gh bypass gap: 398 (ledger sum 2, remaining 4600/5000)');
+  });
+  test('REVIEW-READS-LOCAL-GIT: a file read is on the counter rate_limit shows · a paginated open-PR list counts each of its pages', () => {
+    const root = tmp(); const d = gov(root, 'OP', () => T0);
+    mkdirSync(join(root, 'gh-governor'), { recursive: true });
+    writeFileSync(join(root, 'gh-governor', 'open-prs-o_r.json'), JSON.stringify({ prs: Object.fromEntries(Array.from({ length: 1033 }, (_, i) => [i, {}])) }));
+    const list = 'repos/o/r/pulls?state=open&per_page=100';
+    for (const args of [['api', '--paginate', 'repos/o/r/pulls'], ['api', '--paginate', 'repos/{owner}/{repo}/pulls?per_page=50'], ['api', list], ['api', '--paginate', 'repos/o/r/pulls?state=all'],
+      ['api', '--paginate', 'repos/x/y/pulls'], ['api', 'repos/o/r/contents/src/a.ts?ref=main'], ['api', 'repos/o/r/pulls/7/files']]) governGhRun(d, args, () => ok('[]'));
+    const rows = readFileSync(ledgerPath(root, T0), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { rt: string; n?: number; b?: string });
+    expect(rows.map(r => [r.rt, r.n ?? 1, r.b ?? 'core'])).toEqual([['pulls', 11, 'core'], ['pulls', 21, 'core'], ['pulls', 1, 'core'], ['pulls', 1, 'core'],
+      ['pulls', 1, 'core'], ['contents/src/a.ts', 1, 'core'], ['pulls/:n/files', 1, 'core2']]);
+    governGhRun(d, ['api', '--paginate', list], () => ({ status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('HTTP 502') }));
+    expect(JSON.parse(readFileSync(ledgerPath(root, T0), 'utf8').trim().split('\n').at(-1)!)).toMatchObject({ o: 'fail', nu: 1 });
+    // the words of a stop name what the ledger did not see: 100 spent, 38 of them recorded
+    const said = governGhRun({ ...d, rateWindow: () => ({ at: T0, core: { limit: 5000, remaining: 4900, reset: T0 / 1000 + 1800 }, graphql: null }) }, ['api', list],
+      () => ({ status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('You have exceeded a secondary rate limit.') }));
+    expect([said.status, JSON.parse(readFileSync(cooldownPath(root), 'utf8')).reason]).toEqual([1, expect.stringContaining('gap: 62 (ledger sum 38, remaining 4900/5000)')]);
   });
   test('Retry-After wins · a repeat hit within the window doubles · capped at max', () => {
     const root = tmp(); let now = T0;
@@ -295,7 +337,7 @@ describe('open-PR snapshot', () => {
   });
   // OPEN-PR-SNAPSHOT-LOCAL-FILES-DIFF — a > 100-file head is answered by the synced local ref (git diff, API 0);
   // only when that is unavailable does the old REST paginate path run.
-  test('>100-file PR: local git diff answers with zero gh api calls; without localRepo it falls back to REST paginate', () => {
+  test('>100-file PR: local git diff answers with zero gh api calls; without a fresh sync it falls back to REST paginate', () => {
     const root = tmp(); const now = T0;
     const prs = [{ number: 1, headRefOid: 'a'.repeat(40) }, { number: 2, headRefOid: 'b'.repeat(40) }];
     const gh = fakeGitHub(() => prs, n => [`src/big-${n}.ts`], [2]); // #2 has more pages (hasNextPage: true)
@@ -306,9 +348,12 @@ describe('open-PR snapshot', () => {
         ? { status: 0, stdout: `src/z.ts\nsrc/a.ts\nsrc/z.ts\n`, stderr: '' }
         : { status: 1, stdout: '', stderr: 'unexpected' };
     };
-    const r = readOpenPrSnapshot(T, snapDeps(root, () => now, gh.run, { localRepo: '/tmp/any-repo', git: fakeGit }));
-    expect(gh.calls).toEqual(['pr list', 'api graphql']); // the REST paginate never ran
-    expect(gitCalls).toEqual([{ repo: '/tmp/any-repo', args: ['diff', '--name-only', '--no-renames', 'origin/main...refs/remotes/origin/pr/2'] }]);
+    mkdirSync(join(root, 'gh-governor'), { recursive: true });
+    writeFileSync(localGitLatestPath(root, T), JSON.stringify({ v: 1, slug: T.slug, repo: '/tmp/any-repo', mainRef: 'refs/remotes/origin/main', mainSha: 'e'.repeat(40),
+      prRefPrefix: 'refs/remotes/origin/pr', prHeads: {}, lastOkAt: now, lastTryAt: now, lastError: null, refreshes: 1, failures: 0 }));
+    const r = readOpenPrSnapshot(T, snapDeps(root, () => now, gh.run, { git: fakeGit }));
+    expect(gh.calls).toEqual(['pr list']); // neither GraphQL files nor REST pagination ran
+    expect(gitCalls).toEqual(['a', 'b'].map(c => ({ repo: '/tmp/any-repo', args: ['diff', '--name-only', '--no-renames', `refs/remotes/origin/main...${c.repeat(40)}`] })));
     expect(r.prs.find(p => p.number === 2)!.files).toEqual([{ path: 'src/a.ts' }, { path: 'src/z.ts' }]); // sorted · deduped
     expect(r.skipped).toBeUndefined(); // contract: the field is present only when non-empty
     // Fallback: no local repo → the old path pages REST for that one PR only.
@@ -374,6 +419,21 @@ describe('open-PR snapshot', () => {
     now += 61_000;
     expect(readOpenPrSnapshot(T, snapDeps(root, () => now, gh.run)).prs.map(p => p.number)).toEqual([1, 2, 3]);
   });
+  test('OPEN-PR-LIST-READS-TO-THE-END: 1,001 open PRs are all in the copy; a list as long as the limit is not trusted and the last copy stays', () => {
+    const root = tmp(); let now = T0;
+    const prs = Array.from({ length: 1_001 }, (_, i) => ({ number: i + 1, headRefOid: String(i + 1).padStart(40, '0') })).reverse(); // gh lists the newest first
+    const gh = fakeGitHub(() => prs, n => [`src/f${n}.ts`]);
+    // gh as it is: it cuts the list at --limit and says nothing
+    const cut: SnapshotDeps['run'] = args => { const r = gh.run(args); return args[0] === 'pr' ? { ...r, stdout: JSON.stringify((JSON.parse(String(r.stdout)) as unknown[]).slice(0, Number(args[args.indexOf('--limit') + 1]))) } : r; };
+    const deps = snapDeps(root, () => now, cut);
+    const whole = readOpenPrSnapshot(T, deps);
+    expect([whole.prs.length, whole.prs.some(p => p.number === 1)]).toEqual([prs.length, true]);
+    now += 61_000;
+    const short = { ...deps, policy: { ...deps.policy, snapshot: { ...deps.policy.snapshot, listLimit: prs.length } } };
+    expect(readOpenPrSnapshot(T, short)).toMatchObject({ source: 'stale', fetchedAt: T0 });
+    expect(readOpenPrSnapshotFile(root, T)?.fetchedAt).toBe(T0);
+  });
+
   test('invalid listed OID is explicitly excluded, preserving valid PRs', () => {
     const root = tmp();
     const gh = fakeGitHub(() => [{ number: 1, headRefOid: 'a'.repeat(40) }, { number: 2, headRefOid: 'not-an-oid' }], n => [`src/f${n}.ts`]);
@@ -392,6 +452,29 @@ describe('open-PR snapshot', () => {
     const r = readOpenPrSnapshot(T, snapDeps(root, () => now, failing));
     expect([r.source, r.prs.map(p => p.number)]).toEqual(['stale', [1]]);
     expect(existsSync(`${snapshotPath(root, T)}.lock`)).toBe(false);
+  });
+  test('invalidateOpenPrSnapshot with leftPr removes only that PR and keeps the rest cached', () => {
+    const root = tmp(); let now = T0;
+    const prs = [{ number: 1, headRefOid: 'a'.repeat(40) }, { number: 2, headRefOid: 'b'.repeat(40) }, { number: 3, headRefOid: 'c'.repeat(40) }];
+    const gh = fakeGitHub(() => prs, n => [`src/f${n}.ts`]);
+    const first = readOpenPrSnapshot(T, snapDeps(root, () => now, gh.run));
+    expect(first.prs.map(p => p.number)).toEqual([1, 2, 3]);
+    expect(gh.calls).toEqual(['pr list', 'api graphql']);
+
+    now = T0 + 1_000;
+    invalidateOpenPrSnapshot(root, T, { leftPr: 2 });
+    const afterLeave = readOpenPrSnapshot(T, snapDeps(root, () => now, gh.run));
+    expect(afterLeave.source).toBe('cache');
+    expect(afterLeave.prs.map(p => p.number)).toEqual([1, 3]);
+    expect(afterLeave.fetchedAt).toBe(T0);
+    expect(gh.calls).toEqual(['pr list', 'api graphql']); // no new GitHub calls
+
+    // Full invalidation (without leftPr) drops the snapshot so the next read refreshes from GitHub.
+    now = T0 + 2_000;
+    invalidateOpenPrSnapshot(root, T);
+    const afterFull = readOpenPrSnapshot(T, snapDeps(root, () => now, gh.run));
+    expect(afterFull.source).toBe('fresh');
+    expect(gh.calls).toEqual(['pr list', 'api graphql', 'pr list']);
   });
 });
 
@@ -436,6 +519,7 @@ describe('ratchet: heavy readers go through the one door', () => {
     [/const viewRebuildPr = /g, /;\s*\n/],               // rebuild-or-close: one PR re-read before a rebuild decision (#45695)
     [/const viewStackBase = /g, /;\s*\n/],              // stack rebind: the base PR, merged / closed included (#47532)
     [/const viewBeforeClose = /g, /;\s*\n/],            // triage close CAS: one re-read right before the close write (#47579)
+    [/closedPr: async \(n: number\) => \{/g, /\n\s*\},\n/], // neither on main nor open: one CLOSED-state read of a single PR (#51256)
   ];
   const unnamedPrViews = (src: string): number[] => {
     const spans = READERS.flatMap(([open, close]) => [...src.matchAll(open)].map(m => {

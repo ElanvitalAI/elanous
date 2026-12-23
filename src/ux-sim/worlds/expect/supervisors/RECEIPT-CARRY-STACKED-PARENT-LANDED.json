@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RECEIPT-CARRY-STACKED-PARENT-LANDED": {
+      "expect": "green",
+      "greenSince": "RECEIPT-CARRY-STACKED-PARENT-LANDED",
+      "reason": "Carry review and pregate for an unchanged stacked child after its parent lands; remeasure overlapping checks and changed conflict resolutions."
+    }
+  }
+}

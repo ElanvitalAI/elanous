@@ -24,6 +24,8 @@ export interface OpsKeyRule {
   readonly owner?: string;
   /** which way gives more room (capacity keys only): `up` = a larger value, `down` = a smaller one */
   readonly wider?: 'up' | 'down';
+  /** turning it on (true) takes the same signature as money */
+  readonly onNeedsCeo?: true;
 }
 export interface OpsRegistry {
   /** hours before a value expires back to a narrower default that its owner is told · absent = nobody is told */
@@ -76,6 +78,7 @@ export function parseOpsRegistry(doc: unknown): OpsRegistry {
     const rule: OpsKeyRule = {
       pattern, file: sp.file, path: sp.path, type: r.type as OpsValueType, min, max, sum: num('sum'),
       ...(currency === 'KRW' || currency === 'USD' ? { currency } : {}),
+      ...(r.on_needs_ceo === true ? { onNeedsCeo: true as const } : {}),
       ...(allowed ? { allowed } : {}), owner: typeof r.owner === 'string' ? r.owner : undefined,
       ...(r.wider === 'up' || r.wider === 'down' ? { wider: r.wider } : {}),
     };
@@ -199,7 +202,7 @@ export interface OverlayResult {
   readonly doc: unknown;
   /** keys whose ledger value replaced the YAML default */
   readonly applied: readonly { key: string; rev: number; value: OpsValue }[];
-  /** rows skipped (no longer registered · range narrowed · path gone) — the YAML default wins */
+  /** rows cut to this build's range, and rows skipped (no longer registered · wrong shape · path gone — the YAML default wins) */
   readonly notes: readonly string[];
 }
 
@@ -208,6 +211,13 @@ export const requiresMoneyApproval = (rule: OpsKeyRule): boolean => rule.type ==
 export function boundedMoney(rule: OpsKeyRule, value: unknown): unknown {
   if (!requiresMoneyApproval(rule) || typeof value !== 'number' || !Number.isFinite(value)) return value;
   return Math.max(rule.min!, Math.min(rule.max!, rule.currency === 'KRW' || rule.type === 'paid-int' ? Math.trunc(value) : value));
+}
+
+/** OPS-VALUE-KEPT-IN-RANGE: what this build uses for a value outside its range — the nearest end, not the YAML default. 12-24: an install allowed
+ *  40 relay seats, the relay still running the build before it knew at most 32, and it fell to its default of 3. Money keeps its own bounds. */
+export function usedValue(rule: OpsKeyRule, value: unknown): unknown {
+  if ((rule.type !== 'int' && rule.type !== 'number') || typeof value !== 'number' || !Number.isFinite(value)) return boundedMoney(rule, value);
+  return Math.max(rule.min ?? value, Math.min(rule.max ?? value, value));
 }
 
 /** Pure: the YAML document of `file` with every live ledger value of that file on top (never adds structure · never throws). */
@@ -226,9 +236,10 @@ export function applyOverlay(reg: OpsRegistry, file: string, doc: unknown, rows:
     if (!sp || sp.file !== file || !rowLive(r, nowMs)) continue;
     const rule = ruleFor(reg, r.key);
     if (!rule) { notes.push(`${r.key}: no longer registered — YAML default`); continue; }
-    const value = boundedMoney(rule, r.value) as OpsValue;
+    const value = usedValue(rule, r.value) as OpsValue;
     const err = checkValue(rule, r.key, value, getPath(doc, sp.path));
     if (err) { notes.push(`${err.replace(/ — refused$/, '')} — ledger rev ${r.rev} skipped, YAML default`); continue; }
+    if (value !== r.value) notes.push(`cut to ${String(value)}: ${r.key}=${String(r.value)} outside [${rule.min ?? '-∞'}, ${rule.max ?? '∞'}] of this build — ledger rev ${r.rev}`);
     out = setPath(out, sp.path, value);
     applied.push({ key: r.key, rev: r.rev, value });
   }

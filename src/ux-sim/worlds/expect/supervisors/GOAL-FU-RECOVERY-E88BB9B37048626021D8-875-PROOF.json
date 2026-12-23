@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-E88BB9B37048626021D8-875-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-E88BB9B37048626021D8-875",
+      "reason": "A lost body capsule from the 12-08 spot-aws batch routes to RUN-DOCTOR with one handoff mail and no repair cell, and the closed incident stays closed when the 12-22 backfill re-observes the same evidence: no second row, no repair cell."
+    }
+  }
+}

@@ -43,3 +43,9 @@ test('the main→page script carries the message as data: a hostile selector can
   expect(win.pwned).toBe(0);
   expect(seen).toEqual([{ kind: 'selected', selector: hostile, dataEl: null, url: 'http://a.test/' }]);
 });
+
+test('preview cleanup requires null selector and empty properties; targets still require a URL', () => {
+  expect(parseDesignPageLine(designPageLine({ kind: 'preview', id: 1, selector: null, properties: {} }))).toEqual({ kind: 'preview', id: 1, selector: null, properties: {} });
+  expect(parseDesignPageLine(designPageLine({ kind: 'preview', id: 2, selector: null, properties: { color: 'red' } }))).toBeNull();
+  expect(parseDesignPageLine(designPageLine({ kind: 'preview', id: 3, selector: 'button', properties: {} }))).toBeNull();
+});

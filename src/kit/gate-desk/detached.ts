@@ -1,5 +1,6 @@
 // POSIX gate hosts already require Perl for remoteSupervisorScript. A kernel lease distinguishes
 // a live session from a reboot even after PID reuse. The receipt is immutable across lost reads.
+import { spawnSync } from 'node:child_process';
 import { checkBox, type CheckBox } from '../../land-graph/check-box.js';
 import { loadLandChecksPolicy } from '../../land-graph/land-checks-remote.js';
 import { decodeRemoteRun, type GateRemoteRunner, type RemoteRunOutcome, type SshResult } from '../../self-implement/gate-remote.js';
@@ -42,7 +43,7 @@ ${box ? `cat > box <<'${delimiter}' || exit 1\n${box.program}\n${delimiter}\n` :
   open STDERR, ">", "stderr" or die $!;
   $SIG{HUP} = "DEFAULT";
   my $start = time;
-  my $status = system(${box ? `"sh", "box", "${box.args[0]}", "${box.args[1]}", ` : ''}"sh", "run");
+  my $status = system(${box ? `"sh", "box", ${box.args.map(a => `"${a}"`).join(', ')}, ` : ''}"sh", "run");
   my $rc = $status == -1 || ($status & 127) ? 125 : $status >> 8;
   open my $f, ">", "tmp" or die $!;
   print $f "$rc ", int((time - $start)*1000), "\\n";
@@ -78,6 +79,29 @@ export function markCollected(h: RemoteHandle): boolean {
     const r = h.ssh(h.host, `cd ${directory(h.id)} && test -f receipt && touch collected\n`, h.timeoutMs);
     return r.rc === 0 && !r.error;
   } catch { return false; }
+}
+
+export type RunState = 'running' | 'ended';
+/** Prints each id whose run still holds its lease (`running`) or left its receipt (`ended`). It only looks: no folder is made and no lease is retired, which
+ *  stays with `pollRemote`. */
+export function runStatesScript(ids: readonly string[]): string {
+  ids.forEach(directory);
+  return `cd "${'${ELANOUS_GATE_RUNS_DIR:-$HOME/.elanous/gate-runs}'}" 2>/dev/null || exit 0
+perl -MFcntl=:flock -e 'for (@ARGV) { if (-e "$_/receipt") { print "$_ ended\\n"; next } next if !open(my $f, "<", "$_/lease"); print "$_ running\\n" unless flock($f, LOCK_SH | LOCK_NB) }' ${ids.join(' ')}`;
+}
+
+// $1 seconds one ssh may take, then host and script in turn. All servers are asked at once; the alarm outlives the exec and ends a stuck ssh.
+const ASK_ALL = `s=$1; shift
+while [ $# -gt 1 ]; do perl -e 'alarm shift; exec @ARGV' "$s" ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$1" "$2" 2>/dev/null & shift 2; done
+wait`;
+/** DESK-ASKS-RUNNING-ONCE: which of these runs are surely still at work and which surely ended, with one ssh per server. A missing run and one on a
+ *  server that did not answer are not named: a collector looks at those. */
+export function runStates(byHost: ReadonlyMap<string, readonly string[]>, sshSec: number, env: NodeJS.ProcessEnv = process.env): Map<string, RunState> {
+  const known = new Set([...byHost.values()].flat());
+  if (!known.size) return new Map();
+  const args = [...byHost].flatMap(([host, ids]) => [host, runStatesScript(ids)]);
+  const r = spawnSync('sh', ['-c', ASK_ALL, 'sh', String(sshSec), ...args], { cwd: '/tmp', env, encoding: 'utf8', timeout: (sshSec + 5) * 1000, killSignal: 'SIGKILL' }); // not-policy: the servers' own limit comes first
+  return new Map(String(r.stdout ?? '').split('\n').map(l => l.split(' ') as [string, RunState]).filter(([id, state]) => known.has(id) && (state === 'running' || state === 'ended')));
 }
 
 export function pollRemote(h: RemoteHandle & { retireMissing: boolean }, head: string): Pending | { kind: 'missing' } | RemoteRunOutcome {

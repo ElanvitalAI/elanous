@@ -116,7 +116,9 @@ describe('ELAN-BRAIN-RESULT-WIRING', () => {
     if (t0.crashed) throw new Error('unreachable');
     expect(t0.walked.runs.find(r => r.node === 'organ')?.acted).toBe(true);
     expect(brainCalls.length).toBe(0);
-    expect(rxIds(root)).toEqual(['tc:TC-OLD@0.4.18@2026-12-15T00:00:00.000Z']);
+    // Since #49723 backlog admission names an old cell without a body as well: that row stands beside the front red from the first tick on.
+    const unbound = 'tc:slot-unbound:TC-OLD@0.4.18';
+    expect(rxIds(root)).toEqual([unbound, 'tc:TC-OLD@0.4.18@2026-12-15T00:00:00.000Z']);
     // +35 — the same head (dedupe): acted 0 past self_check.after_min 30 → one apex turn → one stored pick
     const t1 = await tick(root, at(35), PICK);
     if (t1.crashed) throw new Error('unreachable');
@@ -128,7 +130,7 @@ describe('ELAN-BRAIN-RESULT-WIRING', () => {
     const t2 = await tick(root, at(45), null);
     if (t2.crashed) throw new Error('unreachable');
     expect(t2.seen).toEqual({ organ: ['prescribe-front-red:self'], dispatch: [], 'risk-respond': [] });
-    expect(rxIds(root)).toEqual(['tc:TC-OLD@0.4.18@2026-12-15T00:00:00.000Z', 'tc:TC-OLD@0.4.18@2026-12-15T00:00:00.000Z#brain@2026-12-17T00:35:00.000Z']);
+    expect(rxIds(root)).toEqual([unbound, 'tc:TC-OLD@0.4.18@2026-12-15T00:00:00.000Z', 'tc:TC-OLD@0.4.18@2026-12-15T00:00:00.000Z#brain@2026-12-17T00:35:00.000Z']);
     expect(t2.walked.runs.find(r => r.node === 'organ')?.acted).toBe(true);
     expect(t2.walked.runs.find(r => r.node === 'organ')?.picked?.['prescribe-front-red:self']?.ok).toBe(true);
     expect(picksFile(root).picks).toEqual([]);

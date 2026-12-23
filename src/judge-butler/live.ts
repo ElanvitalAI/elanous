@@ -10,7 +10,8 @@ import { gitSceneSourceAt, readSimSummaries, SIM_E4_PREFIX, simSummariesInText, 
 import type { Job } from '../kit/gate-desk/index.js';
 // 판정 집사 — live I/O: the view from the real ledgers, the ports onto the real doors, the mail voice inbox, the configured LLM.
 // Every reader fails open into «unknown» (never «0»): an unknown PR fact keeps the cell unsigned, it never signs it.
-import { spawnElanousSync } from '../instance/spawn-elanous.js';
+import { spawnElanous, spawnElanousSync } from '../instance/spawn-elanous.js';
+import { debug } from '../debug/log.js';
 import { homedir } from 'node:os';
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { loadRestrictionSnapshot, type RestrictionSnapshot } from '../kit/restriction-policy/restrictions.js';
@@ -22,19 +23,21 @@ import { resolveRepoRefSha } from '../git-fs/read-head.js';
 import { prFactsPolicyHash } from '../kit/pr-facts/envelope.js';
 import { liveFactsSources } from '../kit/pr-facts/live-sources.js';
 import { readReleaseGraphVersion, resolveCurrentVersion } from '../ops-dashboard/current-version.js';
+import { liveCutEvidence, liveWorkingVersion } from '../release-loop/working-version.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { addHold, expireDue, isSecurityHold, liftHold, readHolds } from '../hold-ledger/hold-ledger.js';
 import { appendOnce, loadFederationLadder, openHands } from '../msg/hand-raise-ladder.js';
 import { canonicalMessageAddress, defaultMsgStorePath, openMsgStore, type MsgStore } from '../msg/msg-store.js';
 import { tickChecklist } from '../kit/judge-queue/checklist.js';
-import { addItem, judgeCellInput, listChecklist, setItemIfSnapshot, type ChecklistItem } from '../release-loop/checklist.js';
+import { addItem, checklistHistory, judgeCellInput, listChecklist, setItemIfSnapshot, type ChecklistItem } from '../release-loop/checklist.js';
 import { evidencePrRefs, HQ_REPO_DIR, readGreenTriageSources } from '../release-loop/green-triage.js';
 import { installedBuildSha, readLiveBlocks } from '../fed-observe/sources-live.js';
 import type { ButlerPorts, ButlerView, HandIn } from './body.js';
 import { inJudgeDomain } from './body.js';
 import { fleetFacts } from '../kit/pr-facts/fleet.js';
 import { orderedFactsRead } from '../kit/pr-facts/read-order.js';
-import { loadPrFactsCachePolicy } from '../kit/pr-facts/sign-cache.js';
+import { handOffFacts } from '../kit/pr-facts/facts-reader.js';
+import { liveFactsBatch } from '../kit/pr-facts/live-reader.js';
 import { livePostLandReviews } from '../kit/review-loop/postland-supply.js';
 import { linkedSimEvidence } from '../kit/requirement-judge/sim-link.js';
 import { BUTLER_SEAT, butlerHome, fileMemory } from './memory.js';
@@ -193,12 +196,12 @@ function prepareFacts(now: Date, opts: LiveContextOpts) {
     // on an idle desk, after signing, without running a local metadata collector.
     retryIdleFacts: factsLaneIdle ? cell => cachedFacts(cell,
       retryRead ??= reader(liveFactsSources(stateRoot, version, items, triage.merged))) : undefined,
-    enqueueFacts: orderedFactsRead({ cells, pending, due, stateRoot, sources: collectorDeps, batch: () => {
-      const { localBatchSec, localRestMax } = loadPrFactsCachePolicy();
-      return { store: deskStore, repo: HQ_REPO_DIR, metaFile: join(butlerHome(stateRoot), 'pr-meta.json'),
-        open: () => liveFactsSources(stateRoot, version, items, triage.merged),
-        budgetMs: localBatchSec * 1000, restMax: localRestMax }; // not-policy: unit conversion
-    } }),
+    enqueueFacts: orderedFactsRead({ cells, pending, due, stateRoot, sources: collectorDeps,
+      batch: () => liveFactsBatch(stateRoot, version, items, triage.merged),
+      handOff: prs => handOffFacts(butlerHome(stateRoot), { version, prs, at: new Date().toISOString() },
+        () => { spawnElanous(['loop', 'butler', 'facts'], { stateDir: stateRoot, detached: true, stdio: 'ignore' })
+          .on('error', e => debug.log('judge-butler', 'facts-reader-start-failed', { error: String(e) })).unref(); }) }),
+    rowsChangedAt: id => checklistHistory(id).reduce<number | null>((at, h) => h.field === 'contract' ? Math.max(at ?? 0, Date.parse(h.at)) : at, null),
     readCell: checklist.reader(i => {
       refreshLeases();
       const c = cellInput(i);
@@ -429,5 +432,10 @@ export function butlerTarget(input: { hqRoot: string; ledgerRoot?: string; readR
   // CURRENT-RELEASE-ONE-SOURCE: the current-board record (flipped by the release graph at publish) is the target; the
   // legacy release.graph.version answers only when no record exists. Plan/schedule/package never make it actable.
   if (cur.source !== 'board' && cur.source !== 'graph') return { version: cur.version, source: cur.source, actable: false, why: `no current board and release.graph.version unset — ${cur.version} comes from the ${cur.source}, not the release graph` };
+  // JUDGE-SEES-LANDED-YELLOW: the cut hands the unfinished cells to the next scheduled board, but the board record flips only at
+  // publish. In between, the judge read the board they had left and could sign none of them (12-23 04:00: 960 landed cells). Follow
+  // the working board the hands already use; the flip at publish then changes nothing here.
+  const working = liveWorkingVersion({ board: cur.version, ...(input.ledgerRoot ? { ledgerRoot: input.ledgerRoot, cutEvidence: (v: string) => liveCutEvidence(v, { roots: [input.ledgerRoot!], repo: null }) } : {}) });
+  if (working.reason === 'cut-done') return { version: working.version, source: cur.source, actable: true, why: working.line };
   return { version: cur.version, source: cur.source, actable: true, why: cur.source === 'board' ? 'current board (release/current-board.json)' : 'release.graph.version' };
 }

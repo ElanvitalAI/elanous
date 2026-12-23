@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ELN-COMPILED-READY, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }
+  - { id: ELN-COMPILED-DIFFERENT, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }
+  - { id: ELN-COMPILED-TYPE-ERROR, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }
+  - { id: ELN-COMPILED-NEXT-INSTALL, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }
+  - { id: ELN-COMPILED-LITTLE-MEMORY, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }
+  - { id: ELN-COMPILED-BUSY-THEN-FREE, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }
+  - { id: ELN-COMPILED-ALWAYS-BUSY, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }
+  - { id: ELN-COMPILED-NO-ANSWER, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }
+  - { id: ELN-COMPILED-AS-INSTALLED, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }
+  - { id: ELN-COMPILED-NEXT-IS-BUILT, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }

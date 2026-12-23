@@ -550,7 +550,7 @@ test('a failed outbox insert rolls back the answer decision and retries the same
     const id = /요청: ([\w-]+)/.exec(receipt)![1]!;
     store.append({ from: 'TC', to: 'CEO', kind: 'seat-ask-reply', body: `${id}: 제때 답` });
     store.db.exec("CREATE TRIGGER reject_seat_outbox BEFORE INSERT ON seat_ask_outbox BEGIN SELECT RAISE(ABORT, 'outbox unavailable'); END");
-    expect(deliverSeatAnswers(deps)).rejects.toThrow('outbox unavailable');
+    await expect(deliverSeatAnswers(deps)).rejects.toThrow('outbox unavailable');
     expect((store.db.query('SELECT status FROM seat_asks WHERE id = ?').get(id) as { status: string }).status).toBe('pending');
     store.db.exec('DROP TRIGGER reject_seat_outbox');
     await deliverSeatAnswers(deps);

@@ -98,3 +98,15 @@ test.each([false, true])('host loss waits for lease expiry and spends exactly on
   expect(out.envelopes[0]?.state).toBe(secondLoss ? 'failed' : 'done');
   expect(out.envelopes[0]?.summary).toContain('worker-first lease expired');
 });
+
+test('a goal does not start when the server is taken back while the goal is prepared', async () => {
+  const started: string[] = [];
+  let ready = false;
+  const away = await runFleetBatch({ ...fixture(), goals: [{ id: 'work', goal: 'Build it' }], leaving: () => ready,
+    remote: { leaseMs: 90, async ready() { ready = true; return true; }, async run(host) { started.push(host); return { state: 'lost', detail: 'x' }; } } });
+  let asked = 0;
+  const here = await runFleetBatch({ ...fixture(), goals: [{ id: 'work', goal: 'Build it' }], byHost: undefined, hqHost: undefined, hqIdentity: undefined,
+    host: { hostname: 'worker-first', totalRamMb: 65536, freeRamMb: 65536, cpus: 16, load1: 0 }, leaving: () => ++asked > 1,
+    fleet: { ...fixture().fleet, async spawn() { started.push('here'); throw new Error('started'); } } });
+  expect([started, ...[away, here].map(r => `${r.envelopes[0]!.state} ${r.envelopes[0]!.summary.includes('the goal did not start')}`)]).toEqual([[], 'stopped true', 'stopped true']);
+});

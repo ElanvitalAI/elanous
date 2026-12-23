@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-PUSH-CHECK-SLOW-HOST-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 PUSH-CHECK-SLOW-HOST",
+      "reason": "A repair whose pre-push check outlasts a single git read or whose host has no memory/slot for typecheck reaches GitHub and gets a PR, while a red check fails."
+    }
+  }
+}

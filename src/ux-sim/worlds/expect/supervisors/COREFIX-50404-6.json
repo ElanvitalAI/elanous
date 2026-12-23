@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50404-6": {
+      "expect": "green",
+      "reason": "officeKpi accepts only non-empty string handles and puts numeric, object, or blank handles into invalidExcluded.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

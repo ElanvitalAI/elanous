@@ -327,8 +327,9 @@ const ACP_TIER_LADDER: Readonly<Record<AcpLlmBackendId, Readonly<Record<'budget'
 };
 
 /** The ref a tier names on the same ACP route (`agy:gemini-4-hydrogen-high` + budget → `agy:gemini-4-hydrogen-low`).
- *  Null when `ref` is not an ACP model ref. */
+ *  An HQ relay ref (`hq:agy`) names no model, HQ's policy does, so every tier is that same ref. Null when `ref` is neither. */
 export function acpModelForTier(ref: string | undefined, tier: 'budget' | 'balanced' | 'better' | 'best' | 'loaded'): string | null {
+  if (/^hq:[a-z][a-z0-9-]{0,31}$/.test(ref ?? '')) return ref!;
   const parsed = parseAcpModelRef(ref);
   if (!parsed) return null;
   const step = ACP_TIER_LADDER[parsed.backend][tier];

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-FAILURE-WEEKLY-RETRO-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Open volume outranks closed frequency on the live council line."
+    },
+    "supervisors/GOAL-IMMUNE-FAILURE-WEEKLY-RETRO-PROOF-WINDOW": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Exclude the lower boundary and future rows, then admit the first millisecond."
+    },
+    "supervisors/GOAL-IMMUNE-FAILURE-WEEKLY-RETRO-PROOF-DEDUPE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Merge revisions, isolate targets and count a recurrence after closure."
+    }
+  }
+}

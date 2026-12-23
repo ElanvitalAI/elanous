@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PRL-CLONE-ADMIT-LOCK-SELF-HEAL-PROOF": {
+      "expect": "green",
+      "greenSince": "PRL-CLONE-ADMIT-LOCK-SELF-HEAL",
+      "reason": "A dead runner's expired admission lock is recovered, while duplicate and uncertain owners remain protected."
+    }
+  }
+}

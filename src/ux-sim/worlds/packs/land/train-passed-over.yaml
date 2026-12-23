@@ -1,0 +1,23 @@
+schema: 1
+world: land
+scenarios:
+  - id: TRAIN-PASSED-OVER-TWO-FILES
+    module: src/ux-sim/sim-world/land/train-passed-over.ts
+  - id: TRAIN-PASSED-OVER-OTHERS-RIDE
+    module: src/ux-sim/sim-world/land/train-passed-over.ts
+  - id: TRAIN-PASSED-OVER-MUST-GOES-ON
+    module: src/ux-sim/sim-world/land/train-passed-over.ts
+  - id: TRAIN-PASSED-OVER-NEW-HEAD
+    module: src/ux-sim/sim-world/land/train-passed-over.ts
+  - id: TRAIN-PASSED-OVER-TIE
+    module: src/ux-sim/sim-world/land/train-passed-over.ts
+  - id: TRAIN-PASSED-OVER-NEXT-WINDOW
+    module: src/ux-sim/sim-world/land/train-passed-over.ts
+  - id: TRAIN-PASSED-OVER-TOP-BY-VALUE
+    module: src/ux-sim/sim-world/land/train-passed-over.ts
+  - id: TRAIN-PASSED-OVER-STACKED-CHILD
+    module: src/ux-sim/sim-world/land/train-passed-over.ts
+  - id: TRAIN-PASSED-OVER-OFF-AND-ON
+    module: src/ux-sim/sim-world/land/train-passed-over.ts
+  - id: TRAIN-PASSED-OVER-SAME-TRAIN
+    module: src/ux-sim/sim-world/land/train-passed-over.ts

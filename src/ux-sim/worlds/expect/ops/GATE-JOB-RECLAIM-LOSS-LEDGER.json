@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GATE-JOB-RECLAIM-LOSS-LEDGER": {
+      "expect": "green",
+      "reason": "A reclaimed spot records its lost attempt and retries on another host.",
+      "greenSince": "2026-12-23 GATE-JOB-RECLAIM-LOSS-LEDGER"
+    }
+  }
+}

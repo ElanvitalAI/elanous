@@ -1,0 +1,33 @@
+graph_id: fleet-ship
+version: 1
+# ONE-FLEET-SPLIT-SHIP: sending finished work to GitHub leaves the round that hands out work.
+# KPI-OWNERS: FLEET-LEAD. Numbers: graphs/policies/fleet-conductor.yaml ship.
+# Node kinds: code (agent · cmd) = ship. Code: src/kit/fleet-conductor/ship-round.ts · turn.ts. Sim: fleet/FLEET-SHIP-ON-ITS-OWN-ROUND.
+supervisors:
+  - { ref: 'loop:fleet-lead@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Fleet ship — finished work goes to GitHub on its own round
+  root: 조율자
+  managed_by: trigger-registry
+  description: >-
+    Takes a short ledger turn to claim a ticket on goals waiting in status ship, pushes and opens PRs without holding any turn or lock,
+    and takes a short turn to write each result. Live from day one, no shadow mode.
+  owner: FLEET-LEAD
+  scope: hq
+  trigger:
+    cron: '* * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loop-agents/fleet-conductor/ship-round.json'
+  failure:
+    goal_deadline_min: 30
+    max_attempts: 1
+    backoff_sec: [30]
+entry_node: ship
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: ship, kind: agent, recipe: 'cmd:fleet-ship', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: ship, on: outcome, map: { ok: done, busy: done, error: failed } }

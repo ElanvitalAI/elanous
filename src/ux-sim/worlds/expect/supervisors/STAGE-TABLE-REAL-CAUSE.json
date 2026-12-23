@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/STAGE-TABLE-REAL-CAUSE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The stage table names why the work waits and who can take the reason away, from the check and review records."
+    }
+  }
+}

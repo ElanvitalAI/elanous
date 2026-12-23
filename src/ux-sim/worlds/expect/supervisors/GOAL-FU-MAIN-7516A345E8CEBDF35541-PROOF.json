@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-7516A345E8CEBDF35541-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-7516A345E8CEBDF35541",
+      "reason": "test/preload-isolation.ts shadows the checkout root ESM package.json by writing {} into the redirected .elanous-test/tmp-* scratch directory so extensionless #!/usr/bin/env node shims using require() succeed; and FU-MAIN-7516A345E8CEBDF35541 is re-placed after its first capsule aborted and harvested with PR #51318 open."
+    }
+  }
+}

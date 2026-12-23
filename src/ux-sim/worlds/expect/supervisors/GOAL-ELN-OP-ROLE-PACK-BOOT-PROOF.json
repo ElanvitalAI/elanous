@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELN-OP-ROLE-PACK-BOOT-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-ELN-OP-ROLE-PACK-BOOT-PROOF",
+      "reason": "The OP first-turn system message contains the packaged role pack and the host rules section; duplicate turns keep the conversation snapshot."
+    }
+  }
+}

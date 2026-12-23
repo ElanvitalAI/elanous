@@ -963,7 +963,7 @@ describe('XtermView terminal replay and output', () => {
     expect(logs.filter(({ event }) => event === 'webterm.acp.session.adopted')).toEqual([{
       event: 'webterm.acp.session.adopted', details: { from: 's1', to: 'daemon-session' },
     }]);
-    expect(logs.filter(({ event }) => event === 'webterm.ws.frame.in')).toHaveLength(1);
+    expect(logs.filter(({ event }) => event === 'webterm.ws.frame.in')).toHaveLength(0);
     expect(terminal.writes).not.toContain('wrong');
     expect(terminal.writes).not.toContain('stale-handshake');
     expect(terminal.writes).toContain('ELANOUS_T5B_NEW');

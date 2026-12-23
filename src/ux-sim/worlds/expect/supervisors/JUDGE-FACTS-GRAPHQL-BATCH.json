@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-FACTS-GRAPHQL-BATCH": {
+      "expect": "green",
+      "greenSince": "JUDGE-FACTS-GRAPHQL-BATCH",
+      "reason": "Unread PR facts are batched, refusal ends the pass, and incomplete facts remain pinned and retry on the next tick."
+    }
+  }
+}

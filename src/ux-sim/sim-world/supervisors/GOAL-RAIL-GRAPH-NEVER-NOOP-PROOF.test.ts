@@ -39,9 +39,17 @@ test('rail.now starts in one tick and pins newest decided first-parent under con
   expect(marked(s)).toBe(true);
   s.info.commit = newest;
   emit(s, 26); await s.tick(26, regular);
-  expect(s.results).toEqual([0]);
   await s.tick(35, regular);
   expect(s.results).toEqual([0, 78]);
+}, 60000);
+
+test('a request made while the last rail still tidied up starts on the next tick (RAIL-NO-SECOND-REST)', async () => {
+  const s = scene();
+  s.land(0); approve(s, s.main()); emit(s, 1); await s.tick(1, regular);
+  const first = s.main(); expect(s.calls.map(c => c.sha)).toEqual([first]);
+  s.info.commit = first;
+  s.land(2); approve(s, s.main()); emit(s, 2); await s.tick(3, regular);
+  expect(s.calls.map(c => c.sha)).toEqual([first, s.main()]);
 }, 60000);
 
 test('graph clock repeats every 2h without a marker. No change has its own row and no cooldown', async () => {

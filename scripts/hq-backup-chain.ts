@@ -31,6 +31,7 @@ const parseYaml = (text: string): unknown => Bun.YAML.parse(text);
 export type LinkKind = 'full' | 'incr' | 'tail';
 export interface ChainDestination { id: string; kind: 's3' | 'gcs' | 'local'; uri: string; enabled: boolean; kinds: LinkKind[] }
 export interface ChainPolicy {
+  lockRetryMin: number;
   rpo: { tailMin: number; incrMin: number; fullMin: number; p0AfterMin: number; realertMin: number; mirrorMin: number; mirrorP0Min: number };
   mirror: { ledger: string };
   schedule: { timeZone: string; fullCron: string; incrCron: string; tailCron: string; statusCron: string };
@@ -84,6 +85,7 @@ export function parseChainPolicy(text: string): ChainPolicy {
   if (!rec) fail('at least one enabled destination');
   if (KINDS.some((k) => !rec!.kinds.includes(k))) fail('the record destination (first enabled) must take full, incr and tail');
   return {
+    lockRetryMin: num(raw.lock?.retry_after_min, 'lock.retry_after_min'),
     rpo: { tailMin: num(r.tail_min, 'rpo.tail_min'), incrMin: num(r.incr_min, 'rpo.incr_min'), fullMin: num(r.full_min, 'rpo.full_min'), p0AfterMin: num(r.p0_after_min, 'rpo.p0_after_min'), realertMin: num(r.realert_min, 'rpo.realert_min'), mirrorMin: num(r.mirror_min, 'rpo.mirror_min'), mirrorP0Min: num(r.mirror_p0_min, 'rpo.mirror_p0_min') },
     mirror: { ledger: rel(str(raw.mirror?.ledger, 'mirror.ledger'), 'mirror.ledger') },
     schedule: { timeZone: str(s.time_zone, 'schedule.time_zone'), fullCron: str(s.full_cron, 'schedule.full_cron'), incrCron: str(s.incr_cron, 'schedule.incr_cron'), tailCron: str(s.tail_cron, 'schedule.tail_cron'), statusCron: str(s.status_cron, 'schedule.status_cron') },
@@ -648,22 +650,29 @@ export function chainLockDecision(input: { owner: ChainLockOwner | null; dirAgeM
 }
 const pidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
 
+/** Another run holds the lock now. Any other failure (permission, full disk) is not this, and waiting does not help it. */
+export class ChainLockBusy extends Error {}
+const takeDir = (dir: string, busy: () => void): void => {
+  try { mkdirSync(dir); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; busy(); }
+};
 export function acquireChainLock(work: string, now = Date.now(), host = hostname(), alive: (pid: number) => boolean = pidAlive): { release: () => void; reclaimed: string | null } {
   const dir = join(work, 'lock'); mkdirSync(work, { recursive: true });
   const mine: ChainLockOwner = { pid: process.pid, host, startedAt: new Date(now).toISOString() };
   const readOwner = (d: string): ChainLockOwner | null => { try { return JSON.parse(readFileSync(join(d, 'owner.json'), 'utf8')) as ChainLockOwner; } catch { return null; } };
   const same = (o: ChainLockOwner | null) => !!o && o.pid === mine.pid && o.host === mine.host && o.startedAt === mine.startedAt;
   let reclaimed: string | null = null;
-  try { mkdirSync(dir); } catch {
-    const d = chainLockDecision({ owner: readOwner(dir), dirAgeMs: now - statSync(dir).mtimeMs, now, host, pidAlive: alive });
-    if (!d.take) throw new Error(`${d.reason} — ${dir}`);
+  takeDir(dir, () => {
+    let age: number;
+    try { age = now - statSync(dir).mtimeMs; } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new ChainLockBusy(`the chain lock was released while it was read — ${dir}`); throw e; }
+    const d = chainLockDecision({ owner: readOwner(dir), dirAgeMs: age, now, host, pidAlive: alive });
+    if (!d.take) throw new ChainLockBusy(`${d.reason} — ${dir}`);
     // Atomic reclaim: rename the stale lock away (one reclaimer wins the rename) · then mkdir (one creator wins).
     const stale = `${dir}.stale-${process.pid}-${now}`;
-    try { renameSync(dir, stale); } catch { throw new Error(`another run reclaimed the chain lock first — ${dir}`); }
+    try { renameSync(dir, stale); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; throw new ChainLockBusy(`another run reclaimed the chain lock first — ${dir}`); }
     rmSync(stale, { recursive: true, force: true });
-    try { mkdirSync(dir); } catch { throw new Error(`another chain run took the lock after the reclaim — ${dir}`); }
+    takeDir(dir, () => { throw new ChainLockBusy(`another chain run took the lock after the reclaim — ${dir}`); });
     reclaimed = d.reclaimed;
-  }
+  });
   writeFileSync(join(dir, 'owner.json'), JSON.stringify(mine));
   // Release only our own lock, atomically: rename it aside, then check the owner inside; a lock that is not ours goes back.
   const release = () => {
@@ -675,8 +684,18 @@ export function acquireChainLock(work: string, now = Date.now(), host = hostname
   return { release, reclaimed };
 }
 
-function lock(): () => void {
-  const l = acquireChainLock(WORK);
+/** The lock, asking once more after `retryMin` when a live run holds it. 0 = at once or not at all (the next 30-minute link is near). */
+export async function acquireChainLockOnceMore(work: string, retryMin: number, sleep: (ms: number) => Promise<unknown> = ms => new Promise(done => setTimeout(done, ms)), acquire = acquireChainLock) {
+  try { return acquire(work); } catch (e) {
+    if (!(e instanceof ChainLockBusy) || !(retryMin > 0)) throw e;
+    console.error(`hq-backup-chain: ${String(e).slice(0, 160)} · once more in ${retryMin} min`);
+    await sleep(retryMin * 60_000); // not-policy: minutes → ms
+    return acquire(work);
+  }
+}
+
+async function lock(retryMin: number): Promise<() => void> {
+  const l = await acquireChainLockOnceMore(WORK, retryMin);
   if (l.reclaimed) console.error(`hq-backup-chain: reclaimed chain lock — ${l.reclaimed}`);
   return l.release;
 }
@@ -797,7 +816,7 @@ function leaseInfo(): { holder: string | null; gen: number | null } {
 }
 
 async function writeLink(asked: LinkKind) {
-  const policy = loadPolicy(); const rec = recordDest(policy); const t0 = Date.now(); const unlock = lock();
+  const policy = loadPolicy(); const rec = recordDest(policy); const unlock = await lock(asked === 'tail' ? 0 : policy.lockRetryMin); const t0 = Date.now();
   const latestFile = join(STATE, 'latest.json');
   const latest = readJson<Latest>(latestFile, { full: null, incr: [], tail: null, updated_kst: '' });
   const kind: LinkKind = asked === 'tail' ? 'tail' : nextLinkKind(asked, latest, policy.chain.maxIncrementals);

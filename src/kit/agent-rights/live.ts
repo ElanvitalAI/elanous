@@ -5,6 +5,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, real
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { GuardVerdict, ProfilePorts } from './profile.js';
+import { installSeenFrom } from '../elan-organ/action-commands.js';
 import { judgeVmStartBudget, loadVmBudgetPolicy, readMonthlyVmSpendKrw, type VmStartBudgetRequest } from '../budget-meter/vm-monthly-cap.js';
 import { loadCatalog, type HostSpec } from '../../res-graphs/capacity.js';
 
@@ -158,6 +159,10 @@ export function liveProfilePorts(
       const r = spawnSync(argv[0]!, argv.slice(1), { encoding: 'utf8', timeout: timeoutMs, ...(dir && existsSync(dir) ? { cwd: dir } : {}), maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }); // not-policy: output buffer bound
       const out = `${r.stdout ?? ''}${r.stderr ? `\n${r.stderr}` : ''}${r.error ? `\n${r.error.message}` : ''}`;
       return { rc: r.error || r.signal ? null : r.status, out };
+    },
+    installOf(binary, cwd) {
+      const dir = cwd ? expand(cwd) : null;
+      return installSeenFrom(binary, dir && existsSync(dir) ? dir : process.cwd());
     },
     hosts() {
       const out = new Set<string>();

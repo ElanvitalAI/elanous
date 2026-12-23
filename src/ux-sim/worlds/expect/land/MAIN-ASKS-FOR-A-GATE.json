@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/MAIN-ASKS-FOR-A-GATE": {
+      "expect": "green",
+      "greenSince": "2026-12-24 MAIN-ASKS-FOR-A-GATE",
+      "reason": "A quarter of an hour without a result for main makes one case with every server's reason, HEAL takes it first, and only a new result closes it."
+    }
+  }
+}

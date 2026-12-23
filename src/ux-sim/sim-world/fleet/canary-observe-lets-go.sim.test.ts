@@ -64,6 +64,9 @@ test('the harvest ends with the gating canary, each observing one records itself
     const id = installed(root, sha);
     const closed: number[] = [], cards: string[] = [];
     let hung = '', closedChannel = false;
+    const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    const ledger = [{ timestamp: at(20), event: 'start' }, { timestamp: at(19), event: 'pipeline-node-entry', data: { node: 'implement' } },
+      { timestamp: at(18), event: 'pipeline-node-entry', data: { node: 'gate' } }, { timestamp: at(17.5), event: 'graph-visit-budget' }].map(x => JSON.stringify(x)).join('\n');
     const ports: Ports = {
       sleep: async () => {}, facts: factsOf(root, devices.map(d => d.host)),
       incident: { stateRoot: root, policy: loadIncidentPolicy().policy!, fanout: (e: { owner: string }) => { cards.push(e.owner); } },
@@ -72,7 +75,9 @@ test('the harvest ends with the gating canary, each observing one records itself
         git(d.hq, ['config', 'user.name', 'SimKit']); git(d.hq, ['config', 'user.email', 'sim@example.invalid']);
         let branch = '';
         return { repo: d.hq, seams: { ...d.seams, readPr: () => ({ state: 'OPEN', branch, head: git(d.origin, ['rev-parse', branch]).trim(), base: sha, crossRepository: false }),
-          ...(host === hung ? { exec: (_argv: readonly string[], signal?: AbortSignal) => {
+          ...(host === hung ? { exec: (argv: readonly string[], signal?: AbortSignal) => {
+            // The run ledger as the server has it while the gate runs.
+            if (argv.at(-1)!.includes('/run-ledger')) return spawn('sh', ['-c', 'cat >/dev/null; printf %s "$0"', ledger], { stdio: ['pipe', 'pipe', 'pipe'] });
             const child = spawn('sh', ['-c', 'cat >/dev/null'], { stdio: ['pipe', 'pipe', 'pipe'], signal });
             child.on('close', () => { closedChannel = true; });
             return child;
@@ -107,8 +112,13 @@ test('the harvest ends with the gating canary, each observing one records itself
     gated();
     await late;
     expect(goals(root).at(-1)).toEqual(['3', 'late', 'observe/late', true]);
+    const db = canaryLedger(root);
+    try { // where it was when the time ended
+      expect((db.query("SELECT json_extract(row,'$.trail') FROM results WHERE goal LIKE '%-3'").values() as [string][])[0]![0])
+        .toMatch(/^1\.0 implement > 2\.0 gate \| last: graph-visit-budget, 1[78]\.\d min before the end$/);
+    } finally { db.close(); }
     expect(closed).toEqual([devices.findIndex(d => d.host === hung) + 1]); // its own draft is closed
-    expect(cards).toEqual([]);
+    expect(cards).toEqual(['OP']);
     expect(bulkHeld(root)).toBe(false);
     await expect(observeCanary(root, sha, hung, 1, ports)).rejects.toThrow('Not an observe probe');
   } finally { rmSync(root, { recursive: true, force: true }); }

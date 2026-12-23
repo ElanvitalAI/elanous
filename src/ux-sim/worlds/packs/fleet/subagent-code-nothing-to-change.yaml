@@ -1,0 +1,11 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SUBAGENT-CODE-NOTHING-TO-CHANGE
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: SUBAGENT-CODE-NOTHING-TO-CHANGE-UNPROVEN
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: CHILD-HARNESS-CODE-NOTHING-TO-CHANGE-BUT-CHANGED
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: CHILD-HARNESS-CODE-NOTHING-TO-CHANGE
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts

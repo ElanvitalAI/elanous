@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: TRAIN-PRETSC-ROOM
+    module: src/ux-sim/sim-world/supervisors/train-pretsc-room.ts
+  - id: GOAL-LAND-REPAIR-51482-PROOF
+    module: src/ux-sim/sim-world/supervisors/train-pretsc-room.ts

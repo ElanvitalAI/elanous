@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-BODY-SHELL-ROUNDS-PROOF": {
+      "expect": "green",
+      "reason": "12-23: a child harness on a Codex brain ended in 2 minutes with its work uncommitted. RED before: four rounds of shell calls in a row forced a last answer, and an agy body was cut at the chat limit of twenty rounds.",
+      "greenSince": "2026-12-23 BODY-SHELL-ROUNDS"
+    },
+    "fleet/GOAL-BODY-SHELL-ROUNDS-PROOF-SUBAGENT": {
+      "expect": "green",
+      "reason": "12-23: the same rule reached subagents. RED before: cut after four shell rounds.",
+      "greenSince": "2026-12-23 BODY-SHELL-ROUNDS"
+    },
+    "fleet/GOAL-BODY-SHELL-ROUNDS-PROOF-CHAT": {
+      "expect": "green",
+      "reason": "The rule for a chat that only searches is unchanged.",
+      "greenSince": "2026-12-23 BODY-SHELL-ROUNDS"
+    }
+  }
+}

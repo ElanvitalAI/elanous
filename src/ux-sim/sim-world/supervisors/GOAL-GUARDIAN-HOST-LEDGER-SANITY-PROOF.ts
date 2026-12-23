@@ -1,7 +1,8 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { sanityTick } from '../../../guardian/host-sanity.js';
+import { runGraph } from '../../../graph-runner/runner.js';
 import { elsHostsPath } from '../../../els/hosts.js';
 import { loadElanLedgerPolicy, rxPath } from '../../../kit/elan-ledger/policy.js';
 import { readRx } from '../../../kit/elan-ledger/rx.js';
@@ -12,14 +13,28 @@ import { readResourceLedger, recordWorldEvents, resourceLedgerPath } from '../..
 import { foldWorld } from '../../../resource-ledger/world-registry.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
-// No spawned process in this scene. setsid, double-fork, reaper, Windows and inherited descriptors are N/A.
+// The only processes are the short stand-in commands of the graph runs. setsid, double-fork, reaper, Windows and inherited descriptors are N/A.
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-GUARDIAN-HOST-LEDGER-SANITY-PROOF',
   title: 'Guardian compares the December host ledgers and repairs only confirmed drift',
   async run(ctx) {
-    const graph = parse(readFileSync(join(import.meta.dir, '../../../../graphs/triggers/guardian.yaml'), 'utf8'));
+    const graph = parse(readFileSync(join(import.meta.dir, '../../../../graphs/triggers/heal-agent.yaml'), 'utf8'));
     if (!graph.nodes.some((n: { recipe: string }) => n.recipe === 'cmd:guardian-host-sanity')
-      || !graph.edges.some((e: { map: { ok: string } }) => e.map.ok === 'host-sanity')) return simWorldFailure('Missing sanity node');
+      || !graph.edges.some((e: { map: { ok: string } }) => e.map.ok === 'sanity')) return simWorldFailure('Missing sanity node');
+    // 12-23: five runs ended at the room step (180 s) and the hosts were not looked at in any of them. The real graph and runner; only the
+    // three commands are stand-ins. A step that runs out of time leaves the others their turn; the slow list never decides how a run ends.
+    const runs: unknown[] = [];
+    for (const late of ['host-room', 'host-room-list']) {
+      const dir = join(ctx.universeRoot, 'graph-' + late); mkdirSync(dir, { recursive: true });
+      copyFileSync(join(import.meta.dir, '../../../../graphs/triggers/heal-agent.yaml'), join(dir, 'heal-agent.yaml'));
+      writeFileSync(join(dir, 'recipes.yaml'), JSON.stringify(Object.fromEntries(['heal-tick', 'host-room', 'guardian-host-sanity', 'host-room-list'].map(name =>
+        [name, { command: name === late ? 'sleep 20' : `echo '{"outcome":"ok"}'`, timeout_ms: name === late ? 300 : 20_000 }])))); // 출처: #52042 the late step is cut at 300 ms, the others get a loaded host's 20 s
+      const run = await runGraph(join(dir, 'heal-agent.yaml'), { deps: { root: join(dir, 'state') }, quiet: true });
+      runs.push([late, run.status, run.nodes.map(n => n.nodeId)]);
+    }
+    ctx.recorder.event('heal.steps', { runs });
+    if (JSON.stringify(runs) !== JSON.stringify([['host-room', 'failed', ['restore', 'room', 'sanity-after-room-failed', 'failed']],
+      ['host-room-list', 'done', ['restore', 'room', 'sanity', 'room-list', 'done']]])) return simWorldFailure('One late step decided the others: ' + JSON.stringify(runs));
     const root = join(ctx.universeRoot, 'sanity'), ledger = resourceLedgerPath(root);
     const now = new Date('2026-12-20T22:25:00Z'), at = now.toISOString();
     const io = { stateRoot: root, policy: loadIncidentPolicy().policy! };

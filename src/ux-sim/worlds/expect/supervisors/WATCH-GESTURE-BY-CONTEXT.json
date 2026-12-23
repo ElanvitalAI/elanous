@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WATCH-GESTURE-BY-CONTEXT": {
+      "expect": "green",
+      "greenSince": "WATCH-GESTURE-BY-CONTEXT",
+      "reason": "Exercises real HQ handlers with synthetic data in the test universe."
+    }
+  }
+}

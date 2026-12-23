@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-LANDED-RECEIPT-STARVED": {
+      "expect": "green",
+      "greenSince": "JUDGE-LANDED-RECEIPT-STARVED",
+      "reason": "A tick whose planning uses up the classify slice still asks for the receipts of landed PRs, and the desk checks an open PR before them."
+    },
+    "judge/JUDGE-CARRIED-RECEIPT-AFTER-SIGN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A receipt request left over from an earlier tick runs after the signature, never before it."
+    }
+  }
+}

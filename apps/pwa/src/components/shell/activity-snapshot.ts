@@ -7,7 +7,7 @@ import {
 import { ptyProgressByTerminal } from '@/components/terminal/pty-terminal-list';
 import type { DaemonLogEntry } from '@/lib/daemon-client';
 
-export const ACTIVITY_POLL_MS = 8_000;
+export const ACTIVITY_POLL_MS = 15_000;
 
 type ShellActivityRun = {
   subjectId: string;

@@ -30,6 +30,7 @@ test('next TUI production log renders two n8n iterations in one line each and re
   const counts = goalInterimScreenCounts(screen);
   // logViewLines folds both tool rows (ScheduleWakeup call + 2 progress) and interim replies with `(folded)` (#38058).
   const foldedToolRows = screen.split('\n').filter((line) => line.includes('▸ Tool ScheduleWakeup') && line.includes('(folded)')).length;
+  expect(foldedToolRows).toBe(GOAL_INTERIM_RENDER_TRACE.toolCalls.length);
   expect(counts).toEqual({ steps: GOAL_INTERIM_RENDER_TRACE.interimReplies.length, notDone: 0, folded: GOAL_INTERIM_RENDER_TRACE.interimReplies.length + foldedToolRows, userHeader: false });
   const interimLines = screen.split('\n').filter((line) => line.includes('단계 렌더를 진행했습니다'));
   expect(interimLines).toHaveLength(2);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PASSED-PR-WAITING": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "PASSED-PR-WAITING: the PR triage count lists every open PR whose head passed its check over an hour ago with one word for what it waits on, and the KPI tree shows how many; a pass of unknown time makes the number unmeasured, never smaller."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HARVEST-ENVELOPE-ATOMIC": {
+      "expect": "green",
+      "reason": "HARVEST-ENVELOPE-ATOMIC: atomic envelope updates and ownership-checked claim writes.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

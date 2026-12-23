@@ -124,7 +124,8 @@ describe('land train serve drains at the tick boundary', () => {
       },
       ...(o.repairMs !== undefined ? { repair: async () => { repairs++; await new Promise<void>((r) => setImmediate(r)); t += o.repairMs!; repairDone = t; return { outcome: 'pushed' }; } } : {}),
       ledger: (e) => { events.push(e); },
-      wait: async (ms) => { t += ms; },
+      // yield first: a wait that only moves the clock starves the train in flight, and a drain then never ends
+      wait: async (ms) => { await new Promise<void>((r) => setImmediate(r)); t += ms; },
       now: () => t,
       stop: () => t > 6 * 3600_000,
       upgrade,
@@ -156,25 +157,50 @@ describe('land train serve drains at the tick boundary', () => {
     expect(w.events.findIndex((e) => e.event === 'train.upgrade-restart')).toBeGreaterThan(Math.max(drainAt, doneAt));
   });
 
-  test('the queue file refuses the parked cars → no restart yet (no lost car) · the next tick retries', async () => {
+  test('the queue file refuses the parked car → its line is kept in memory · no restart until it is written (no lost car)', async () => {
     const w = world({ installedAt: (t) => (t >= 1000 ? { ...NEW, swappedAt: 1000 } : OLD), trainMs: 0, lines: [43181], repairMs: 60_000, parkFirst: true });
-    let refusals = 2; const base = w.deps.queue;
+    let refusals = 3; const base = w.deps.queue;
     const res = await serveQueue({ ...w.deps, queue: { ...base, requeue: (ls) => { if (ls.length && refusals-- > 0) throw new Error('flock busy'); base.requeue(ls); } } }, trainPolicy);
     expect(res.upgrade).toBeDefined();
-    expect(w.events.filter((e) => e.event === 'train.upgrade-requeue-error')).toHaveLength(2);
+    const refused = w.events.filter((e) => e.event === 'train.requeue-refused' || e.event === 'train.upgrade-requeue-error');
+    expect(refused).toHaveLength(3);
     expect(w.events.filter((e) => e.event === 'train.upgrade-restart')).toHaveLength(1);
-    expect(w.lines()[0]).toMatchObject({ pr: 43181 });
+    expect(w.events.indexOf(refused[2]!)).toBeLessThan(w.events.findIndex((e) => e.event === 'train.upgrade-restart'));
+    expect(w.lines()).toEqual([{ pr: 43181, note: 'parked: conflict with main' }]);
   });
-  test('a repair (smart-merge push) in flight → wait for it · the parked car goes back to the queue file', async () => {
+  test('the queue file refuses a car the train sent back or a crashed run → each line is written once the file accepts', async () => {
+    for (const run of ['sent-back', 'crash'] as const) {
+      const w = world({ installedAt: () => OLD, trainMs: 60_000, lines: [43181] });
+      let refusals = 2; let runs = 0; const base = w.deps.queue;
+      const res = await serveQueue({ ...w.deps, runTrain: async (cars) => {
+        if (runs++) return w.deps.runTrain(cars);
+        if (run === 'crash') throw new Error('worker gone');
+        return result({ sentBack: [{ pr: cars[0]!.pr, why: 'shard unmeasured' }] });
+      }, queue: { ...base, requeue: (ls) => { if (ls.length && refusals-- > 0) throw new Error('flock busy'); base.requeue(ls); } } }, trainPolicy);
+      expect(w.events.filter((e) => e.event === 'train.requeue-refused')).toMatchObject([{ prs: [43181] }, { prs: [43181] }]);
+      expect(res.landed).toEqual([43181]); // written back, boarded again, landed
+      expect(w.lines()).toEqual([]);
+    }
+  });
+  test('a worker does not hand over while a car is only in its memory', async () => {
+    const w = world({ installedAt: (t) => (t >= 1000 ? { ...NEW, swappedAt: 1000 } : OLD), trainMs: 0, lines: [43181], parkFirst: true });
+    const base = w.deps.queue; const atRelease: number[][] = []; let refusals = 2;
+    const upgradeSeen = () => w.events.some((e) => String(e.event).startsWith('train.upgrade'));
+    await serveQueue({ ...w.deps, queue: { ...base, requeue: (ls) => { if (ls.length && (!upgradeSeen() || refusals-- > 0)) throw new Error('flock busy'); base.requeue(ls); } },
+      handoff: { reserve: () => ({ files: [], prs: [] }), release: async () => { atRelease.push(w.lines().map((l) => l.pr)); return true; }, intake: () => {}, composed: () => {}, wake: new Promise(() => {}) } }, trainPolicy);
+    expect(refusals).toBeLessThan(0);
+    expect(atRelease).toEqual([[43181]]);
+  });
+  test('a repair (smart-merge push) in flight → wait for it · the parked car is already back in the queue file', async () => {
     const w = world({ installedAt: (t) => (t >= 1000 ? { ...NEW, swappedAt: 1000 } : OLD), trainMs: 0, lines: [43181], repairMs: 30 * 60_000, parkFirst: true });
     const res = await serveQueue(w.deps, trainPolicy); w.done();
     expect(res.upgrade).toBeDefined();
     expect(w.repairs()).toBe(1);
-    const restart = w.events.find((e) => e.event === 'train.upgrade-restart')!;
+    const at = (event: string) => w.events.findIndex((e) => e.event === event);
     expect(w.repairDone()).toBeGreaterThan(0);
-    expect(restart.requeued).toEqual([43181]);
-    expect(w.lines()[0]).toMatchObject({ pr: 43181 });
-    expect(w.lines()[0]!.note).toContain('serve upgrade-restart');
+    expect(at('train.upgrade-restart')).toBeGreaterThan(at('train.repaired'));
+    expect(w.events[at('train.upgrade-restart')]!.requeued).toEqual([]); // parking wrote the line: the restart has none to add
+    expect(w.lines()).toEqual([{ pr: 43181, note: 'parked: conflict with main' }]);
   });
 });
 
@@ -182,6 +208,23 @@ describe('land train serve drains at the tick boundary', () => {
 // gh), so inFlight never reached `workers` and the pick loop never went back to the tick top: 10+ min after the new install
 // (0.4.8-dev e62f07b5) the serve had written 0 upgrade rows and kept boarding.
 describe('a long queue keeps the pick loop busy — the upgrade is still noticed between picks', () => {
+  test('a refused line is written back between two picks, long before the queue empties', async () => {
+    const N = 40; const first = 43000;
+    let lines = Array.from({ length: N }, (_, i) => ({ pr: first + i, note: '' })); let refused = false; let t = 0; let leftWhenBack = -1;
+    const yieldOnce = () => new Promise<void>((r) => setImmediate(r)); let runs = 0;
+    await serveQueue({
+      queue: { read: () => lines.slice(0, 1), take: (prs) => { lines = lines.filter((l) => !prs.includes(l.pr)); }, requeue: (ls) => {
+        if (ls.length && !refused) { refused = true; throw new Error('flock busy'); }
+        if (ls.some((l) => l.pr === first)) leftWhenBack = lines.length;
+        lines = [...ls, ...lines];
+      } },
+      resolve: async (prs) => { await yieldOnce(); t += 20_000; return { cars: prs.map((pr) => ({ pr, head: H, files: [`src/p${pr}.ts`], changedLines: 1, priorRefusals: 0, receipt: 'r' })), skipped: [] }; },
+      runTrain: async (cars) => { await yieldOnce(); t += 30_000; return runs++ ? result({ landed: cars.map((c) => ({ pr: c.pr, head: H, train: 1 })) }) : result({ sentBack: [{ pr: cars[0]!.pr, why: 'shard unmeasured' }] }); },
+      ledger: () => {}, wait: async (ms) => { await yieldOnce(); t += ms; }, now: () => t, stop: () => lines.length === 0,
+    } as ServeDeps, { ...trainPolicy, intake: { ...trainPolicy.intake, workers: 2 } });
+    expect(refused).toBe(true);
+    expect(leftWhenBack).toBeGreaterThan(N / 2);
+  });
   test('40 queued cars · each train finishes during the next pick → drain + restart long before the queue empties', async () => {
     const N = 40; const swapAt = 60_000;
     let lines = Array.from({ length: N }, (_, i) => ({ pr: 43000 + i, note: '' }));
@@ -195,7 +238,8 @@ describe('a long queue keeps the pick loop busy — the upgrade is still noticed
       resolve: async (prs) => { await yieldOnce(); t += 20_000; return { cars: prs.map((pr) => ({ pr, head: H, files: [`src/p${pr}.ts`], changedLines: 1, priorRefusals: 0, receipt: 'r' })), skipped: [] }; },
       runTrain: async (cars) => { await yieldOnce(); t += 30_000; landed.push(...cars.map((c) => c.pr)); return result({ landed: cars.map((c) => ({ pr: c.pr, head: H, train: 1 })) }); },
       ledger: (e) => { events.push(e); },
-      wait: async (ms) => { t += ms; },
+      // yield first: a wait that only moves the clock starves the train in flight, and a drain then never ends
+      wait: async (ms) => { await new Promise<void>((r) => setImmediate(r)); t += ms; },
       now: () => t,
       stop: () => lines.length === 0,
       upgrade,

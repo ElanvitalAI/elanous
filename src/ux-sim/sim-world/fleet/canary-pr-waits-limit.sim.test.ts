@@ -150,13 +150,13 @@ exit 1
 }, 60_000);
 
 // remaining = what GitHub's counter shows after the refusal: some left is the burst limit, none is the hourly quota.
-test.each([[1800, 100_000, 1_000_000], [0, 1_000_000, 3_700_000]])('the live door says how long to wait, for GitHub\'s own refusal and for a call held before it leaves (%i left)', (remaining, least, most) => {
+test.each([[1800, 5_000, 16_000], [0, 1_000_000, 3_700_000]])('the live door says how long to wait, for GitHub\'s own refusal and for a call held before it leaves (%i left)', (remaining, least, most) => {
   const root = mkdtempSync(join(tmpdir(), 'canary-gh-')), bin = join(root, 'bin'), state = join(root, 'state');
   try {
     mkdirSync(bin); mkdirSync(state);
     const counter = { limit: 5000, remaining, reset: Math.floor(Date.now() / 1000) + 1800 };
     writeFileSync(join(bin, 'gh'), `#!/bin/sh\nif [ "$2" = rate_limit ]; then echo '${JSON.stringify({ resources: { core: counter, graphql: counter } })}'; exit 0; fi
-echo call >> '${root}/calls'\necho 'gh: API rate limit exceeded for user ID 1 (HTTP 403)' >&2\nexit 1\n`);
+echo "$1 $2" >> '${root}/calls'\necho 'gh: API rate limit exceeded for user ID 1 (HTTP 403)' >&2\nexit 1\n`);
     chmodSync(join(bin, 'gh'), 0o755);
     const child = spawnSync(process.execPath, ['-e', `import { canaryGh } from ${JSON.stringify(join(import.meta.dir, '../../../worker/fleet-canary.ts'))};
       const wait = () => { try { canaryGh(${JSON.stringify(root)}, 10000, ['pr','close','7']); return null; } catch (e) { return e.retryAfterMs ?? 0; } };
@@ -165,6 +165,6 @@ echo call >> '${root}/calls'\necho 'gh: API rate limit exceeded for user ID 1 (H
     const waits = JSON.parse(child.stdout.trim().split('\n').at(-1)!) as number[];
     expect(waits.length).toBe(2);
     for (const ms of waits) { expect(ms).toBeGreaterThan(least); expect(ms).toBeLessThan(most); }
-    expect(readFileSync(join(root, 'calls'), 'utf8')).toBe('call\n'); // the second never left
+    expect(readFileSync(join(root, 'calls'), 'utf8').split('\n').filter(l => l === 'pr close').length).toBe(1); // the second never left (`api -i` reads the second REST counter)
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 60_000);

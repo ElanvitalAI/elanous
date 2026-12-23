@@ -79,3 +79,38 @@ test('neither login: the checkout fails and names itself', async () => {
   expect(r).toMatchObject({ ok: false, ssh: 0 });
   expect(r.err).toContain('fleet checkout:');
 });
+
+// 12-23 07:21 minim5: a program outside the conductor's lock fetched into the same repository while this launch fetched.
+async function racedLaunch(races: number) {
+  const root = mkdtempSync(join(tmpdir(), 'fl-moved-'));
+  try {
+    const seed = join(root, 'seed'), remote = join(root, 'remote.git'), fleet = join(root, 'fleet-checkout'), bin = join(root, 'bin'), w = join(root, 'w'), left = join(root, 'left');
+    for (const x of [seed, bin, w]) mkdirSync(x);
+    const commit = (m: string) => { git(seed, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', m); git(seed, 'push', '-q', remote, 'main'); return git(seed, 'rev-parse', 'HEAD'); };
+    git(seed, 'init', '-q', '-b', 'main'); git(root, 'init', '-q', '--bare', remote);
+    commit('one'); git(root, 'clone', '-q', remote, fleet); commit('two');
+    writeFileSync(left, String(races));
+    // the words git prints when the other program's fetch won, that many times
+    const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+    writeFileSync(join(bin, 'git'), `#!/bin/sh
+n=$(cat ${left}); case "$*" in *refs/remotes/origin/main*) if [ "$n" -gt 0 ]; then echo $((n-1)) > ${left}
+  echo "error: cannot lock ref 'refs/remotes/origin/main': is at ca667681 but expected 86393e48" >&2; exit 1; fi;; esac
+exec ${real} "$@"
+`, { mode: 0o755 });
+    const policy = loadFleetConductorPolicy();
+    const p = { ...policy, placement: { ...policy.placement, remoteRepo: fleet, repoUrl: remote } };
+    const r = spawnSync('sh', ['-c', `w=${JSON.stringify(w)}\n${fleetMissionCheckoutScript(p, null, join(root, 'no-hq'))}\ngit rev-parse HEAD`],
+      { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: root, SSH_AUTH_SOCK: '' } });
+    return { status: r.status, atMain: r.stdout.trim() === git(seed, 'rev-parse', 'HEAD'), err: r.stderr, locked: existsSync(`${fleet}.checkout-lock`) };
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+test('a launch whose fetch lost to another program fetches again and starts on the newest main', async () => {
+  expect(await racedLaunch(2)).toMatchObject({ status: 0, atMain: true, locked: false });
+});
+
+test('a fetch that never passes still ends the launch by its own name and frees the lock', async () => {
+  const r = await racedLaunch(99);
+  expect(r).toMatchObject({ status: 82, locked: false });
+  expect(r.err).toContain('could not move to origin/main');
+});

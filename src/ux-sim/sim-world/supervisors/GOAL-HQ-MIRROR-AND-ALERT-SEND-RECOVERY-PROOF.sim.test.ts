@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { scene } from './GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF.js';
-for (const kind of ['overrun', 'killed', 'overload', 'send-failed', 'push-cut', 'apply-cut', 'stage-then-hash'] as const) {
+for (const kind of ['overrun', 'killed', 'overload', 'send-failed', 'push-cut', 'apply-cut', 'stage-then-hash', 'long-step'] as const) {
   test(`real mirror recovery: ${kind}`, async () => {
     const result = await scene(kind);
     expect(result.checks).toEqual({ recovered: true, complete: true, retained: true, edge: true, oneAlert: true });

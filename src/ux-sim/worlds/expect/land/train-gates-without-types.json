@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-GATES-WITHOUT-TYPES-SMALL-HOST": {
+      "expect": "green",
+      "reason": "A host without room for the types runs the gates.",
+      "greenSince": "2026-12-23 TRAIN-GATES-WITHOUT-TYPES"
+    },
+    "land/TRAIN-GATES-WITHOUT-TYPES-NO-ROOM": {
+      "expect": "green",
+      "reason": "A host too small for the gates is still no room.",
+      "greenSince": "2026-12-23 TRAIN-GATES-WITHOUT-TYPES"
+    },
+    "land/TRAIN-GATES-WITHOUT-TYPES-SCRIPT": {
+      "expect": "green",
+      "reason": "The real script runs the gates without the types and says so.",
+      "greenSince": "2026-12-23 TRAIN-GATES-WITHOUT-TYPES"
+    },
+    "land/TRAIN-GATES-WITHOUT-TYPES-SCRIPT-RED": {
+      "expect": "green",
+      "reason": "A red gate is still a red.",
+      "greenSince": "2026-12-23 TRAIN-GATES-WITHOUT-TYPES"
+    },
+    "land/TRAIN-GATES-WITHOUT-TYPES-SHARD": {
+      "expect": "green",
+      "reason": "The train reads each shard as its own answer.",
+      "greenSince": "2026-12-23 TRAIN-GATES-WITHOUT-TYPES"
+    },
+    "land/TRAIN-GATES-WITHOUT-TYPES-NO-TYPES-HOST": {
+      "expect": "green",
+      "reason": "Without a host for the types the cars land and the receipt names it.",
+      "greenSince": "2026-12-23 TRAIN-GATES-WITHOUT-TYPES"
+    },
+    "land/TRAIN-GATES-WITHOUT-TYPES-TEST-RED": {
+      "expect": "green",
+      "reason": "A red test sends its PR back alone.",
+      "greenSince": "2026-12-23 TRAIN-GATES-WITHOUT-TYPES"
+    },
+    "land/TRAIN-GATES-WITHOUT-TYPES-TYPE-RED": {
+      "expect": "green",
+      "reason": "A type error sends its PR back alone.",
+      "greenSince": "2026-12-23 TRAIN-GATES-WITHOUT-TYPES"
+    },
+    "land/TRAIN-GATES-WITHOUT-TYPES-TYPES-SECOND-HOST": {
+      "expect": "green",
+      "reason": "The types ask a second host.",
+      "greenSince": "2026-12-23 TRAIN-GATES-WITHOUT-TYPES"
+    },
+    "land/TRAIN-GATES-WITHOUT-TYPES-RED-THEN-NO-TYPES": {
+      "expect": "green",
+      "reason": "Missing types after a red clear nobody.",
+      "greenSince": "2026-12-23 TRAIN-GATES-WITHOUT-TYPES"
+    },
+    "land/TRAIN-GATES-WITHOUT-TYPES-NO-GATES-HOST": {
+      "expect": "green",
+      "reason": "Gates without a result are asked again and named.",
+      "greenSince": "2026-12-23 TRAIN-GATES-WITHOUT-TYPES"
+    },
+    "land/TRAIN-GATES-WITHOUT-TYPES-MAIN-RED-NO-GATES": {
+      "expect": "green",
+      "reason": "Main's type error does not skip the second check of the gates.",
+      "greenSince": "2026-12-23 TRAIN-GATES-WITHOUT-TYPES"
+    }
+  }
+}

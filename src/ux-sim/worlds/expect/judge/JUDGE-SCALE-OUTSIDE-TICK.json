@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-SCALE-OUTSIDE-TICK": {
+      "expect": "green",
+      "reason": "A judge tick ends while its evidence runs are still going; one pass at a time, and the next tick tells what the pass did or why it failed.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

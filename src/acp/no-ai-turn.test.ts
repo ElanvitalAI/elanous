@@ -38,13 +38,14 @@ test('no AI connected, but the turn failed for another reason (a full disk) → 
   expect(t.said).toEqual([]);
 });
 
-test('the menu named in the sentence is the one the app shows (graphs/policies/desktop-app-menu.yaml · same label in Korean)', async () => {
-  const file = (menu as { menus: { id: string; label?: string; items?: { action?: string; label?: string; label_ko?: string }[] }[] }).menus.find((m) => m.id === 'file')!;
+test('the menu named in the sentence is the one the app shows (graphs/policies/desktop-app-menu.yaml · its Korean words in the Korean sentence)', async () => {
+  const file = (menu as unknown as { menus: { id: string; label?: string; items?: { action?: string; label?: string; label_ko?: string }[] }[] }).menus.find((m) => m.id === 'file')!;
   const item = file.items!.find((i) => i.action === 'first-run.connect-subscription')!;
-  expect(item.label_ko).toBeUndefined();
+  const ko = (menu as unknown as { ko: Record<string, string> }).ko;
   for (const said of ['안녕', 'hello']) {
     const t = turn(said);
     await withNoAiNotice(boom, { usable: () => false, machineLocale: () => 'en-US' })(t);
     expect(t.said[0]).toContain(`${file.label} › ${item.label}`);
+    if (said === '안녕') expect(t.said[0]).toContain(`${ko[file.label!]} › ${ko[item.label!]}`);
   }
 });

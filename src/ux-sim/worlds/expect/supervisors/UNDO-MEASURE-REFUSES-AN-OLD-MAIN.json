@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNDO-MEASURE-REFUSES-AN-OLD-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-24 undo-measure",
+      "reason": "Three cells are measured on a main before and after their landings; only what holds the landing is recorded."
+    }
+  }
+}

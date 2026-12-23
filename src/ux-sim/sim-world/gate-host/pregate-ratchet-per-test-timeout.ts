@@ -115,7 +115,8 @@ async function runScenario(ctx: SimWorldScenarioContext): Promise<SimWorldScenar
       return { ok: false as const, label, detail: JSON.stringify(outcome) };
     }
     const receipt = JSON.parse(readFileSync(outcome.receiptPath, 'utf8')) as ReceiptShape;
-    const steps = (receipt.steps ?? []).map((s) => `${s.name}:${s.exit}`);
+    // This scene judges the ratchet's time per test. Another step may join the pregate; one that fails still shows in `failure`.
+    const steps = (receipt.steps ?? []).filter((s) => s.exit !== 0 || s.name === 'diff-check' || s.name === 'ratchet').map((s) => `${s.name}:${s.exit}`);
     ctx.recorder.event('pregate.ratchet.per_test_timeout', {
       label,
       rc: outcome.rc,

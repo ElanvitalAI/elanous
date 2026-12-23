@@ -14,7 +14,7 @@ export type HarnessWorkerKind = 'goal-loop' | 'run-detached' | 'graph-run' | 'gr
 
 export type HarnessWorkerRegistryPort = Pick<
   WorkerRegistryStore,
-  'registerWorker' | 'setActualState' | 'appendEvent' | 'getWorker'
+  'registerWorker' | 'setActualState' | 'appendEventForGeneration' | 'getWorker'
 >;
 
 export interface HarnessSurfaceDelivery {
@@ -104,10 +104,12 @@ export function spawnHarnessWorker(opts: SpawnHarnessWorkerOpts): HarnessWorkerH
   let lastCompletion: CapsuleDoneEvent | null = null;
   const unifiedListeners = new Set<(outcome: WorkerCompletionOutcome, reason: string | null) => void>();
 
+  let generation: number | undefined;
   if (opts.registry) {
     const existing = opts.registry.getWorker(opts.workerId);
+    generation = existing?.generation;
     if (!existing || opts.kind === 'run-detached') {
-      opts.registry.registerWorker({
+      const registered = opts.registry.registerWorker({
         id: opts.workerId,
         kind: 'pane-agent',
         goal: opts.goal,
@@ -117,26 +119,32 @@ export function spawnHarnessWorker(opts: SpawnHarnessWorkerOpts): HarnessWorkerH
         capabilities: { pid: opts.kind === 'run-detached' ? opts.pid : process.pid },
         bindings: ['pty', 'els-control'],
       });
-      if (existing && existing.actualState !== 'working') opts.registry.setActualState(opts.workerId, 'working');
+      generation = registered.generation;
+      if (existing && existing.actualState !== 'working') opts.registry.setActualState(opts.workerId, 'working', generation);
     }
   }
 
-  const setState = (next: WorkerState): void => {
-    if (state === next) return;
-    state = next;
+  const setState = (next: WorkerState): boolean => {
     if (opts.registry) {
-      try { opts.registry.setActualState(opts.workerId, next); } catch { /* fail-soft */ }
+      try {
+        if (!opts.registry.setActualState(opts.workerId, next, generation)) return false;
+      } catch { /* fail-soft */ }
     }
+    state = next;
+    return true;
   };
 
   const publishDone = (event: CapsuleDoneEvent, outcome: WorkerCompletionOutcome, reason: string | null): void => {
     if (settled) return;
     settled = true;
     lastCompletion = event;
-    setState(event.status === 'ok' ? 'done' : 'failed');
+    if (!setState(event.status === 'ok' ? 'done' : 'failed')) return;
     if (opts.registry) {
-      try { opts.registry.appendEvent({ workerId: opts.workerId, type: 'result', paneId: opts.workerId }); }
-      catch { /* fail-soft */ }
+      try {
+        if (generation !== undefined && !opts.registry.appendEventForGeneration({
+          workerId: opts.workerId, generation, type: 'result', paneId: opts.workerId,
+        })) return;
+      } catch { /* fail-soft */ }
     }
     try { opts.surfaceBus?.publish(event); } catch { /* fail-soft */ }
     try { opts.onCompletionEvent?.(event); } catch { /* fail-soft */ }

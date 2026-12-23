@@ -8,6 +8,7 @@ import { parse as parseYaml } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { debug, redactSecretText, redactSecrets } from '../../debug/log.js';
 import { dispatchOmniSearch } from '../../skills/tools/omni-search.js';
+import { rotatedCodexChildEnv } from '../../oauth/codex-account-store.js';
 import { runGraph } from '../../graph-runner/runner.js';
 import { parseGraphTemplateYaml } from '../../self-implement/graph-yaml.js';
 import { installPlugin } from '../install/plugin-install.js';
@@ -70,12 +71,13 @@ export interface MakePluginResult {
  *  `.elanous/` that the run created (debug logs and a `latest` symlink from elanous processes codex starts in that
  *  folder) is removed — the installer refuses symlinks, so the debris made every freshly written plugin uninstallable
  *  (10-01 live `plugin node add`). A `.elanous/` that existed before the run is left alone. */
+// Which login pays is chosen here: with no CODEX_HOME the CLI takes whatever ~/.codex holds (a fleet host refuses instead).
 export async function codexWrite(dir: string, prompt: string, bin = 'codex'): Promise<void> {
   const scratch = mkdtempSync(join(tmpdir(), 'elanous-codex-'));
   const stateDirExisted = existsSync(join(dir, '.elanous'));
   try {
     const child = Bun.spawn([bin, 'exec', '-C', dir, '-s', 'workspace-write', '--skip-git-repo-check', '-o', join(scratch, 'last-message.txt'), prompt], {
-      cwd: dir, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe',
+      cwd: dir, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe', env: { ...process.env, ...rotatedCodexChildEnv() },
     });
     const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
     if (code !== 0) throw new Error(`codex exec failed (${code}): ${stderr.trim().slice(0, 500)}`);

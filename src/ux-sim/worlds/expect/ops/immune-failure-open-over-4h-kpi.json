@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/IMMUNE-FAILURE-OPEN-OVER-4H-KPI": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "failure_open_over_4h KPI row is visible and a breach convenes recovery triage once per incident."
+    }
+  }
+}

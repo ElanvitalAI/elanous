@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BODY-READS-A-FRESH-LINE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A body that calls Codex itself reads its account's used percent from every answer, stops before the next one at the line, asks once when the record is old, and stops alone when nobody can say."
+    }
+  }
+}

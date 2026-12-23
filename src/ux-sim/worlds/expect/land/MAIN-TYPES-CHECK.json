@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/MAIN-TYPES-CHECK": {
+      "expect": "green",
+      "greenSince": "MAIN-TYPES-CHECK",
+      "reason": "Main's status service reads the whole main's types, opens one failure for the PR that added an error, and closes it when the error is gone."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/NO-FLEET-WIDE-HOLD": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "NO-FLEET-WIDE-HOLD: a wave starts on every free host, and a window full of failures is told to the owner once and stops no launch; a hold left in the ledger by the removed rules has no effect."
+    }
+  }
+}

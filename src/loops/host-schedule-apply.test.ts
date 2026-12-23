@@ -26,11 +26,11 @@ const yamls = (d: string) => readdirSync(d).filter(f => f.endsWith('.yaml') && f
 const applyFixture = (into: string) => migrateCrontabToTriggers({ crontab: FIXTURE, dirs: { repo: into, ops: into }, home: '/home/op' });
 
 describe('HOST-SCHEDULE-APPLY — --apply of the anonymised 12-01 crontab into one temp ops folder (home /home/op)', () => {
-  test('67 trigger YAMLs ⊕ one recipes.yaml · scope hq 62 · host 5 · every one passes the register door', () => {
+  test('67 trigger YAMLs ⊕ one recipes.yaml · scope hq 63 · host 4 · every one passes the register door', () => {
     const ops = join(dir, 'ops');
     const report = applyFixture(ops);
     expect(report.written).toHaveLength(67);
-    expect(report.summary).toEqual({ lines: 74, outside: 1, host: 5, hq: 62, retire: 6, repo: 36, ops: 31 }); // 출처: 내부 문서 `HOST-SCHEDULE-INTERNAL` (12-01 crontab 74 lines)
+    expect(report.summary).toEqual({ lines: 74, outside: 1, host: 4, hq: 63, retire: 6, repo: 36, ops: 31 }); // 출처: 내부 문서 `HOST-SCHEDULE-INTERNAL` (12-01 crontab 74 lines)
     const files = yamls(ops);
     expect(files).toHaveLength(67);
     expect(readdirSync(ops).filter(f => f === 'recipes.yaml')).toEqual(['recipes.yaml']);
@@ -50,7 +50,7 @@ describe('HOST-SCHEDULE-APPLY — --apply of the anonymised 12-01 crontab into o
       expect(text).not.toContain('/home/op');
       expect(parseYaml(text).nodes[0].recipe).toBe('cmd:host-schedule-run');
     }
-    expect(scopes).toEqual({ hq: 62, host: 5 });
+    expect(scopes).toEqual({ hq: 63, host: 4 });
     // every generated trigger keeps the five cron fields of its own fixture line, character for character
     const lines = FIXTURE.split('\n');
     for (const row of report.rows.filter(r => r.graphId)) {

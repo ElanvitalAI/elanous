@@ -57,10 +57,9 @@ export async function runSpotValueProof(universeRoot: string) {
     missing = true; await refresh();
     equal(values().stable?.status, 'unknown');
     ok(Object.values(values()).filter(v => v.provider === 'azure').every(v => v.status === 'unknown' && v.usd === null));
-    equal(ranked().skipped.some(v => /price unknown/.test(v.why)), false, 'GCP keeps its on-demand upper bound');
-    d.policy.price.spikeRatio = 1.1;
-    deepStrictEqual(ranked().usable.map(v => v.offer.id), ['cheap', 'stable']);
-    equal(ranked().usable[1]?.hourlyUsd, 1);
+    // SPOT-X86-MORE-KINDS: a spot without a spot price is not bought at an on-demand guess, GCP included.
+    match(ranked().skipped.find(v => v.id === 'stable')!.why, /^price unknown/);
+    deepStrictEqual(ranked().usable.map(v => v.offer.id), ['cheap']);
     writeFileSync(join(dir, 'fleet.json'), JSON.stringify(launched));
     const work = join(root, 'work'); mkdirSync(work);
     writeFileSync(join(work, 'ledger.json'), JSON.stringify({ batches: { b: { host: 'fixture-0', state: 'placed', at: launchedAt, goals: ['g'] } } }));

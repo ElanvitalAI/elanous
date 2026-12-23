@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-DISK-LADDER-ONE-TABLE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-DISK-LADDER-ONE-TABLE-PROOF.ts }

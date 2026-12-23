@@ -26,7 +26,11 @@ describe("bare webchat document marker", () => {
     );
     expect(res?.status).toBe(200);
     const html = await res!.text();
-    expect(html).toContain(`<head lang="ko">${BARE_WEBCHAT_META_TAG}${bareCapabilitiesMetaTag()}<title>`);
+    // #46361 adds a frame guard in the head; the bare markers still precede the title.
+    const head = html.slice(html.indexOf('<head lang="ko">'), html.indexOf('</head>'));
+    expect(head).toStartWith('<head lang="ko">');
+    expect(head).toContain(`${BARE_WEBCHAT_META_TAG}${bareCapabilitiesMetaTag()}`);
+    expect(head.indexOf(BARE_WEBCHAT_META_TAG)).toBeLessThan(head.indexOf('<title>'));
     expect(html).toContain('<meta name="elanous-bare-capabilities" content="/v1/prompt/stream,/v1/chat/events,/v1/sessions/store/:id">');
   });
 

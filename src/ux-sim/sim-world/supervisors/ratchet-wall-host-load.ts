@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { dispatchRatchet, loadLandChecksPolicy, type RemoteIo } from '../../../land-graph/land-checks-remote.js';
+import { finishShard, sh, type LivePaths } from '../../../land-graph/train/live.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const CELL = 'GOAL-RATCHET-WALL-HOST-LOAD-PROOF';
@@ -69,10 +70,57 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const owner = await held.exited;
       changeWall(149);
       const after = dispatchRatchet({ ...request, hosts: [first] }, io, policy, root);
-      const observed = { owner, second, after, tried, first: walls(first), next: walls(next) };
+
+      // 48303#1: caller's remaining SSH budget bounds the worker even when the remote mirror policy is larger
+      // and SSH handshake takes time (without relying on remote clock skew).
+      const budgetHost = 'budget';
+      gate(home(budgetHost));
+      mkdirSync(join(home(budgetHost), 'source/elanous-agent/graphs/policies'), { recursive: true });
+      writeFileSync(join(home(budgetHost), 'source/elanous-agent/graphs/policies/land-checks-remote.yaml'), 'timeout_sec:\n  isolation: 900\n');
+      const fakeBin = join(root, 'fake-ssh');
+      mkdirSync(fakeBin, { recursive: true });
+      writeFileSync(join(fakeBin, 'ssh'), `#!/bin/bash
+sleep 2
+cmd="\${@: -1}"
+exec env HOME=${JSON.stringify(home(budgetHost))} PATH=${JSON.stringify(join(home(budgetHost), '.bun/bin') + ':' + (process.env.PATH ?? ''))} bash -c "$cmd"
+`, { mode: 0o755 });
+      const landChecksPath = resolve(import.meta.dir, '../../../land-graph/land-checks-remote.ts');
+      const budgetRun = Bun.spawnSync([process.execPath, '-e', `
+        import { dispatchRatchet, liveRemoteIo, loadLandChecksPolicy } from ${JSON.stringify(landChecksPath)};
+        const policy = { ...loadLandChecksPolicy(), timeoutSec: { tsc: 600, isolation: 151 } };
+        const live = liveRemoteIo(policy, 'op-ratchet-preflight');
+        const rc = dispatchRatchet({ pr: '3', head: ${JSON.stringify(head)}, main: ${JSON.stringify(main)}, repo: ${JSON.stringify(root)}, worker: ${JSON.stringify(worker)}, hosts: ['budget'] }, {
+          createBundle: () => ${JSON.stringify(root)}, removeLocal() {}, copy: () => true, now: Date.now,
+          probe: () => ({ status: 0, stdout: '134217728 134217728 0 0' }),
+          ssh: live.ssh,
+        }, policy, ${JSON.stringify(root)});
+        process.exit(rc);
+      `], { env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ''}` } });
+      const budgetOut = budgetRun.stdout.toString();
+      const budgetOk = budgetRun.exitCode === 2
+        && budgetOut.includes('RATCHET_PREFLIGHT result=unmeasured reason=no-install-budget-left')
+        && walls(budgetHost) === '';
+
+      // 48303#2: train timeout during fallback after skipping a full host records the active host, not chosen.
+      const ledgerFile = join(root, 'attempts');
+      const timeoutRun = await sh(process.execPath, ['-e', `
+        import { dispatchRatchet, loadLandChecksPolicy } from ${JSON.stringify(landChecksPath)};
+        dispatchRatchet({ hosts: [${JSON.stringify(first)}, ${JSON.stringify(next)}], head: ${JSON.stringify(head)}, main: ${JSON.stringify(main)}, pr: '7', repo: ${JSON.stringify(root)}, worker: ${JSON.stringify(worker)} }, {
+          createBundle: () => 'bundle', removeLocal() {}, now: Date.now, copy: () => true,
+          probe: h => ({ status: 0, stdout: '134217728 ' + (h === ${JSON.stringify(first)} ? 1 : 134217728) + ' 0 0' }),
+          ssh() { console.error('entered-ssh'); Bun.sleepSync(30000); return { status: 0, stdout: '', stderr: '' }; },
+        }, loadLandChecksPolicy(), ${JSON.stringify(root)});
+      `], { timeoutMs: 1500 });
+      const shardResult = finishShard({ tools: root, repo: root, ledgerFile } as LivePaths, 'ratchet', { host: first, spot: true }, first, [], false, 1500, 2, timeoutRun);
+      const ledgerRow = existsSync(ledgerFile) ? JSON.parse(readFileSync(ledgerFile, 'utf8').trim()) : null;
+      const fallbackOk = timeoutRun.rc === 124 && timeoutRun.out.includes('entered-ssh')
+        && shardResult.verdict === 'unmeasured' && shardResult.measuredHost === next
+        && ledgerRow?.host === next && ledgerRow?.verdict === 'unmeasured' && ledgerRow?.rc === 124;
+
+      const observed = { owner, second, after, tried, first: walls(first), next: walls(next), budgetOk, budgetRc: budgetRun.exitCode, budgetOut, fallbackOk, shardResult, ledgerRow };
       ctx.recorder.event('train.ratchet', observed);
       return owner === 0 && second === 0 && after === 0 && tried.join() === [first, next, first].join()
-        && observed.first === '131\n149' && observed.next === '137'
+        && observed.first === '131\n149' && observed.next === '137' && budgetOk && fallbackOk
         ? { ok: true } : simWorldFailure(JSON.stringify(observed), 'placement or wall mismatch');
     } finally {
       writeFileSync(join(home(first), 'release'), '');

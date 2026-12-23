@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: UNION-MEMBER-TA-POD, module: src/ux-sim/sim-world/supervisors/UNION-MEMBER-TA-POD.ts }

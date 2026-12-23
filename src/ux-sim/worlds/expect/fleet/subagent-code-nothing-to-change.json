@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SUBAGENT-CODE-NOTHING-TO-CHANGE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A subagent that changed nothing and names the line that is there already ends as done with the no-change receipt."
+    },
+    "fleet/SUBAGENT-CODE-NOTHING-TO-CHANGE-UNPROVEN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A line that is not in the folder is no answer: the body is asked again."
+    },
+    "fleet/CHILD-HARNESS-CODE-NOTHING-TO-CHANGE-BUT-CHANGED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "With a changed file in the folder the words do not count: the body still owes its commit."
+    },
+    "fleet/CHILD-HARNESS-CODE-NOTHING-TO-CHANGE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The same end holds for a child harness."
+    }
+  }
+}

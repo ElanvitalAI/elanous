@@ -1,11 +1,12 @@
 // fed-org sim world — scenario verdicts (seeds) ⊕ model invariants ⊕ pack/expect registration.
 // Expected values are literals chosen from the model's contract, never re-derived from the product functions.
 import { describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { parseSimWorldExpectTable } from '../expect.js';
-import { isReservedSimWorldId } from '../kernel.js';
+import { isReservedSimWorldId, runSimWorlds } from '../kernel.js';
 import type { SimWorldScenarioContext } from '../types.js';
 import { BODIES, simulateBodies } from './body.js';
 import { recoverAfterEnd } from './experiments.js';
@@ -127,15 +128,67 @@ describe('fed-org registration', () => {
     expect(own.map((row: { id: string }) => row.id)).toEqual([
       'FED-ORG-DETERMINISM', 'FED-ORG-CALIBRATION', 'FED-ORG-TARGET', 'FED-ORG-HEADROOM', 'FED-ORG-HELPERS', 'FED-ORG-BODY',
     ]);
-    expect(pack.scenarios.filter((row: { module: string }) => row.module !== 'src/ux-sim/sim-world/fed-org/scenarios.ts').map((row: { id: string; module: string }) => `${row.id}@${row.module}`)).toEqual([
-      'KIT-KPI-WINDOW-EVENT-TIME@src/ux-sim/sim-world/fed-org/kit-kpi.ts', 'KIT-KPI-RAW-JUDGMENT@src/ux-sim/sim-world/fed-org/kit-kpi.ts', 'KIT-KPI-BREACH-DEBOUNCE@src/ux-sim/sim-world/fed-org/kit-kpi.ts',
+    const repoRoot = resolve(import.meta.dir, '../../../..');
+    const table = parseSimWorldExpectTable(readFileSync(join(world, 'expect', 'fed-org.json'), 'utf8'));
+    const extra = pack.scenarios.filter((row: { module: string }) => row.module !== 'src/ux-sim/sim-world/fed-org/scenarios.ts') as { id: string; module: string }[];
+    const expectedExtra = [
+      'KIT-KPI-WINDOW-EVENT-TIME@src/ux-sim/sim-world/fed-org/kit-kpi.ts',
+      'KIT-KPI-RAW-JUDGMENT@src/ux-sim/sim-world/fed-org/kit-kpi.ts',
+      'KIT-KPI-BREACH-DEBOUNCE@src/ux-sim/sim-world/fed-org/kit-kpi.ts',
       // CONTEXT-BUS-FEDERATION (0.3.39 P0)
-      'CTX-BUS-DECIDE@src/ux-sim/sim-world/fed-org/context-bus.ts', 'CTX-BUS-HQ-HANDOFF@src/ux-sim/sim-world/fed-org/context-bus.ts', 'CTX-BUS-RAW-CONTEXT@src/ux-sim/sim-world/fed-org/context-bus.ts',
-      'CTX-BUS-LOOP-STATUS@src/ux-sim/sim-world/fed-org/context-bus.ts', 'CTX-BUS-FALLBACK@src/ux-sim/sim-world/fed-org/context-bus.ts',
+      'CTX-BUS-DECIDE@src/ux-sim/sim-world/fed-org/context-bus.ts',
+      'CTX-BUS-HQ-HANDOFF@src/ux-sim/sim-world/fed-org/context-bus.ts',
+      'CTX-BUS-RAW-CONTEXT@src/ux-sim/sim-world/fed-org/context-bus.ts',
+      'CTX-BUS-LOOP-STATUS@src/ux-sim/sim-world/fed-org/context-bus.ts',
+      'CTX-BUS-FALLBACK@src/ux-sim/sim-world/fed-org/context-bus.ts',
       'RELAY-ORIGIN-ID-TAG@src/ux-sim/sim-world/fed-org/relay-origin-id.ts',
       'FED-DECISION-FENCE-AT-CUT@src/ux-sim/sim-world/fed-org/decision-fence-at-cut.ts',
-    ]);
+      'FED-EVAL-SCORE@src/ux-sim/sim-world/fed-org/fed-eval.ts',
+      'FED-EVAL-MISSING@src/ux-sim/sim-world/fed-org/fed-eval.ts',
+    ];
+    expect(extra.map((row) => `${row.id}@${row.module}`)).toEqual(expectedExtra);
+    expect(new Set(pack.scenarios.map((row: { id: string }) => row.id)).size).toBe(pack.scenarios.length);
+    for (const row of extra) {
+      expect(row.module.startsWith('src/ux-sim/sim-world/fed-org/')).toBe(true);
+      expect(existsSync(join(repoRoot, row.module))).toBe(true);
+      expect(table.entries[`fed-org/${row.id}`]?.expect).toBe('green');
+    }
     expect(simWorldScenarios.map((s) => s.id)).toEqual(own.map((row: { id: string }) => row.id));
+  });
+
+  test('kernel run executes every registered fed-org scenario ID', async () => {
+    const stateRoot = mkdtempSync(join(tmpdir(), 'fed-org-reg-kernel-'));
+    try {
+      const summary = await runSimWorlds({
+        worldId: 'fed-org',
+        stateRoot,
+        runId: 'fed-org-registration-kernel',
+        seed: 1,
+        engine: 'legacy',
+        only: null,
+        expectBaseFile: null,
+        isolate: 'inline',
+      });
+      const byId = new Map(summary.scenarios.map((row) => [row.scenario, row]));
+      const expectedOwnIds = [
+        'FED-ORG-DETERMINISM', 'FED-ORG-CALIBRATION', 'FED-ORG-TARGET', 'FED-ORG-HEADROOM', 'FED-ORG-HELPERS', 'FED-ORG-BODY',
+      ];
+      const expectedExtraIds = [
+        'KIT-KPI-WINDOW-EVENT-TIME', 'KIT-KPI-RAW-JUDGMENT', 'KIT-KPI-BREACH-DEBOUNCE',
+        'CTX-BUS-DECIDE', 'CTX-BUS-HQ-HANDOFF', 'CTX-BUS-RAW-CONTEXT', 'CTX-BUS-LOOP-STATUS', 'CTX-BUS-FALLBACK',
+        'RELAY-ORIGIN-ID-TAG', 'FED-DECISION-FENCE-AT-CUT', 'FED-EVAL-SCORE', 'FED-EVAL-MISSING',
+      ];
+      for (const id of [...expectedOwnIds, ...expectedExtraIds]) {
+        const row = byId.get(id);
+        expect(row).toBeDefined();
+        expect(row?.scenario).toBe(id);
+      }
+      for (const id of [...expectedOwnIds, 'FED-EVAL-SCORE', 'FED-EVAL-MISSING']) {
+        expect(byId.get(id)?.verdict).toBe('pass');
+      }
+    } finally {
+      rmSync(stateRoot, { recursive: true, force: true });
+    }
   });
 
   test('expect table: every fed-org scenario is a green row', () => {

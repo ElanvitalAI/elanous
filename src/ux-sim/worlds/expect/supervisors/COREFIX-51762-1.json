@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-51762-1": {
+      "expect": "green",
+      "greenSince": "COREFIX-51762",
+      "reason": "fleet-ta submits a real code-slice executor to the Pod and hands the branch, CODE_RECEIPT, and answeredBy to the captain."
+    }
+  }
+}

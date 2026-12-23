@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/MAIN-RED-A31051B7E163": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The main RED incident is reported for the affected head and cleared after a green check on the recovered head."
+    }
+  }
+}

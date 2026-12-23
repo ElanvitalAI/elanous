@@ -8,6 +8,8 @@ import { createDesignBoard } from '../../../apps/desktop/src/design/design-model
 import { createDesignStore } from '../../../apps/desktop/src/design/design-store';
 import { handleDesignBoards, listDesignBoardRows, type DesignBoardsRouteDeps } from './design-boards';
 import { DESIGN_BOARDS_PATH } from './rest-route-paths';
+import { undoRun } from '../../rtcu/run-undo';
+import { boardRevision } from './design-boards';
 
 const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
@@ -30,6 +32,54 @@ const call = (method: string, path: string, deps: Partial<DesignBoardsRouteDeps>
   }), path, deps);
 
 describe('/v1/design/boards', () => {
+  test('run-scoped PUT records the previous board and detects subsequent edits', async () => {
+    const deps = projectDeps();
+    const project = deps.resolveRepository!().repoRoot!;
+    deps.undoRoot = join(project, 'ledger');
+    const path = `${DESIGN_BOARDS_PATH}/undo-board`;
+    await call('POST', DESIGN_BOARDS_PATH, deps, { id: 'undo-board', title: 'Before' });
+    const before = (await (await call('GET', path, deps)).json() as { board: Record<string, unknown> }).board;
+    expect((await call('PUT', path, deps, { board: { ...before, title: 'After' }, runId: 'run' })).status).toBe(200);
+    const store = createDesignStore({ projectRoot: project });
+    const ports = {
+      hashOf: async () => { const board = store.loadBoard('undo-board'); return board ? boardRevision(board) : null; },
+      back: async (row: { handle: string }) => { const saved = JSON.parse(row.handle); store.saveBoard(saved.board); },
+    };
+    expect(await undoRun(deps.undoRoot, 'run', ports)).toEqual({ undone: ['undo-board'], leftAlone: [] });
+    expect(store.loadBoard('undo-board')?.title).toBe('Before');
+    expect(await undoRun(deps.undoRoot, 'run', ports)).toEqual({ undone: [], leftAlone: [] });
+    const restored = (await (await call('GET', path, deps)).json() as { board: Record<string, unknown> }).board;
+    expect((await call('PUT', path, deps, { board: { ...restored, title: 'Run edit' }, runId: 'run2' })).status).toBe(200);
+    const changed = (await (await call('GET', path, deps)).json() as { board: Record<string, unknown> }).board;
+    expect((await call('PUT', path, deps, { ...changed, title: 'Person edit' })).status).toBe(200);
+    expect(await undoRun(deps.undoRoot, 'run2', ports)).toEqual({ undone: [], leftAlone: [{ target: 'undo-board', why: 'Changed since the run' }] });
+    expect(store.loadBoard('undo-board')?.title).toBe('Person edit');
+  });
+  test('prompt creates linked frames; a question creates no board', async () => {
+    const deps = projectDeps();
+    let calls = 0;
+    const ask = async () => { calls++; return JSON.stringify({ steps: [
+      { title: 'Sign up', elements: [{ kind: 'input', text: 'Email' }] },
+      { title: 'Book', elements: [{ kind: 'button', text: 'Choose' }] },
+      { title: 'Pay', elements: [{ kind: 'input', text: 'Card' }] },
+      { title: 'Done', elements: [{ kind: 'text', text: 'Confirmed' }] },
+    ] }); };
+    const res = await call('POST', DESIGN_BOARDS_PATH, { ...deps, ask }, { action: 'from-prompt', prompt: 'booking app: sign up to payment', device: 'mobile' });
+    expect(res.status).toBe(201);
+    const body = await res.json() as { board: { steps: { id: string; frameId: string }[]; frames: { id: string; stepId: string }[] } };
+    expect(body.board.steps.map(s => s.frameId)).toEqual(['frame-1', 'frame-2', 'frame-3', 'frame-4']);
+    expect(body.board.frames.map(f => f.stepId)).toEqual(['step-1', 'step-2', 'step-3', 'step-4']);
+    expect(calls).toBe(1);
+    const qdeps = projectDeps();
+    const q = await call('POST', DESIGN_BOARDS_PATH, { ...qdeps, ask: async () => '{"question":"Which service?"}' }, { action: 'from-prompt', prompt: 'booking', device: 'web' });
+    expect(await q.json()).toEqual({ ok: true, question: 'Which service?' });
+    expect(listDesignBoardRows(qdeps).boards).toEqual([]);
+    const noLlmDeps = projectDeps();
+    const noLlm = await call('POST', DESIGN_BOARDS_PATH, { ...noLlmDeps, ask: async () => { throw new Error('Brain unavailable'); } }, { action: 'from-prompt', prompt: 'booking', device: 'web' });
+    expect(noLlm.status).toBe(503);
+    expect(await noLlm.json()).toEqual({ ok: false, reason: 'no-llm' });
+    expect(listDesignBoardRows(noLlmDeps).boards).toEqual([]);
+  });
   test('no project → empty list with a reason, not an error', async () => {
     const res = await call('GET', DESIGN_BOARDS_PATH, { resolveRepository: () => ({ repoRoot: null, repoSource: null }) });
     expect(res.status).toBe(200);

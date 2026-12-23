@@ -186,11 +186,12 @@ export async function connectWebSocketClient(
       });
       const writable = new WritableStream<Uint8Array>({
         write(chunk) {
-          // WebSocket.send accepts ArrayBufferView. The server's
-          // message handler decodes via TextDecoder either way, so
-          // sending the underlying buffer keeps frame parity with
-          // the unix transport.
-          ws.send(chunk);
+          // WebSocket.send accepts ArrayBufferView<ArrayBuffer>. Narrowing via
+          // instanceof ArrayBuffer avoids copying the message bytes.
+          const payload = chunk.buffer instanceof ArrayBuffer
+            ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+            : new Uint8Array(chunk);
+          ws.send(payload);
         },
         close() {
           try { ws.close(1000); } catch { /* already */ }

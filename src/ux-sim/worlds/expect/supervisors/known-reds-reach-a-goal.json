@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/KNOWN-REDS-REACH-A-GOAL": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "KNOWN-REDS-REACH-A-GOAL: failures the gates saw on main become repair goals while main's status is old: newest first, 20 a tick, no report left unread."
+    }
+  }
+}

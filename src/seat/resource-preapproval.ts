@@ -1,9 +1,11 @@
 // OP-HANDLES-L5 (TRACE-OP-RESOURCE-OPTIMIZATION-1125 §6-3 · §7 L5): the pre-approved resource pool.
 // A read-only run in the test universe on a pool host needs no RES approval — seats stop asking «RES 승인 슬롯?» and
-// stop holding work behind it (11-25 13:30 MK «RES 확인 전 실행 금지» NEED HUMAN). The default lives in the resource census; RES owns
-// the override in its ledger `<seat-state>/RES/PREGATE-HOSTS.json` ({ "hosts": [{ "host": "minim5", "preApproved": true }] }).
-// A ledger that is present and readable replaces the default (only its preApproved=true rows count); an absent or broken
-// ledger keeps the default. Anything outside the pool (prod universe · a write · another host · paid VM) asks as before.
+// stop holding work behind it (11-25 13:30 MK «RES 확인 전 실행 금지» NEED HUMAN). The policy lives in
+// graphs/policies/seat-assign.yaml (`preapproved_hosts`); RES owns the override in its ledger
+// `<seat-state>/RES/PREGATE-HOSTS.json` ({ "hosts": [{ "host": "<host>", "preApproved": true }] }).
+// A ledger that is present and readable replaces the policy (only its preApproved=true rows count); an absent ledger
+// reads the policy file; an unreadable policy file or corrupted/unreadable ledger fails closed (empty allowlist).
+// Anything outside the pool (prod universe · a write · another host · paid VM) asks as before.
 // COORD-RIGHTS (CEO 11-27 08:0x): «read-only» was read by hands as «no temp file, no SQLite, no HEAD push» and every
 // isolated test stalled on «사건별 인가» (mail #189564–#189596). The scope now says what a test-universe run may do:
 // writes inside its own isolated temp HOME/TMPDIR (mkdtemp · SQLite · files) and fetching/pushing the head to the pool
@@ -11,36 +13,97 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_HOSTS } from '../kit/resource-facts/defaults.js';
+import { parse } from 'yaml';
+import { seatAssignPolicyPath } from './seat-assign-policy.js';
+import { resourceFacts } from '../kit/resource-facts/facts.js';
 
-/** L5 approval uses the local test census independently of transient routing health. */
-export const preapprovedTestHosts = (): readonly string[] =>
-  DEFAULT_HOSTS.filter(h => !h.paid && !h.hq && h.roles.includes('test')).map(h => h.host);
 export const PREAPPROVED_SCOPE = 'test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host)';
 export const PREGATE_HOSTS_LEDGER = join('RES', 'PREGATE-HOSTS.json');
 
 export interface PreapprovedPool {
   readonly hosts: readonly string[];
   readonly scope: string;
-  /** `code-default` or the ledger path the hosts came from. */
+  /** Policy path, ledger path, or `fail-closed`. */
   readonly source: string;
 }
 
 const HOST = /^[a-z][a-z0-9-]{0,62}$/;
 
-export function preapprovedPool(seatStateRoot: string, read: (path: string) => string = path => readFileSync(path, 'utf8')): PreapprovedPool {
-  const path = join(seatStateRoot, PREGATE_HOSTS_LEDGER);
+/** L5 pre-approved test hosts from graphs/policies/seat-assign.yaml (`preapproved_hosts`); fails closed (`[]`) if unreadable or invalid. */
+export const preapprovedTestHosts = (
+  policyPath: string = seatAssignPolicyPath(),
+  readPolicy: (path: string) => string = p => readFileSync(p, 'utf8'),
+): readonly string[] => {
   try {
-    const raw = JSON.parse(read(path)) as { hosts?: unknown };
-    if (!Array.isArray(raw.hosts)) throw new Error('hosts is not a list');
-    const hosts = raw.hosts.flatMap((row): string[] => {
-      if (!row || typeof row !== 'object') return [];
+    const doc = parse(readPolicy(policyPath)) as { preapproved_hosts?: unknown; preapproved_pool?: { roles?: unknown } } | null;
+    if (!doc || typeof doc !== 'object' || !Array.isArray(doc.preapproved_hosts)) return [];
+    if (doc.preapproved_pool !== undefined) {
+      const roles = doc.preapproved_pool?.roles;
+      if (!Array.isArray(roles) || roles.some(role => typeof role !== 'string') || !roles.includes('test')) return [];
+    }
+    const hosts: string[] = [];
+    for (const entry of doc.preapproved_hosts) {
+      if (typeof entry !== 'string') return [];
+      const h = entry.trim().toLowerCase();
+      if (!HOST.test(h)) return [];
+      hosts.push(h);
+    }
+    return [...new Set(hosts)];
+  } catch {
+    return [];
+  }
+};
+
+export type PreapprovedPolicyOption =
+  | ((path: string) => string)
+  | { readonly path?: string; readonly read?: (path: string) => string };
+
+export function preapprovedPool(
+  seatStateRoot: string,
+  read: (path: string) => string = path => readFileSync(path, 'utf8'),
+  policy: PreapprovedPolicyOption = {},
+): PreapprovedPool {
+  const policyPath = typeof policy === 'function' ? seatAssignPolicyPath() : (policy.path ?? seatAssignPolicyPath());
+  const readPolicy = typeof policy === 'function' ? policy : policy.read;
+  const path = join(seatStateRoot, PREGATE_HOSTS_LEDGER);
+  let text: string;
+  try {
+    text = read(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      const hosts = preapprovedTestHosts(policyPath, readPolicy);
+      return { hosts, scope: PREAPPROVED_SCOPE, source: hosts.length ? policyPath : 'fail-closed' };
+    }
+    return { hosts: [], scope: PREAPPROVED_SCOPE, source: 'fail-closed' };
+  }
+  try {
+    const raw = JSON.parse(text) as { hosts?: unknown } | null;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray(raw.hosts)) {
+      return { hosts: [], scope: PREAPPROVED_SCOPE, source: 'fail-closed' };
+    }
+    const hosts: string[] = [];
+    for (const row of raw.hosts) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) {
+        return { hosts: [], scope: PREAPPROVED_SCOPE, source: 'fail-closed' };
+      }
       const { host, preApproved } = row as { host?: unknown; preApproved?: unknown };
-      return typeof host === 'string' && HOST.test(host.trim().toLowerCase()) && preApproved === true ? [host.trim().toLowerCase()] : [];
-    });
+      if (typeof host !== 'string') {
+        return { hosts: [], scope: PREAPPROVED_SCOPE, source: 'fail-closed' };
+      }
+      const normalized = host.trim().toLowerCase();
+      if (!HOST.test(normalized)) {
+        return { hosts: [], scope: PREAPPROVED_SCOPE, source: 'fail-closed' };
+      }
+      if (typeof preApproved !== 'boolean') {
+        return { hosts: [], scope: PREAPPROVED_SCOPE, source: 'fail-closed' };
+      }
+      if (preApproved === true) {
+        hosts.push(normalized);
+      }
+    }
     return { hosts: [...new Set(hosts)], scope: PREAPPROVED_SCOPE, source: path };
   } catch {
-    return { hosts: [...preapprovedTestHosts()], scope: PREAPPROVED_SCOPE, source: 'code-default' };
+    return { hosts: [], scope: PREAPPROVED_SCOPE, source: 'fail-closed' };
   }
 }
 
@@ -64,7 +127,22 @@ export function runNeedsResApproval(run: RunRequest, pool: PreapprovedPool): Run
 
 /** The one line SeatAssign mails carry so the receiving seat does not ask RES first. */
 export function preapprovalLine(pool: PreapprovedPool): string {
-  return pool.hosts.length
-    ? `resources: pre-approved pool ${pool.hosts.join(' · ')} — ${PREAPPROVED_SCOPE} need no RES approval and no per-case authorization; just run (prod universe · shared-state writes · hosts outside the pool still ask RES)`
-    : 'resources: the pre-approved pool is empty (RES ledger) — ask RES before running';
+  if (!pool.hosts.length) return 'resources: the pre-approved pool is empty (RES ledger or policy) — ask RES before running';
+  try {
+    const facts = resourceFacts({ fresh: true });
+    const available = pool.hosts.filter(host => {
+      const fact = facts.hosts.find(f => f.host.toLowerCase() === host.toLowerCase());
+      return facts.registryRead !== false && fact?.health === 'healthy' && (!fact.state || fact.state === 'active') && (!fact.registryHealth || fact.registryHealth === 'ready');
+    });
+    const unknown = facts.registryRead === false || pool.hosts.some(host => {
+      const fact = facts.hosts.find(f => f.host.toLowerCase() === host.toLowerCase());
+      return !fact || fact.health === 'unknown' || fact.registryHealth === 'unmeasured';
+    });
+    const suffix = unknown ? ' · health unavailable for some approved hosts; check with RES' : '';
+    return available.length
+      ? `resources: pre-approved pool ${available.join(' · ')} — ${PREAPPROVED_SCOPE} need no RES approval and no per-case authorization; just run (prod universe · shared-state writes · hosts outside the pool still ask RES)${suffix}`
+      : `resources: no healthy pre-approved hosts available — check with RES${suffix}`;
+  } catch {
+    return 'resources: pre-approved host health unavailable — check with RES before running';
+  }
 }

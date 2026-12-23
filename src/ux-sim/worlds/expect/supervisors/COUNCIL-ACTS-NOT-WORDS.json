@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COUNCIL-ACTS-NOT-WORDS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Thirteen meetings on one stuck stage take a different act each time one did nothing, check it on a separate tick, and tell OP."
+    }
+  }
+}

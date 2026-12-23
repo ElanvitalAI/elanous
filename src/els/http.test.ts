@@ -29,7 +29,7 @@ test('GET /els/ls lists this host and its panes from the owner journal', async (
   const panes = body.panes.map(({ build, ...row }) => row);
   expect(body.host).toBe('msb1');
   // REMOTE-HAND-HND-POOL: the pane's space name rides along (HQ draws a remote HND hand under HND).
-  expect(panes).toEqual([{ ws, tab, pane, title: 'sh', cwd: '/work', state: 'working', size: { cols: 80, rows: 24 }, workspace: 'HQ', activityState: 'idle', seat: null,
+  expect(panes).toEqual([{ ws, tab, pane, viewerCount: 0, title: 'sh', cwd: '/work', state: 'working', size: { cols: 80, rows: 24 }, workspace: 'HQ', activityState: 'idle', seat: null,
     badge: 'working', badgeLabel: '[▶ working]', stalled: false, lastEventAtMs: 1_700_000_000_000,
     status: { state: 'IDLE', since: 1_700_000_000_000, source: 'derived' } }]);
 });

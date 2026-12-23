@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/DIRECT-LAND-GUARD-READER-ENDS-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The shipped node text unpacks main's guard with a git that writes past the end mark and a tar that ends there. The old pipe, run in the same world, stops with rc 3. git and tar are stand-ins."
+    },
+    "land/DIRECT-LAND-GUARD-ARCHIVE-FAILS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A git archive that fails still stops the landing with rc 3. git is a stand-in."
+    },
+    "land/DIRECT-LAND-GUARD-SAYS-THE-STOP": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The hold carries the node and its own words, and a run without a failed node keeps the old line. The node rows are synthetic."
+    }
+  }
+}

@@ -9,5 +9,7 @@ min_runs: 5
 success_pct: 30
 misses: 2
 map_ms: 45000
+# The map time ran out on more than this share of the PRs → the meeting's decision is «cannot tell», and nobody scores it.
+unread_share_max: 0.5
 lever_check_min: 20
 idle_paid_min: 45

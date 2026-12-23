@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { Database } from 'bun:sqlite';
-import { releaseLedgerRoot } from '../instance/resolve.js';
+import { effectiveInstanceRoot, prodInstanceRoot, releaseLedgerRoot, resolveInstance, sameInstanceRoot } from '../instance/resolve.js';
 import { assertNotTestWritingOps } from '../instance/test-write-guard.js';
 import { CliUserError } from '../cli/cli-user-error.js';
 import { debug } from '../debug/log.js';
@@ -19,10 +19,22 @@ export function validateVersion(version: string): void {
 }
 
 function jsonPath(version: string): string { validateVersion(version); return join(releaseLedgerRoot(), 'release', version, 'checklist.json'); }
+function compareLegacyVersion(a: string, b: string): number {
+  const [aCore, aPre] = a.split('-');
+  const [bCore, bPre] = b.split('-');
+  const aa = aCore!.split('.').map(Number), bb = bCore!.split('.').map(Number);
+  const coreDiff = (aa[0]! - bb[0]!) || (aa[1]! - bb[1]!) || (aa[2]! - bb[2]!);
+  if (coreDiff !== 0) return coreDiff;
+  if (!aPre && !bPre) return 0;
+  if (!aPre) return 1;
+  if (!bPre) return -1;
+  const [aTag, aNum] = aPre.split('.'), [bTag, bNum] = bPre.split('.');
+  return aTag! < bTag! ? -1 : aTag! > bTag! ? 1 : Number(aNum) - Number(bNum);
+}
 function legacyVersions(): string[] {
   const root = join(releaseLedgerRoot(), 'release');
   if (!existsSync(root)) return [];
-  return readdirSync(root).filter((version) => /^\d+\.\d+\.\d+(?:-(?:rc|alpha|beta)\.\d+)?$/.test(version) && existsSync(jsonPath(version)));
+  return readdirSync(root).filter((version) => /^\d+\.\d+\.\d+(?:-(?:rc|alpha|beta)\.\d+)?$/.test(version) && existsSync(jsonPath(version))).sort(compareLegacyVersion);
 }
 export function releasedVersion(ledgerRoot = releaseLedgerRoot()): string {
   const root = join(ledgerRoot, 'release');
@@ -49,6 +61,8 @@ const SCHEMA_INDEXES: Record<string, string> = {
   events_version_seq: 'CREATE INDEX IF NOT EXISTS events_version_seq ON events(version, seq)',
   events_feature_seq: 'CREATE INDEX IF NOT EXISTS events_feature_seq ON events(feature_id, seq)',
   evidence_feature_version: 'CREATE INDEX IF NOT EXISTS evidence_feature_version ON evidence(feature_id, version)',
+  // BOARD-READ-BY-VERSION: a board is read by its version. Without this each read went through every cell of every version (12-24: 114 boards, 25,524 cells, 4,470 ms; 175 ms with it).
+  assignments_version: 'CREATE INDEX IF NOT EXISTS assignments_version ON assignments(version)',
 };
 function schemaCurrent(db: Database): boolean {
   const indexes = new Set((db.query("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{ name: string }>).map((row) => row.name));
@@ -57,8 +71,25 @@ function schemaCurrent(db: Database): boolean {
     return names.every((name) => columns.has(name));
   });
 }
+/** LEDGER-OF-ANOTHER-HOUSE: the ledger is one per machine, so a run with its own state folder (ELANOUS_STATE_DIR) still resolves the operating one.
+ *  On 12-24 a measurement «on a copy» built an index in the operating ledger that way. Such a run may read it; it never writes to it. */
+function anotherHouse(root: string): boolean {
+  const own = effectiveInstanceRoot();
+  return sameInstanceRoot(root, prodInstanceRoot()) && !sameInstanceRoot(own, root) && resolveInstance({ stampedStateDir: own }).kind === 'test';
+}
+const readOnlyLedgers = new WeakSet<Database>();
+function refuseAnotherHouse(path: string): never {
+  throw new CliUserError(`운영 칸 원장에 쓰지 않는다: ${path} · 이 실행의 상태 폴더는 ${effectiveInstanceRoot()} 다. 그 폴더의 원장에 쓰려면 --config-dir ${effectiveInstanceRoot()} 로 실행한다`);
+}
 function open(root = releaseLedgerRoot()): Database {
   const path = join(root, 'release', 'features.sqlite');
+  if (anotherHouse(root)) {
+    if (!existsSync(path)) refuseAnotherHouse(path); // opening would create it
+    const db = new Database(path, { readonly: true, strict: true }); // as it is: no index, column or mode is changed
+    db.exec('PRAGMA busy_timeout = 10000');
+    readOnlyLedgers.add(db);
+    return db;
+  }
   assertNotTestWritingOps(path, 'open the checklist ledger');
   mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path, { create: true, strict: true });
@@ -141,6 +172,8 @@ export function crossVersionStatusMap(root = releaseLedgerRoot(), opts: { readon
   if (!opts.throwOnMissing && !existsSync(path)) return out;
   const db = new Database(path, { readonly: true });
   try {
+    // Another process that opens or closes the board holds it for a moment. Without a wait that moment is «database is locked» (12-22, 12-23: a whole placement was lost).
+    db.exec('PRAGMA busy_timeout = 3000');
     const rows = db.query('SELECT feature_id, status FROM assignments').all() as Array<{ feature_id: string; status: string }>;
     for (const row of rows) {
       const prev = out.get(row.feature_id);
@@ -193,6 +226,7 @@ export function writeSchedule(version: string, patch: { cutAt?: string; landBy?:
 }
 
 function transaction<T>(db: Database, work: () => T): T {
+  if (readOnlyLedgers.has(db)) refuseAnotherHouse(db.filename);
   db.exec('BEGIN IMMEDIATE');
   try { const result = work(); db.exec('COMMIT'); return result; }
   catch (error) { db.exec('ROLLBACK'); throw error; }
@@ -401,7 +435,7 @@ function importOnDb(db: Database, version: string): boolean {
 }
 export function importJson(version: string): boolean {
   validateVersion(version);
-  if (!existsSync(jsonPath(version))) return false;
+  if (!existsSync(jsonPath(version)) || anotherHouse(releaseLedgerRoot())) return false; // a read by another house brings no legacy JSON in
   const db = open();
   try {
     const imported = transaction(db, () => importOnDb(db, version));
@@ -410,6 +444,7 @@ export function importJson(version: string): boolean {
   } finally { db.close(); }
 }
 function importLegacyAll(): void {
+  if (anotherHouse(releaseLedgerRoot())) return;
   const db = open();
   try {
     const imported = transaction(db, () => legacyVersions().filter((version) => importOnDb(db, version)));
@@ -761,6 +796,30 @@ export function evidenceAdd(id: string, version: string, ref: string, by: string
     if (imported) debug.log('release.features', 'imported', { version });
   } finally { db.close(); }
 }
+/** DIR-ROUTE-PIN-COORD — which of `ids` are cells registered in the ledger (any release). Read-only and quick (a routing
+ *  turn asks it); null when the ledger cannot be read, so a caller keeps its old behaviour instead of guessing. */
+export function registeredCellIds(ids: readonly string[], root: string = releaseLedgerRoot()): Set<string> | null {
+  const want = [...new Set(ids)];
+  if (!want.length) return new Set();
+  const path = join(root, 'release', 'features.sqlite');
+  if (!existsSync(path)) return null;
+  let db: Database | undefined;
+  try {
+    db = new Database(path, { readonly: true, strict: true });
+    db.exec('PRAGMA busy_timeout = 250');
+    const out = new Set<string>();
+    for (let i = 0; i < want.length; i += 400) {
+      const chunk = want.slice(i, i + 400);
+      const rows = db.query(`SELECT id FROM features WHERE id IN (${chunk.map(() => '?').join(',')})`).all(...chunk) as Array<{ id: string }>;
+      for (const row of rows) out.add(row.id);
+    }
+    return out;
+  } catch (error) {
+    debug.log('release.checklist', 'registered-ids-read-failed', { message: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
+    return null;
+  } finally { db?.close(); }
+}
+
 export function history(id: string): Array<ChecklistHistory & { version: string; seq: number }> {
   importLegacyAll();
   const db = open();
@@ -809,6 +868,7 @@ export function exportJson(version: string, released = releasedVersion(), dev = 
   const data = list(version, released, dev);
   const path = jsonPath(version);
   assertNotTestWritingOps(path, 'export the checklist ledger');
+  if (anotherHouse(releaseLedgerRoot())) refuseAnotherHouse(path);
   mkdirSync(dirname(path), { recursive: true });
   const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   const contents = `${JSON.stringify(data, null, 2)}\n`;

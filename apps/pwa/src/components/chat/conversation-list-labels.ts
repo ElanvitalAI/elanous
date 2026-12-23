@@ -15,15 +15,15 @@ export function plainTitle(raw: string | undefined): string {
     .trim();
 }
 
-export function conversationTime(iso: string, now = Date.now()): string {
+export function conversationTime(iso: string, now = Date.now(), korean = false): string {
   const time = Date.parse(iso);
   if (!Number.isFinite(time)) return '';
   const minutes = Math.max(0, Math.floor((now - time) / 60_000));
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 1) return korean ? '방금' : 'just now';
+  if (minutes < 60) return korean ? `${minutes}분 전` : `${minutes}m ago`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return korean ? `${hours}시간 전` : `${hours}h ago`;
   const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d ago`;
+  if (days < 7) return korean ? `${days}일 전` : `${days}d ago`;
   return new Date(time).toLocaleDateString();
 }

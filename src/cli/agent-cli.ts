@@ -88,6 +88,8 @@ export function setCliAgentDispatchForTesting(dispatch: CliAgentDispatch | undef
 
 /** A completed standalone agent turn must not wait forever for a tool's leftover handle. */
 function armAgentCliExitSafetyNet(): void {
+  // Run inside another process (simCli), the exit would end that process: a test run stopped there with exit 0, its later files never ran (#49665).
+  if ('borrowed' in process.exit) return;
   const timer = setTimeout(() => {
     try {
       const runtime = process as typeof process & {
@@ -909,6 +911,7 @@ export function buildCliAgentTools(
   // module never imports the tool-runtime registration barrel.
   childPluginRuntime?: import('./child-plugin-routes.js').ChildPluginRuntimeBinding,
   workspace?: { view: import('../worker/capsule-workspace-view.js').CapsuleView; adapter?: import('../worker/capsule-workspace-view.js').WorkspaceAdapter; recordMount?: (path: string, active?: boolean) => void },
+  capsule?: import('../worker/capsule-shell-guard.js').CapsuleShellConfinement,
 ): {
   specs: import('../llm/tool-spec.js').LLMToolSpec[];
   dispatch: (name: string, args: Record<string, unknown>, context?: { signal?: AbortSignal }) => Promise<unknown>;
@@ -953,9 +956,26 @@ export function buildCliAgentTools(
   // CLI agent path because file-IO + shell is the minimum surface
   // for self-debugging (per user's umbrella-survivor invariant).
   const bashMod = require('../skills/tools/index.js') as typeof import('../skills/tools/index.js');
+  const capsuleBashOpts = capsule ? (() => {
+    const { capsuleShellCommandReject } = require('../worker/capsule-shell-guard.js') as typeof import('../worker/capsule-shell-guard.js');
+    const extraWriteDirs = [
+      ...(capsule.artifactsDir ? [capsule.artifactsDir] : []),
+      ...(capsule.scratchDir ? [capsule.scratchDir] : []),
+      ...(capsule.gitMetadataDirs ?? []),
+    ];
+    return {
+      sandbox: 'strict' as const,
+      lockSandbox: true,
+      extraWriteDirs: extraWriteDirs.length ? extraWriteDirs : undefined,
+      denyWriteDirs: capsule.hookDirs,
+      tempDir: capsule.scratchDir,
+      capsuleGuard: (command: string, cwd: string) => capsuleShellCommandReject(command, cwd, capsule),
+    };
+  })() : undefined;
   const bashSpec = bashMod.buildBashTool();
   specs.push(bashSpec);
-  dispatchByName.set('Bash', async (args) => bashMod.dispatchBash(args, { cwd: dispatchWorkingDirectory() }));
+  // A stopped agent ends its command too: without the signal the command stays on the host with no owner.
+  dispatchByName.set('Bash', async (args, signal) => bashMod.dispatchBash(args, { cwd: dispatchWorkingDirectory(), ...capsuleBashOpts, ...(signal ? { signal } : {}) }));
   // 검색 묶음(src/agent/search-toolkit.ts) — AstGrep(바이너리 있을 때) · DirectiveSearch · DocsSearch.
   //   어느 추가 묶음(tool-profile)에도 없으므로 `coding` 프로필이 지우지 않는다 — 캡슐도 같은 목록을 받는다.
   const searchExtras = (require('../agent/search-toolkit.js') as typeof import('../agent/search-toolkit.js'))
@@ -1051,7 +1071,7 @@ export function buildCliAgentTools(
       const tsRoute = require('../skills/tools/tool-search-route.js') as typeof import('../skills/tools/tool-search-route.js');
       if (tsRoute.isToolSearchCall(name)) return tsRoute.routeToolSearch(args, specs, { surface: 'cli' });
       return await dispatchSessionRuntimeTool(name, bindWorkingDirectory(name, args), {
-        signal: undefined,
+        signal: context?.signal,
         userText: '',
         modelFamily: undefined,
         agentHostTools: specs,
@@ -1078,7 +1098,7 @@ export function buildCliAgentTools(
     const overlaySpecs = specs.filter(s => allowed.has(s.name));
     overlaySpecs.push({ name: 'Delete', description: 'Delete a file from this capsule view', parameters: { type: 'object', properties: { file_path: { type: 'string' } }, required: ['file_path'] } });
     return { specs: overlaySpecs, workingDirectory, dispatch: overlayCatalog(workspace.view,
-      (cwd, args) => bashMod.dispatchBash(args, { cwd }), workspace.adapter, workspace.recordMount) };
+      (cwd, args, signal) => bashMod.dispatchBash(args, { cwd, ...capsuleBashOpts, ...(signal ? { signal } : {}) }), workspace.adapter, workspace.recordMount) };
   }
   return { specs, dispatch, workingDirectory };
 }

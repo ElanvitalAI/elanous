@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WATCH-ELANOUS-VOICE-COMMAND": {
+      "expect": "green",
+      "greenSince": "WATCH-ELANOUS-VOICE-COMMAND",
+      "reason": "Exercises real HQ handlers with synthetic data in the test universe."
+    }
+  }
+}

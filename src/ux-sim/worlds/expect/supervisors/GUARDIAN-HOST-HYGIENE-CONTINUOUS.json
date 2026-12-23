@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUARDIAN-HOST-HYGIENE-CONTINUOUS": {
+      "expect": "green",
+      "greenSince": "GUARDIAN-HOST-HYGIENE-CONTINUOUS",
+      "reason": "An idle completed checkout is reclaimed, active and unknown work is preserved, and the disk reservation is released."
+    }
+  }
+}

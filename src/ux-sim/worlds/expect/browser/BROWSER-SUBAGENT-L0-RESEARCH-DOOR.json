@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-SUBAGENT-L0-RESEARCH-DOOR": {
+      "expect": "green",
+      "greenSince": "BROWSER-SUBAGENT-L0-RESEARCH-DOOR",
+      "reason": "L0 research subagent uses fetch-first BrowserRead and open/state/snapshot read verbs, refuses writes, and isolates untrusted page text."
+    }
+  }
+}

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REVIEW-NO-WAIVER-CARD-WHEN-NO-REVIEWER, module: src/ux-sim/sim-world/supervisors/REVIEW-NO-WAIVER-CARD-WHEN-NO-REVIEWER.ts }

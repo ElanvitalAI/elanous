@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ORGAN-ACTION-VERIFY": {
+      "expect": "green",
+      "reason": "Readback retries stop at the existing failure parking gate.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -15,8 +15,9 @@ const repair = policy.board.kinds.find(k => k.repairsPr)!;
 async function replay(review: number, handRole = false, proven = false) {
   const dir = mkdtempSync(join(tmpdir(), 'spot-accounting-'));
   let warm = true;
+  const running: Record<string, number> = {};
   const w = spotWorld(dir, {
-    conductorDir: dir, launchHosts: () => [], placedBatches: () => ({}), deskRunning: () => ({}),
+    conductorDir: dir, launchHosts: () => [], placedBatches: () => ({}), deskRunning: () => running,
     relayRoom: async () => ({ slots: 20 }),
     stageSlots: (): StageSlots => ({ stages: warm ? { pregate: { queueDepth: 1 } }
       : { impl: { queueDepth: 0 }, review: { queueDepth: review, room: 20 } } }),
@@ -26,6 +27,16 @@ async function replay(review: number, handRole = false, proven = false) {
     const tick = () => w.walk('guardian-spot-workers');
     await tick();
     const d = w.deps();
+    // A never-used worker expires at the first-work deadline. Observe the
+    // initial pregate job before measuring spare capacity after completion.
+    const host = w.fleet().workers[0]!.host;
+    running[host] = 1;
+    w.tick(d.policy.launchWhen.maxFactAgeMin);
+    const busy = w.deps();
+    await nodeFacts(busy);
+    nodeGuard(busy);
+    expect(w.fleet().workers[0]!.firstWorkAt).toBe(w.now.toISOString());
+    delete running[host];
     // Observe a full idle window so the expansion guards also see the spare.
     for (let elapsed = 0; elapsed <= d.policy.fleet.idleMin; elapsed += d.policy.launchWhen.maxFactAgeMin) {
       w.tick(d.policy.launchWhen.maxFactAgeMin);

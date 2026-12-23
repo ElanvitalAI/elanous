@@ -58,6 +58,18 @@ export function phaseScale(address: string, scale: AgentScalePolicy, policies: R
   } catch { return scale; }
 }
 
+/** The two files a dispatch leaves for the readiness node: the mark of an open dispatch, and the status it ended with. A dispatch that
+ *  dies before its end leaves the mark, so the next tick takes its work up. */
+export function openScaleDispatch(home: string, nowMs: number): (status: Readonly<Record<string, unknown>>) => void {
+  mkdirSync(home, { recursive: true });
+  const pending = join(home, 'scale-dispatch-pending');
+  writeFileSync(pending, new Date(nowMs).toISOString());
+  return (status) => {
+    writeFileSync(join(home, 'last-scale.json'), JSON.stringify(status));
+    unlinkSync(pending);
+  };
+}
+
 /** The live dispatch for agent `id` (the shared door runs it as the `loop-scale-out.dispatch` node). */
 export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = Date.now()): Promise<ScaleDispatchResult> {
   const { lintAgentDir } = await import('./agent-yaml.js');
@@ -79,9 +91,7 @@ export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = D
       pregateToolPath = join(seatStateRoot(), 'RES', 'tools', 'pregate');
     } catch { /* fallback to pregate on PATH */ }
     const startWall = Date.now();
-    mkdirSync(home, { recursive: true });
-    const pending = join(home, 'scale-dispatch-pending');
-    writeFileSync(pending, new Date(nowMs).toISOString());
+    const endDispatch = openScaleDispatch(home, nowMs);
     const openHeads = liveOpenPrHeads(stateRoot, nowMs);
     const headGate = (raw: readonly ScaleWorkItem[] | null): readonly ScaleWorkItem[] | null =>
       raw === null ? null : gateOpenPrHeads(raw, openHeads).kept;
@@ -200,7 +210,7 @@ export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = D
     // window (KPI capsule_success_ratio · agent.yaml from last-scale.json successRatio) ⊕ a fail streak → ONE incident to the run doctor
     // (capsule-failing:<agent> · resolved by the next success) — never the capacity knob (the pipeline board reads it as «failing»).
     const health = capsuleHealthLive(id, stateRoot, join(home, 'capsule-receipts.jsonl'), agent.address);
-    writeFileSync(join(home, 'last-scale.json'), JSON.stringify({
+    endDispatch({
       ...r.status,
       ...(health ? { successRatio: health.successRatio, successWindow: health.window, failStreak: health.failStreak, ...(health.staleDropped !== undefined ? { staleDropped: health.staleDropped } : {}) } : {}),
       leased: r.leased,
@@ -212,7 +222,7 @@ export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = D
       failed: r.failed,
       peakConcurrent: r.peakConcurrent,
       renewals: r.renewals,
-    }));
+    });
     // ELAN-JUDGE-REVIEW: this run as the Elan's graph organ (agent.yaml elan.contract.graph_organs → organs/capsule-scale.json) — signed
     // capsules = the act · otherwise the decline names the top failure classes of the receipts (kit/elan-resident/declared) · never silence.
     try {
@@ -221,7 +231,6 @@ export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = D
       dec.writeScaleOrganFile(home, dec.scaleOrganRun({ at: new Date(nowMs).toISOString(), executed: r.executed.length, signed: r.signed, failed: r.failed,
         queued: r.status.queued, receipts: readCapsuleReceipts(join(home, 'capsule-receipts.jsonl'), health?.window ?? r.executed.length), causesTop: 3 })); // not-policy: display bound of the decline line
     } catch { /* observation only — last-scale.json already carries the numbers */ }
-    unlinkSync(pending);
     return r;
   } finally { registry.close(); }
 }

@@ -3,11 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import { MsgStore } from '../../msg/msg-store.js';
+import { failures } from '../failure-inbox/index.js';
 import { liveIncidentIo, postIncidentMail } from '../incident/live.js';
 import { readIntake } from './live.js';
 import { runCapacitySupervisor } from './supervisor.js';
 
-test('an OP incident reaches the liaison owner and one overdue card reaches OP', () => {
+test('an OP incident reaches the liaison owner and an overdue one becomes one repair goal, not a card for OP', () => {
   const root = mkdtempSync(join(tmpdir(), 'cos-incident-'));
   const store = new MsgStore(join(root, 'msg', 'messages.db'));
   try {
@@ -26,7 +27,9 @@ test('an OP incident reaches the liaison owner and one overdue card reaches OP',
     expect(runCapacitySupervisor(root, 'verify', row.due - 1).missing).toBe(0);
     expect(runCapacitySupervisor(root, 'card', row.due).cards).toBe(1);
     expect(runCapacitySupervisor(root, 'card', row.due).cards).toBe(0);
-    expect(store.list('OP')).toHaveLength(1);
+    expect(store.list('OP')).toHaveLength(0);
+    expect(failures(root).filter(f => f.by === 'COS').map(f => [f.ref, f.count])).toEqual([['owner-sla:GUARDIAN:subject-lost', 1]]);
+    expect(store.list('GUARDIAN').filter(m => m.body.includes('missed the resolution deadline'))).toHaveLength(1);
   } finally {
     store.close();
     rmSync(root, { recursive: true, force: true });
@@ -76,7 +79,7 @@ test('distinct OP incidents reach the owner while a ladder escalation reaches OP
   }
 });
 
-test('#43721 an ownerless OP incident stays with OP instead of a placeholder inbox', () => {
+test('an ownerless OP incident routes to registered ORG-SENSOR', () => {
   const root = mkdtempSync(join(tmpdir(), 'cos-ownerless-'));
   try {
     const sent: string[] = [];
@@ -85,8 +88,8 @@ test('#43721 an ownerless OP incident stays with OP instead of a placeholder inb
     io.notify({ kind: 'mail', to: 'OP', role: 'owner', key: 'no-such-incident-kind:x',
       body: 'Nobody owns this', dedupeKey: 'cos-ownerless', mailKind: 'event',
       actionRequired: false, threadRef: 'incident:no-such-incident-kind:x' });
-    expect(readIntake(root)[0]).toMatchObject({ reason: 'ownerless' });
-    expect(sent).toEqual(['OP']);
+    expect(readIntake(root)[0]).toMatchObject({ reason: 'ownerless', owner: 'ORG-SENSOR' });
+    expect(sent).toEqual(['ORG-SENSOR']);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -121,7 +124,7 @@ test('#43721 replayed OP notices only forward to currently registered actors', (
     const io = liveIncidentIo(root, (_key, to) => sent.push(to));
     if (!io?.notify) throw new Error('Incident policy unavailable');
     const notices = [
-      { id: 'missing', owner: 'ORG-SENSOR' },
+      { id: 'missing', owner: 'UNREGISTERED-ACTOR' },
       { id: 'registered', owner: 'GUARDIAN' },
     ];
     mkdirSync(join(root, 'cos'));
@@ -135,4 +138,19 @@ test('#43721 replayed OP notices only forward to currently registered actors', (
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('a valid ledger without a final newline remains readable after an incident arrives', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cos-no-newline-'));
+  try {
+    mkdirSync(join(root, 'cos'));
+    writeFileSync(join(root, 'cos', 'intake.jsonl'), '{"id":"old"}');
+    const io = liveIncidentIo(root, () => {});
+    if (!io?.notify) throw new Error('Incident policy unavailable');
+    const notice = { kind: 'mail', to: 'OP', role: 'owner', key: 'subject-lost:new', body: 'New incident',
+      dedupeKey: 'new', mailKind: 'event', actionRequired: false, threadRef: 'incident:subject-lost:new' } as const;
+    io.notify(notice);
+    io.notify(notice);
+    expect(readIntake(root).map(row => row.id)).toEqual(['old', 'new']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

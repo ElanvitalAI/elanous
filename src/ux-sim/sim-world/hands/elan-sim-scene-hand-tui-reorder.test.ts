@@ -41,7 +41,7 @@ test('healthy high-CPU hands generate no cleanup orders across three overloaded 
         door: () => ({ rc: 0, out: '#1' }),
       });
       expect(row.heal?.key).toBe('hq-overload:unobserved');
-      expect(row.heal?.orders?.map(order => order.cause)).toEqual(['unobserved']);
+      expect(row.heal?.orders).toBeUndefined(); // no order to a hand owner: the tick only searches for the cause
     }
     expect(readTicks(root, mandate)).toHaveLength(3);
   } finally {

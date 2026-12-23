@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-HARVEST-REGARDLESS-OF-HEALTH-PROOF
+    module: src/ux-sim/sim-world/fleet/GOAL-HARVEST-REGARDLESS-OF-HEALTH-PROOF.ts

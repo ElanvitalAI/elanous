@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-BODY-SHELL-ROUNDS-PROOF
+    module: src/ux-sim/sim-world/fleet/GOAL-BODY-SHELL-ROUNDS-PROOF.ts
+  - id: GOAL-BODY-SHELL-ROUNDS-PROOF-SUBAGENT
+    module: src/ux-sim/sim-world/fleet/GOAL-BODY-SHELL-ROUNDS-PROOF.ts
+  - id: GOAL-BODY-SHELL-ROUNDS-PROOF-CHAT
+    module: src/ux-sim/sim-world/fleet/GOAL-BODY-SHELL-ROUNDS-PROOF.ts

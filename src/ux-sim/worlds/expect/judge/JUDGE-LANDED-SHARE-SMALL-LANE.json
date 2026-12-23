@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-LANDED-SHARE-SMALL-LANE": {
+      "expect": "green",
+      "greenSince": "JUDGE-LANDED-SHARE-SMALL-LANE",
+      "reason": "Landed PRs hold their share of the check lane while open ones also wait, take turns on a lane of one or two, pass their place on when one fits no host, and leave a repair its own slot."
+    }
+  }
+}

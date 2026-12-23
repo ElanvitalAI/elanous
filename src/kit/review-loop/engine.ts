@@ -12,7 +12,7 @@ import { coreProofSettled, openCore, type ReviewProof, type ScenePass } from './
 //          past no_result_min → stop that run · at stall_max_per_head → one supervisor incident. GLM is never a reviewer (refused here too).
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { REVIEWERS, type ReviewDecision, type Reviewer } from '../review-mix/index.js';
+import { liveReviewerKeys, type ReviewDecision, type Reviewer } from '../review-mix/index.js';
 
 export { REVIEW_LOOP_POLICY_NAMES } from './policy-names.js';
 
@@ -85,7 +85,7 @@ export interface ReviewLoopState {
    *  `waiver-needed` (r5 cap), the settle did not charge a retry, the next tick picked the same three heads again · 0 reviews ran):
    *  run key (PR-own diff identity) → the door's own cap refusal of that head. The plan skips it without a slot, routes it to its
    *  owner once (over-cap-note · overCapNoted) and reviews again only when a new PR-own diff gives the PR a new key. */
-  capHeld?: Record<string, { pr: number; head: string; at: string; why: string }>;
+  capHeld?: Record<string, { pr: number; head: string; at: string; why: string; postCheck?: true }>;
   /** REVIEW-CAP-ZERO-1209 E3: PR → the head a stale-head run actually reviewed (`old` = the head the land graph's last decision
    *  named). A wait still on `old` is keyed by `now` (the PR's current head) — never re-dispatched on the old head. */
   headNow?: Record<string, { old: string; now: string; at: string }>;
@@ -209,7 +209,8 @@ export function runState(run: RunRow, o: { alive: boolean; result: ReviewResultV
   return lines.some((line, i) => OVERLOAD_RE.test(line) && !ours.test(`${lines[i - 1] ?? ''}\n${line}`)) ? 'overload' : 'failed';
 }
 
-const PLACEMENT_REVIEWERS: ReadonlySet<string> = new Set(['terra', 'claude-acp', 'gemini-acp', 'agy-claude', 'grok']);
+// REVIEW-NO-HARDCODED-REVIEWERS B3a: «a reviewer of the mix» = a key of the shipped review policy (was a name list)
+const placementReviewers = (): ReadonlySet<string> => new Set(liveReviewerKeys());
 /** A failed placement fallback still belongs to the reviewer that received the PR — any reviewer of the mix, not only terra.
  *  REVIEW-LEDGER-REAL-REVIEWER (12-09 00:1x P0): the match was terra-only (#43690 · claude-acp → terra was the one fallback then),
  *  so a run that fell to grok and failed («Authentication required» on a host with no grok sign-in) was written as a TERRA failure
@@ -218,7 +219,7 @@ const PLACEMENT_REVIEWERS: ReadonlySet<string> = new Set(['terra', 'claude-acp',
 export function lastReviewPlacementFromLog(logTail: string): { reviewer: string; fallback: string } | null {
   // The LAST placement wins first, then its name is checked: an unknown last name (glm) answers null — never an earlier terra.
   const match = [...logTail.matchAll(/"reviewer"\s*:\s*"([^"]*)"\s*,\s*"fallback"\s*:\s*("(?:[^"\\]|\\.)*")/gu)].at(-1);
-  if (!match || !PLACEMENT_REVIEWERS.has(match[1]!)) return null;
+  if (!match || !placementReviewers().has(match[1]!)) return null;
   try { return { reviewer: match[1]!, fallback: JSON.parse(match[2]!) as string }; }
   catch { return null; }
 }
@@ -330,7 +331,6 @@ export const refusalWantsFull = (refusal: string | null): boolean =>
   refusal !== null && (refusal.startsWith('delta-base-invalid') || refusal.startsWith('delta-diff-unavailable'));
 
 const FORBIDDEN = /glm|z-?ai|zhipu/iu;
-const KNOWN: readonly Reviewer[] = REVIEWERS;
 
 /** Reviewers out for overload now: streak ≥ overload_streak_max and the last one inside overload_cool_min. */
 export function overloadedNow(s: Pick<ReviewLoopState, 'overload'> & Partial<Pick<ReviewLoopState, 'picks'>>, policy: ReviewLoopPolicy, now: Date): Set<Reviewer> {
@@ -351,8 +351,9 @@ export function pickReviewer(d: ReviewDecision, overloaded: ReadonlySet<Reviewer
   const why = (r: Reviewer) => d.blocked[r] ?? (overloaded.has(r) ? 'overloaded' : null);
   // The decision's order (weighted reviewers, or `when_blocked` when none can run) then its usable fallbacks — first not overloaded.
   let reviewer: Reviewer | null = [...d.order, ...(d.fallback ?? [])].find(r => !why(r)) ?? null;
+  const KNOWN = liveReviewerKeys();
   if (reviewer && (!KNOWN.includes(reviewer) || FORBIDDEN.test(reviewer))) reviewer = null;
-  const skips = REVIEWERS.flatMap(r => (why(r) && r !== reviewer ? [`${r} ${why(r)}`] : []));
+  const skips = KNOWN.flatMap(r => (why(r) && r !== reviewer ? [`${r} ${why(r)}`] : []));
   return { reviewer, line: `#${d.pr} primary ${d.primary} → ${reviewer ?? 'none (판정국 delta waiver)'}${skips.length ? ` · ${skips.join(' · ')}` : ''}` };
 }
 
@@ -495,12 +496,15 @@ export function planReviewTick(i: PlanInput): Plan {
     // REVIEW-LOOP-HOL-ROUND-CAP: the door already refused this PR-own diff over its round cap → no slot, no dispatch (the queue
     // behind it keeps moving) · one owner route per key · a new PR-own diff = a new key = reviewed again.
     const capped = i.state.capHeld?.[k] ?? Object.entries(i.state.capHeld ?? {}).find(([ck, c]) => c.pr === w.pr && (c.head === w.head || (!ck.includes('@id:') && same(c.head))))?.[1];
-    if (capped) {
+    // REVIEW-BUDGET-STOPS-ONE-PR: the door runs a landed head's post-check once over the cap, so an earlier refusal does not hold it.
+    // A refusal of the post-check itself does.
+    const postCheck = w.postLand === true && w.scope === 'core' && !capped?.postCheck;
+    if (capped && !postCheck) {
       lines.push(`#${w.pr} @${w.head.slice(0, 12)} 리뷰 보내지 않음 — 리뷰 문이 상한으로 거절(${capped.why}) · 새 PR 고유 diff 전까지 건너뜀`);
       if (!(i.state.overCapNoted ?? []).includes(k)) steps.push({ action: 'over-cap-note', target: k, pr: w.pr, head: w.head, why: capped.why, route: w.postLand ? 'supervisor' : 'repair' });
       waiting += 1; continue;
     }
-    const over = i.overCap?.(w.pr, w.head) ?? null;
+    const over = postCheck ? null : i.overCap?.(w.pr, w.head) ?? null;
     if (over) {
       lines.push(`#${w.pr} @${w.head.slice(0, 12)} 리뷰 보내지 않음 — ${over}`);
       if (!(i.state.overCapNoted ?? []).includes(k)) steps.push({ action: 'over-cap-note', target: k, pr: w.pr, head: w.head, why: over });
@@ -531,8 +535,7 @@ export function planReviewTick(i: PlanInput): Plan {
     lines.push(pick.line);
     if (!pick.reviewer) {
       if (w.proactive) { waiting += 1; continue; }
-      if (!i.state.waived.includes(k)) steps.push({ action: 'waiver-card', target: k, pr: w.pr, head: w.head, why: pick.line });
-      else held.push({ target: k, pr: w.pr, why: pick.line || `#${w.pr} @${w.head.slice(0, 12)} 미발사: 리뷰어 없음` });
+      held.push({ target: k, pr: w.pr, why: pick.line || `#${w.pr} @${w.head.slice(0, 12)} 미발사: 리뷰어 없음` });
       waiting += 1; continue;
     }
     if (free <= 0) {

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-GH-SECONDARY-RATE-LIMIT-1218-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-GH-SECONDARY-RATE-LIMIT-1218-PROOF.ts

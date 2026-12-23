@@ -1,6 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/ATELIER-WEAVE-CANVAS-SAVE": { "expect": "green", "reason": "Canvas files lower, play, reopen and run through a local seat relay.", "greenSince": "2026-12-15" }
-  }
-}

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: WORK-NEXT-PEEK-WRITES, module: src/ux-sim/sim-world/supervisors/work-next-peek-writes.ts }

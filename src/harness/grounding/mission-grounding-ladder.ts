@@ -17,6 +17,7 @@ import { promisify } from 'node:util';
 import { debug } from '../../debug/log.js';
 import { grokAgentSearch } from '../../grok/agent-search.js';
 import { getGrokApiKey } from '../../config.js';
+import { withGitLimiter } from '../git-limiter.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -156,13 +157,13 @@ async function defaultGitProbe(files: string[], symbols: string[], repoRoot: str
   const parts: string[] = [];
   for (const f of files.filter(isImplementationFile).slice(0, 5)) {
     try {
-      const { stdout } = await execFileAsync('git', ['log', '--oneline', '-5', '--', f], { cwd: repoRoot, encoding: 'utf-8', maxBuffer: 2_000_000 });
+      const { stdout } = await withGitLimiter('log', () => execFileAsync('git', ['log', '--oneline', '-5', '--', f], { cwd: repoRoot, encoding: 'utf-8', maxBuffer: 2_000_000 }));
       if (stdout.trim()) parts.push(`### git log ${f}\n${stdout.trim()}`);
     } catch { /* 스킵 */ }
   }
   for (const s of symbols.slice(0, 3)) {
     try {
-      const { stdout } = await execFileAsync('git', ['log', '--oneline', '-3', '-S', s, '--', 'src', 'scripts'], { cwd: repoRoot, encoding: 'utf-8', maxBuffer: 2_000_000 });
+      const { stdout } = await withGitLimiter('log', () => execFileAsync('git', ['log', '--oneline', '-3', '-S', s, '--', 'src', 'scripts'], { cwd: repoRoot, encoding: 'utf-8', maxBuffer: 2_000_000 }));
       if (stdout.trim()) parts.push(`### git log -S ${s}(도입/변경 커밋)\n${stdout.trim()}`);
     } catch { /* 스킵 */ }
   }
@@ -174,7 +175,7 @@ async function defaultCallSites(symbols: string[], repoRoot: string): Promise<st
   const parts: string[] = [];
   for (const s of symbols.slice(0, 5)) {
     try {
-      const { stdout } = await execFileAsync('git', ['grep', '-n', '-w', s, '--', 'src', 'scripts'], { cwd: repoRoot, encoding: 'utf-8', maxBuffer: 4_000_000 });
+      const { stdout } = await withGitLimiter('grep', () => execFileAsync('git', ['grep', '-n', '-w', s, '--', 'src', 'scripts'], { cwd: repoRoot, encoding: 'utf-8', maxBuffer: 4_000_000 }));
       const lines = stdout.split('\n').filter(Boolean);
       const callers = lines.filter((l) => !/\b(export\s+(async\s+)?(function|const|class|interface|type))\b/.test(l) && !l.includes('.test.'));
       parts.push(`### ${s} — 참조 ${lines.length}건(정의 외 호출부 ${callers.length}건${callers.length === 0 ? ' ⚠️export-only 의심' : ''})\n${callers.slice(0, 6).map((l) => l.slice(0, 160)).join('\n')}`);

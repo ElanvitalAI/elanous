@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-NEW-RECEIPT-READ-NOW
+    module: src/ux-sim/sim-world/judge/JUDGE-NEW-RECEIPT-READ-NOW.ts

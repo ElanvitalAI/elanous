@@ -26,6 +26,8 @@ export function renderTelegramResultCard(card: OutputCard): string {
   return [
     `${status} · ${field(card.title)}`,
     field(card.result),
+    ...(card.evidence.layerDetails ?? []).map(field),
+    ...(card.evidence.screenWarning ? [field(card.evidence.screenWarning)] : []),
     ...(card.blocked ? [`Blocked: ${field(card.blocked.what)}`, `Next step: ${field(card.blocked.humanAction)}`] : []),
     `Evidence: ${card.evidence.frameHashes.length} frames · ${field(card.evidence.mode)}`,
     `${card.replay.label}: ${field(card.replay.href)}`,

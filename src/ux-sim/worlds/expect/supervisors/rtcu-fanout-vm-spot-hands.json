@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-FANOUT-VM-SPOT-HANDS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-FANOUT-VM-SPOT-HANDS",
+      "reason": "Approved guardian spot Windows facts execute a recipe through the real runner; overlapping work is refused before deployment, eviction fails, and the released host can run again."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-MIX-SPLIT": {
+      "expect": "green",
+      "greenSince": "REVIEW-NO-HARDCODED-REVIEWERS",
+      "reason": "The review mix splits PRs by policy weight, keeps a PR on its reviewer across re-reviews and refuses a GLM policy."
+    }
+  }
+}

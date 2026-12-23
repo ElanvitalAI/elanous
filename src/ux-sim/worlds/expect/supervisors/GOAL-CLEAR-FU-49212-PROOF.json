@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-FU-49212-PROOF": {
+      "expect": "green",
+      "reason": "The desktop pack runs its supervisor despite an earlier decoy.",
+      "greenSince": "SCENE-AUTHOR-97B2C9039929931846A9F53E"
+    }
+  }
+}

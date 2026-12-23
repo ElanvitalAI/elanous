@@ -1,0 +1,15 @@
+schema: 1
+world: land
+scenarios:
+  - id: TRAIN-WAKES-LONG-QUEUE
+    module: src/ux-sim/sim-world/land/train-wakes-between-picks.ts
+  - id: TRAIN-WAKES-NOT-YET
+    module: src/ux-sim/sim-world/land/train-wakes-between-picks.ts
+  - id: TRAIN-WAKES-ONE-IN-THREE
+    module: src/ux-sim/sim-world/land/train-wakes-between-picks.ts
+  - id: TRAIN-WAKES-WAKING-FAILS
+    module: src/ux-sim/sim-world/land/train-wakes-between-picks.ts
+  - id: TRAIN-WAKES-MUST-FIRST
+    module: src/ux-sim/sim-world/land/train-wakes-between-picks.ts
+  - id: TRAIN-WAKES-GATES-NOT-RUN
+    module: src/ux-sim/sim-world/land/train-wakes-between-picks.ts

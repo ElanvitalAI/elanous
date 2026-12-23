@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: DESKTOP-UPDATE-DOWNLOAD-STALL
-    module: src/ux-sim/sim-world/desktop/DESKTOP-UPDATE-DOWNLOAD-STALL.ts

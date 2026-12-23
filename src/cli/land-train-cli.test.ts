@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { appendLedger, acquireLock } from '../land-graph/land-graph.js';
 import { pickTrain, parseQueue, type ServeDeps } from '../land-graph/train/queue.js';
 import { parseLandTrainPolicy } from '../land-graph/train/plan.js';
-import { liveClaimTake, registerLandTrainCommand, trainIdentityPorts } from './land-train-cli.js';
+import { latestOpCoreRefusals, liveClaimTake, registerLandTrainCommand, trainIdentityPorts } from './land-train-cli.js';
 
 test('live land train plan delegates to the extracted command and keeps invalid PR handling', async () => {
   const land = new Command('land');
@@ -18,7 +18,7 @@ test('live land train plan delegates to the extracted command and keeps invalid 
   const train = land.commands.find(command => command.name() === 'train');
   const plan = train?.commands.find(command => command.name() === 'plan');
   expect(plan?.options.some(option => option.long === '--json')).toBe(true);
-  expect(train?.commands.map(command => command.name())).toEqual(['plan', 'hand-verdict', 'compare', 'status', 'share', 'drop', 'hold', 'serve', 'resolve', 'intake-facts', 'run']);
+  expect(train?.commands.map(command => command.name())).toEqual(['plan', 'hand-verdict', 'compare', 'shadow', 'status', 'share', 'drop', 'hold', 'must', 'serve', 'resolve', 'intake-facts', 'run']);
 
   const error = spyOn(console, 'error').mockImplementation(() => {});
   const previousExitCode = process.exitCode;
@@ -231,3 +231,13 @@ test('CLI hold set cannot publish between the final claim read and take', async 
     expect(readCompositionHold(compositionHoldPath(queue))?.reason).toBe('inspect');
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30_000);
+
+test('train status keeps one refusal per PR and clears it after boarding', () => {
+  const skip = { event: 'train.green-intake-skip', pr: 48090, head: 'aaaaaaaaaaaa', why: 'round-cap', opCoreRefused: 'missing stamp' };
+  const changed = { ...skip, opCoreRefused: 'a FAIL is not before the stamp', why: 'review-fail' };
+  const tail = [skip, skip, changed, { ...skip, pr: 48626 }, { event: 'train.green-intake', pr: 48626 }]
+    .map(row => JSON.stringify(row)).join('\n');
+  expect(latestOpCoreRefusals(tail + '\n{')).toEqual([
+    { pr: skip.pr, head: skip.head, why: changed.why, opCoreRefused: changed.opCoreRefused },
+  ]);
+});

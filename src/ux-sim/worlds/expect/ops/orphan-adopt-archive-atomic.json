@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ORPHAN-ADOPT-ARCHIVE-ATOMIC": {
+      "expect": "green",
+      "reason": "Interrupted supply replays once and only the archived head can bypass the lane receipt.",
+      "greenSince": "ORPHAN-ADOPT-ARCHIVE-ATOMIC"
+    }
+  }
+}

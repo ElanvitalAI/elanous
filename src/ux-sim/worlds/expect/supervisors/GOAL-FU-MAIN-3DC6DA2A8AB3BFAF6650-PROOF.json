@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-3DC6DA2A8AB3BFAF6650-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-MAIN-3DC6DA2A8AB3BFAF6650",
+      "reason": "A pregate test failure (fence-audit readCrontab isolation-file short-circuit · test 4 bun timeout) is placed again after its first capsule aborted (terminal aborted — a retry class, attempt not counted), the second capsule delivers PR #51279, and the fleet conductor harvests the recovery with its PR open, preserving the original failure evidence."
+    }
+  }
+}

@@ -68,7 +68,7 @@ case "$args" in
       *worker-readiness*) ${WORKER_OUTPUT} ;;
       *SSH-OK*) echo SSH-OK ;;
       *chown*) [ "\${FAKE_UID_FAIL:-0}" = 1 ] && exit 1 ;;
-      *golden-build-guest.sh*) if [ "\${FAKE_BUILD_FAIL:-0}" = 1 ]; then echo "BUILD-FAIL eln-install rc=1"; echo "ELN 0.4.14-dev.0 261213_0510 \${FAKE_SHA}"; exit 1; fi; echo "STEP eln-install 200 0"; echo "ELN 0.4.14-dev.0 261213_0510 \${FAKE_SHA}"; echo "NODE v26.15.0"; echo BUILD-OK ;;
+      *golden-build-guest.sh*) if [ "\${FAKE_BUILD_FAIL:-0}" = 1 ]; then echo "BUILD-FAIL eln-install rc=1"; echo "ELN 0.4.14-dev.0 261213_0510 \${FAKE_SHA}"; exit 1; fi; if [ "\${FAKE_ELS_PREP_MISSING:-0}" = 1 ]; then echo "STEP eln-install 200 0"; echo "ELN 0.4.14-dev.0 261213_0510 \${FAKE_SHA}"; echo "NODE v26.15.0"; echo BUILD-OK; exit 0; fi; echo "STEP els-hand-prep 1 0"; echo "STEP eln-install 200 0"; echo "ELN 0.4.14-dev.0 261213_0510 \${FAKE_SHA}"; echo "NODE v26.15.0"; echo BUILD-OK ;;
       *"hq standby-units --install"*) echo "\${FAKE_UNITS:-units 4/4}" ;;
       *golden-sanitize-live.sh*) if ! echo "$args" | grep -q 'GOLDEN_HQ_DIR=[A-Za-z0-9]'; then echo "GOLDEN_HQ_DIR: unset"; elif [ "\${FAKE_SECRET:-0}" = 1 ]; then echo "SECRET-LEFT:"; echo "/home/u/.codex/auth.json"; else echo "SECRET-LEFT none"; echo "LAYOUT ok"; fi ;;
       */usr/local/bin/hq-cloud-startup.sh*) [ "\${FAKE_G4_STARTUP_MISSING:-0}" = 1 ] && exit 127; [ "\${FAKE_G4_TOOLS_MISSING:-0}" = 1 ] || echo TOOLS-OK; echo '[hq-cloud-startup] {"outcome":"noop-no-decision"}' ;;
@@ -85,10 +85,10 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export function workerFixture(root: string) {
-  for (const f of ['OP/tools/hq-find-guard/bin/bun', 'K-EAST/tools/heavy-slot.py']) {
+  for (const f of ['OP/tools/hq-find-guard/bin/bun', 'K-EAST/tools/heavy-slot.py', 'K-EAST/tools/heavy-slot-review-cap.txt']) {
     const file = join(root, f);
     mkdirSync(join(file, '..'), { recursive: true });
-    writeFileSync(file, '#!/bin/sh\nexit 0\n');
+    writeFileSync(file, f.endsWith('.txt') ? '2\n' : '#!/bin/sh\nexit 0\n');
   }
   writeFileSync(join(root, 'bin', 'eln'), `#!/bin/bash
 if [ "$1" = --version ]; then echo "0.4.14 local $FAKE_SHA"; exit 0; fi

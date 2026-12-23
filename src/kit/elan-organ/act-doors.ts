@@ -25,7 +25,26 @@ import { judgeGuards } from './judge-caps.js';
 const AUTHORITY = join(import.meta.dir, '../../../graphs/policies/coordinator-authority.yaml');
 const HOUR_MS = 3_600_000; // not-policy: «per hour» = 60 min
 
-export interface ActDoor { readonly ceiling?: number; readonly id: string; readonly door: string; readonly perHourMax: number; readonly undo: string; readonly verify: string }
+export interface ActDoor { readonly ceiling?: number; readonly id: string; readonly door: string; readonly perHourMax: number; readonly undo: string; readonly verify: string;
+  /** REFUSED-THREE-TIMES-STOPS: the same refusal this many times inside hold_h ends the door's tries, and `to` is the owner it is handed to */
+  readonly refusalStop?: { readonly after: number; readonly holdH: number; readonly to: string } }
+/** Why a door stopped: the door's own refusal, how often, since when, how many items wait, and who can act on them. */
+export interface DoorStop { readonly door: string; readonly reason: string; readonly count: number; readonly since: string; readonly waiting: number; readonly to: string; readonly sample: readonly string[] }
+/** The cards about stopped doors: `at` = when the stop was seen, `card` = its text while it has not gone out. Written by the organ's tick. */
+type StopCards = Record<string, { at: string; card?: string }>;
+const stopCardsPath = (stateRoot: string, organ: string): string => join(dirname(actsPath(stateRoot, organ)), 'stop-cards.json');
+const readStopCards = (p: string): StopCards => { try { return JSON.parse(readFileSync(p, 'utf8')) as StopCards; } catch { return {}; } };
+const writeStopCards = (p: string, cards: StopCards): void => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, JSON.stringify(cards)); };
+/** One card for one stop: a stop already seen since the first of the refusals that hold the door is not written again. */
+export function keepStopCard(stateRoot: string, organ: string, stop: DoorStop, card: string, now: Date): void {
+  const p = stopCardsPath(stateRoot, organ), cards = readStopCards(p);
+  if (!((cards[stop.door]?.at ?? '') >= stop.since)) writeStopCards(p, { ...cards, [stop.door]: { at: now.toISOString(), card } });
+}
+/** Sends what has not gone out, also on a tick with nothing to do. A post that fails leaves its card for the next tick. */
+export function sendStopCards(stateRoot: string, organ: string, post: (card: string, door: string) => boolean): void {
+  const p = stopCardsPath(stateRoot, organ), cards = readStopCards(p);
+  for (const [door, c] of Object.entries(cards)) if (c.card) { let sent = false; try { sent = post(c.card, door); } catch { /* the next tick */ } if (sent) { cards[door] = { at: c.at }; writeStopCards(p, cards); } }
+}
 export interface ActItem { readonly id: string; readonly why: string; /** the board coordinate the undo needs (r1 m3) */ readonly version?: string }
 export interface ActPort {
   /** run the door on one item · true = done · throws / false = not done (the row keeps the reason) · { ok, detail } = the door's own
@@ -36,30 +55,45 @@ export interface ActRow { readonly kind: 'act'; readonly organ: string; readonly
   /** REFUSAL-MEMORY: a thrown port / a timeout or signal (no exit code) — not remembered (the next tick retries) · still counts for the breaker */
   readonly transient?: true }
 
-/** The organ's act doors (mode: act) from coordinator-authority.yaml · a door without undo or a machine verify is refused (never act). */
+/** The organ's act doors (mode: act) from coordinator-authority.yaml · a door without undo or a machine verify is left out (never act). */
 export function loadActDoors(organ: string, path = AUTHORITY, scope = organ, demand?: number): ActDoor[] {
+  return readActDoors(organ, path, scope, demand).doors;
+}
+
+const toldLeftOut = new Set<string>();
+/** One row that cannot be read never takes the other doors with it (12-23: BRD's row stopped every TC door). It is left out, its reason is
+ *  in `leftOut`, and it is said once per process. An unreadable file still throws: then no door is known. */
+export function readActDoors(organ: string, path = AUTHORITY, scope = organ, demand?: number): { doors: ActDoor[]; leftOut: { id: string; why: string }[] } {
   const { parse } = require('yaml') as typeof import('yaml');
   const doc = parse(readFileSync(path, 'utf8')) as { organs?: Record<string, { decisions?: Record<string, Record<string, unknown>> }> };
-  const out: ActDoor[] = [];
+  const out: ActDoor[] = [], leftOut: { id: string; why: string }[] = [];
   for (const [id, d] of Object.entries(doc.organs?.[scope]?.decisions ?? {})) {
-    if (d.mode !== 'act') continue;
-    if (scope !== organ && d.owner !== organ) continue;
-    const guard = (n: unknown) => typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
-    const ceiling = d.owner === 'RUN-DOCTOR' ? guard(d.per_hour_ceiling) : undefined;
-    const per = ceiling === undefined ? judgeGuards(d)?.floor ?? d.per_hour_max : Math.min(ceiling, guard(d.per_hour_floor)); const undo = d.undo; const verify = d.verify; const door = d.door;
-    if (typeof per !== 'number' || !(per >= 0) || typeof undo !== 'string' || !undo || typeof verify !== 'string' || !/^(?:probe:[a-z][a-z0-9-]*:\S|kpi:[A-Za-z_][\w.:-]*\s*(?:<=|>=|==|<|>)\s*-?\d|[A-Za-z_][\w.]*\s*(?:<=|>=|==|<|>|\smeasured))/u.test(verify) || typeof door !== 'string' || !door.trim())
-      throw new Error(`coordinator-authority.yaml organs.${organ}.decisions.${id}: an act door needs door · per_hour_max · undo · a machine verify`);
-    // TRAIN-MANAGER-ACT-BODY: organs.<organ>.decisions also holds the act doors its sub-coordinators own (self-breach levers ·
-    // owner TRAIN-MANAGER / JUDGE-BUTLER) — validated here alike, but the organ runs only the doors it owns itself
-    if (typeof d.owner === 'string' && organId(d.owner) !== organId(organ)) continue;
-    let cap = per;
-    if (demand !== undefined) {
-      if (!Number.isSafeInteger(d.floor) || !Number.isFinite(d.per_fail) || !Number.isSafeInteger(per)) throw new Error(`Invalid demand cap for ${id}`);
-      cap = Math.min(per, Math.max(0, Number(d.floor), Math.ceil(demand * Number(d.per_fail))));
+    try {
+      if (d.mode !== 'act') continue;
+      if (scope !== organ && d.owner !== organ) continue;
+      const guard = (n: unknown) => typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+      const ceiling = d.owner === 'RUN-DOCTOR' ? guard(d.per_hour_ceiling) : undefined;
+      const per = ceiling === undefined ? judgeGuards(d)?.floor ?? d.per_hour_max : Math.min(ceiling, guard(d.per_hour_floor)); const undo = d.undo; const verify = d.verify; const door = d.door;
+      if (typeof per !== 'number' || !(per >= 0) || typeof undo !== 'string' || !undo || typeof verify !== 'string' || !/^(?:probe:[a-z][a-z0-9-]*:\S|kpi:[A-Za-z_][\w.:-]*\s*(?:<=|>=|==|<|>)\s*-?\d|[A-Za-z_][\w.]*\s*(?:<=|>=|==|<|>|\smeasured))/u.test(verify) || typeof door !== 'string' || !door.trim())
+        throw new Error(`coordinator-authority.yaml organs.${organ}.decisions.${id}: an act door needs door · per_hour_max · undo · a machine verify`);
+      // TRAIN-MANAGER-ACT-BODY: organs.<organ>.decisions also holds the act doors its sub-coordinators own (self-breach levers ·
+      // owner TRAIN-MANAGER / JUDGE-BUTLER) — validated here alike, but the organ runs only the doors it owns itself
+      if (typeof d.owner === 'string' && organId(d.owner) !== organId(organ)) continue;
+      let cap = per;
+      if (demand !== undefined) {
+        if (!Number.isSafeInteger(d.floor) || !Number.isFinite(d.per_fail) || !Number.isSafeInteger(per)) throw new Error(`Invalid demand cap for ${id}`);
+        cap = Math.min(per, Math.max(0, Number(d.floor), Math.ceil(demand * Number(d.per_fail))));
+      }
+      const rs = d.refusal_stop as { after?: unknown; hold_h?: unknown; to?: unknown } | undefined;
+      if (rs && !(Number.isSafeInteger(rs.after) && Number(rs.after) > 0 && Number.isFinite(rs.hold_h) && Number(rs.hold_h) > 0 && typeof rs.to === 'string' && rs.to)) throw new Error(`coordinator-authority.yaml organs.${organ}.decisions.${id}.refusal_stop: after, hold_h and to are required`);
+      out.push({ id, door, perHourMax: cap, undo, verify, ...(ceiling === undefined ? {} : { ceiling }), ...(rs ? { refusalStop: { after: Number(rs.after), holdH: Number(rs.hold_h), to: String(rs.to) } } : {}) });
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      leftOut.push({ id, why });
+      if (!toldLeftOut.has(why)) { toldLeftOut.add(why); console.error(`act door left out: ${why}`); }
     }
-    out.push({ id, door, perHourMax: cap, undo, verify, ...(ceiling === undefined ? {} : { ceiling }) });
   }
-  return out;
+  return { doors: out, leftOut };
 }
 
 export const actsPath = (stateRoot: string, organ: string): string => join(stateRoot, 'elan', 'organs', organ, 'acts.jsonl');
@@ -91,13 +125,20 @@ function withActLock<T>(dir: string, door: string, f: () => T): T | null {
 
 /** Run one act door on items (capped by the organ's own act rows in the last hour) · the undo file is written before any act. */
 export function runActDoor(o: { readonly stateRoot: string; readonly organ: string; readonly door: ActDoor; readonly items: readonly ActItem[]; readonly port: ActPort; readonly now: Date }):
-  { readonly acted: readonly ActRow[]; readonly capped: number; readonly undoFile: string | null; readonly busy?: true; readonly remembered?: number; readonly breaker?: true } {
+  { readonly acted: readonly ActRow[]; readonly capped: number; readonly undoFile: string | null; readonly busy?: true; readonly remembered?: number; readonly breaker?: true; readonly stopped?: DoorStop } {
   const p = actsPath(o.stateRoot, o.organ);
   const held = withActLock(dirname(p), o.door.id, () => runLocked(o, p));
   return held ?? { acted: [], capped: o.items.length, undoFile: null, busy: true };
 }
+/** The door's own refusal without what differs from item to item: its own name and the numbers. Codes stay, so two different ones never add up. */
+const refusalOf = (r: ActRow): string | null => / · door refused: (.+)$/u.exec(r.why)?.[1]?.replaceAll(r.item, '<cell>').replace(/\d+/gu, '#') ?? null;
 const itemKey = (id: string, version: string | undefined): string => `${id}@${version ?? ''}`;
-function runLocked(o: Parameters<typeof runActDoor>[0], p: string): { acted: ActRow[]; capped: number; undoFile: string | null; remembered?: number; breaker?: true } {
+/** Rows after the last `ok` entry (ES2022-compatible replacement for `Array#findLastIndex`). */
+const afterLastOk = (rows: readonly ActRow[]): ActRow[] => {
+  for (let i = rows.length - 1; i >= 0; i--) if (rows[i]!.ok) return rows.slice(i + 1);
+  return [...rows];
+};
+function runLocked(o: Parameters<typeof runActDoor>[0], p: string): { acted: ActRow[]; capped: number; undoFile: string | null; remembered?: number; breaker?: true; stopped?: DoorStop } {
   const since = o.now.getTime() - HOUR_MS;
   const ledger = readActs(p);
   const hour = ledger.filter(r => r.door === o.door.id && Date.parse(r.at) >= since);
@@ -105,6 +146,20 @@ function runLocked(o: Parameters<typeof runActDoor>[0], p: string): { acted: Act
   // REFUSAL-MEMORY: the hour's refusals — an item refused this hour waits for the next (a row without its version names the id on
   // every board) · a door that refused per_hour_max items this hour is broken for the hour (breaker · the rows carry the reason)
   // boundary: a refusal is remembered while it is younger than one hour (at > now − 60 min) — at exactly 60 min it is tried again
+  // REFUSED-THREE-TIMES-STOPS: the hourly memory below forgets, so the same refusal came back every hour (12-20 → 12-23: 197 cells, 1,190
+  // tries, all with one reason). Here the reason is counted over hold_h, and one success since then clears it.
+  // The ledger's order says what came after the success: the rows of one tick share one time.
+  const rs = o.door.refusalStop, own = ledger.filter(r => r.door === o.door.id), sinceOk = afterLastOk(own);
+  const recent = rs ? sinceOk.filter(r => !r.transient && Date.parse(r.at) > o.now.getTime() - rs.holdH * HOUR_MS) : [];
+  const stopOf = (rows: readonly ActRow[], waiting: number): DoorStop | undefined => {
+    if (!rs) return undefined;
+    const by = new Map<string, ActRow[]>();
+    for (const r of rows) { const k = r.transient ? null : refusalOf(r); if (k) by.set(k, [...(by.get(k) ?? []), r]); }
+    const hit = [...by].find(([, v]) => v.length >= rs.after);
+    return hit && { door: o.door.id, reason: hit[0], count: hit[1].length, since: hit[1][0]!.at, waiting, to: rs.to, sample: hit[1].slice(-rs.after).map(r => r.item) };
+  };
+  const before = stopOf(recent, o.items.length);
+  if (before) return { acted: [], capped: o.items.length, undoFile: null, stopped: before };
   const refused = hour.filter(r => !r.ok);
   if (refused.length >= o.door.perHourMax) return { acted: [], capped: o.items.length, undoFile: null, breaker: true };
   const sticky = refused.filter(r => !r.transient && Date.parse(r.at) > since);
@@ -139,6 +194,8 @@ function runLocked(o: Parameters<typeof runActDoor>[0], p: string): { acted: Act
     const row: ActRow = { kind: 'act', organ: o.organ, door: o.door.id, item: item.id, ok, why, verify: o.door.verify, undo: undoFile, at, version: item.version, ...(!ok && transient ? { transient: true as const } : {}) };
     appendFileSync(p, `${JSON.stringify(row)}\n`);
     acted.push(row);
+    const stopped = ok ? undefined : stopOf(acted.some(a => a.ok) ? afterLastOk(acted) : [...recent, ...acted], fresh.length - acted.length);
+    if (stopped) return { acted, capped: fresh.length - acted.length, undoFile, stopped, ...(remembered ? { remembered } : {}) };
   }
   return { acted, capped: fresh.length - take.length, undoFile, ...(remembered ? { remembered } : {}) };
 }
@@ -183,7 +240,8 @@ export function liveCellActPort(o: { readonly stateRoot?: string; readonly seat:
 }
 
 /** r1 m4: the yellow `prefix` cells whose title names one of the machine senders (`[<SENDER> mail#…`) — selected in the query, so
- *  person cells at the head never starve the machine backlog (read-only · features.sqlite). */
+ *  person cells at the head never starve the machine backlog (read-only · features.sqlite). A cell with a contract is left out: only the judge
+ *  closes it (12-22 and 12-23: 519 tries on 197 such cells, all refused, one process each, 200 seconds of the tick). */
 export function yellowMachineMailCells(stateRoot: string, prefix: string, senders: readonly string[], max: number, offset = 0): { id: string; title: string; version: string }[] {
   const p = join(stateRoot, 'release', 'features.sqlite');
   if (!existsSync(p) || !senders.length) return [];
@@ -191,8 +249,9 @@ export function yellowMachineMailCells(stateRoot: string, prefix: string, sender
   const db = new Database(p, { readonly: true });
   try {
     const like = senders.map(() => 'f.title LIKE ?').join(' OR ');
+    const open = db.query("SELECT 1 FROM pragma_table_info('assignments') WHERE name = 'goal_contract'").get() ? 'AND a.goal_contract IS NULL' : ''; // a ledger from before contracts has none
     return db.query(`SELECT f.id AS id, f.title AS title, a.version AS version FROM assignments a JOIN features f ON f.id = a.feature_id
-      WHERE a.status = 'yellow' AND f.id LIKE ? AND (${like}) ORDER BY a.updated_at ASC, f.id ASC, a.version ASC LIMIT ? OFFSET ?`).all(`${prefix}%`, ...senders.map(x => `[${x} mail#%`), max, offset) as { id: string; title: string; version: string }[];
+      WHERE a.status = 'yellow' ${open} AND f.id LIKE ? AND (${like}) ORDER BY a.updated_at ASC, f.id ASC, a.version ASC LIMIT ? OFFSET ?`).all(`${prefix}%`, ...senders.map(x => `[${x} mail#%`), max, offset) as { id: string; title: string; version: string }[];
   } finally { db.close(); }
 }
 

@@ -6,7 +6,7 @@ import { debug } from '../debug/log.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { FENCE_ROLES } from './hq.js';
-import { inventoryCrontab, listSchedules, openSchedulesDb, parseCronLine, readCrontab } from '../domains/schedule-registry.js';
+import { inventoryCrontab, listSchedules, openSchedulesDb, parseCronLine, readOperationalCrontab } from '../domains/schedule-registry.js';
 import { cronLaunchedActionsWithFence, listAllLoops, shellSegments, type LoopRegistryOptions } from '../loops/registry.js';
 
 export interface HostConfigResolveOpts {
@@ -150,7 +150,10 @@ export function hqFenceAudit(deps: {
   loopOptions?: LoopRegistryOptions;
   log?: typeof debug.log;
 } = {}): UnfencedCron[] {
-  const text = (deps.read ?? readCrontab)();
+  // FU-MAIN-7BA8B0EF95CC8D4AA570-2605 — the audit's source is the *installed operational* crontab:
+  // read through the exec axis (`crontab -l`), never through the isolated-universe schedule file,
+  // so a state stamp (ELANOUS_STATE_DIR / --test) cannot silence the audit with a false "unfenced 0".
+  const text = (deps.read ?? readOperationalCrontab)();
   const parsed = text.split('\n').map(raw => ({ raw, job: parseCronLine(raw) })).filter(
     (entry): entry is { raw: string; job: { cron: string; command: string } } => entry.job !== null,
   );

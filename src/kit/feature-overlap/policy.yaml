@@ -96,6 +96,7 @@ hot_file_split:
   owner: TC
   priority: P2
   max_cells_per_tick: 2
+  max_pairs: 40        # pairs one heat row keeps. Without a bound one file carried 13,425 of them and one day (12-22) wrote 379 MB.
 # HOT-FILE-SPLIT structure receipt (hot-split.ts splitStructureReceipt) — the proof a split cell's done criterion asks for:
 #   min_modules 2  «책임 단위 모듈 둘 이상»: one file left whole is not a split · the receipt also demands cycles 0
 split_receipt:

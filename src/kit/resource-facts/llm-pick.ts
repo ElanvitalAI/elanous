@@ -77,6 +77,8 @@ export interface PickInput {
   readonly order: readonly ResolvedModel[];
   readonly homes: (provider: string, account: string) => AccountHomes;
   readonly signals: (provider: string, account: string, homes: AccountHomes) => readonly HomeSignal[];
+  /** why this account may not run on the asked host (its login stays elsewhere) */
+  readonly elsewhere?: (provider: string, account: string) => string | null;
   readonly remoteHome: (provider: string, account: string) => string | null;
   readonly pace: Readonly<Record<string, { readonly pace: number | null; readonly state: string }>>;
   /** AUTHORING-PAYS-CREDITS: the per-use payment rule (author) · absent = the ordinary rule. */
@@ -166,9 +168,11 @@ export function pickLlm(input: PickInput): PickResult {
       const homes = input.homes(p, name);
       const j = judgeAccount(a, llmUse, input.signals(p, name, homes));
       let verdict = j.verdict; let why = j.why;
+      const away = input.elsewhere?.(p, name) ?? null;
+      if (away) { verdict = 'refused'; why = away; }
       if (creditPay && verdict !== 'refused') { verdict = 'credits'; why = creditPay; }
       const home = p !== 'openai-codex' ? null : isLocal(input.host) ? homes.homes[0] ?? null : input.remoteHome(p, name);
-      if (verdict !== 'refused' && p === 'openai-codex' && !home) { verdict = 'refused'; why = `no local CODEX_HOME holds a login of ${name}${homes.mismatched.length ? ` (another account in ${homes.mismatched.join(', ')})` : ''}`; }
+      if (verdict !== 'refused' && p === 'openai-codex' && !home) { verdict = 'refused'; why = isLocal(input.host) ? `no local CODEX_HOME holds a login of ${name}${homes.mismatched.length ? ` (another account in ${homes.mismatched.join(', ')})` : ''}` : `no verified CLI-mirror home for ${name} on ${input.host}`; }
       candidates.push({ provider: p, account: name, model: step.model, verdict, why, usedPercent: j.usedPercent, signalAge: j.signalAge, signalState: j.signalState });
       if (verdict === 'refused') continue;
       const pace = input.pace[key];
@@ -177,7 +181,7 @@ export function pickLlm(input: PickInput): PickResult {
         pace: pace ? { pace: pace.pace, state: pace.state } : null, candidates };
     }
   }
-  return refused(`nothing may run ${roleUse}${want ? ` on ${want}` : ''} now — ${candidates.map(c => `${c.provider}${c.account ? `:${c.account}` : ''} ${c.why}`).join(' · ')}`);
+  return refused(`nothing may run ${roleUse}${want ? ` on ${want}` : ''}${isLocal(input.host) ? '' : ` on host ${input.host}`} now — ${candidates.map(c => `${c.provider}${c.account ? `:${c.account}` : ''} ${c.why}`).join(' · ')}`);
 }
 
 // ── live ports ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -206,6 +210,13 @@ export function remoteMirrorHome(account: string): string {
   const { CODEX_OWNER_MIRROR_RELATIVE_PATH } = require('../../oauth/codex-owner-mirror.js') as typeof import('../../oauth/codex-owner-mirror.js');
   const root = `$HOME/.elanous/${dirname(CODEX_OWNER_MIRROR_RELATIVE_PATH)}`;
   return account === 'default' ? `${root}/codex-default` : `${root}/codex-accounts/${account}`;
+}
+
+/** A path is usable only when the guardian's host probe actually observed its login. */
+export function remoteMirrorHomeIfPresent(account: string, probe: import('../credential-keeper/remote-mirror.js').RemoteProbe | null, nowMs: number): string | null {
+  const row = probe?.accounts.find(a => a.account === account);
+  if (!row?.auth || row.refresh || row.expiresAt === null || row.expiresAt <= nowMs || row.consumerIssue || (row.consumerExpiresAt !== undefined && (row.consumerExpiresAt === null || row.consumerExpiresAt <= nowMs))) return null;
+  return remoteMirrorHome(account);
 }
 
 export interface LivePickOptions { readonly use: PickUse; readonly tier?: PickTier; readonly provider?: string | null; readonly account?: string | null; readonly host?: string | null; readonly now?: Date }
@@ -244,8 +255,14 @@ export function livePick(o: LivePickOptions): PickResult {
       if (remoteHandHqEln()) throw error;
       pace = {};
     }
+    let remoteProbe: import('../credential-keeper/remote-mirror.js').RemoteProbe | null | undefined;
     return pickLlm({ use: o.use, tier, provider: o.provider ?? null, account: o.account ?? null, host: o.host ?? null, decision, phase, order,
-      homes, signals, remoteHome: (p, a) => (p === 'openai-codex' ? remoteMirrorHome(a) : null), pace,
+      elsewhere: (p, a) => p !== 'openai-codex' ? null : (require('./codex-account-refusal.js') as typeof import('./codex-account-refusal.js')).codexOwnerOnlyRefusal(a, isLocal(o.host ?? null) ? undefined : o.host!),
+      homes, signals, remoteHome: (p, a) => {
+        if (p !== 'openai-codex' || isLocal(o.host ?? null)) return null;
+        if (remoteProbe === undefined) remoteProbe = (require('../credential-keeper/remote-mirror.js') as typeof import('../credential-keeper/remote-mirror.js')).remoteMirrorProbe(o.host!, 10);
+        return remoteMirrorHomeIfPresent(a, remoteProbe, now.getTime());
+      }, pace,
       payment: (p, u) => dec.decideUsePayment(decision, { provider: p, use: u }),
       payerCurve: (p) => { try { return (require('./llm-mix.js') as typeof import('./llm-mix.js')).livePayerCurve(p, now.getTime()); } catch { return 1; } } });
   } catch (e) {

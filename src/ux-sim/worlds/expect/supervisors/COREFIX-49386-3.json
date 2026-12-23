@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/COREFIX-49386-3":{"expect":"green","greenSince":"COREFIX-49386","reason":"The release map names cut-bound receipts and the Windows failure hold."}}}

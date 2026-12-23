@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SEAT-ASSIGN-ALERTS-TO-ASSIGNER-REPAIR": {
+      "expect": "green",
+      "greenSince": "SEAT-ASSIGN-ALERTS-TO-ASSIGNER-REPAIR",
+      "reason": "Original C1/E1/U1 proof and three shipped tick regressions."
+    }
+  }
+}

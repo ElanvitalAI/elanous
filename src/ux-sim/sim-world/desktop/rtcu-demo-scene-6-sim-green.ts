@@ -87,6 +87,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return {
           async deploy() { deployments++; },
           async *run() { executions++; yield* rows.map(row => JSON.stringify(row)); },
+          async stop() { return true; },
           async fetch(files) {
             for (const file of files) writeFileSync(join(dir, file), file === 'timeline.json' ? JSON.stringify(timeline) : frame);
           },

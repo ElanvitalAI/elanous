@@ -43,7 +43,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     symlinkSync(join(root, 'versions', 'B'), join(root, 'next'));
     renameSync(join(root, 'next'), current);
     const spawned: unknown[] = [];
-    const common = { goals: [{ goal: 'Verify batch version pin' }], kind: 'child-harness', host: liveBatchHost(), policy: loadFleetBatchPolicy(), hqHost: null };
+    const common = { goals: [{ goal: 'Verify batch version pin' }], kind: 'child-harness', host: { ...liveBatchHost(), cpus: 8, load1: 0, totalRamMb: 32_768, freeRamMb: 32_768 }, policy: loadFleetBatchPolicy(), hqHost: null };
     const result = await runFleetBatch({ ...common, startVersionRoot: plan.startVersionRoot, fleet: {
       spawn: async (request) => { spawned.push(request.params?.startVersionRoot); return { ok: false, refused: 'captured', selection: null }; },
       collect: async () => ({ refused: 'captured' }), stop: async () => ({ ok: false, refused: 'captured' }),

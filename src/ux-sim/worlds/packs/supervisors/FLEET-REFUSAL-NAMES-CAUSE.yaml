@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: FLEET-REFUSAL-NAMES-CAUSE, module: src/ux-sim/sim-world/supervisors/FLEET-REFUSAL-NAMES-CAUSE.ts }
+fixtures: {}

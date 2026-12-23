@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-49709-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Bounded steward repairs, owner fencing and durable treatment recovery"
+    }
+  }
+}

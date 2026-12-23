@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48722-1": {
+      "expect": "green",
+      "greenSince": "COREFIX-48722",
+      "reason": "The contracted ID runs the doorless RX expectation and changed-pack guard proof."
+    }
+  }
+}

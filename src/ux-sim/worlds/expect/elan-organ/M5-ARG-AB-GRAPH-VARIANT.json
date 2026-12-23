@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M5-ARG-AB-GRAPH-VARIANT": {
+      "expect": "green",
+      "reason": "A paired graph variant is measured and invalid, flat and over-budget adjustments are rejected or rolled back.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

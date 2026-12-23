@@ -46,6 +46,16 @@ test('pins E1 regressions: ceo-mark leak, missing DIRECTOR split, and dropped #4
   const retroCheck = await verifyLiaisonMerge48109(withoutRetro, liaisonMapPath);
   expect(retroCheck.ok).toBe(false);
   expect(retroCheck.failures).toContain('missing-48109:OP-retro');
+
+  const wrongOwner = raw.replace('owner: RUN-DOCTOR, kpi: open_pr_inventory', 'owner: DSP, kpi: open_pr_inventory');
+  expect(wrongOwner).not.toBe(raw);
+  const ownerCheck = await verifyLiaisonMerge48109(wrongOwner, liaisonMapPath);
+  expect(ownerCheck.failures).toContain('missing-48237:kpi-tree-open_pr_inventory');
+
+  const missingKpi = raw.replace('pr_age_p90_h: at_most,', '');
+  expect(missingKpi).not.toBe(raw);
+  const kpiCheck = await verifyLiaisonMerge48109(missingKpi, liaisonMapPath);
+  expect(kpiCheck.failures).toContain('missing-48237:RUN-DOCTOR-kpi-pr_age_p90_h');
 });
 
 test('pack YAML and expect JSON register supervisors/GOAL-SMALLFIX-1219-48109-PROOF cleanly', () => {

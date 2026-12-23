@@ -202,7 +202,7 @@ describe('worker-client — budget and wedge rule (a stand-in worker file)', () 
     ].join('\n'));
     const policy = { ...FALLBACK_HQ_GATE_POLICY, workerWedgeMs: 150 };
     const ended: string[] = [];
-    const r = createWorkerRunner(() => policy, { url: new URL(`file://${file}`), log: (e, f) => { ended.push(`${e}:${String(f.why)}`); } });
+    const r = createWorkerRunner(() => policy, { url: new URL(`file://${file}`), log: (e, f) => { if (e !== 'walk-timeout') ended.push(`${e}:${String(f.why)}`); } });
     try {
       expect(await r.run({ query: 'work-next', seat: 'A', json: false }, 3000)).toMatchObject({ code: 3, stdout: 'ok A\n' });
       await expect(r.run({ query: 'work-next', seat: 'SLOW', json: false }, 50)).rejects.toThrow('no answer in 50 ms');

@@ -16,3 +16,5 @@ busy_timeout_ms: 250
 # ELS-LS-HQ-CACHE-1: a remote host that probed offline is not probed again until this many milliseconds pass.
 # A host that answered is read again on the next ledger pass.
 host_probe_ttl_ms: 60000
+# WORKER-WATCH-RETENTION: how long worker_watch rows for finished workers are kept before cleanup.
+watch_keep_hours: 24

@@ -33,6 +33,7 @@ test('chat focus + three terminals in the strip; focusing a terminal swaps them 
   await act(async () => { tree = create(render(base, 1180, 900)); });
   expect(roles()).toEqual({ [CHAT_CELL_ID]: 'focus', t1: 'strip-mini', t2: 'strip-mini', t3: 'strip-mini' });
   expect(mounts.sort()).toEqual([CHAT_CELL_ID, 't1', 't2', 't3']);
+  expect(tree!.root.findAll((n) => n.props['data-cell-scaled'] === 'true').length).toBe(3); // the strip cells, not the focus
   await act(async () => tree!.update(render(focusCell(base, 't2'), 1180, 900)));
   expect(roles()).toMatchObject({ t2: 'focus', [CHAT_CELL_ID]: 'strip-mini' });
   expect(mounts.length).toBe(4); // nothing mounted again

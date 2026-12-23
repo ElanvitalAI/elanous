@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HARVEST-ASKS-ONLY-WHAT-LANDED": {
+      "expect": "green",
+      "greenSince": "2026-12-24 HARVEST-ASKS-ONLY-WHAT-LANDED",
+      "reason": "The harvest asks GitHub about a claimed pull request only after main has it, once or twice, and never about those that wait."
+    }
+  }
+}

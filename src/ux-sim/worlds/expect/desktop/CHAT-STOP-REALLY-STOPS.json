@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-STOP-REALLY-STOPS": {
+      "expect": "green",
+      "greenSince": "CHAT-STOP-REALLY-STOPS",
+      "reason": "Stop pressed while a command runs ends the answer within one second, the command does not finish, and the next message is answered. A Stop sent as a request by an older app does the same."
+    }
+  }
+}

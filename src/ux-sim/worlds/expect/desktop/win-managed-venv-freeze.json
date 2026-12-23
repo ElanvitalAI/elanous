@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-MANAGED-VENV-FREEZE-BEFORE-REPLACE": {
+      "expect": "green",
+      "greenSince": "2026-12-17 WIN-MANAGED-VENV-FREEZE-BEFORE-REPLACE",
+      "reason": "doctor --fix records the old managed venv's pip freeze next to it before the swap, names the packages outside requirements-python.txt, and a failed freeze never blocks the repair."
+    }
+  }
+}

@@ -132,6 +132,7 @@ export interface Facts {
   risk: Snapshot;
   overloadedHosts: string[];
   throughputAt: string | null;
+  landsSource?: string;
   /** PIPELINE-STAGE-CAPACITY-OWNER: this tick's stage throughput table (absent = not measured this tick) */
   capacity?: StageTable;
   refusalPurpose?: string;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-49766-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Real weekly stages preserve incomplete, unmatchable and legacy evidence."
+    }
+  }
+}

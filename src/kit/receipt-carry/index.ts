@@ -27,7 +27,7 @@ type Policy = {
 type Input = {
   repo: string; pr: number; oldHead: string; newHead: string; kind: string; policy?: Policy;
   mainRange?: { from: string; to: string };
-  check?: string; stateRoot?: string; waiverReason?: string; baseline?: boolean; recordedPatchId?: string;
+  inspectOnly?: boolean; reserve?: boolean; check?: string; stateRoot?: string; waiverReason?: string; baseline?: boolean; recordedPatchId?: string;
 };
 type Evidence = {
   sameOwnChange: 'patch-id' | 'own-lines' | 'clean-merge' | 'irrelevant-descendant' | 'same-head' | null;
@@ -97,17 +97,21 @@ function auditRow(root: string, pr: number, head: string, ref: string, odi: stri
   finally { pendingAudits.delete(audit); }
 }
 
-function rerunKey(pr: number, head: string, check: string) {
-  return createHash('sha1').update(JSON.stringify(['win', pr, head, check])).digest('hex');
+function rerunKey(pr: number, head: string, check: string, runner = false) {
+  return createHash('sha1').update(JSON.stringify([runner ? 'win-runner' : 'win', pr, head, check])).digest('hex');
 }
 
 // Only a validated exact receipt can supply a machine verdict. Audit rows never grant admission.
 export function recordWinReplay(root: string, pr: number, head: string, check: string, result: string) {
-  const odi = rerunKey(pr, head, check);
-  const rows = readReceiptRows(receiptLedgerPath(root));
-  const request = rows.reverse().find(r => r?.kind === 'carry' && r.odi === odi && r.status === 'rerun');
-  if (!request || rows.some(r => r?.odi === odi && r.status === suppressed)) return;
-  auditRow(root, pr, head, String(request.ref), odi, suppressed, `${suppressed} · prior=${result} · ${request.why}`);
+  for (const runner of [false, true]) {
+    const odi = rerunKey(pr, head, check, runner);
+    const rows = readReceiptRows(receiptLedgerPath(root));
+    const request = rows.reverse().find(r => r?.kind === 'carry' && r.odi === odi && r.status === 'rerun');
+    if (!request) continue;
+    const why = `${suppressed} · prior=${result} · ${request.why}`;
+    if (rows.some(r => r?.odi === odi && r.status === suppressed && r.why === why)) continue;
+    auditRow(root, pr, head, String(request.ref), odi, suppressed, why);
+  }
 }
 
 function diffNames(git: ReturnType<typeof gitAt>, from: string, to: string): string[] {
@@ -376,10 +380,12 @@ export function carryReceipt(input: Input): Decision {
   try {
     const root = input.stateRoot ?? effectiveInstanceRoot();
     if (kind === 'win' && failure === ownDiff && rerun) {
+      // Admission, fingerprints and the pre-write check must not spend the runner's reservation.
+      if (input.inspectOnly) return { verdict, why, evidence };
       const positive = (n: number) => Math.max(1, Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(n) || 1));
       const limit = positive(rerun.limit);
       const windowMs = positive(rerun.window_seconds) * 1000;
-      const odi = rerunKey(pr, newHead, input.check ?? winCheck);
+      const odi = rerunKey(pr, newHead, input.check ?? winCheck, input.reserve === true);
       const outcome = auditRow(root, pr, newHead, oldHead, odi, verdict, why, { limit, windowMs });
       if (outcome.twin) {
         const cause = `${suppressed} · prior=rerun · ${outcome.id} · ${why}`;

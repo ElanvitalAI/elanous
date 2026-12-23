@@ -18,3 +18,6 @@ sites:
   plugin-hook: 200
   # An MCP stdio server gets time to flush its own state on shutdown (McpClientOptions.shutdownGraceMs overrides).
   mcp-dispose: 5000
+  # `fleet batch`: stop every body, take the last copy of its work, write the result. On 12-23 a stopped batch was cut at 4.5 s and left no result,
+  # so HQ could not tell what its body had done. Inside the two minutes a cloud gives a server it takes back.
+  fleet-batch: 60000

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-LAUNCH-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FLEET-LAUNCH-DOOR",
+      "reason": "A goal without input, a cell somebody already works, an installed build without the commit the goal needs and a host without room are answered before a body starts, each by its own code. The host's own faults send the goal to another host and spend no attempt."
+    }
+  }
+}

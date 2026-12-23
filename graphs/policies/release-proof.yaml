@@ -39,4 +39,4 @@ notes:
   not_yet:
     # 12-22 real Mac and Windows runs: a replay stops at the first button (cell BROWSER-RECIPE-RUN-APPROVAL · 0.4.25).
     - say: Replaying a recorded browser demonstration or recipe.
-      match: '\b(?:re-?play\w*|re-?run\w*|repeat\w*|run\w* (?:them|it) again)\b[^.]*\b(?:recipe|demonstration|recording)|\b(?:recipe|demonstration|recording)s?\b[^.]*\b(?:re-?play\w*|re-?run\w*|repeat\w*|again)\b'
+      match: '\b(?:re-?play\w*|re-?run\w*|repeat\w*|run\w*)\b[^.]*\b(?:recipe|demonstration|recording)|\b(?:recipe|demonstration|recording)s?\b[^.]*\b(?:re-?play\w*|re-?run\w*|repeat\w*|run\w*|again)\b'

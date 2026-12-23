@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SMART-RECEIPT-GAPS-E4
+    module: src/ux-sim/sim-world/supervisors/smart-receipt-gaps-e4.ts
+  - id: GOAL-LAND-REPAIR-51530-PROOF
+    module: src/ux-sim/sim-world/supervisors/smart-receipt-gaps-e4.ts

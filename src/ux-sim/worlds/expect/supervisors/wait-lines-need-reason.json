@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WAIT-LINES-NEED-REASON": {
+      "expect": "green",
+      "reason": "New or modified wait lines without a reason comment fail red while legacy wait lines stay green.",
+      "greenSince": "2026-12-22 WAIT-LINES-NEED-REASON"
+    }
+  }
+}

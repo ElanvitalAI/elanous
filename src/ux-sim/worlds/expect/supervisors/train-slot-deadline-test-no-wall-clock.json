@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/TRAIN-SLOT-DEADLINE-TEST-NO-WALL-CLOCK":{"expect":"green","cell":"TRAIN-SLOT-DEADLINE-TEST-NO-WALL-CLOCK","reason":"A simulated process ignores TERM and is killed within the one deadline on a logical clock.","greenSince":"2026-12-22 TRAIN-SLOT-DEADLINE-TEST-NO-WALL-CLOCK"}}}

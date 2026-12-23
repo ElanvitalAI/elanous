@@ -17,11 +17,12 @@ test('solo TS7053 ripple → culprit once; probe failures, a lost hold row and a
       expect(await simWorldScenarios[0]!.run({ universeRoot, seed, recorder } as unknown as SimWorldScenarioContext)).toEqual({ ok: true });
     }
     const seen = events.get('observed') as Record<string, Record<string, unknown>>;
-    expect(seen.ts7).toMatchObject({ status: 'done', culprits: [46892], holds: 0 });
-    expect(seen.probeThrow).toMatchObject({ culprits: [] });
+    expect(seen.ts7).toMatchObject({ status: 'done', culprits: [46892], culpritRows: 1, culpritHeads: [[46892, '0bd17f10c304']], holds: 0 });
+    expect(seen.ts18).toMatchObject({ status: 'done', culprits: [46892], culpritRows: 1, culpritHeads: [[46892, '0bd17f10c304']], holds: 0 });
+    expect(seen.probeThrow).toMatchObject({ culprits: [], culpritRows: 0 });
     expect(seen.probeThrow!.status).not.toBe('done');
-    expect(seen.probeUnmeasured).toMatchObject({ culprits: [], holds: 1 });
-    expect(seen.holdLost).toMatchObject({ status: 'failed', culprits: [], holds: 0 });
+    expect(seen.probeUnmeasured).toMatchObject({ culprits: [], culpritRows: 0, holds: 1, classifyHolds: 1 });
+    expect(seen.holdLost).toMatchObject({ status: 'failed', culprits: [], culpritRows: 0, holds: 0 });
     expect(seen.reride).toEqual({ concurrent: [true, true], restarted: true, newHead: false, rides: 0 });
     expect(done.length).toBe(8);
     expect(done.every((d) => d.pass === true)).toBe(true);

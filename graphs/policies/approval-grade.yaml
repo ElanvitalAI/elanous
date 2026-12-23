@@ -1,0 +1,13 @@
+# Work that HQ never calls reversible, whatever a graph declares. Used only to make a grade stricter.
+# Added to irreversible_action_kinds in errand-autonomy.yaml. English words match whole, with the endings s, es, d, ed, ing.
+words:
+  send: [mail, email, message, post, publish, share, send, sent, sending, notify, upload, submit, deploy, release, invite, tweet, 발송, 전송, 보내, 게시, 공유, 메일, 메시지, 업로드, 제출, 배포, 초대]
+  payment: [pay, paid, payment, transfer, purchase, purchasing, refund, charge, charging, buy, checkout, wire, remit, 송금, 결제, 구매, 환불, 이체, 입금, 출금, 주문]
+  deletion: [delete, deleting, deletion, remove, removing, erase, purge, rm, rmdir, unlink, truncate, drop, 삭제, 제거, 지우, 폐기]
+  signoff: [signoff, sign-off, sign off, approve expense, sign document, 결재, 서명, 지출 승인]
+  permission: [permission, access, grant, revoke, chmod, chown, sudo, 권한, 접근]
+  secrets: [secret, credential, password, token, 비밀, 자격증명]
+# A step that runs a script, a prompt, a handler or a capability is unknown work, so an approval in front of it is irreversible.
+# Only the steps named here, in this very file of this repository, are known. A copy of the graph elsewhere is not.
+known_steps:
+  graphs/lecture/lecture-note.yaml: [render, html, pdf] # the author's own note: pictures, page and PDF can be made again

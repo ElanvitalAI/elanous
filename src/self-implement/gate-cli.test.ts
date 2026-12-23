@@ -1018,8 +1018,9 @@ describe('runSelfGateCli', () => {
         runModelHardcodeGate: () => 0, runDaemonPortGate: () => 0,
       });
       expect(new Set(ran.flat())).toEqual(new Set(paths));
-      expect(result.importerTestsAdded).toEqual([paths[GATE_CALLER_TEST_LIMIT]]);
-      expect(result.lines).toContain(`importer tests added: 1 (reason=changed-source-importer · ${paths[GATE_CALLER_TEST_LIMIT]})`);
+      expect(result.importerTestsAdded).toEqual(['test/scripts-consumer-30.test.ts']);
+      expect(result.lines).toContain('importer tests added: 1 (reason=changed-source-importer · test/scripts-consumer-30.test.ts)');
+      expect(result.lines.some((line) => line.includes('caller test cap exceeded — not run'))).toBe(false);
       expect(result.lines).toContain('unrun importer tests: 0; unresolved relative specifiers: 0');
       expect(result.exitCode).toBe(0);
     } finally { fixture.dispose(); }

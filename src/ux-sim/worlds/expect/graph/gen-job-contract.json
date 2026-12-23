@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/GEN-JOB-CONTRACT": {
+      "expect": "green",
+      "reason": "Generation lifecycle and failover are verified with fake devices.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

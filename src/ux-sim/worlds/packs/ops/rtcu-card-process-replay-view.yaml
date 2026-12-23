@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: RTCU-CARD-PROCESS-REPLAY-VIEW
+    module: src/ux-sim/sim-world/ops/rtcu-card-process-replay-view.ts

@@ -236,7 +236,8 @@ async function stageSlots(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   // ALL5 — test · impl · release live: queue surge -> step up, failure surge -> step down, host/gh bounds, consumer reads & per-stage waitP50.
   const allRows: unknown[] = [];
   let allSnap: StageSlotsSnapshot | null = null;
-  const gateHosts = [host('gate-a'), host('gate-b')];
+  // test-lane room = cores ÷ cores_per_slot (PREGATE-CEILING-FROM-DEMAND-V2 cc52fc44): 16 cores → 4 slots a host, so 2 hosts leave room for the step to 8
+  const gateHosts = [host('gate-a', { ncpu: 16 }), host('gate-b', { ncpu: 16 })];
   const mkHandHost = (name: string, capacity: number) => host(name, { capacity, active: 0 });
   const handHosts = [mkHandHost('hand-a', 6), mkHandHost('hand-b', 6)];
   const mkLandRow = (atMs: number, waiting: number, cap: number, done: number) => ({ at: iso(atMs), stage: 'land', waiting, cap, done, refused: {} });

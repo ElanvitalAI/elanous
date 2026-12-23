@@ -46,7 +46,7 @@ try {
   ]);
   const logsCfg = cfgMod.getUserConfig().logs;
   storeMod.setLogInstanceName(logsCfg.instanceName);
-  const offStore = storeMod.registerLogStoreSink((s) => dbgMod.debug.registerSink(s), 'autopilot', logsCfg.retention);
+  const offStore = storeMod.registerLogStoreSink((s) => dbgMod.debug.registerSink(s), 'autopilot', storeMod.LOG_RETENTION_DEFAULTS);
   if (offStore) process.on('exit', offStore);
 } catch { /* fail-soft — 파일 트레일이 진실원 */ }
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PREPARE-REMOTE-KEEP-FAIL-LOG-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Duplicate cuts preserve complete logs before cleanup and Nexus failures precede installer noise."
+    }
+  }
+}

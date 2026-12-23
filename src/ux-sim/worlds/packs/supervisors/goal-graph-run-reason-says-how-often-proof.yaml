@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-GRAPH-RUN-REASON-SAYS-HOW-OFTEN-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-graph-run-reason-says-how-often-proof.ts

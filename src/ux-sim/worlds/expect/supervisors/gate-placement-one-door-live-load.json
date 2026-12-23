@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GATE-PLACEMENT-ONE-DOOR-LIVE-LOAD": {
+      "expect": "green",
+      "greenSince": "SCENE-AUTHOR-049B2BECFC60EA73E2854F34",
+      "reason": "Synthetic guardian load drives gate desk, heavy remote, tsc and review placement through live doors."
+    },
+    "supervisors/GOAL-LAND-REPAIR-49204-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 LAND-REPAIR-49204",
+      "reason": "All four placement doors choose idle and landing requires a green receipt for the repaired head."
+    }
+  }
+}

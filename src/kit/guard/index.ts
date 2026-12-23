@@ -4,6 +4,5 @@ export * from './check.js';
 export * from './audit-sink.js';
 export * from './host-lease-policy.js';
 export * from './host-lease.js';
-export * from './placement-shadow.js';
 export * from './secret-exposure-scan.js';
 export * from './types.js';

@@ -29,6 +29,10 @@ rpo:
   # 12-13 11:xx it ran 31–38 min behind (the t1 trigger was cap-deferred 25 of 40 windows) and only a mail reached GUARDIAN.
   mirror_min: 30              # P1 fed-health row past this
   mirror_p0_min: 45           # P0 (telegram) past this
+# A daily or 4-hour link that meets another run's lock asks once more after this many minutes. 12-23 08:35 KST the 4-hour link met the
+# 30-minute one (it takes about 5 minutes), failed at once, and the next try was 4 hours away.
+lock:
+  retry_after_min: 5
 mirror:
   recovery: # [value, minimum, maximum], clamped on read; no machine identity in code
     nice: [19, 1, 19]

@@ -1,0 +1,35 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-E1
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-E1-SILENT
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-E2
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-E3
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-E4
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-E5
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-E6
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-E7
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-E8
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-POOL-FILE-LOST
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-UNSAVED
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-CONDUCTOR
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-BASE-CHANGED
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-ROOM-SHORT
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-IMAGE-UNPROVEN
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts

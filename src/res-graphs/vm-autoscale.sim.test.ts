@@ -21,7 +21,8 @@ const jevFollowsRule: JevAsk = async (state) => {
   return { ok: true, probabilities: { [rule]: 0.9, keep: 0.1 }, threshold: JEV_THRESHOLD, model: 'sim' };
 };
 
-interface Vm { ncpu: number; load1: number; source?: string | null; startFails?: boolean; keepOn?: boolean; stopGuardDeny?: boolean; hq?: boolean }
+interface Vm { ncpu: number; load1: number; source?: string | null; startFails?: boolean; keepOn?: boolean; stopGuardDeny?: boolean; hq?: boolean;
+  market?: 'spot' | 'fixed'; evidence?: 'missing' | 'expired'; noMajorReason?: boolean }
 interface Opts {
   running?: Record<string, Vm>;
   stopped?: Record<string, Vm>;
@@ -50,8 +51,15 @@ function world(o: Opts) {
     meterLedger: () => meter.join('\n'),
     hostFacts: () => {
       if (o.factsOff) throw new Error('world registry unreachable (gcp4 resize)');
-      return Object.entries(vms).map(([host, v]): HostLoad => ({ host, ncpu: v.ncpu, load1: v.state === 'running' ? v.load1 : null,
-        loadAt: v.state === 'running' ? now.toISOString() : null, hq: v.hq === true, healthy: true, gate: true, startable: !v.hq }));
+      return Object.entries(vms).map(([host, v]): HostLoad => {
+        const justification = v.evidence === 'missing' ? undefined : {
+          workKind: 'land', spotUnfitReason: 'non-resumable writer', reviewDate: v.evidence === 'expired' ? '2026-12-14' : '2026-12-16',
+          ...(!v.noMajorReason ? { majorReason: 'local repair' } : {}),
+        };
+        return { host, ncpu: v.ncpu, load1: v.state === 'running' ? v.load1 : null,
+          loadAt: v.state === 'running' ? now.toISOString() : null, hq: v.hq === true, healthy: true, gate: true,
+          preemptible: v.market === 'spot', ...(justification ? { justification } : {}), startable: !v.hq && v.market !== 'spot' };
+      });
     },
     leases: () => o.keepLease ? [{ host: o.keepLease, id: 'L-keep', state: 'active', reason: 'keep: rehearsal tonight', endsAt: '2027-01-01T00:00:00Z', requester: 'OP', local: false } as ReturnType<AutoscaleDeps['leases']>[number]] : [],
     jev: o.ask ?? jevFollowsRule,
@@ -80,7 +88,7 @@ function world(o: Opts) {
     const pressure = o.pressure ? o.pressure[Math.min(tickN, o.pressure.length - 1)] : false; tickN += 1;
     write(join(root, 'vm-roster/snapshot.json'), { ts: now.toISOString(), vms: Object.entries(vms).filter(([, v]) => v.state === 'running')
       .map(([host]) => ({ host, name: `elanous-${host}`, provider: 'aws', status: 'running', type: 'r7i.4xlarge', inMap: true, protect: false, hourlyUsd: 1.28, signal: '' }) as AutoscaleFacts['vms'][number]) });
-    write(join(stateRoot, 'loop-agents/guardian/stage-slots.json'), { at: now.toISOString(), stages: { land: { kpi: { waitPerSlot: pressure ? 5 : 0 }, blocked: pressure ? 'host-room' : null } } });
+    write(join(stateRoot, 'loop-agents/guardian/stage-slots.json'), { at: now.toISOString(), stages: { land: { localRoom: 0, queueDepth: pressure || Object.values(vms).some(v => v.load1 >= v.ncpu * deps.policy.pressure.hostLoadPerCpuMin) ? 1 : 0, kpi: { waitPerSlot: pressure ? 5 : 0 }, blocked: pressure ? 'host-room' : null } } });
     const path: string[] = []; const outcomes: Record<string, string> = {}; const visits: Record<string, number> = {}; let node = graph.entry_node;
     while (!graph.terminal_nodes.includes(node)) {
       const spec = graph.nodes.find(n => n.node_id === node)!;
@@ -97,7 +105,7 @@ function world(o: Opts) {
   const windows = async (n: number) => { let r = await tick(); for (let i = 1; i < n; i++) { advance(); r = await tick(); } return r; };
   const events = () => readFileSync(join(root, 'vm-autoscale/events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   const acts = () => calls.filter(c => /^(start|stop):/.test(c));
-  return { deps, vms, calls, acts, incidents, read, tick, advance, windows, events };
+  return { root, deps, vms, calls, acts, incidents, read, tick, advance, windows, events };
 }
 
 const idle = (extra: Partial<Vm> = {}): Vm => ({ ncpu: 16, load1: 0.4, ...extra });
@@ -229,4 +237,52 @@ test('A15 Jev unsure (top 0.55 < 0.7) → keep, recorded · no VM action', async
   const r = await w.windows(4);
   expect([r.outcomes.decide, w.acts()]).toEqual(['keep', []]);
   expect(w.read('decision.json')).toMatchObject({ decidedBy: 'jev-low-confidence', choice: 'keep' });
+});
+
+test('A16 pressure keeps an existing VM when its start evidence is expired or absent', async () => {
+  for (const evidence of ['expired', 'missing'] as const) {
+    const w = world({ running: { gcp3: idle({ evidence }) }, pressure: [true] });
+    await w.windows(5);
+    expect(w.acts()).toEqual([]);
+    expect(w.read('candidates.json').candidates[0].deny).toStartWith('work is waiting');
+  }
+});
+
+test('A17 a running spot VM does not count as fixed capacity; an existing fixed VM does', async () => {
+  const spotOnly = world({ running: { gcp3: { ...busy, market: 'spot' } },
+    stopped: { aws2: idle({ noMajorReason: true }) }, pressure: [true] });
+  await spotOnly.windows(2);
+  expect(spotOnly.acts()).toEqual(['start:aws2']);
+
+  const fixedPresent = world({ running: { gcp3: busy }, stopped: { aws2: idle({ noMajorReason: true }) }, pressure: [true] });
+  await fixedPresent.windows(2);
+  expect(fixedPresent.acts()).toEqual([]);
+  expect(fixedPresent.read('candidates.json').candidates.find((c: { host: string }) => c.host === 'aws2').deny)
+    .toBe('Fixed VM needs local deficit, current spot-unfit evidence and a major reason for additional capacity');
+});
+
+test('A18 cross-month running fleet VM: this-month roster samples count toward budget and nodeAct refuses start', async () => {
+  const { monthlyKrw, krwPerUsd } = loadVmAutoscalePolicy().budget;
+  const cap = monthlyKrw / krwPerUsd;
+  const w = world({ running: { gcp3: busy }, stopped: { aws2: idle() }, pressure: [true] });
+  write(join(w.root, 'spot-workers/fleet.json'), {
+    workers: [{ host: 'spot-cross', offerId: 'o1', provider: 'aws', market: 'spot', region: 'ap-northeast-2', zone: '2a',
+      type: 'c7g.2xlarge', instanceId: 'i-cross', publicIp: null, tailnetIp: null, hourlyUsd: 0.5, state: 'joined',
+      launchedAt: '2026-11-28T00:00:00Z', stateAt: '2026-11-28T00:05:00Z' }],
+    preemptions: [], lastLaunchAt: '2026-11-28T00:00:00Z',
+  });
+  write(join(w.root, 'vm-roster/samples.jsonl'),
+    `${JSON.stringify({ ts: '2026-12-14T15:00:00Z', guardianHost: 'spot-cross', hourlyUsd: cap * 6 })}\n`);
+  await w.windows(2);
+  expect(w.acts()).toEqual([]);
+  expect(w.read('candidates.json').candidates.find((c: { host: string }) => c.host === 'aws2').deny)
+    .toEndWith(` > $${cap.toFixed(0)} (월 ${monthlyKrw}원)`);
+  write(join(w.root, 'vm-autoscale/decision.json'), {
+    ts: w.deps.now.toISOString(), choice: 'start', host: 'aws2', confidence: 0.9,
+    decidedBy: 'rule-fallback', why: 'pre-existing start decision',
+  });
+  const actRes = await runAutoscaleNode('act', w.deps, ['act']);
+  expect(actRes).toMatchObject({ outcome: 'fail', why: 'Fixed start no longer eligible' });
+  expect(w.acts()).toEqual([]);
+  expect(w.vms.aws2!.state).toBe('stopped');
 });

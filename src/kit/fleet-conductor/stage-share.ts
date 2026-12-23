@@ -1,3 +1,4 @@
+import { opsNumber } from '../ops-values/reader.js';
 import type { StageId, StageTable } from '../stage-capacity/index.js';
 
 export const shareKey = 'fleet-conductor.yaml#mix.stage_share';
@@ -12,9 +13,29 @@ export function readShare(raw: unknown): StageShare | undefined {
   if (Math.abs(stages.reduce((sum,k) => sum + share[k], 0) - 1) <= Number.EPSILON * stages.length) return share;
 }
 
+/** FLEET-SHARE-BOUNDS: what the queues may not decide. New work and repairs together keep `workMin`; cleanup never passes `cleanupMax`. */
+export interface ShareBounds { readonly workMin: number; readonly cleanupMax: number }
+export const shareBounds = (root?: string): ShareBounds => ({
+  workMin: opsNumber('fleet-conductor.yaml#mix.work_share_min', root), cleanupMax: opsNumber('fleet-conductor.yaml#mix.cleanup_share_max', root),
+});
+
+/** Scale `part` to `to` and the other stages to the rest, each side keeping its own proportions. An empty side falls to its first stage. */
+function rescale(share: StageShare, part: readonly Stage[], to: number): void {
+  const scale = (side: readonly Stage[], target: number): void => {
+    const sum = side.reduce<number>((n, k) => n + share[k], 0), first = side[0];
+    if (!sum) { if (first) share[first] = target; } else for (const k of side) share[k] *= target / sum;
+  };
+  const rest: Stage[] = stages.filter(k => !part.includes(k));
+  scale(part, to); scale(rest, 1 - to);
+}
+
+/** Stages the share weighs whose queue was not read. A share made without them gives their work to the others. */
+export const unreadQueues = (table: StageTable): string[] => (['impl', 'review', 'pregate', 'train', 'judge'] as const)
+  .filter(id => (table.stages.find(r => r.id === id)?.queue ?? null) === null);
+
 // Compare queues in units of each stage's piled line. Give the front
 // additional weight proportional to demand, so a cleared queue gets none.
-export function fleetShare(table: StageTable): StageShare {
+export function fleetShare(table: StageTable, bounds: ShareBounds = shareBounds()): StageShare {
   const demand = (id: StageId, amount?: number) => {
     const row = table.stages.find(r => r.id === id);
     const queue = amount ?? row?.queue ?? 0;
@@ -31,6 +52,10 @@ export function fleetShare(table: StageTable): StageShare {
   const total = stages.reduce((sum,k) => sum + weights[k], 0);
   if (!total) weights.impl = 1;
   else for (const k of stages) weights[k] /= total;
+  // 12-23 05:16: a train queue of 160 with 45 waiting reviews gave cleanup 85% and new work 5%.
+  if (weights.cleanup > bounds.cleanupMax) rescale(weights, ['cleanup'], bounds.cleanupMax);
+  if (weights.impl + weights.repair < bounds.workMin) rescale(weights, ['impl', 'repair'], bounds.workMin);
+  weights.impl = Math.max(0, 1 - stages.reduce((sum, k) => k === 'impl' ? sum : sum + weights[k], 0)); // the map must sum to 1 exactly
   return weights;
 }
 
@@ -41,6 +66,32 @@ function stage(kind: string): Stage {
     case 'review': case 'cheap-check': case 'cleanup': return kind;
     default: return 'impl';
   }
+}
+
+/** BOARD-FIRST: the cells an order names, by id or by the start of one («DESIGN-*») · '' names none. */
+export interface BoardFirst { readonly cells: readonly string[]; readonly share: number }
+export const boardFirst = (cells: string, share: number): BoardFirst => ({ cells: cells.split(',').map(x => x.trim()).filter(Boolean), share });
+export const namedFirst = (id: string, first: BoardFirst | undefined): boolean =>
+  (first?.cells ?? []).some(c => c.endsWith('*') ? id.startsWith(c.slice(0, -1)) : id === c);
+// Wildcard orders remain open until the next boards have been checked.
+export function missingFirst(first: BoardFirst | undefined, ids: readonly string[]): string[] {
+  return (first?.cells ?? []).filter(name => name.endsWith('*') || !ids.includes(name));
+}
+export const isNewWork = (kind: string): boolean => stage(kind) === 'impl';
+
+/** Named goals stand first among the new-work places of the line until they hold `share` of the new work (running and ahead in the line);
+ *  then the others take turns with them. Every other place keeps its goal, and with one side out of goals the other side goes on. */
+export function firstInLine<T>(line: readonly T[], share: number, running: { readonly named: number; readonly all: number },
+  newWork: (x: T) => boolean, named: (x: T) => boolean): T[] {
+  const front = line.filter(x => newWork(x) && named(x)), rest = line.filter(x => newWork(x) && !named(x));
+  if (!front.length || !rest.length) return [...line];
+  let f = running.named, all = running.all;
+  return line.map(x => {
+    if (!newWork(x)) return x;
+    const take = !rest.length || (front.length > 0 && f < share * (all + 1));
+    all++; if (take) f++;
+    return (take ? front : rest).shift()!;
+  });
 }
 
 // Smooth weighted round robin within priority bands. Redistribute absent

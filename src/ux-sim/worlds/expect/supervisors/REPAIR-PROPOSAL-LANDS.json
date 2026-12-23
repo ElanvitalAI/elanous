@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REPAIR-PROPOSAL-LANDS": {
+      "expect": "green",
+      "greenSince": "2026-12-23 REPAIR-PROPOSAL-LANDS",
+      "reason": "A finished repair on main gets its check, leaves draft on GREEN and lands as its own PR. The PR it continues is closed only after that landing, and only when it is still at the head the repair was built on and that head is part of the repair."
+    }
+  }
+}

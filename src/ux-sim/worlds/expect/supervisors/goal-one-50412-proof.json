@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-50412-PROOF": {
+      "expect": "green",
+      "reason": "Release notes drop Run a recorded recipe. without requiring again.",
+      "greenSince": "2026-12-23 COREFIX-50412"
+    }
+  }
+}

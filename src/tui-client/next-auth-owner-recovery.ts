@@ -3,8 +3,9 @@
 import { accountNameFromStoreKey, DEFAULT_CODEX_ACCOUNT, isValidAccountName } from '../oauth/codex-account.js';
 import { recoverCodexAuthOnOwner, type CodexOwnerRecoveryResult } from '../oauth/codex-owner-self-refresh.js';
 
-/** Route order: the configured `llm.codexAccountOrder` first, then every other account in the store, then default. */
-export function ownerAccountOrder(configured: unknown, inStore: readonly string[]): string[] {
+/** Route order: the configured `llm.codexAccountOrder` first, then every other account in the store, then default.
+ *  `noDefault` (a fleet host with a named account): default is no fallback — nobody named it and it may bill credits. */
+export function ownerAccountOrder(configured: unknown, inStore: readonly string[], noDefault = false): string[] {
   const out: string[] = [];
   const add = (name: unknown) => {
     if (typeof name !== 'string') return;
@@ -14,14 +15,14 @@ export function ownerAccountOrder(configured: unknown, inStore: readonly string[
   if (Array.isArray(configured)) for (const name of configured) add(name);
   for (const name of inStore) add(name);
   add(DEFAULT_CODEX_ACCOUNT);
-  return out;
+  return noDefault ? out.filter(name => name !== DEFAULT_CODEX_ACCOUNT) : out;
 }
 
 export async function recoverOwnerCodexAuthLive(selectedStoreKey: string | undefined): Promise<CodexOwnerRecoveryResult> {
   const { debug } = await import('../debug/log.js');
   const { getUserConfig } = await import('../user-config.js');
   const { authStorePath, loadTokens } = await import('../oauth/store.js');
-  const { listCodexAccountsInStore } = await import('../oauth/codex-account-store.js');
+  const { fleetNamedCodexAccounts, listCodexAccountsInStore } = await import('../oauth/codex-account-store.js');
   const { withCodexAccountOverride } = await import('../oauth/codex-account-override.js');
   const { codexHealthCredential, recordCodexUnauthorized } = await import('../oauth/codex-account-health.js');
   const codex = await import('../oauth/codex.js');
@@ -32,7 +33,8 @@ export async function recoverOwnerCodexAuthLive(selectedStoreKey: string | undef
     accounts: () => {
       let configured: unknown;
       try { configured = (getUserConfig().llm as { codexAccountOrder?: unknown }).codexAccountOrder; } catch { configured = undefined; }
-      return ownerAccountOrder(configured, listCodexAccountsInStore(storePath).map((row) => row.name));
+      const fleetNamed = fleetNamedCodexAccounts(storePath);
+      return ownerAccountOrder(configured, [...listCodexAccountsInStore(storePath).map((row) => row.name), ...fleetNamed], fleetNamed.length > 0);
     },
     refreshAccount: async (name) => {
       const lockPath = codex.codexAccountRefreshLockPath(name, storePath);

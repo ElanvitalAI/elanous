@@ -1,0 +1,19 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-BODY-REACHES-THE-BODY
+    module: src/ux-sim/sim-world/fleet/goal-body-reaches.ts
+  - id: GOAL-BODY-NAMES-NO-FILE
+    module: src/ux-sim/sim-world/fleet/goal-body-reaches.ts
+  - id: GOAL-BODY-LEFT-BEHIND
+    module: src/ux-sim/sim-world/fleet/goal-body-reaches.ts
+  - id: GOAL-WRITER-READS-THE-BODY
+    module: src/ux-sim/sim-world/fleet/goal-body-reaches.ts
+  - id: GOAL-BODY-ACROSS-A-ROLLOVER
+    module: src/ux-sim/sim-world/fleet/goal-body-reaches.ts
+  - id: GOAL-BODY-ONE-REFUSED-OTHERS-GO
+    module: src/ux-sim/sim-world/fleet/goal-body-reaches.ts
+  - id: GOAL-BODY-CURRENT-VERSION
+    module: src/ux-sim/sim-world/fleet/goal-body-reaches.ts
+  - id: GOAL-BODY-UNREAD-ISOLATION
+    module: src/ux-sim/sim-world/fleet/goal-body-reaches.ts

@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-AGY-RELAY-QUOTA-LEGACY-MARKER-MIGRATE-PROOF
+    module: src/ux-sim/sim-world/supervisors/agy-relay-quota-legacy-marker-migrate.ts
+  - id: GOAL-AGY-RELAY-QUOTA-LEGACY-MARKER-MIGRATE-EMPTY
+    module: src/ux-sim/sim-world/supervisors/agy-relay-quota-legacy-marker-migrate.ts
+  - id: GOAL-AGY-RELAY-QUOTA-LEGACY-MARKER-MIGRATE-REPLAY
+    module: src/ux-sim/sim-world/supervisors/agy-relay-quota-legacy-marker-migrate.ts
+  - id: GOAL-AGY-RELAY-QUOTA-LEGACY-MARKER-MIGRATE-WRITE
+    module: src/ux-sim/sim-world/supervisors/agy-relay-quota-legacy-marker-migrate.ts

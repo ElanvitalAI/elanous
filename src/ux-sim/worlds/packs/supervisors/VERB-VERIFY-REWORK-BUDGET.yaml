@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUPERVISORS-VERB-VERIFY-REWORK-BUDGET
+    module: src/ux-sim/sim-world/supervisors/VERB-VERIFY-REWORK-BUDGET.ts

@@ -1,0 +1,59 @@
+# FLEET-FAILURE-CAUSES (CEO 2026-12-23: «고장남·끝남» 으로 끝내지 않고 실패마다 이유와 대책을 세운다)
+# S: 2026-12-22 21:00 ~ 12-23 03:06 KST the fleet ledger held 109 failures. 60 said «unclassified», and 19 were finished work.
+# C: `autopsy.classes` (fleet-conductor.yaml) says what to do with a goal next (retry, card, split). It never said why a body failed.
+# Q: who does something about each failure?
+# A: at harvest every failed outcome row gets `cause`, `action` and `owner` from the rows below: first the first row whose `match` fits the failure's words,
+#    whatever its class; only when no words fit, the first row whose `classes` fits. The words come first because a class is what the conductor
+#    did next, not why the body failed. A failure no row fits is `unnamed`: its owner is told by name in the same tick, with the body's last words.
+# Read by src/kit/fleet-conductor/failure-causes.ts. `match` reads the failure text; `classes` the outcome's class or failure class.
+# `way` = one of the six ways on (again · prerequisite · split · partial · criteria · done; the names of the goal graph's triage). The conductor
+# keeps its own retries and splits; RUN-DOCTOR takes the way for a goal it gave up (doctor-triage.ts). No `way` = a person decides.
+schema: fleet-failure-causes/1
+unnamed: { owner: RUN-DOCTOR, action: 'Read the original answer, name the cause here, and give the goal back or close it' }
+max_words: 400
+causes:
+  # the host or its repository
+  - { cause: worker-not-started, way: again, classes: [mission-startup-failed], match: 'worker-never-started', owner: DSP, action: 'Read the launch log of that host; place the goal again' }
+  - { cause: checkout-race, way: again, match: 'cannot lock ref|could not move to origin/main|invalid reference: FETCH_HEAD', owner: DSP, action: 'One job at a time moves a host''s repository; place the goal again' }
+  - { cause: repository-incomplete, way: again, match: 'not our ref|from promisor remote|refusing to merge unrelated histories|pinned base/history unavailable|^Error: git merge-base:\s*$', owner: GUARDIAN, action: 'Give the host a full repository; place the goal on another host' }
+  - { cause: disk-full, way: again, match: 'No space left on device|ENOSPC', owner: GUARDIAN, action: 'Free or grow the disk before the host takes work again' }
+  - { cause: host-lost, way: again, classes: [lost, environment], match: 'host lost before envelope|remote batch exit \d+ without a usable outcome', owner: GUARDIAN, action: 'Find why the host or its batch ended; the goal is placed again' }
+  - { cause: slots-refused, way: again, classes: [slots-refused], match: 'slot-timeout: no memory seat|no-free-slot: ', owner: DSP, action: 'Place the goal where there is room' }
+  # HQ and GitHub
+  - { cause: merge-conflict, way: again, match: 'Automatic merge failed', owner: TC, action: 'Give the repair the conflict list: it resolves the files and commits the merge' }
+  - { cause: repair-base-moved, way: again, match: 'repair-diff-refused|merge-base --is-ancestor', owner: TC, action: 'Compare the repair with the main it was built on; send it out again' }
+  - { cause: github-cooldown, way: again, match: 'after cooldown|secondary rate limit|API rate limit', owner: DSP, action: 'Keep the branch and publish it when the limit ends' }
+  - { cause: branch-not-named, way: again, match: 'remote ref refs/heads/none', owner: TC, action: 'The body left no work: read its own answer, not the branch' }
+  - { cause: branch-name-taken, way: again, match: 'non-fast-forward|fetch first|before pushing again', owner: DSP, action: 'Publish the kept commit under a new branch name' }
+  - { cause: hq-not-known, way: again, match: 'expected one HQ in world facts, found 0', owner: GUARDIAN, action: 'Give the host the world facts that name HQ; place the goal again' }
+  - { cause: split-not-placed, way: prerequisite, match: 'Conductor wait expired', owner: DSP, action: 'The pieces are on the board and no body took them: place them' }
+  # work that is finished, or that nobody needs
+  - { cause: read-only-body, way: again, match: '읽기 전용 스냅샷|(?i)no exec/write tools|(?i)read-only (session|snapshot)', owner: DSP, action: 'Send work that changes files to a body that can write' }
+  - { cause: main-already-green, way: done, match: 'No commits between main and|test-green [a-f0-9]{40}|pr=none already-on-main |(?i)already (green|passes|implements)|(?i)could not reproduce|(?i)no failure reproduced|(?i)(named )?tests? (already )?pass(es|ed)? on (the )?(clean )?(local )?.?origin/main', owner: BRD, action: 'Close the cell with this receipt; check main before a repair is launched' }
+  - { cause: test-not-on-main, way: prerequisite, match: '(?i)(test|scene|file)[^\n]{0,200}(do(es)? not exist|(is|are) absent|absent (from|on))|(?i)lacks the named (scene|test)|(?i)(none of the|neither) [^\n]{0,20}named tests? exists?|did not match any test files', owner: BRD, action: 'Point the cell at the PR that brings the test, or close it' }
+  # the commit exists and could not leave its host
+  - { cause: push-refused, way: again, match: '(?i)harvest-autopsy|push (stopped|refused|was refused)|pre-push[^.]{0,40}(refus|red|stopped)|git timeout \d+|git push timed out|push[^\n]{0,40}(타임아웃|실패)|push guard refus|refused by the .{0,40}hook|HQ ship refused|HQ shipment refused|pre-existing type error|blocked=approval:git-push', owner: DSP, action: 'The commit is kept on its host: HQ fetches it, checks it and publishes it' }
+  - { cause: security-file-refused, match: 'subagent result not exported', owner: TC, action: 'See whether the body changed those files itself. If it did, give the goal to a child harness; if not, its folder was behind main: place it again' }
+  # brains
+  - { cause: brain-key-refused, way: again, match: 'is not signed in on this machine|LLM API 401|401 Unauthorized|HTTP 451|Could not parse your authentication token', owner: GUARDIAN, action: 'Take the brain out until its login works; keep the branch' }
+  - { cause: brain-broke-off, way: again, match: 'stream-broken|brain relay unreachable|brain-call-failed|implement-abort=fake-llm', owner: GUARDIAN, action: 'Place the goal again on another brain' }
+  - { cause: brain-busy, way: again, match: 'brain relay saturated|no brain supplied for', owner: GUARDIAN, action: 'Place the goal again when a brain has room' }
+  - { cause: relay-no-answer, way: again, match: 'HQ relay returned no final answer', owner: TC, action: 'Ask again in the same folder through the relay' }
+  - { cause: no-answer, way: again, match: '(?i)ended the turn without text|without a verified final reply|empty envelope summary|no final (answer|reply)', owner: RUN-DOCTOR, action: 'Ask the same body again in the same folder' }
+  - { cause: tool-loop, way: again, match: 'ACP hand loop detected', owner: RUN-DOCTOR, action: 'Check that the repeated calls had the same answer; send the goal out again' }
+  # time
+  - { cause: turn-time-limit, way: again, match: '(?i)hand turn timeout', owner: TC, action: 'Raise the turn limit of that brain; send the goal out again' }
+  - { cause: turn-count-limit, way: partial, match: 'agent exited with code \d+: max turns', owner: TC, action: 'Go on in the same folder, or give the goal in pieces' }
+  - { cause: renewal-stopped, way: partial, match: 'HQ stopped renewing this body', owner: DSP, action: 'Its commits are kept: go on from them, and find why HQ lost the batch' }
+  - { cause: body-time-limit, way: partial, classes: [timeout, goal-timeout], match: 'wallclock-cap|over \d+ min|mission deadline exceeded', owner: TC, action: 'Keep its commits and go on from them' }
+  # what the body itself said
+  - { cause: green-said-not-run, way: again, classes: [green-said-not-run], match: 'pr=none test-green [a-f0-9]{40}', owner: RUN-DOCTOR, action: 'The body says that the test is green and nobody ran it for HQ: run it on main, and close the goal only when it is green there' }
+  - { cause: needs-decision, match: '(?i)needs-decision|(?i)need(s)? a decision', owner: TC, action: 'Answer the question in the last words; then send the goal out again' }
+  - { cause: goal-without-facts, way: criteria, match: '(?i)missing failure details|Unknown failure|ELANOUS_NEXUS_TOKEN_FILE|(?i)no (matching failure )?record of|(?i)no matching failure record|(?i)(this|the) incident|(?i)trigger (definition|is not registered)', owner: BRD, action: 'Write the failure''s own words into the goal, or close the cell' }
+  - { cause: asks-to-split, way: split, classes: [child-needs-decompose, needs-decompose], match: '(?i)needs[ -]decompos|(?i)require(s)? decomposition|(?i)decomposition (needed|boundary)', owner: BRD, action: 'Give the goal to a body that finishes one piece and names the rest' }
+  - { cause: ended-waiting, way: again, match: '(^|\. |\n)(Running|Waiting for|Creating|I am now running) [^\n]*$|(?i)(once that completes|waiting for (it|them|completion)[^\n]{0,80})$', owner: RUN-DOCTOR, action: 'Ask the same body to run it to the end and answer' }
+  - { cause: no-change, way: criteria, classes: [no-change, no-diff], match: 'CAPSULE_NO_CHANGE|implement-abort=no-diff|nothing to ship', owner: RUN-DOCTOR, action: 'Ask why nothing changed: already true, or not possible and why' }
+  - { cause: goal-forbids-its-file, way: criteria, match: 'goal-elaboration-protected-path', owner: BRD, action: 'The goal needs a file that it also forbids: take the file out of one of the two' }
+  - { cause: left-unfinished, way: partial, match: '(?i)implementation incomplete|(?i)^Interim( progress)?: |(?i)^incomplete[:;]|(?i)\b(task|cell|repair|investigation) (is |remains )?(\*\*)?(not complete|incomplete)|the self-check did not pass|(?i)no implementation[^\n]{0,60}(was|were) completed|(?i)no commit or push|(?i)not yet applied or verified|(?i)no (branch/edit|execution tools)|(?i)could not (verify|create a commit)|(?i)tool budget|no-commit-after-\d+-nudges', owner: RUN-DOCTOR, action: 'Go on in the same folder until one piece is committed' }
+  - { cause: pr-not-confirmed, match: 'CHILD_RESULT \S+ pr=\d+|salvaged to https://github\.com/\S+/pull/\d+|https://github\.com/\S+/pull/\d+\s*$', owner: DSP, action: 'The body named a PR that could not be read as its own: read it again and count it' }
+  - { cause: work-not-published, way: partial, match: 'CHILD_RESULT \S+ pr=none[^\n]*expect=green|preserved locally on branch', owner: DSP, action: 'The body says the work is done and no PR came: publish its branch' }

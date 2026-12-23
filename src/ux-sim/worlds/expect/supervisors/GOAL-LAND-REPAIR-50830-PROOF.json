@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-50830-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 LAND-REPAIR-50830",
+      "reason": "PR #50830 stages npm-postinstall.cjs without src/, keeps remote-parent mirror-first ledger read, and lands once with a same-head green receipt."
+    }
+  }
+}

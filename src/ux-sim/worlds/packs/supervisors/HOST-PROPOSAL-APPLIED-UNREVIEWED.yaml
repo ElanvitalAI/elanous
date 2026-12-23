@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HOST-PROPOSAL-APPLIED-UNREVIEWED, module: src/ux-sim/sim-world/supervisors/HOST-PROPOSAL-APPLIED-UNREVIEWED.ts }

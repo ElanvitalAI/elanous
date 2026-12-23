@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CAPSULE-SNAPSHOT-POOL": {
+      "expect": "green",
+      "reason": "Covers concurrent 8-request single-build, repeat reuse, lockhash-shared read-only deps, ledger-only refcounts, head/cut/top-N prewarm within budget, SIGKILL mid-build replacement, and live git port.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

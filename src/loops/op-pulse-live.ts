@@ -8,7 +8,7 @@
 //   budget        budget/unified-usage collectUnifiedUsage() — codex/openrouter rows
 //   crown mails   msg store listCreatedBetween(since, now)
 import { spawnSync } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readSync, statSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { elanousCliArgv, installedBin } from '../instance/cli-bin.js';
 import { median, type PulseMeasure, type SpaceMeasure } from './op-pulse.js';
@@ -53,8 +53,19 @@ function sharedFetch(): FetchOnce {
  *  (the controller runs first) · both absent = unbounded (`eln pulse` CLI). */
 export function livePulseProbesWithPlanner(roots: { stateRoot: string; seatState: string }, opts: { budget?: StepBudget; throughputBudget?: StepBudget } = {}): PulseProbes {
   const handPool = sharedHandPool(); const fetchOnce = sharedFetch();
+  const probes = livePulseProbes({ ...(opts.budget ? { budget: opts.budget } : {}), handPool, fetchOnce });
+  let queue: BurstQueue | undefined;
   return {
-    ...livePulseProbes({ ...(opts.budget ? { budget: opts.budget } : {}), handPool, fetchOnce }),
+    ...probes,
+    async measure(now) {
+      queue = undefined;
+      const { measure, extra } = await probes.measure(now);
+      if (!(opts.budget ?? UNBOUNDED).skip('burst queues', measure.unmeasured)) {
+        try { queue = await readBurstQueue(roots, now); }
+        catch (e) { measure.unmeasured.push(`burst queues(${short(e)})`); }
+      }
+      return { measure, extra: { ...extra, gateWaitMin: queue?.gateWaitMin ?? null, landQueue: queue?.landQueue ?? null } };
+    },
     nextActionState: async (now: Date) => (await import('./op-next-action-live.js')).liveNextActionState(roots, now),
     nextActuators: () => (require('./op-next-action-live.js') as typeof import('./op-next-action-live.js')).liveNextActuators(roots),
     throughput: async (now: Date, stage: string) => {
@@ -67,8 +78,46 @@ export function livePulseProbesWithPlanner(roots: { stateRoot: string; seatState
     // OP-WORLD-LENS — the world card rides the brief (computed fresh · cache refreshed · Δ against OP's last turn, not advanced).
     worldCard: async (now: Date) => (await import('../op-world/world-lens.js')).freshLensLines('OP', now),
     // BURST-ACTUATOR-WIRED — the lane doors a live burst launches through (els new · eln hosts start · els close).
-    burstActuators: (policy: BurstActuatorPolicy) => liveBurstActuators(policy),
+    burstActuators: (policy: BurstActuatorPolicy) => liveBurstActuators(policy, { ...roots, queue }),
   };
+}
+
+type BurstRoots = { stateRoot: string; seatState: string };
+interface BurstQueue {
+  readonly pregates: readonly { pr: number; head: string; sinceMin: number }[];
+  readonly gateWaitMin: number | null;
+  readonly landQueue: number | null;
+}
+
+/** One local read of the train's most recent queue and the shared open-PR snapshot. An old head or any same-head
+ * receipt leaves the supply path to the train's existing repair/re-home rules. */
+export async function readBurstQueue(roots: BurstRoots, now: Date, target?: import('../kit/gh-governor/open-pr-snapshot.js').SnapshotTarget): Promise<BurstQueue> {
+  const { liveGhGovernorPolicy } = await import('../kit/gh-governor/index.js');
+  const { readOpenPrSnapshotFile } = await import('../kit/gh-governor/open-pr-snapshot.js');
+  const { liveLandRepo } = await import('../land-graph/land-repo.js');
+  const { landHome } = await import('../land-graph/land-graph.js');
+  const { readLandLedger } = await import('./throughput-controller-live.js');
+  const { findSameHeadPregateReceipt } = await import('../kit/receipt/index.js');
+  const maxAgeSec = liveGhGovernorPolicy()?.snapshot.staleMaxSec;
+  const fresh = (at: number) => maxAgeSec !== undefined && at <= +now && +now - at <= maxAgeSec * 1000;
+  const tick = (() => {
+    try { return JSON.parse(readFileSync(join(landHome(roots.stateRoot), 'last-tick.json'), 'utf8')) as { at: string; mode: string; readyNotLanded?: number }; }
+    catch { return null; }
+  })();
+  const landQueue = tick?.mode === 'live' && fresh(Date.parse(tick.at)) && Number.isSafeInteger(tick.readyNotLanded) && tick.readyNotLanded! >= 0
+    ? tick.readyNotLanded! : null;
+  const repo = target ?? liveLandRepo();
+  const snapshot = repo.slug ? readOpenPrSnapshotFile(roots.stateRoot, repo) : null;
+  if (!snapshot || !fresh(snapshot.fetchedAt)) return { pregates: [], gateWaitMin: null, landQueue };
+  const heads = new Map(snapshot.prs.filter(p => p.state === 'OPEN' && p.isDraft === false && p.baseRefName === 'main' && !p.isCrossRepository)
+    .map(p => [p.number, p.headRefOid]));
+  const { awaiting, readFailed } = readLandLedger(roots.stateRoot, +now, heads);
+  if (readFailed || !awaiting) return { pregates: [], gateWaitMin: null, landQueue };
+  const pregates = awaiting.map(w => ({ ...w, head: heads.get(w.pr)! }))
+    .filter(p => !findSameHeadPregateReceipt(roots.seatState, p.pr, p.head)
+      && !findSameHeadPregateReceipt(roots.seatState, p.pr, p.head, { lane: 'PREGATE-RED' }))
+    .sort((a, b) => b.sinceMin - a.sinceMin || a.pr - b.pr);
+  return { pregates, gateWaitMin: median(pregates.map(p => p.sinceMin)), landQueue };
 }
 
 /** HAND-NAME-GENERAL — first-turn readback: a `work next` row for the launched seat at or after the launch (the tail of
@@ -191,11 +240,13 @@ export function launchRemoteHandOnSupply(
  *   vm (hosts-start)    eln hosts start <host> for the first registry burst host (paidHostsFor) the burst has not started — planScale reaches this
  *                       only when local/LAN are full, the forecast misses and the cloud budget (or a CEO card) covers it
  */
-export function liveBurstActuators(policy: BurstActuatorPolicy, ports?: {
+export function liveBurstActuators(policy: BurstActuatorPolicy, options?: (BurstRoots & { queue: BurstQueue | undefined }) | {
   paidHostsFor: typeof import('../kit/resource-facts/route.js').paidHostsFor;
   newWorkHold: typeof import('../kit/resource-facts/route.js').newWorkHold;
   start: (host: string, timeoutMs: number) => { status: number | null };
 }, handPorts?: HandLanePorts): BurstActuators {
+  const ports = options && 'paidHostsFor' in options ? options : undefined;
+  const input = options && 'stateRoot' in options ? options : undefined;
   const up: BurstActuators['up'] = {};
   const hands = policy.lanes.hands;
   if (hands.door === 'seat-open' && hands.seatsDir) {
@@ -275,6 +326,37 @@ export function liveBurstActuators(policy: BurstActuatorPolicy, ports?: {
         if (r.status === 0) units.push({ id: host, host }); else failed.push(`${host} exit ${r.status}`);
       }
       return { units, ...(failed.length ? { note: `hosts start failed: ${failed.join(', ')}` } : {}) };
+    };
+  }
+  if (policy.lanes.pregate.door === 'pregate-submit' && input) {
+    up.pregate = async ({ count, now }) => {
+      const { rehomeDesk } = await import('../land-graph/land-desk.js');
+      const { rehomeOne } = await import('../land-graph/receipt-rehome.js');
+      const { liveDeskStore, loadJobKinds } = await import('../kit/gate-desk/live.js');
+      const store = liveDeskStore(input.stateRoot);
+      const desk = rehomeDesk(store, loadJobKinds(), count, () => ({ stranded: false, why: 'burst only fills missing receipts' }), () => +now);
+      const units: BurstUnit[] = [];
+      let last = 'no current heads waiting for pregate';
+      for (const { pr, head, sinceMin } of input.queue?.pregates ?? []) {
+        const why = `burst pregate supply: #${pr} waiting ${sinceMin} min`;
+        const result = rehomeOne(desk, pr, head, units.length, undefined, why);
+        last = result.why;
+        if (result.action === 'requested' && result.key) units.push({ id: result.key });
+        if (units.length >= count) break;
+      }
+      return { units, note: units.length < count ? last : 'queued with GATE-DESK' };
+    };
+  }
+  if (policy.lanes.land.door === 'land-wake' && input) {
+    up.land = async ({ now }) => {
+      if (!input.queue?.landQueue) return { units: [], note: 'no measured ready landing backlog' };
+      const { parkedBellPath } = await import('../land-graph/land-graph.js');
+      const bell = parkedBellPath(input.stateRoot);
+      // The existing state-changed trigger consumes this continuation under its own cooldown and single-flight guard.
+      const id = `land-wake:${now.toISOString()}`;
+      mkdirSync(dirname(bell), { recursive: true });
+      writeFileSync(bell, `${now.toISOString()} ${input.queue.landQueue} ${id}\n`);
+      return { units: [{ id }], note: 'rang the land graph continuation bell' };
     };
   }
   return { up, close: liveBurstCloser, ...(hands.door === 'seat-open' ? { firstTurn: liveFirstTurn } : {}) };
@@ -384,7 +466,7 @@ export function livePulseProbes(opts: { budget?: StepBudget; handPool?: HandPool
         readyBacklog: items ? [...readyBySpace.values()].reduce((a, b) => a + b, 0) : null, openInScope: open,
         // TODO(OP-PULSE-DEMAND-BASELINE): baseline P0/h and active CEO requirements need the requirement ledger reader; null = not a surge signal.
         demand: { newP0PerH: items ? p0New.length : null, baselineP0PerH: null, activeRequirements: null, readyBacklogGrowthPerH: null },
-        // TODO(OP-PULSE-QUEUE-WAITS): gate/review wait and land queue readers (pregate throughput ledger · review queue · train ledger).
+        // Queue pressure for the graph/CLI pulse is added by livePulseProbesWithPlanner.
         gateWaitMin: null, reviewWaitMin: null, landQueue: null };
       return { measure, extra };
     },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ONE-BAD-DOOR-STOPS-ONLY-ITSELF": {
+      "expect": "green",
+      "reason": "One unreadable policy row is left out and named; the organ keeps its other act doors.",
+      "greenSince": "2026-12-23 ONE-BAD-DOOR-STOPS-ONLY-ITSELF"
+    }
+  }
+}

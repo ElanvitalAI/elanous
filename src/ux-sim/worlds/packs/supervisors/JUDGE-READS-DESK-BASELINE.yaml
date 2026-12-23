@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: JUDGE-READS-DESK-BASELINE
+    module: src/ux-sim/sim-world/supervisors/JUDGE-READS-DESK-BASELINE.ts

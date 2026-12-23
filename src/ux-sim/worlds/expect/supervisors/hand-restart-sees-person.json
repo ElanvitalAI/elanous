@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-RESTART-SEES-PERSON": {
+      "expect": "green",
+      "reason": "Remote human input is visible and protects the hand from restart.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

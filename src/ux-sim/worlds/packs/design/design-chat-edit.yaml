@@ -1,0 +1,6 @@
+schema: 1
+world: design
+scenarios:
+  - id: DESIGN-CHAT-EDIT
+    module: src/ux-sim/sim-world/design/design-chat-edit.ts
+    packages: [apps/pwa]

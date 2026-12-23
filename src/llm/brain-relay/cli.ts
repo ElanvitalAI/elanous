@@ -91,7 +91,7 @@ export async function relayTryLoop(provider: { streamChat?: (m: LLMMessage[], o?
     /** the most seconds one command may ask for (RunShell `timeout_sec`) */
     maxCommandSec?: number;
     onTurn(): void;
-    onText(answer: string, canContinue: boolean): { prompt?: string; error?: string; blocked?: boolean };
+    onText(answer: string, canContinue: boolean): { prompt?: string; error?: string; blocked?: boolean } | Promise<{ prompt?: string; error?: string; blocked?: boolean }> ;
   }): Promise<TryResult> {
   const started = Date.now();
   const messages: LLMMessage[] = [{ role: 'user', content: prompt }];
@@ -112,7 +112,7 @@ export async function relayTryLoop(provider: { streamChat?: (m: LLMMessage[], o?
     if (!calls.length) {
       // the proof is «HQ's session thought every turn, a tool ran HERE»: any turn on a fallback brain, or no local tool run, is not it
       const off = brains.find(b => !(typeof b === 'string' && b.startsWith('acp:hq ')));
-      const decision = off === undefined ? mission?.onText(text.trim(), turn < maxTurns) : undefined;
+      const decision = off === undefined ? await mission?.onText(text.trim(), turn < maxTurns) : undefined;
       if (decision?.prompt) {
         messages.push({ role: 'assistant', content: text }, { role: 'user', content: decision.prompt });
         continue;
@@ -221,15 +221,18 @@ export function registerBrainRelayCommands(brain: Command): void {
       console.log(lines.length ? lines.join('\n') : `no relayed turns in the last ${hours}h`);
     });
   relay.command('install').description('(HQ) run the relay as a resident launchd agent (KeepAlive) — the guardian baseline calls it on HQ with --hq')
-    .option('--drain', 'wait for in-flight sessions before replacing the relay')
+    .option('--drain', 'wait for running answers to end (up to drain_ms) before replacing the relay')
+    .option('--background', 'start the swap in a process of its own and return at once')
     .option('--state-dir <dir>', 'the state dir the relay serves under (default: this process\'s)')
     .option('--hq', 'serve under the HQ state (~/.elanous-hqstate — where the HQ services and the fleet conductor run)')
-    .action(async (o: { stateDir?: string; hq?: boolean; drain?: boolean }) => {
-      const { installRelayAgent } = await import('./install.js');
+    .action(async (o: { stateDir?: string; hq?: boolean; drain?: boolean; background?: boolean }) => {
+      const { installInBackground, installRelayAgent } = await import('./install.js');
       const { elanousStateDir } = await import('../../instance/cli-bin.js');
       const { homedir } = await import('node:os');
       const stateDir = o.stateDir ?? (o.hq ? `${homedir()}/.elanous-hqstate` : elanousStateDir());
-      const r = installRelayAgent({ stateDir, drain: o.drain === true });
+      const r = o.background
+        ? installInBackground([process.execPath, process.argv[1]!, ...process.argv.slice(2).filter(a => a !== '--background')])
+        : installRelayAgent({ stateDir, drain: o.drain === true });
       (r.ok ? console.log : console.error)(r.detail);
       if (!r.ok) process.exitCode = 1;
     });

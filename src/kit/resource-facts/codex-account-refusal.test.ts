@@ -10,6 +10,7 @@ import { resolveCodexAccountForRun, rotatedCodexChildEnv } from '../../oauth/cod
 import { pushFreshCodexMirrors } from '../credential-keeper/remote-mirror.js';
 import { codexAccountRefusal } from './codex-account-refusal.js';
 import { buildLoaded, resetLlmAccountPackCache } from './llm-accounts.js';
+import { recordLlmPolicyEvent, resourceLedgerPath } from '../../resource-ledger/resource-ledger.js';
 import { decideLlmAccounts, resetLlmDecisionCache } from './llm-decide.js';
 import { buildOverrideSet } from './llm-override.js';
 import { llmAccountsViewYaml } from './llm-pack.js';
@@ -125,3 +126,30 @@ test('owner push: a banned login never leaves HQ and is named in the receipt', a
   expect(shipped).toEqual([free]);
   expect(r.skipped).toEqual([{ account: paid, reason: 'policy-refused' }]);
 });
+
+test('a capsule follows its host\'s ledger: a skip closes a free account too, and an allow above a deny opens the paid one', () => {
+  const home = mkdtempSync(join(tmpdir(), 'codex-host-ban-')); roots.push(home);
+  const set = (by: 'OP' | 'GUARDIAN', action: 'skip' | 'credits_deny' | 'credits_allow', account: string) => {
+    const o = buildOverrideSet({ by, scope: `${CODEX_PROVIDER_ID}:${account}`, action, why: `synthetic ${by} ${action}`, now }, loaded.pack!.overrides.defaultHours, []);
+    if ('error' in o) throw Error(o.error);
+    return o.event;
+  };
+  // The capsule is another process with its own empty state: the shipped ports read the host's ledger under HOME.
+  const capsule = (...events: ReturnType<typeof set>[]): Record<string, string | null> => {
+    const file = resourceLedgerPath(join(home, '.elanous')); rmSync(file, { force: true });
+    for (const e of events) recordLlmPolicyEvent(e, file);
+    const state = join(home, 'capsule'); mkdirSync(state, { recursive: true });
+    const r = Bun.spawnSync([process.execPath, '-e', `const { liveCodexRefusalPorts, codexAccountRefusal } = await import(${JSON.stringify(join(import.meta.dir, 'codex-account-refusal.ts'))});
+      console.log('ANSWER' + JSON.stringify(Object.fromEntries(${JSON.stringify([paid, free])}.map(a => [a, codexAccountRefusal(a, { ...liveCodexRefusalPorts, hqUnread: () => false })]))));`],
+    { env: { PATH: process.env.PATH!, HOME: home, NODE_ENV: 'production', ELANOUS_STATE_DIR: state, ELANOUS_CONFIG_PATH: join(state, 'config.json'), LLM_ACCOUNT_POLICY_PACK: PACK } });
+    const line = r.stdout.toString().split('\n').find(l => l.startsWith('ANSWER'));
+    if (!line) throw Error(r.stderr.toString().slice(0, 800));
+    return JSON.parse(line.slice(6));
+  };
+  expect(capsule()[free]).toBeNull();
+  const free1 = capsule(set('OP', 'skip', free));
+  expect(free1[free]).toContain("this host's ban"); expect(free1[free]).toContain('synthetic OP skip');
+  expect(capsule(set('OP', 'credits_deny', free))[free]).toBeNull();
+  expect(capsule(set('OP', 'credits_deny', paid))[paid]).toContain('synthetic OP credits_deny');
+  expect(capsule(set('GUARDIAN', 'credits_deny', paid), set('OP', 'credits_allow', paid))[paid] ?? '').not.toContain("this host's ban");
+}, 60_000);

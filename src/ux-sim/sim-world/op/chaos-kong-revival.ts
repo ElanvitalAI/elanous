@@ -42,7 +42,7 @@ export function revivalFailures(): string[] {
   const f: string[] = [];
   // wipeout: only the nexus lives
   const w = revive(ROLL, true);
-  if (w.log[0] !== 'nexus:restart:loop trigger tick') f.push(`wipeout R1 ${w.log[0]}`);
+  if (w.log[0] !== 'nexus:restart:loop trigger tick --only op-ceo-tick') f.push(`wipeout R1 ${w.log[0]}`);
   if (w.log[1] !== `revive:${ROLL.join('>')}`) f.push(`wipeout R3 order ${w.log[1]}`);
   if (w.left.length || w.mttrMin !== 30) f.push(`wipeout not recovered ${JSON.stringify({ left: w.left, mttr: w.mttrMin })}`);
   if (!w.rows[1]?.verify?.cleared || w.rows.slice(1).some(r => r.heal)) f.push('wipeout R4 verify');

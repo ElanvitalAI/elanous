@@ -16,6 +16,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { busyWhy, loadCapacityPolicy, type CapacityFact, type CapacityPolicy } from '../kit/resource-facts/capacity.js';
+import { keptUntil } from '../kit/resource-facts/cap-knobs.js';
 import { resRoot } from './burst.js';
 import { readSpotAsk, spotAskPath } from './kpi-capacity.js';
 
@@ -118,15 +119,18 @@ export function capacityRubric(input: RubricInput, pol: CapacityRubricPolicy, no
   readings.push({ rule: 'land_host_refusal_intake', state: lState, why: lWhy });
   if (lState === 'fail') findings.push({ rule: 'land_host_refusal_intake', subject: 'land-host-refusals', state: 'fail', why: lWhy, spotAsk: l.spotAsk, deadlineMin: l.deadlineMin });
   // 3 · stranded capacity: healthy non-HQ host the routing rule drops for CPU while its RAM is free
-  const s = R.stranded_capacity; let stranded = 0;
+  const s = R.stranded_capacity; let stranded = 0; const kept: string[] = [];
   for (const f of input.facts) {
     if (f.hq || (f.health && f.health !== 'healthy') || typeof f.memAvailGb !== 'number' || typeof f.load1 !== 'number' || typeof f.ncpu !== 'number' || !f.ncpu) continue;
     const why = busyWhy(f, input.capacity);
     if (!why || !/^(free cores|load\/cpu) /.test(why) || f.memAvailGb < s.memAvailGbMin) continue;
+    // KNOB-KEPT-UNTIL: someone gave this host its values until a moment. Being routed out is then meant, not a waste.
+    const until = keptUntil(f, now);
+    if (until) { kept.push(`${f.host} kept until ${until.toISOString()}`); continue; }
     stranded++;
     findings.push({ rule: 'stranded_capacity', subject: f.host, state: 'warn', why: `${f.host} RAM ${Math.round(f.memAvailGb)} GB 여유인데 라우팅 제외(${why})`, spotAsk: 0, deadlineMin: s.deadlineMin });
   }
-  readings.push({ rule: 'stranded_capacity', state: stranded ? 'warn' : 'ok', why: `stranded ${stranded}` });
+  readings.push({ rule: 'stranded_capacity', state: stranded ? 'warn' : 'ok', why: [`stranded ${stranded}`, ...kept].join(' · ') });
   // 4 · gate-role spot workers below the tsc floor
   if (input.tscFloorGb === null || input.spots === null) readings.push({ rule: 'spot_tsc_floor', state: 'unknown', why: input.tscFloorGb === null ? 'tsc floor unreadable' : 'spot fleet unreadable' });
   else {
@@ -189,9 +193,10 @@ export function runCapacityRubric(d: RubricDeps): Rec {
   // (range-checked · audited · noop when the row already holds it). The card below stays the trail; the next pick reads the row.
   const knobWrites: KnobWrite[] = [];
   const write = d.writeKnobs;
+  const hosts = new Map((write ? d.input().facts : []).map(f => [f.host, f] as const));
   for (const f of write ? findings : []) {
     const knobs = d.policy.knobRx[f.rule];
-    if (!knobs || !Object.keys(knobs).length || (f.rule !== 'stranded_capacity' && f.rule !== 'spot_tsc_floor')) continue;
+    if (!knobs || !Object.keys(knobs).length || (f.rule !== 'stranded_capacity' && f.rule !== 'spot_tsc_floor') || keptUntil(hosts.get(f.subject), d.now)) continue;
     let out: { result: string; why: string };
     try { out = write!(f.subject, knobs, `capacity-rubric:${f.rule} — ${f.why}`.slice(0, 300)); }
     catch (error) { out = { result: 'error', why: error instanceof Error ? error.message : String(error) }; }

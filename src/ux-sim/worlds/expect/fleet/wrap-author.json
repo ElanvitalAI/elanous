@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WRAP-AUTHOR": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The conditions of a goal are looked at and written before a body starts, checked line by line after it, and changed once when another company agrees."
+    }
+  }
+}

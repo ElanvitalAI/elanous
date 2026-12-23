@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HARVEST-CHORES-OUTSIDE-THE-TURN": {
+      "expect": "green",
+      "greenSince": "2026-12-23 HARVEST-CHORES-OUTSIDE-THE-TURN",
+      "reason": "Board cells and pull request registration run after the harvest turn; a short turn writes the result and keeps what others wrote meanwhile."
+    }
+  }
+}

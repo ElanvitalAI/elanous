@@ -43,7 +43,8 @@ test('graphs/policies/seat-marks.yaml says what the built-in table says (the fil
   expect([...fromFile.personReasons].sort()).toEqual(['APPROVAL_PENDING', 'HUMAN_DECISION', 'TOOL_DENIED']);
   expect(Object.fromEntries(fromFile.policyDetails)).toEqual({ 'plan-limit': 'DSP', 'seat-cap-limit': 'DSP' });
   expect(Object.fromEntries(fromFile.waitReasons)).toEqual({ DEPENDENCY_WAIT: 'ledger', PROVIDER_ERROR: 'GUARDIAN', OWNER_UNKNOWN: 'DSP', NO_WORK: 'DSP' });
-  expect([...fromFile.personRungs].sort()).toEqual(['CEO', 'CLAUDE-OP', 'OP']);
+  expect([...fromFile.personRungs].sort()).toEqual(['CEO', 'CLAUDE-OP', 'DIRECTOR', 'OP']);
+  expect([...DEFAULT_SEAT_MARKS_POLICY.personRungs].sort()).toEqual([...fromFile.personRungs].sort());
   expect(Object.fromEntries(DEFAULT_SEAT_MARKS_POLICY.policyDetails)).toEqual(Object.fromEntries(fromFile.policyDetails));
   // A broken key keeps its built-in value.
   expect([...seatMarksPolicyFrom({ person_reasons: ['NOT_A_CODE'] }).personReasons].sort()).toEqual(['APPROVAL_PENDING', 'HUMAN_DECISION', 'TOOL_DENIED']);

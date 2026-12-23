@@ -13,6 +13,30 @@ const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
 
 describe('BURST-DRAIN-STUCK-HOST-BLOCKS-REST', () => {
+  test('a stop after a failure records an unavailable incident resolver without crashing', () => {
+    const base = mkdtempSync(join(tmpdir(), 'burst-drain-no-resolver-'));
+    roots.push(base);
+    const seat = join(base, 'seat');
+    const state = join(base, 'state');
+    const resRoot = join(seat, 'RES', 'graph-state');
+    const now = new Date('2026-12-20T01:00:00Z');
+    const lease = requestLease(resRoot, { host: 'sim-no-resolver', ttlMin: 30, reason: 'sim', requester: 'OP' }, now);
+    updateLease(resRoot, lease.id, { state: 'draining', stopFailures: 1 });
+    const ctx: NodeContext = { graphId: 'res-burst-lease', runId: 'no-resolver', input: { stage: 'live', vars: { seatState: seat, stateRoot: state } } };
+    const deps: NodeDeps = {
+      now: () => now,
+      stepdownHold: () => null,
+      actuate: () => ({ status: 0, stdout: '0', stderr: '' }),
+      incident: { raise: () => 'raised' },
+    };
+    expect(runNode('lease-route', ctx, deps).outcome).toBe('drain');
+    expect(runNode('lease-drain', ctx, deps).outcome).toBe('stop');
+    expect(runNode('run-stop', ctx, deps).outcome).toBe('ok');
+    expect(loadLeases(resRoot).find(l => l.id === lease.id)?.state).toBe('stopped');
+    const receipts = readFileSync(join(resRoot, 'receipts.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(receipts).toContainEqual(expect.objectContaining({ kind: 'lease-stop-resolution', lease: lease.id, incident: 'no-door' }));
+  });
+
   test('simWorldScenarios passes across seeds 1-3', async () => {
     for (const seed of [1, 2, 3]) {
       const universeRoot = mkdtempSync(join(tmpdir(), 'burst-drain-stuck-'));

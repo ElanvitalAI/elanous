@@ -18,6 +18,14 @@ capacity_knobs:
     integer: true
     default: land-checks-remote.yaml capacity.min_free_cores
     means: ncpu − load1 below this = busy for capacity ranking.
+  # KNOB-KEPT-UNTIL (0.4.25 · 12-23): a load_line of 0.6 asked for until 17:00 was put back to 1.0 by the capacity rubric 17 minutes later.
+  # Written with the values it covers: `eln world host set <host> --cap load_line=0.6 --keep-hours 4 --reason …`.
+  keep_until:
+    min: 0
+    max: 4102444800               # 2100-01-01, epoch seconds
+    integer: true
+    default: none
+    means: until this moment the capacity rubric does not write its own values on this host. After it, the rubric judges the host again.
   # BUSY-CORES-NOT-LOAD (0.4.25 P0 · 12-22 20:02): two workers read load 11.0 and 6.1 of 8 while 2.7 and 2.9 cores were in use, so
   # placement left them out as overloaded. 1 = every reader of load1 gets the cores in use instead (disk waits count as use) ·
   # no fresh reading = the load average, as before · the RAM and disk lines do not change.
@@ -27,6 +35,34 @@ capacity_knobs:
     integer: true
     default: 0 (the load average)
     means: judge this host by the cores in use, not by its load average. Turn on one host first and watch its free RAM.
+  # REVIEW-ROOM-BY-CAP (0.4.25 P0 · 12-23 06:27): msb1 (54.7 of 32) and minim5 (33 of 18) had 0 review room from tests and type checks,
+  # while a running review used 0.2 % of a CPU. Reviews are counted by this cap and by free RAM and disk, not by the CPU load.
+  review_cap:
+    min: 0
+    max: 8                        # = review-host-caps.yaml bounds.max_cap
+    integer: true
+    default: POOL-CAPS.json review_cap · else review-host-caps.yaml placement.own_login.cap / relay.cap
+    means: review bodies this host runs at once. 0 = none.
+  # FIXED-SERVERS-WIND-DOWN: which fixed servers may be powered off, and in what order (machine-lifecycle.yaml wind_down_to).
+  wind_down_order:
+    min: 0
+    max: 100
+    integer: true
+    default: 0 (never)
+    means: 1 goes first. A server without this knob is never powered off by the wind-down.
+  wind_down_files_read:
+    min: 0
+    max: 1
+    integer: true
+    default: 0
+    means: 1 = a person read the list of folders that exist only on this server, and it may be powered off with them on its disk.
+  # HOST-MEMORY-LEDGER-BODIES (12-23): one ledger of memory seats per host, shared by type checks and fleet bodies.
+  memory_seats:
+    min: 0
+    max: 1
+    integer: true
+    default: 0 (each batch reads the free memory alone)
+    means: 1 = a subagent or child harness takes its memory from the host's type-check seat ledger before it starts. Turn on one host first.
   mem_reserve_gb:
     min: 2
     max: 128
@@ -46,3 +82,10 @@ capacity_knobs:
     per_purpose: true             # a switch: 0 or 1 only (a fraction is refused)
     default: the role / purpose tag (role:gate · role:test-shard …)
     means: per-purpose admission override.
+  # SPOT-HOSTCAP-FROM-POLICY: per-host gate-remote concurrent slot cap (flock slots on the host · shared with gate-desk / land).
+  slots:
+    min: 1
+    max: 8                        # = MAX_HOST_CAP
+    integer: true
+    default: gateRemote.hostCap (2)
+    means: gate-remote concurrent slot cap for this host (ledger knob > config hostCap default; config gateRemote.hostCaps overrides).

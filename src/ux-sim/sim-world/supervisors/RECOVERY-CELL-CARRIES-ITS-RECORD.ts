@@ -1,0 +1,73 @@
+import { spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import type { SimWorldScenario } from '../types.js';
+
+// 12-22: 385 open recovery cells said one line, and 322 of their records had already closed. The real sweep door and the
+// real checklist run in an isolated child, because the checklist follows the process state root.
+const script = String.raw`
+import { strict as assert } from 'node:assert';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setElanousConfigDir } from './src/elanous-config-dir.ts';
+import { closeFailure, failures, promoteRepeatFailures, recordFailure, sweepFailures, sweepPolicy } from './src/kit/failure-inbox/index.ts';
+import { listChecklist, setItem } from './src/release-loop/checklist.ts';
+import { releaseLine } from './src/release-loop/release-line.ts';
+const root = process.argv[1];
+setElanousConfigDir(root);
+Object.assign(process.env, { ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: 'explicit' });
+const version = releaseLine().working, start = Date.parse('2026-12-22T01:00:00Z');
+let now = start;
+const helpers = { brain: async () => 'P0 medium STRUCTURAL' };
+const sweep = async () => { now += 60_000; return sweepFailures(root, now, helpers); };
+const board = () => listChecklist(version).items, cell = id => board().find(i => i.id === 'FU-RECOVERY-' + id);
+const fail = n => recordFailure('Worker ' + n + ' stopped without a result', { kind: 'loop', ref: 'worker:sim-' + n, by: 'RUN-DOCTOR', evidence: 'Error: worker ' + n + ' exited 7 on sim-host-' + n + ': cannot open its log file' }, root, now);
+mkdirSync(join(root, 'release', version), { recursive: true });
+writeFileSync(join(root, 'release', version, 'checklist.json'), JSON.stringify({ version, items: [], history: [] }));
+const [free, worked, open, told] = ['alpha', 'beta', 'gamma', 'delta'].map(fail);
+fail('alpha'); fail('alpha'); fail('gamma'); fail('gamma'); // seen three times: a structural cell each
+await sweep();
+promoteRepeatFailures(root, now);
+const struct = id => board().find(i => i.id === 'FAIL-STRUCT-' + id);
+assert.equal(JSON.parse(struct(free).body).record, 'eln fail show ' + free);
+// the cell the sweep itself wrote names its record, even for a failure seen once
+const text = cell(free).body;
+assert.equal(text.split('\n')[0], 'Worker alpha stopped without a result');
+for (const part of ['eln fail show ' + free, 'worker:sim-alpha', 'RUN-DOCTOR', '2026-12-22T01:00:00.000Z', 'x3', 'sim-host-alpha']) assert.ok(text.includes(part), part);
+setItem(version, 'FU-RECOVERY-' + worked, { evidence: 'pr:77' }, 'HAND-01');
+setItem(version, 'FU-RECOVERY-' + told, { evidence: '\n  BLOCKED: the log is not on this host \n\n' }, 'HAND-02');
+const kept = cell(told).evidence;
+assert.ok(kept.startsWith('\n  BLOCKED') && kept.endsWith(' \n\n'), JSON.stringify(kept)); // the board keeps what the hand wrote, blank lines too
+const receipt = 'test green ' + 'r'.repeat(400) + '-end';
+for (const id of [free, worked, told]) await closeFailure(id, receipt, root, now);
+assert.deepEqual([free, worked].map(id => failures(root).find(r => r.id === id).proof), [receipt, receipt]);
+// rows and cells share one bound, and a queue longer than the bound does not starve the cell
+const max = sweepPolicy(root).maxRows;
+for (let i = 0; i < max; i++) fail('extra-' + String.fromCharCode(97 + i));
+for (let left = 3, i = 0; left && i < 9; i++) {
+  const r = await sweep(), now3 = 3 - board().filter(x => x.dispatchKind === 'umbrella').length;
+  if (!i) assert.equal(r.processed, max - (left - now3));
+  left = now3;
+}
+const gone = cell(free);
+assert.deepEqual([gone.dispatchKind, gone.status], ['umbrella', 'yellow']);
+for (const part of [receipt, 'eln fail show ' + free, 'not a completion judgement']) assert.ok(gone.evidence.includes(part), part.slice(0, 40));
+assert.notEqual(cell(open).dispatchKind, 'umbrella');
+assert.notEqual(struct(open).dispatchKind, 'umbrella');
+assert.deepEqual([struct(free).dispatchKind, struct(free).status, cell(told).dispatchKind], ['umbrella', 'yellow', 'umbrella']);
+assert.ok(cell(told).evidence.startsWith(kept + '\n[record-closed] '));
+assert.deepEqual([cell(worked).dispatchKind === 'umbrella', cell(worked).evidence], [false, 'pr:77']);
+console.log(JSON.stringify({ retired: board().filter(i => i.dispatchKind === 'umbrella').length, cells: board().length }));
+`;
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'RECOVERY-CELL-CARRIES-ITS-RECORD',
+  title: 'A recovery cell names its original record, and leaves the work list when that record closed with proof',
+  async run(ctx) {
+    const result = spawnSync(process.execPath, ['-e', script, ctx.universeRoot], {
+      cwd: resolve(import.meta.dir, '../../../..'), encoding: 'utf8', timeout: 45_000,
+      env: { ...process.env, ELANOUS_STATE_DIR: ctx.universeRoot, ELANOUS_STATE_DIR_SOURCE: 'explicit' },
+    });
+    ctx.recorder.event('recovery.cell', { status: result.status, receipt: result.stdout });
+    return result.status === 0 ? { ok: true } : { ok: false, reason: 'recovery-cell-record', diff: result.stderr };
+  },
+}];

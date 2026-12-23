@@ -13,11 +13,12 @@ export async function replayBrowserScene(path: string, candidate?: string): Prom
       !Array.isArray(scene.expected) || scene.expected.length !== scene.plan.length ||
       !Array.isArray(scene.missing)) throw new Error('Invalid browser scene');
   const expected: RecipeStep[] = scene.expected.map(recordRecipeStep);
+  const plan: RecipeStep[] = scene.plan.map(recordRecipeStep);
   const missing = new Set<number>(scene.missing);
   if (missing.size !== scene.missing.length || [...missing].some(i =>
     !Number.isSafeInteger(i) || expected[i]?.layer !== 'screen')) throw new Error('Invalid fallback index');
   const recipe = parseRecipe(candidate ?? JSON.stringify({
-    name: 'replay', questions: { ready: { type: 'noul' } }, steps: scene.plan,
+    name: 'replay', questions: { ready: { type: 'noul' } }, steps: plan,
   }));
   let index = 0;
   let fallback = false;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SMART-MERGE-REVERT-GUARD": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Lost additions are refused and joined lines survive"
+    }
+  }
+}

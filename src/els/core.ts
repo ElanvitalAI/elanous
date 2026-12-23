@@ -652,7 +652,9 @@ export function createElsCore(deps: ElsCoreDeps) {
     const saveError = persist(patchPane(journal, paneId, { state: 'exited', ptyId: '', exitedAt: now(),
       ...(info ? { exitCode: info.code, exitReason: info.reason } : {}) }));
     if (saveError) process.stderr.write(`els: exit of ${paneId} not saved yet: ${saveError}\n`);
-    reportWorkerStateSafe(paneId, null, info?.code != null && info.code !== 0 ? 'failed' : 'done');
+    // A transport loss says nothing about whether the child is still alive; keep its last worker state.
+    if (info?.code != null) reportWorkerStateSafe(paneId, null, info.code === 0 ? 'done' : 'failed');
+    else if (info?.reason === 'killed by a signal') reportWorkerStateSafe(paneId, null, 'failed');
     return true;
   };
   const pendingExitScreens = new Map<string, Promise<void>>();
@@ -1251,7 +1253,7 @@ export function createElsCore(deps: ElsCoreDeps) {
         const status = seatClock.stamp(pane.id, seatStatusOf({ exited: pane.state === 'exited', activityState, stalled: badge.stalled,
           ...(elnReport?.seat ? { reported: elnReport.seat } : {}), ...(elnReport?.waitingInput ? { legacyWaitingInput: true } : {}),
           ...(unavailableReason ? { unavailable: true } : {}) }));
-        return [{ build, lastEventAtMs, badge: badge.state, badgeLabel: badge.label, stalled: badge.stalled, status, ...(observedModel ? { model: observedModel } : {}), address: paneAddress(ws, tab, pane), workspace: ws.name, tab: tab.id, pane: pane.id, title: pane.title, kind: pane.kind,
+        return [{ viewerCount: attachedViews.get(pane.id)?.size ?? 0, ...(personKeyAt.has(pane.id) ? { personKeyAt: personKeyAt.get(pane.id) } : {}), build, lastEventAtMs, badge: badge.state, badgeLabel: badge.label, stalled: badge.stalled, status, ...(observedModel ? { model: observedModel } : {}), address: paneAddress(ws, tab, pane), workspace: ws.name, tab: tab.id, pane: pane.id, title: pane.title, kind: pane.kind,
           ...(ws.name === POPUP_WS ? { inputHolder: popupControllers.get(pane.id)?.split(':', 1)[0] ?? null } : {}),
           cwd, ...(git ? { git } : {}), command: pane.command, state: listedState, activityState, ...(unavailableReason ? { unavailableReason } : {}),
           size: sizes.get(pane.id) ?? { cols: DEFAULT_PANE_COLS, rows: DEFAULT_PANE_ROWS },
@@ -2139,15 +2141,11 @@ export function createElsCore(deps: ElsCoreDeps) {
      * the journal. The workspace stays (close it with `closeWorkspace`). A failed save is reported; memory keeps the change.
      */
     closeDuplicate(ref: string, guard: { keep: string; seat: string; idleMs: number }): ElsResult {
-      const hit = resolve(ref), canonical = typeof guard.keep === 'string' && resolve(guard.keep);
-      const { seat, idleMs } = guard;
-      if (!hit || !canonical || hit.pane.id !== ref || canonical.pane.id !== guard.keep || hit.pane.id === canonical.pane.id || !seat || paneSeat(hit.pane) !== seat ||
-        paneSeat(canonical.pane) !== seat || !livePty(canonical.pane) || !livePty(hit.pane) ||
-        !Number.isSafeInteger(idleMs) || idleMs <= 0 || attachedViews.has(hit.pane.id) ||
-        now() - Math.max(openedAt.get(hit.pane.id) ?? Infinity, personKeyAt.get(hit.pane.id) ?? 0,
-          machineInputAt.get(hit.pane.id) ?? 0) < idleMs)
-        return { exitCode: 1, message: 'Duplicate identity, attachment or idle guard refused' };
-      return this.close(hit.pane.id, 'HEAL idle duplicate');
+      // The cached foreground and screen do not prove a silent process is idle at
+      // termination time. Defer automatic closure until a fresh process/activity
+      // observation can establish that no work is running.
+      void ref; void guard;
+      return { exitCode: 1, message: 'Duplicate activity unknown; automatic close deferred' };
     },
 
     close(ref: string, reason?: string): ElsResult {

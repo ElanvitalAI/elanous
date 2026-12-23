@@ -12,6 +12,12 @@ brief:
     2 fix: Fix the reproduced gap.
     3 evidence: Provide the exact commands and raw output from the same HEAD.
     Do not state a cause you have not reproduced.
+  # CHILD-GETS-THE-WHOLE-CONTEXT: a goal takes at most this share of its brain's window. A longer one stands whole in a file of the body.
+  inline:
+    window_share: 0.25
+    bytes_per_token: 3               # about 4 for English, 3 for Korean
+    unknown_window_tokens: 32000     # a brain whose window is not in the catalog
+    max_bytes: 100000                # Linux refuses one program argument over 128 KiB
 
 # CAPSULE-LADDER-RAM-PER-RESULT (12-02 21:0x · WORKER-UNIFY §18): cheapest first. Among the candidates the selector
 # allows for a job, the fleet takes the first on this ladder unless a later one has a lower MEASURED rss (both known).
@@ -126,7 +132,10 @@ drivers:
       errors: 8
       ceiling: 32
     continue:
-      max_continues: 4
+      max_continues: 4         # asks in a row that change nothing in the folder
+      max_total: 12            # all asks of one goal; a spawn budget (turns, wall) lowers both
+      rows_unmoved: 2          # unchanged row diagnostics before asking RUN-DOCTOR
+      row_run_min: 8           # one scene measurement; the body's wall clock still owns the end
       per_turn_wall_min: 15
     background_wait: capsule-background-wait.yaml
     salvage_push: capsule-salvage-push.yaml
@@ -311,6 +320,13 @@ batch:
   # «slot-timeout». A batch whose first measure gave room keeps that count (unchanged). Absent = the old one-shot refusal.
   slot_wait: { max_min: 20, remeasure_sec: 60 }
   goal_timeout_min: 90       # a capsule past this is stopped (its cleanup still runs)
+  # BATCH-ROOM (src/worker/batch-room.ts): what gives way while bodies run. HQ changes the first two for every host through
+  # work-limits.yaml#batch_long_percent and #batch_memory_floor_mb.
+  room:
+    long_percent: 50         # of the places: bodies that may go on past goal_timeout_min when every place is taken
+    memory_floor_mb: 2048    # half of os_reserve_mb: under it the host is about to swap or kill something itself
+    memory_body_mb: 512      # ending a body smaller than this frees nothing worth its work
+    check_sec: 10
   dominant_phase_cut_min: 90 # boot or install alone past half of this ends the capsule; writing code and running tests are never cut by it
   wallclock_finalize_reserve_ms: 300000 # begin terminal recording and salvage within the 90-minute cap
   # ELAN-LIGHT-BODY-SLOTS (대표 12-06 17:5x real mission: HQ load 88/18 → «cpu: 0 slots» refused every document Elan of the lecture-prep

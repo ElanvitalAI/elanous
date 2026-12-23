@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LECTURE-STAGE-RUNNER": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Presenter keys and readiness checks"
+    }
+  }
+}

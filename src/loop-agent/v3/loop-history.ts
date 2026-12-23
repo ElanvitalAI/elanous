@@ -6,6 +6,7 @@
 //
 // Pure. The facts are the `eln loop dump` collector's (loop-dump-cli.ts runLoopDump → AgentDump · no second collector) ⊕ the tab's
 // own conversation thread (loop-tab-talk.ts threadRows). Scroll keys share src/els/list-scroll.ts (splitKeys · wheelStep).
+import { parseKpiLine, lineHolds } from '../../kit/elan-organ/subcoord-watch.js';
 import { splitKeys, wheelStep } from '../../els/list-scroll.js';
 import type { AgentDump } from './loop-dump.js';
 import type { ThreadRow } from './loop-tab-talk.js';
@@ -81,8 +82,10 @@ export function historyEntries(d: HistoryDump, address: string, thread: readonly
   if (d.lastTick?.at) {
     const t = d.lastTick;
     const tally = [`행동 ${t.acted.length}`, ...(t.refused.length ? [`거절 ${t.refused.length}`] : []), ...(t.failed.length ? [`실패 ${t.failed.length}`] : []), ...(t.deferred.length ? [`보류 ${t.deferred.length}`] : [])];
-    out.push({ key: `tick:${t.at}`, at: t.at!, tone: t.failed.length ? 'error' : t.kpiOk === false ? 'warn' : 'ok', kind: 'tick',
-      lines: [`${at(t.at!)} 틱 · ${tally.join(' · ')}${t.kpiLine ? ` · KPI ${t.kpiOk === false ? '✕' : t.kpiOk ? '✓' : '?'} ${one(t.kpiLine)}` : ''}`,
+    const parsed = parseKpiLine(t.kpiLine);
+    const ok = parsed ? lineHolds(parsed) : t.kpiOk === false ? false : null;
+    out.push({ key: `tick:${t.at}`, at: t.at!, tone: t.failed.length ? 'error' : ok === false ? 'warn' : ok === null ? 'plain' : 'ok', kind: 'tick',
+      lines: [`${at(t.at!)} 틱 · ${tally.join(' · ')}${t.kpiLine ? ` · KPI ${ok === false ? '✕' : ok ? '✓' : '?'} ${one(t.kpiLine)}` : ''}`,
         ...t.failed.slice(0, 3).map((f) => `      ✕ ${firstLine(f)}`)] });
   }
   out.sort((a, b) => ms(a.at) - ms(b.at));

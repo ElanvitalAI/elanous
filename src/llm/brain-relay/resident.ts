@@ -1,4 +1,5 @@
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dlopen, FFIType } from 'bun:ffi';
+import { appendFileSync, closeSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parse } from 'yaml';
@@ -10,8 +11,8 @@ export function residentPolicy() {
     if (!Number.isFinite(raw[key])) throw new Error(`Invalid relay policy: ${key}`);
     return Math.max(min, Math.min(max, Math.floor(raw[key])));
   };
-  return { age: limit('max_age_hours', 1, 720) * 3600000, drain: limit('drain_ms', 1, 4000),
-    attempts: limit('bootstrap_attempts', 1, 5), poll: limit('poll_ms', 50, 500),
+  return { age: limit('max_age_hours', 1, 720) * 3600000, drain: limit('drain_ms', 1, 120_000),
+    bootstrapWait: limit('bootstrap_wait_ms', 1, 120_000), poll: limit('poll_ms', 50, 500),
     launchctl: limit('launchctl_ms', 100, 1500), verify: limit('verify_ms', 1, 6000), probe: limit('probe_ms', 50, 1000) };
 }
 
@@ -31,6 +32,43 @@ export function draining(dir: string, pid = process.pid, now = Date.now()) {
     return mark.pid === pid && mark.end > now;
   }
   catch { return false; }
+}
+
+type Flock = (fd: number, operation: number) => number;
+let flock: Flock | null | undefined;
+function osFlock(): Flock | null {
+  if (flock !== undefined) return flock;
+  for (const lib of ['/usr/lib/libSystem.B.dylib', 'libc.so.6']) {
+    try { return (flock = dlopen(lib, { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } }).symbols.flock as Flock); } catch { /* the other system's library */ }
+  }
+  return (flock = null);
+}
+const SHARED = 1, EXCLUSIVE = 2, NO_WAIT = 4;
+/** Where the swap of one user's relay agent is locked. launchd has one agent of that name per user, whatever state folder it serves. */
+export const swapDir = (home: string) => join(home, 'Library', 'Caches', 'com.elanous.brain-relay');
+/** One swap at a time. The kernel holds the lock for exactly as long as the swapping process lives, so there is no clock that could end
+ *  before a slow swap does and no file left behind that a dead one still owns. The file itself stays: a new one would be a second lock. */
+export function claimSwap(dir: string): (() => void) | null {
+  mkdirSync(dir, { recursive: true });
+  const lock = osFlock();
+  if (!lock) return null;   // a swap that nothing guards does not start
+  const fd = openSync(join(dir, 'swap'), 'a+');
+  // A reader holds it for an instant (`swapping`), so one refusal is not yet another swap.
+  for (let i = 0; lock(fd, EXCLUSIVE | NO_WAIT) !== 0; i++) {
+    if (i >= 5) { closeSync(fd); return null; }
+    Bun.sleepSync(20);
+  }
+  ftruncateSync(fd, 0); writeSync(fd, String(process.pid));
+  return () => closeSync(fd);   // closing gives the lock back
+}
+/** The process that is swapping the relay now, or null. */
+export function swapping(dir: string): number | null {
+  let fd: number;
+  try { fd = openSync(join(dir, 'swap'), 'r'); } catch { return null; }
+  try {
+    const lock = osFlock();
+    return lock && lock(fd, SHARED | NO_WAIT) !== 0 ? Number(readFileSync(join(dir, 'swap'), 'utf8')) : null;
+  } finally { closeSync(fd); }
 }
 
 export interface ResidentPorts {
@@ -70,7 +108,7 @@ export function residentOps(stateDir: string, p: ResidentPorts) {
     }
   }
   return {
-    policy, sleep,
+    policy, sleep, now,
     check() {
       const h = probe();
       if (!h) return { resident: false, detail: 'relay unreachable or predates build reporting' };

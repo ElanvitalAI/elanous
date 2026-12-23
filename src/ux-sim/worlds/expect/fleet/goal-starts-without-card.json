@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-STARTS-WITHOUT-CARD": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A refused card does not stop a goal whose own fixed lines reach the body"
+    }
+  }
+}

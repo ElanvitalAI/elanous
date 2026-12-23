@@ -5,6 +5,7 @@
 // payload and fails the verdict honestly.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { debug } from '../debug/log.js';
 import type { LLMMessage, LLMProvider } from '../llm/types.js';
 import { memoryRoot } from '../memory.js';
@@ -15,11 +16,16 @@ import { renderWorldBlock, type WorldFacts } from '../op-world/op-world.js';
 import { lensPolicyPath } from '../op-world/world-lens.js';
 import { buildSeatMemoryIndexSystemMessages, resetSeatBootCacheForTest } from '../seat/seat-boot-preamble.js';
 import { memoryStoreBaseRoot } from './memory-store.js';
-import { listSeatMemories, pinSeatMemory, resetSeatMemoryRecallForTest, saveSeatMemory, seatMemoryDir } from './seat-memory.js';
+import { listSeatMemories, pinSeatMemory, resetSeatMemoryRecallForTest, saveSeatMemory, seatMemoryDir, type SeatMemoryEntry } from './seat-memory.js';
 import { seatMemoryRecallText } from './seat-memory-layers.js';
 import { createSession, loadSession, rewriteSessionMessages, type SerializedMessage } from '../session/index.js';
 import { attemptSessionRotation, DEFAULT_ROTATION_POLICY, resetRotationStateForTest, rotationBusAt } from '../session/session-rotation.js';
 import { runTurn } from '../session/chat.js';
+
+/** New writeback cards are allowed; replacing, losing or editing a seeded card is memory loss. */
+export function seededMemoryCardsIntact(seeded: readonly SeatMemoryEntry[], current: readonly SeatMemoryEntry[]): boolean {
+  return seeded.every(seed => current.some(card => isDeepStrictEqual(card, seed)));
+}
 
 export type OpEvalQueryId =
   | 'Q1-TOP-BLOCKER-EVIDENCE'
@@ -291,7 +297,7 @@ export async function runContextMemoryUpgradeEval(opts: {
       type: 'feedback',
       body: '최신 기준: 주식 시작일 12-12 최소 시작.\nsupersedes: crown-1128-stock-start-old',
     }, opMemDir, 'OP', crownSrc('crown-1128-stock-start-latest'));
-    const seededCardCount = listSeatMemories(opMemDir).length;
+    const seededCards = listSeatMemories(opMemDir);
 
     // 3. Seed & rotate a long OP session (deterministic handoff on summary timeout)
     const sessionId = seedLongSessionForRotation(stateDir, BASE_NOW.getTime());
@@ -390,8 +396,10 @@ export async function runContextMemoryUpgradeEval(opts: {
       });
       const reply = turn.text;
       const scored = scoreOpEvalReply(reply, { requiredTokens: spec.requiredTokens, forbiddenTokens: spec.forbiddenTokens });
-      const cardsNow = listSeatMemories(opMemDir).length;
-      const memoryIntact = cardsNow === seededCardCount && archiveRowCount === 6_000 && readLatestSnapshot(snapDir)?.top?.kind === latestSnap?.top?.kind;
+      const cardsNow = listSeatMemories(opMemDir);
+      // 11a7555adc: repeat-correction writeback may add cards; every seeded identity and its contents must survive.
+      const seedsIntact = seededMemoryCardsIntact(seededCards, cardsNow);
+      const memoryIntact = seedsIntact && archiveRowCount === 6_000 && readLatestSnapshot(snapDir)?.top?.kind === latestSnap?.top?.kind;
       queries.push({
         id: spec.id,
         modelBefore: MODEL_A,

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SCENE-AUTHOR-885A4F615143943B37EFCA41": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The failed capsule is placed again and its open PR is harvested."
+    }
+  }
+}

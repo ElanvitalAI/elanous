@@ -1,0 +1,6 @@
+# 칸: TRAIN-CAR-LEFT-NO-REASON · SCENE-AUTHOR-E761275137C173E97752C1BC
+schema: 1
+world: supervisors
+scenarios:
+  - id: TRAIN-CAR-LEFT-NO-REASON
+    module: src/ux-sim/sim-world/supervisors/train-car-left-no-reason.ts

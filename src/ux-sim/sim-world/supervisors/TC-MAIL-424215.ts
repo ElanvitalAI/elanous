@@ -49,6 +49,32 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const checks = [row.due, 'HQ-REMOTE-HANDS-403-SSH-FALLBACK', '/hq/q', '/hq/mail/stream', '403', '다음 틱', 'ssh-fallback', '손 TUI 정리', '승격 금지'];
     if (!goal.body.startsWith(body + '\n\n') || !checks.every(s => goal.body.slice(body.length).includes(s)))
       return { ok: false, diff: 'missing Nexus recovery or next-tick evidence requirements' };
+    // A failed first delegation must keep its original deadline on the next tick,
+    // even when the mail has no send time or its send time is in the future.
+    for (const [id, at] of [[424217, undefined], [424218, '2026-12-18T23:00:00Z']] as const) {
+      const retryMail = { ...mail, id, at };
+      let attempts = 0;
+      let delegated = '';
+      const retryPort = ctx.recorder.wrapSeams({
+        unread: () => [retryMail],
+        reply: () => {},
+        ack: () => {},
+        fileGoal: (_id: string, _title: string, _owner: string, _source: number | string, goalBody: string) => {
+          attempts++;
+          if (attempts === 1) throw new Error('simulated first delegation failure');
+          delegated = goalBody;
+          return `TC-MAIL-${id}`;
+        },
+      });
+      intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, new Date('2026-12-18T20:05:00Z'), retryPort);
+      const first = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).find(r => r.id === `tc:mail#${id}`);
+      if (first?.status === 'verified' || first?.due !== '2026-12-18T20:35:00.000Z')
+        return { ok: false, diff: `first failed delegation did not retain its deadline for ${id}` };
+      intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, new Date('2026-12-18T20:15:00Z'), retryPort);
+      const final = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).find(r => r.id === `tc:mail#${id}`);
+      if (attempts !== 2 || final?.status !== 'verified' || final.due !== first.due || !delegated.includes(final.due))
+        return { ok: false, diff: `retry deadline mismatch for ${id}: first=${first.due}, final=${final?.due}, body=${delegated}` };
+    }
     return { ok: true };
   },
 }];

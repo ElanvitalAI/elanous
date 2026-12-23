@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: WIN-MEMBER-ENROLL-PATH, module: src/ux-sim/sim-world/supervisors/win-member-enroll-path.ts }
+  - { id: WIN-MEMBER-ENROLL-PATH-READINESS, module: src/ux-sim/sim-world/supervisors/win-member-enroll-path.ts }

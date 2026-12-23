@@ -26,7 +26,7 @@ test.each(['legacy', 'graph'] as const)('CHILD-HARNESS-SALVAGE-PUSH-3 (%s)', asy
       { axis: 'DONE-NEEDS-ARTIFACT', turns: 1, endState: 'done', remoteTip: true },
       { axis: 'DONE-NEEDS-ARTIFACT', turns: 2, endState: 'blocked', remoteTip: false },
       { axis: 'TOOLCAP', turns: 2, endState: 'budget', remoteTip: true },
-      { axis: 'TOOLCAP', turns: 2, endState: 'blocked', remoteTip: false },
+      { axis: 'TOOLCAP', turns: 2, endState: 'budget', remoteTip: false },
     ]);
     expect(events).toEqual([
       { seedId: 'done-needs-artifact-push-ok', state: 'done', draft: true },

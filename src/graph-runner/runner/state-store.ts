@@ -6,6 +6,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  opendirSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -138,31 +139,49 @@ export function isDecisionClaim(raw: unknown): boolean {
 
 export type GraphRunReader = (graphId: string, runId: string, root: string) => GraphRunState;
 
+function directoryNames(path: string, limit?: number): string[] {
+  if (limit === undefined) return readdirSync(path);
+  const dir = opendirSync(path);
+  const names: string[] = [];
+  try {
+    while (names.length < limit) {
+      const entry = dir.readSync();
+      if (!entry) break;
+      names.push(entry.name);
+    }
+    return names;
+  } finally { dir.closeSync(); }
+}
+
 export function listGraphRunsWithReader(
   readRun: GraphRunReader,
   root = effectiveInstanceRoot(),
+  sample?: { entries: number; ledgers: number },
 ): { runs: GraphRunState[]; unreadable: number } {
   const base = join(root, 'graph-runs');
   let graphs: string[];
-  try { graphs = readdirSync(base); }
+  try { graphs = directoryNames(base, sample?.entries); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { runs: [], unreadable: 0 };
     throw error;
   }
   const runs: GraphRunState[] = [];
   let unreadable = 0;
+  let remaining = sample?.ledgers ?? Infinity;
   for (const graphId of graphs) {
+    if (remaining <= 0) break;
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(graphId)) continue;
     const dir = join(base, graphId);
     let files: string[];
     try {
       if (!statSync(dir).isDirectory()) continue;
-      files = readdirSync(dir);
+      files = directoryNames(dir, sample?.entries);
     } catch { unreadable++; continue; }
     for (const file of files) {
       if (!file.endsWith('.json')) continue;
       const runId = file.slice(0, -5);
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId)) continue;
+      if (remaining-- <= 0) break;
       // Decision claims are named <runId>.json.<visit>.decision.json; a run
       // may itself end in .decision, so check the ledger identity before skipping.
       const decisionParent = file.match(/^(.*\.json)\.\d+\.decision\.json$/)?.[1];

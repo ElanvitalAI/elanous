@@ -22,11 +22,18 @@ schema: 1
 capsule:
   # spot side — the capsule supervisor of a ship-mode (preemptible) capsule
   ref_prefix: refs/elanous-checkpoint/   # <goal id> · local to the spot's fleet checkout (shared by its worktrees) · never pushed
+  # files that never leave a server in a copy, also when git does not ignore them. A file with a key inside (scripts/dr/golden-secret-scan.sh) stays too
+  never_copy: ['**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/id_rsa*', '**/id_ed25519*', '**/.netrc', '**/.npmrc', '**/.pypirc', '**/auth.json', '**/.credentials.json', '**/credentials.json', '**/*.token', '**/*.secret', '**/.ssh/**', '**/.aws/**', '**/id_ecdsa*', '**/*.p12', '**/*.pfx', '**/*.jks', '**/*.p8', '**/.gnupg/**', '**/.codex/**', '**/.claude/**', '**/.config/gh/**']
   every_min: 3                           # snapshot cadence while the capsule runs (only when the work moved since the last one)
+  every_min_spot: 1                      # … on a server that a cloud can take back (it has the folder of notice_file): GCP and Azure say it only 30 s before
   interruption:
     # EC2 instance metadata (IMDSv2): token PUT, then GET instance-action — 404 = no notice · {"action","time"} = ~2 min left
     token_url: http://169.254.169.254/latest/api/token
     token_ttl_s: 60
+    # what the server's own watch wrote (scripts/res/spot-notice-watch.sh asks AWS, GCP and Azure every second) · read first, the AWS address after it
+    notice_file: '~/.elanous/spot/notice.json'
+    quiet_sec: 8                         # after its stop a body's copy says «stopped» only when no process works in its folder any more; this long for that
+    stale_min: 10                        # a notice this long past its time was for an earlier machine
     action_url: http://169.254.169.254/latest/meta-data/spot/instance-action
     poll_s: 1
     timeout_ms: 1000
@@ -40,6 +47,19 @@ hq:
   every_min: 2                                 # a placed preemptible batch's host is pulled at most this often
   notice_every_min: 0                          # a host with a going-away fact is pulled on every tick (the trigger runs each minute)
   git_ssh: 'ssh -o ConnectTimeout=10 -o BatchMode=yes'
+  # RECLAIMED-BODY-GOES-ON: a mission writes no copy of its own work, so HQ asks its server for one before the pull (only a server that can be
+  # taken back). 12-15 to 12-22: 60 bodies on reclaimed servers, 22 min of work each at the median, no copy of any. Only changed files
+  # travel. It starts on one server, widens by itself, and stops itself (one mail to GUARDIAN) until `restart` is raised.
+  # Off by hand: eln ops-value set spot-checkpoint.yaml#hq.mission_copy.every_min 0
+  mission_copy:
+    every_min: 10
+    restart: 0
+    hosts: [1, 3, 0]            # servers asked, step by step · 0 = all
+    copy_mb: 20                 # past this: build output stays behind, then files over file_mb. Still over = nothing is sent. All are named with their size
+    file_mb: 2
+    build_output: ['**/node_modules/**', '**/dist/**', '**/build/**', '**/out/**', '**/.next/**', '**/target/**', '**/coverage/**', '**/__pycache__/**', '**/*.map', '**/*.zip', '**/*.tar', '**/*.tgz', '**/*.gz', '**/*.dmg', '**/*.exe', '**/*.node', '**/*.dylib', '**/*.so']
+    stop: { copy_sec: 20, wait_sec: 30, failures: 3, hour_mb: 200, hour_hq_sec: 600, words: 'index\.lock|No space left on device' }   # copy_sec = a copy this slow stops the copying · wait_sec = HQ waits this long, so a slow copy is measured; past it the time is unknown, and that stops it too · words = the last words of a mission that ended after a copy
+    widen: { copies: 6, copy_sec: 15, copy_mb: 5, hq_sec: 20 }   # the last 6 copies of a step all within these (12-23: 2–4 s in a full checkout)
   # one tick ends inside its minute (recipe bound 55 s): no two pulls overlap on checkpoints.json · a host that times out is tried
   # again only after the others (oldest pull first)
   timeout_sec: 20                              # one fetch / one resume push

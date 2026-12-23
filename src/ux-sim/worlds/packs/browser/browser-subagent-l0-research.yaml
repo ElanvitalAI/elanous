@@ -1,0 +1,9 @@
+schema: 1
+world: browser
+scenarios:
+  - id: GOAL-BROWSER-SUBAGENT-L0-RESEARCH-DOOR-PROOF
+    module: src/ux-sim/sim-world/browser/browser-subagent-l0-research.ts
+  - id: BROWSER-SUBAGENT-L0-WRITE-REFUSED
+    module: src/ux-sim/sim-world/browser/browser-subagent-l0-research.ts
+  - id: BROWSER-SUBAGENT-L0-UNTRUSTED-PAGE
+    module: src/ux-sim/sim-world/browser/browser-subagent-l0-research.ts

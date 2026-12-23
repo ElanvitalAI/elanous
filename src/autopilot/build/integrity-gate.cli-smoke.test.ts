@@ -271,7 +271,7 @@ describe('missing dependencies are installed before measuring (10-02 Pod «comma
         return args[0] === 'install' ? { code: 1, stdout: '', stderr: 'lockfile had changes', timedOut: false } : { code: 1, stdout: '', stderr: 'boom', timedOut: false };
       };
       const r = await runIntegrityGate(dir, { steps: ['cli-smoke'], runCmd });
-      expect(calls).toHaveLength(2);
+      expect(calls).toEqual([expect.stringMatching(/^bun install/), 'bun bin/elanous.mjs --help', 'bun bin/elanous.mjs --help']);   // a start that fails is asked once more
       expect(r.log).toContain('[deps] FAIL');
       expect(r.passed).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }

@@ -1,6 +1,6 @@
 // ACP agent manager — one AcpAgent subprocess per backend id + cwd,
 // kept alive for the bot's lifetime. Multiple chats / sessions share
-// a subprocess when both backend and working directory match, just
+// a subprocess when backend, working directory and codex account match, just
 // like zed reuses one connection per configured agent server.
 //
 // Lifecycle:
@@ -21,6 +21,7 @@ import { CodexAppServerAgent } from './codex-app-server-agent.js';
 import { createAskUserElicitationHandler } from './codex-elicitation-ask.js';
 import type { CodexAppServerClient } from './codex-app-server-client.js';
 import { getSessionCwd } from '../session/working-dir.js';
+import { effectiveCodexAccountName } from '../oauth/codex-account-override.js';
 
 /** UI-Core arc Phase U1 — narrow change event for SessionStore facade
  *  subscription. Attach/drop only — the AcpAgent subprocess handle
@@ -45,7 +46,7 @@ export class AcpAgentManager {
     // ('codex-app-server') would spawn two separate subprocesses.
     backendId = canonicalizeBackendId(backendId);
     const cwd = opts.cwd ?? getSessionCwd();
-    const key = agentKey(backendId, cwd, opts.codexArgs);
+    const key = agentKey(backendId, cwd, opts.codexArgs, accountOf(backendId));
     const existing = this.agents.get(key);
     if (existing) {
       existing.agent.setPermissionApprover(opts.permissionApprover);
@@ -92,11 +93,11 @@ export class AcpAgentManager {
    *  unexpectedly (crash, OOM, etc.) so the next getAgent() spawns
    *  a fresh one instead of reusing a dead handle. */
   drop(backendId: string, cwd?: string): void {
-    const keys = cwd
-      ? [agentKey(backendId, cwd)]
-      : Array.from(this.agents.entries())
-          .filter(([, entry]) => entry.backendId === backendId)
-          .map(([key]) => key);
+    const plain = cwd ? agentKey(backendId, cwd) : null;
+    // With a cwd: the child without extra arguments, on whichever account it runs.
+    const keys = Array.from(this.agents.entries())
+      .filter(([key, entry]) => entry.backendId === backendId && (plain === null || key.startsWith(plain)))
+      .map(([key]) => key);
     for (const key of keys) {
       const entry = this.agents.get(key);
       if (!entry) continue;
@@ -203,9 +204,12 @@ export class AcpAgentManager {
   }
 }
 
-function agentKey(backendId: string, cwd: string, codexArgs?: readonly string[]): string {
-  return `${backendId}\0${cwd}\0${codexArgs ? JSON.stringify(codexArgs) : ''}`;
+function agentKey(backendId: string, cwd: string, codexArgs?: readonly string[], account = ''): string {
+  return `${backendId}\0${cwd}\0${codexArgs ? JSON.stringify(codexArgs) : ''}\0${account}`;
 }
+
+/** A codex child keeps the login it was started with, so a call made for another account needs a child of its own. */
+const accountOf = (backendId: string): string => getAcpBackend(backendId).transport === 'codex-app-server' ? effectiveCodexAccountName() ?? '' : '';
 
 let _manager: AcpAgentManager | null = null;
 

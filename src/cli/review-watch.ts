@@ -140,11 +140,11 @@ export function registerReviewWatch(agentCmd: Command): void {
       let initialReviewer: ((pr: string) => Promise<{ verdict: import('../agent-mission/review-loop.js').ReviewVerdict; asks: string[] } | null>) | undefined;
       if (opts.autoInitialReview === true && opts.dryRun !== true) {
         const { reviewDiffBudgetObservation, reviewPullRequest } = await import('../agent-substrate/pr-reviewer.js');
-        const { makeAcpReviewLLM, DEFAULT_REVIEW_BACKEND } = await import('../agent-substrate/acp-reviewer.js');
+        const { makeAcpReviewLLM } = await import('../agent-substrate/acp-reviewer.js');
         const { mapReviewToInjected } = await import('../agent-mission/pr-review-watch.js');
         const { ghDoorText } = await import('../git-fs/gh-cli.js');
         const { lookupPrGoalAcceptance } = await import('../self-implement/run-ledger.js');
-        const acpLLM = makeAcpReviewLLM({ cwd: process.cwd(), backend: configuredJudgeBackend ?? DEFAULT_REVIEW_BACKEND });
+        const acpLLM = makeAcpReviewLLM({ cwd: process.cwd(), ...(configuredJudgeBackend ? { backend: configuredJudgeBackend } : {}) });
         initialReviewer = async (pr: string) => runAutoInitialReview(pr, acpLLM, {
           reviewPullRequest,
           reviewDiffBudgetObservation,

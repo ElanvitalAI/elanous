@@ -24,6 +24,7 @@ import { webTerminalPaneRef } from '../panes/web-terminal-pane.js';
 import { listPty, registerPtyControlTarget, startPtyControlPoller, type PtyControlTarget } from '../pty-shell/registry.js';
 import { upsertPtyManifest, markPtyManifestClosed, touchLivePtyManifest } from '../pty-shell/pty-manifest.js';
 import { tapPtyOutput } from '../pty-shell/pty-recording.js';
+import { batchOutput } from './output-batch.js';
 
 export interface PreviewTapServerHandle {
   terminalOutput(sessionId: string, terminalId: string, data: string): Promise<boolean>;
@@ -128,17 +129,21 @@ export function registerPreviewTerminalForWebTap(
     previous.unsubscribe();
     entry.sessions.delete(sessionId);
   }
-  const off = pt.addRawOutputTap((chunk) => {
+  const batch = batchOutput((data) => {
     if (debug.enabled) {
       debug.log('webterm.tap', 'chunk', {
         terminalId,
-        bytes: chunk.length,
+        bytes: data.length,
       });
     }
+    void handle.terminalOutput(sessionId, terminalId, data);
+  });
+  const offTap = pt.addRawOutputTap((chunk) => {
     const e = entries.get(pt);
     if (e) e.lastOutputAt = Date.now();
-    void handle.terminalOutput(sessionId, terminalId, chunk);
+    batch.push(chunk);
   });
+  const off = (): void => { offTap(); batch.flush(); };
   // WT-S-3 — register through PaneFactory so capture engine /
   // ObserveSurface / DescribeSurface / Compare/WatchPane / Snapshot
   // tools all see the web-terminal as a first-class Pane. Best-effort:

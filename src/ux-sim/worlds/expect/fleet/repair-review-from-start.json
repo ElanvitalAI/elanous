@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REPAIR-REVIEW-KEEPS-THE-TEST": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A repair is judged on what it changed, not on the pull request it was given."
+    },
+    "fleet/REPAIR-REVIEW-STILL-FINDS-EXTRAS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "An extra file or a deleted test of the repair stays visible."
+    }
+  }
+}

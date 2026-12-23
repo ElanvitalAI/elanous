@@ -18,7 +18,8 @@ mkdir -p "$TMP"
 # eight at once). This answers at once and never fetches.
 has_commit(){ [ "$(git rev-list --missing=print --no-walk "$1" 2>/dev/null)" = "$(printf %s "$1" | tr A-F a-f)" ]; } # git answers in lower case
 unm(){ echo "TSC_PREFLIGHT result=unmeasured reason=$* src=$SRC"; exit 2; }
-cleanup(){ git -C "$SRC" worktree remove --force "$WT" >/dev/null 2>&1; git -C "$SRC" worktree remove --force "$BT" >/dev/null 2>&1; rm -rf "$TMP" "$WT" "$BT"; [ "$BUNDLE" != - ] && rm -f "$BUNDLE"; git -C "$SRC" worktree prune >/dev/null 2>&1; }
+command -v discard >/dev/null 2>&1 || discard(){ rm -rf -- "$@"; } # sent ahead of this script (discard.sh); alone, it deletes here
+cleanup(){ discard "$WT" "$BT" "$TMP"; [ "$BUNDLE" != - ] && rm -f "$BUNDLE"; git -C "$SRC" worktree prune >/dev/null 2>&1; }
 trap cleanup EXIT
 cd "$SRC" || unm "no-source-tree:$SRC"
 # mirror-fresh (12-04 07:5x · gcp3/gcp4 mirror had no sync job, main 2 days old): when origin is a local mirror, pull main into it
@@ -47,7 +48,8 @@ if [ -f apps/pwa/package.json ]; then (cd apps/pwa && bun install --frozen-lockf
 test -f node_modules/typescript/package.json || unm typescript-missing
 node -e 'require("node-pty").spawn("/bin/sh",["-c","exit 0"]).onExit(e=>process.exit(e.signal ? 1 : e.exitCode))' || unm node-pty-spawn
 # Fast train checks share this exact merged worktree and the placement door's slot.
-if [ "${5:-}" = fast ]; then
+# gates = the same without the types: a full type check needs three times the memory, and its missing slot took the other three with it.
+if [ "${5:-}" = fast ] || [ "${5:-}" = gates ]; then
   # A package the lockfile pins that this host's fresh install left out = host defect, not the PR (12-21: TMPDIR on another
   # filesystem made bun silently drop the optional native node-pty → build-smoke «Could not resolve» RED on two hosts only,
   # GREEN elsewhere). Say unmeasured so the land tries the next host instead of judging the PR red.
@@ -82,7 +84,7 @@ if [ "${5:-}" = fast ]; then
       ln -s "$WT/node_modules" "$base/node_modules"
       (cd "$base" && bun test --reporter=junit --reporter-outfile="$TMP/focused-main.xml" "${tests[@]}") >"$TMP/focused-main.log" 2>&1 || base_rc=$?
     fi
-    git -C "$SRC" worktree remove --force "$base" >/dev/null 2>&1
+    discard "$base"; git -C "$SRC" worktree prune >/dev/null 2>&1
     [ "$base_rc" -le 1 ] || return 1
     # by file and test name, from the junit files bun writes at the end of its own run: a run that was cut on either side has none
     bun scripts/land/compare-failures.ts "$TMP/focused" "$TMP/focused-main" >"$TMP/focused.compare" ||
@@ -98,16 +100,18 @@ if [ "${5:-}" = fast ]; then
     if (tests.length) process.exit(Bun.spawnSync(["bun","test","--reporter=junit","--reporter-outfile="+process.env.FOCUSED_XML,...tests], {stdout:"inherit",stderr:"inherit"}).exitCode ?? 137);
   ' <"$TMP/files" >"$TMP/fast.log" 2>&1 || focused_vs_main || fail_fast focused
   bun build src/index.ts --target=bun --external ffmpeg-static --outdir "$TMP/smoke" >"$TMP/fast.log" 2>&1 || fail_fast build-smoke
-  bun scripts/land/tsc-radius.ts check --main "$MAIN" --head "$HEAD" --src "$SRC" >"$TMP/radius.log" 2>&1 ||
-    { rc=$?; cat "$TMP/radius.log"; exit "$rc"; }
-  grep -q '^TSC_PREFLIGHT result=passed ' "$TMP/radius.log" || unm missing-radius
-  # Compare only named ratchet failures after the other three checks passed.
+  if [ "$5" = fast ]; then
+    bun scripts/land/tsc-radius.ts check --main "$MAIN" --head "$HEAD" --src "$SRC" >"$TMP/radius.log" 2>&1 ||
+      { rc=$?; cat "$TMP/radius.log"; exit "$rc"; }
+    grep -q '^TSC_PREFLIGHT result=passed ' "$TMP/radius.log" || unm missing-radius
+  fi
+  # Compare only named ratchet failures after the other checks passed.
   if ! bun test scripts/ratchets/always-ratchets.test.ts test/rules-contract.test.ts >"$TMP/fast.log" 2>&1; then
     grep '^(fail) ' "$TMP/fast.log" | sed 's/^/TSC_ERR RATCHET_TEST /'
     grep -Eq '^ [1-9][0-9]* error' "$TMP/fast.log" && echo 'TSC_ERR RATCHET_INCOMPLETE'
     fail_fast fast-ratchets
   fi
-  echo "TSC_PREFLIGHT result=passed fast=complete src=$SRC main=$MAIN head=$HEAD"; exit 0
+  echo "TSC_PREFLIGHT result=passed fast=complete types=$([ "$5" = fast ] && echo checked || echo not-asked) src=$SRC main=$MAIN head=$HEAD"; exit 0
 fi
 # TSC-RADIUS (대표 12-04 01:34): the merged tree carries the radius check — affected roots (or skip / whole program), head first, base
 # result per (main · program) cached once per host, every tsc under this host's slot ledger (graphs/policies/tsc-radius.yaml).

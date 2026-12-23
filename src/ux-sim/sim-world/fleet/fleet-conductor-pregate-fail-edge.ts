@@ -13,7 +13,7 @@ import type { SimWorldScenario } from '../types.js';
 
 const ID = 'FLEET-CONDUCTOR-PREGATE-FAIL-EDGE';
 const HEAD = 'abcdef1234567890abcdef1234567890abcdef12';
-const TIMEOUT = 'Command failed: timed out after 120000 ms';
+const TIMEOUT = 'Command failed: timed out after 540000 ms';
 
 export async function runPregateTicks(root: string, recover: boolean) {
   const dir = join(root, 'loop-agents', 'fleet-conductor');

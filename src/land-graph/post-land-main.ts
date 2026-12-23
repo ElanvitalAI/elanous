@@ -13,7 +13,14 @@ import { security4Hits } from '../judge-butler/done-when.js';
 import type { LedgerRow } from './land-graph.js';
 import type { GitRun } from './landed-local.js';
 
-export interface MainLand { readonly pr: number | null; readonly sha: string; readonly at: string; readonly author: string; readonly files: readonly string[] }
+export interface MainFileStat {
+  readonly path: string;
+  readonly oldPath?: string;
+  readonly added: number | null;
+  readonly deleted: number | null;
+  readonly renamed: boolean;
+}
+export interface MainLand { readonly pr: number | null; readonly sha: string; readonly at: string; readonly author: string; readonly files: readonly string[]; readonly fileStats?: readonly MainFileStat[] }
 export type MainLandsRead = { readonly ok: true; readonly lands: readonly MainLand[] } | { readonly ok: false; readonly why: string };
 export type PrHeadsRead = { readonly ok: true; readonly heads: ReadonlyMap<number, string> } | { readonly ok: false; readonly why: string };
 /** The two git reads the pass needs: the squash commits on main since a time · the head each PR was merged at. */
@@ -21,16 +28,53 @@ export interface MainLandReads { lands(sinceMs: number): MainLandsRead; heads(pr
 
 const failure = (what: string, r: ReturnType<GitRun>): { ok: false; why: string } => ({ ok: false, why: `${what} unreadable: ${r.error ? String(r.error.message).slice(0, 120) : `exit ${r.status}`}` });
 
+const NUMSTAT_LINE = /^(\d+|-)\t(\d+|-)\t(.*)$/u;
+
+function parseNumstatBody(body: string): { files: string[]; fileStats?: MainFileStat[] } {
+  const tokens = body.split('\0').map(t => t.replace(/^\n/, ''));
+  const files: string[] = [];
+  const fileStats: MainFileStat[] = [];
+  let unreadable = false;
+  for (let i = 0; i < tokens.length;) {
+    const tok = tokens[i]!;
+    if (!tok) { i++; continue; }
+    const m = NUMSTAT_LINE.exec(tok);
+    if (!m) {
+      files.push(tok);
+      unreadable = true;
+      i++;
+      continue;
+    }
+    const added = m[1] === '-' ? null : Number(m[1]);
+    const deleted = m[2] === '-' ? null : Number(m[2]);
+    const rest = m[3]!;
+    if (rest === '') {
+      const oldPath = tokens[i + 1] ?? '';
+      const newPath = tokens[i + 2] ?? '';
+      if (oldPath) files.push(oldPath);
+      if (newPath) files.push(newPath);
+      if (newPath || oldPath) fileStats.push({ path: newPath || oldPath, ...(oldPath ? { oldPath } : {}), added, deleted, renamed: true });
+      i += 3;
+    } else {
+      files.push(rest);
+      fileStats.push({ path: rest, added, deleted, renamed: false });
+      i += 1;
+    }
+  }
+  return unreadable ? { files } : { files, fileStats };
+}
+
 export function gitMainLandReads(git: GitRun, ref = 'origin/main', remote = 'origin'): MainLandReads {
   return {
     lands(sinceMs) {
-      // --no-renames: a file moved out of a security-4 path still names the old path.
-      const r = git(['log', ref, '--first-parent', '--no-renames', '--name-only', '-z', `--since=${new Date(sinceMs).toISOString()}`, '--format=%x01%H%x02%cI%x02%an%x02%s%x02']);
+      // -M --numstat: renames keep both old & new path in `files` while reporting 0/0 + renamed for pure renames.
+      const r = git(['log', ref, '--first-parent', '-M', '--numstat', '-z', `--since=${new Date(sinceMs).toISOString()}`, '--format=%x01%H%x02%cI%x02%an%x02%s%x02']);
       if (r.status !== 0) return failure(`git log ${ref}`, r);
       return { ok: true, lands: (r.stdout ?? '').split('\x01').slice(1).map(block => {
-        const [sha, at, author, subject, files] = block.split('\x02') as [string, string, string, string, string];
+        const [sha, at, author, subject, body] = block.split('\x02') as [string, string, string, string, string];
         const pr = /\(#([1-9]\d*)\)\s*$/.exec(subject)?.[1];
-        return { pr: pr ? Number(pr) : null, sha, at, author, files: files.split('\0').map(f => f.replace(/^\n/, '')).filter(Boolean) };
+        const parsed = parseNumstatBody(body ?? '');
+        return { pr: pr ? Number(pr) : null, sha, at, author, ...parsed };
       }) };
     },
     heads(prs) {
@@ -63,12 +107,13 @@ export interface MainSecurityState {
   /** security-4 commits on main whose subject names no PR — nobody can review them by number. */
   readonly noPr: readonly string[];
   readonly lastScoredAt: string | null;
+  readonly unmeasuredLines?: number;
 }
-export interface MainSecurityWaiting { readonly pr: number; readonly author: string; readonly hits: string[]; readonly at: string; readonly carried: boolean }
+export interface MainSecurityWaiting { readonly pr: number; readonly author: string; readonly hits: string[]; readonly at: string; readonly carried: boolean; readonly fileStats?: readonly MainFileStat[] }
 
 /** The security-4 lands on main that no row has scored · one answer for a hand land and a train land. */
 export function measureMainSecurity(reads: MainLandReads, rows: readonly LedgerRow[], now: Date, policy: { mainLookbackH: number; mainLostRecordH: number; scenePaths: readonly string[] },
-  prev: Pick<MainSecurityState, 'oldestWaitingAt' | 'noPr'> | 'none' | 'broken' = 'none'): { state: MainSecurityState; waiting: MainSecurityWaiting[] } {
+  prev: Pick<MainSecurityState, 'oldestWaitingAt' | 'noPr'> | 'none' | 'broken' = 'none'): { state: MainSecurityState; waiting: MainSecurityWaiting[]; statsByPr: ReadonlyMap<number, readonly MainFileStat[]> } {
   const lookbackH = policy.mainLookbackH;
   const lookbackFrom = now.getTime() - lookbackH * 3_600_000;
   const owedFrom = prev === 'broken' ? now.getTime() - policy.mainLostRecordH * 3_600_000 : prev === 'none' || !prev.oldestWaitingAt ? lookbackFrom : Date.parse(prev.oldestWaitingAt) - 1_000;
@@ -84,20 +129,26 @@ export function measureMainSecurity(reads: MainLandReads, rows: readonly LedgerR
     }
   }
   const base = { at: now.toISOString(), lookbackH, lastScoredAt, held: null };
-  if (!read.ok) return { state: { ...base, unmeasured: read.why, landed: 0, security: 0, waiting: 0, noLedgerRow: 0, sceneOnly: 0, noPr: old.noPr, oldestWaitingAt: old.oldestWaitingAt, carried: 0 }, waiting: [] };
-  const waiting = new Map<number, MainSecurityWaiting>(); const noPr = new Set<string>(old.noPr); let security = 0; let sceneOnly = 0;
+  if (!read.ok) return { state: { ...base, unmeasured: read.why, landed: 0, security: 0, waiting: 0, noLedgerRow: 0, sceneOnly: 0, noPr: old.noPr, oldestWaitingAt: old.oldestWaitingAt, carried: 0 }, waiting: [], statsByPr: new Map() };
+  const waiting = new Map<number, MainSecurityWaiting>(); const statsByPr = new Map<number, readonly MainFileStat[]>(); const noPr = new Set<string>(old.noPr); let security = 0; let sceneOnly = 0;
   for (const land of read.lands) {
+    if (land.pr !== null && land.fileStats?.length) statsByPr.set(land.pr, [...(statsByPr.get(land.pr) ?? []), ...land.fileStats]);
     const hits = security4Hits(land.files);
     if (!hits.length) continue;
     security++;
     if (hits.every(hit => policy.scenePaths.some(p => hit.slice(hit.indexOf(':') + 1).startsWith(p)))) { sceneOnly++; continue; }
     if (land.pr === null) noPr.add(land.sha.slice(0, 12));
-    else if (!scored.has(land.pr)) waiting.set(land.pr, { pr: land.pr, author: land.author, at: land.at, carried: Date.parse(land.at) < lookbackFrom, hits: [...new Set([...hits, ...(waiting.get(land.pr)?.hits ?? [])])] });
+    else if (!scored.has(land.pr)) {
+      const prevW = waiting.get(land.pr);
+      const mergedStats = prevW?.fileStats || land.fileStats ? [...(prevW?.fileStats ?? []), ...(land.fileStats ?? [])] : undefined;
+      waiting.set(land.pr, { pr: land.pr, author: land.author, at: land.at, carried: Date.parse(land.at) < lookbackFrom, hits: [...new Set([...hits, ...(prevW?.hits ?? [])])], ...(mergedStats ? { fileStats: mergedStats } : {}) });
+    }
   }
   const owed = [...waiting.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  return { waiting: owed, state: { ...base, unmeasured: null, landed: read.lands.length, security, waiting: waiting.size,
+  const unmeasuredLines = owed.filter(w => !w.fileStats?.some(f => f.added !== null && f.deleted !== null)).length;
+  return { waiting: owed, statsByPr, state: { ...base, unmeasured: null, landed: read.lands.length, security, waiting: waiting.size,
     noLedgerRow: [...waiting.keys()].filter(pr => !landedRows.has(pr)).length, sceneOnly, noPr: [...noPr],
-    oldestWaitingAt: owed[0]?.at ?? null, carried: owed.filter(w => w.carried).length } };
+    oldestWaitingAt: owed[0]?.at ?? null, carried: owed.filter(w => w.carried).length, ...(unmeasuredLines > 0 ? { unmeasuredLines } : {}) } };
 }
 
 /** How many more reviews this window may open · the window is the last `windowMin` minutes (windows are hours apart). */
@@ -132,7 +183,7 @@ export function mainSecurityStatus(stateRoot: string): string {
   const last = `마지막 점수 ${s.lastScoredAt ?? '없음'}`;
   const age = s.oldestWaitingAt ? ` · 가장 오래된 대기 ${Math.floor((Date.parse(s.at) - Date.parse(s.oldestWaitingAt)) / 3_600_000)}시간` : '';
   if (s.unmeasured !== null || !Number.isInteger(s.waiting)) return `main 보안 착지 미측정 (${s.unmeasured ?? '기록 손상'} · ${s.at})${age} · ${last}`;
-  return `main 착지 ${s.landed} 중 보안 경로 ${s.security} · 점수 대기 ${s.waiting} (원장 착지 행 없음 ${s.noLedgerRow} · ${s.lookbackH}h 넘긴 이월 ${s.carried})${age} · 시험 장면만 ${s.sceneOnly}`
+  return `main 착지 ${s.landed} 중 보안 경로 ${s.security} · 점수 대기 ${s.waiting} (원장 착지 행 없음 ${s.noLedgerRow} · ${s.lookbackH}h 넘긴 이월 ${s.carried})${age}${s.unmeasuredLines ? ` · 줄 수 미측정 ${s.unmeasuredLines}` : ''} · 시험 장면만 ${s.sceneOnly}`
     + `${s.held ? ` · 이번 창 보류: ${s.held}` : ''}`
     + `${s.noPr.length ? ` · PR 번호 없는 커밋 ${s.noPr.length}: ${s.noPr.slice(-3).join(' ')}` : ''} · ${last} · 읽은 시각 ${s.at}`;
 }

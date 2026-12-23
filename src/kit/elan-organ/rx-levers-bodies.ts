@@ -20,7 +20,7 @@
 //   the registry fire row) / 판단 근거 = the sub's own facts (land ledger ⊕ repair rows · review-loop state ⊕ its policies · the row's
 //   kpi `subcoord_silent:<SUB>`) / 수복과 인계 = the pull → closeRx done → the TC sweep verifies on the row's KPI · a failed pull →
 //   the hook hands the row up (COS → OP) with the reason.
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Lever } from './rx-sub-hook.js';
 // #47893 pregate release-build-gate: never sources.ts (its main-guarded await breaks a require() in the bundle)
@@ -32,11 +32,12 @@ const LIST_MAX = 10; // not-policy: one pull names at most this many heads (the 
 
 // ── land-repair-lane (TRAIN-MANAGER) ────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface LandRow { readonly at: string; readonly pr: number; readonly head: string; readonly event: string; readonly action?: string; readonly cls?: string; readonly synthetic?: boolean; readonly persist?: boolean }
+export interface LandRow { readonly at: string; readonly pr: number; readonly head: string; readonly event: string; readonly action?: string; readonly cls?: string; readonly why?: string; readonly verdict?: string; readonly synthetic?: boolean; readonly persist?: boolean }
 export interface RepairFact { readonly at: string; readonly pr: number; readonly head: string }
 export interface WakeEntry { readonly pr: number; readonly head: string; readonly at: string; readonly freshness?: true }
 export interface LandRepairPorts {
   ledger(): readonly LandRow[];
+  train?(): readonly LandRow[];
   repairRows(): readonly RepairFact[];
   /** `${pr}@${head}` → why off the land line (the lane will not take it) */
   excluded(): ReadonlyMap<string, string>;
@@ -45,30 +46,55 @@ export interface LandRepairPorts {
   churnClasses: readonly string[];
 }
 
+const isLedgerRefusal = (r: LandRow): boolean =>
+  r.event === 'refused' || (r.event === 'decision' && (r.action === 'refuse' || r.action === 'skip'));
+
+const isTrainRefusal = (r: LandRow): boolean =>
+  r.event === 'train.parked' || r.event === 'train.hold' || r.event === 'train.conflict' || (r.event === 'train.shard' && r.verdict === 'red');
+
+const isTrainChurn = (r: LandRow, churnClasses: readonly string[]): boolean =>
+  r.event === 'train.conflict'
+  || (!!r.cls && churnClasses.includes(r.cls))
+  || (typeof r.why === 'string' && ['repair-lane', 'needs-merge', 'merge-conflict', 'merge-tree conflict'].some(w => r.why!.includes(w)));
+
 /** Pure: the heads to (re)wake and the hour's refusal classes. */
-export function landRepairPlan(p: Pick<LandRepairPorts, 'churnClasses'> & { ledger: readonly LandRow[]; repairs: readonly RepairFact[]; excluded: ReadonlyMap<string, string>; wake: readonly WakeEntry[]; conflicts?: readonly RepairFact[] }, nowMs: number):
+export function landRepairPlan(p: Pick<LandRepairPorts, 'churnClasses'> & { ledger: readonly LandRow[]; train?: readonly LandRow[]; repairs: readonly RepairFact[]; excluded: ReadonlyMap<string, string>; wake: readonly WakeEntry[]; conflicts?: readonly RepairFact[] }, nowMs: number):
   { heads: Array<{ pr: number; head: string; since: string; again: boolean }>; classes: Array<[string, number]>; skipped: { excluded: number; taken: number; held: number }; prune: string[] } {
   const rows = p.ledger.filter(r => !r.synthetic && !r.persist);
+  const trainAll = (p.train ?? []).filter(r => !r.synthetic && !r.persist);
   const current = new Map<number, string>(); const landed = new Set<number>();
   // r1 m0: the PR's newest verdict row (decision · refused) — a hold (GitHub draft · queue drop · [hold] · review / security hold) or a
   // security-finding refusal puts that head off the land line for the lane too: never (re)woken · and pruned from the wake already there
   const verdict = new Map<number, LandRow>();
-  for (const r of rows) {
-    current.set(r.pr, r.head); if (r.event === 'landed') landed.add(r.pr);
+  const ts = (at: string): number => { const t = Date.parse(at); return Number.isFinite(t) ? t : -Infinity; };
+  for (const r of [...rows, ...trainAll].sort((a, b) => ts(a.at) - ts(b.at))) {
+    if (typeof r.pr === 'number' && typeof r.head === 'string' && r.head) current.set(r.pr, r.head);
+    if (r.event === 'landed' || r.event === 'train.landed' || r.event === 'train.landed-by-other'
+      || (r.event === 'train.unpark-drop' && typeof r.why === 'string' && (r.why.includes('MERGED') || r.why.includes('CLOSED')))) {
+      if (typeof r.pr === 'number') landed.add(r.pr);
+    }
     if (r.event === 'decision' || r.event === 'refused') verdict.set(r.pr, r);
   }
   const heldOff = (pr: number, head: string): boolean => {
     const v = verdict.get(pr);
     return !!v && v.head === head && (v.action === 'hold' || v.cls === 'held' || v.cls === 'security-finding');
   };
-  const hour = rows.filter(r => r.event === 'refused' && nowMs - Date.parse(r.at) < HOUR_MS && Date.parse(r.at) <= nowMs);
+  const inHour = (at: string): boolean => { const t = Date.parse(at); return nowMs - t < HOUR_MS && t <= nowMs; };
+  const hour = rows.filter(r => isLedgerRefusal(r) && inHour(r.at));
+  const trainHour = (p.train ?? []).filter(r => !r.synthetic && !r.persist && isTrainRefusal(r) && inHour(r.at));
   const classes = new Map<string, number>();
   for (const r of hour) classes.set(r.cls ?? 'unclassified', (classes.get(r.cls ?? 'unclassified') ?? 0) + 1);
+  for (const r of trainHour) {
+    const cls = r.cls || (typeof r.why === 'string' && r.why.split(/[:·(]/u)[0]?.trim().slice(0, 40)) || r.event;
+    classes.set(cls, (classes.get(cls) ?? 0) + 1);
+  }
   const first = new Map<string, { pr: number; head: string; since: string }>();
-  const candidates = p.conflicts ?? hour.filter(r => r.cls && p.churnClasses.includes(r.cls));
+  const candidates: readonly RepairFact[] = p.conflicts ?? [
+    ...hour.filter(r => r.cls && p.churnClasses.includes(r.cls)),
+    ...trainHour.filter(r => typeof r.pr === 'number' && typeof r.head === 'string' && !!r.head && isTrainChurn(r, p.churnClasses)),
+  ];
   for (const r of candidates) {
-    if (!(nowMs - Date.parse(r.at) < HOUR_MS && Date.parse(r.at) <= nowMs) || landed.has(r.pr)
-      || (current.has(r.pr) && current.get(r.pr) !== r.head)) continue;
+    if (!inHour(r.at) || landed.has(r.pr) || (current.has(r.pr) && current.get(r.pr) !== r.head)) continue;
     const k = `${r.pr}@${r.head}`;
     if (!first.has(k) || Date.parse(r.at) < Date.parse(first.get(k)!.since)) first.set(k, { pr: r.pr, head: r.head, since: r.at });
   }
@@ -91,7 +117,7 @@ export function landRepairPlan(p: Pick<LandRepairPorts, 'churnClasses'> & { ledg
 
 export function landRepairLaneLever(ports: LandRepairPorts, prIds?: readonly number[], conflicts?: readonly RepairFact[]): Lever {
   return (_rx, now) => {
-    const plan = landRepairPlan({ conflicts, churnClasses: ports.churnClasses, ledger: ports.ledger(), repairs: ports.repairRows(), excluded: ports.excluded(), wake: ports.wake() }, now.getTime());
+    const plan = landRepairPlan({ conflicts, churnClasses: ports.churnClasses, ledger: ports.ledger(), train: ports.train?.(), repairs: ports.repairRows(), excluded: ports.excluded(), wake: ports.wake() }, now.getTime());
     if (prIds) {
       plan.heads = plan.heads.filter(h => prIds.includes(h.pr));
       plan.prune = plan.prune.filter(key => prIds.includes(Number(key.split('@')[0])));
@@ -119,6 +145,11 @@ export function liveLandRepairPorts(stateRoot: string): LandRepairPorts {
   return {
     churnClasses: CHURN_REFUSALS,
     ledger: () => lg.readLedger(stateRoot),
+    train: () => {
+      const p = join(stateRoot, 'land-graph', 'train.jsonl');
+      if (!existsSync(p)) return [];
+      return readFileSync(p, 'utf8').split('\n').filter(l => l.trim()).flatMap(l => { try { return [JSON.parse(l) as LandRow]; } catch { return []; } });
+    },
     repairRows: () => rl.readRepairRows(stateRoot).filter(r => !r.synthetic),
     excluded: () => new Map([...rl.readExcludedRepairHeads(stateRoot)].map(([k, e]) => [k, e.why] as const)),
     wake: () => rl.readRepairWake(stateRoot)?.prs ?? [],
@@ -156,9 +187,13 @@ export function noResultByReviewer(s: ReviewSwapState, nowMs: number): Map<strin
   const out = new Map<string, number>();
   for (const [key, v] of Object.entries(s.headRuns ?? {})) {
     const at = Date.parse(v.at);
-    if (!Number.isFinite(at) || nowMs - at >= HOUR_MS || v.n < 1) continue;
+    if (!Number.isFinite(at) || at > nowMs || nowMs - at >= HOUR_MS || v.n < 1) continue;
     const pr = Number(key.split('@')[0]);
-    const pick = s.picks.filter(p => p.pr === pr && Date.parse(p.at) <= at).at(-1);
+    // Picks can arrive out of order. On equal timestamps keep the last recorded pick.
+    const pick = s.picks.reduce<(typeof s.picks)[number] | undefined>((latest, p) => {
+      const pickedAt = Date.parse(p.at);
+      return p.pr === pr && pickedAt <= at && (!latest || pickedAt >= Date.parse(latest.at)) ? p : latest;
+    }, undefined);
     if (pick) out.set(pick.reviewer, (out.get(pick.reviewer) ?? 0) + v.n);
   }
   return out;
@@ -209,7 +244,7 @@ function reviewerSwapPull(ports: ReviewSwapPorts): Lever {
 /** `facts` replaces the outside readings (accounts, quota) in a scene; the decision itself is always the live one. */
 export function liveReviewSwapPorts(stateRoot: string, facts: Partial<import('../review-mix/live.js').LiveSignalDeps> = {}): ReviewSwapPorts {
   const rl = require('../review-loop/index.js') as typeof import('../review-loop/index.js');
-  const { REVIEWERS } = require('../review-mix/index.js') as typeof import('../review-mix/index.js');
+  const { liveReviewerKeys } = require('../review-mix/index.js') as typeof import('../review-mix/index.js');
   const home = join(stateRoot, 'loop-agents', 'review-loop');
   const record = (since: number) => {
     const { liveReviewerRuns } = require('../review-mix/live.js') as typeof import('../review-mix/live.js');
@@ -218,7 +253,7 @@ export function liveReviewSwapPorts(stateRoot: string, facts: Partial<import('..
     return runs && reviewerRecordSince(runs, since);
   };
   return {
-    reviewers: REVIEWERS,
+    reviewers: liveReviewerKeys(),
     usable: (now) => {
       // Who the loop could start right now (accounts, quota, blocks) and who has really answered within a day.
       const { liveReviewDecision } = require('../review-mix/live.js') as typeof import('../review-mix/live.js');
@@ -271,7 +306,12 @@ export function liveRelaunchPorts(stateRoot: string): RelaunchPorts {
       try {
         const reg = require('../../loops/trigger-registry.js') as typeof import('../../loops/trigger-registry.js');
         const db = reg.openTriggerRegistry(stateRoot);
-        try { const r = reg.requestFire(db, graphId, now, reason); return r ? { ok: true, line: `queued ${r.window}` } : { ok: false, line: 'not registered · retired · or already queued this minute' }; }
+        try {
+          const stage = reg.listTriggers(db).find(t => t.graphId === graphId)?.stage;
+          if (!stage || stage === 'retired') return { ok: false, line: stage ?? 'not registered' };
+          const r = reg.requestFire(db, graphId, now, reason); // no new row = this minute already holds one: what was asked for happens
+          return { ok: true, line: r ? `queued ${r.window}` : 'already queued this minute' };
+        }
         finally { db.close(); }
       } catch (e) { return { ok: false, line: `registry: ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}` }; }
     },
@@ -398,6 +438,24 @@ export function dspReassignLever(ports: DspReassignPorts): Lever {
 }
 export function liveDspReassignPorts(stateRoot: string): DspReassignPorts {
   return { conductor: 'fleet-conductor', fire: liveRelaunchPorts(stateRoot).fire };
+}
+
+// closed-hosts-recheck (GATE-DESK · after the room request found no room to ask for): every server is measured again now. A healthy one that
+// was closed opens on that reading (SERVER-CLOSE-REOPEN-DOOR), so the queue gets a server without a person.
+export function hostsRecheckLever(ports: Pick<RelaunchPorts, 'fire'>): Lever {
+  return (rx, now) => {
+    const r = ports.fire('host-readiness', `TC Rx ${rx.id}: the jam is not room, measure the servers again`, now);
+    return { ok: r.ok, why: `host-readiness ${r.ok ? 're-fired' : 're-fire refused'}: ${r.line}` };
+  };
+}
+
+/** Re-fire fleet-conductor for stage impl so it checks PR creation across workers and reassigns stalled work. */
+export function fleetImplReassignLever(ports: DspReassignPorts): Lever {
+  return (rx, now) => {
+    const r = ports.fire(ports.conductor, `TC Rx ${rx.id} — stage impl below target (fleet-impl-reassign → check PR creation & reassign stalled work)`, now);
+    return r.ok ? { ok: true, why: `${ports.conductor} re-fired (${r.line}) — checks PR creation across workers and reassigns stalled work` }
+      : { ok: false, why: `${ports.conductor} re-fire refused: ${r.line}` };
+  };
 }
 
 // ── gate-room-request (GATE-DESK) · ORG-SUPPLY-UNDER-TC (OP 12-18 ⑥) ────────────────────────────────────────────────────────────

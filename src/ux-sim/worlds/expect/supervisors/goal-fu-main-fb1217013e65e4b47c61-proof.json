@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-FB1217013E65E4B47C61-PROOF": {
+      "expect": "green",
+      "reason": "ops/FU-MAIN-FB1217013E65E4B47C61 verifies recordFailure hash formula, bun test runner discovery, and pinned main revision checks while leaving unresolved 92C6BEDAB606CE417CCE-113 red (#49855, #51915); and FU-MAIN-FB1217013E65E4B47C61 re-places after first capsule abort and harvests with PR #51915 open.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

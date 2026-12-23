@@ -41,6 +41,16 @@ export function nodeFailureText(n: FailureNodeRecord): string {
   return [n.failure?.message, n.reason, n.error, j?.why, j?.reason, j?.error, detail].map(text).find(Boolean) ?? '';
 }
 
+const repeatReason = (before: readonly FailureNodeRecord[], target: FailureNodeRecord, why: string): string => {
+  const id = failureWhyIdentity(why);
+  const n = before.filter(
+    r => r.nodeId === target.nodeId
+      && (r === target || !r.ok || FAILURE_OUTCOMES.has(text(lastJson(r.output)?.outcome)))
+      && failureWhyIdentity(nodeFailureText(r)) === id,
+  ).length;
+  return n > 1 ? `${target.nodeId}: ${why} (${n} times in this run)` : `${target.nodeId}: ${why}`;
+};
+
 /**
  * The run-level reason of a run that ended at `terminal` (a failure terminal). `nodes` = the run's records in order (the terminal
  * gate's own record last, if any). Returns `<node>: <why>` or `NO_REASON: <node> …` — never an empty string.
@@ -50,20 +60,20 @@ export function failedRunReason(nodes: readonly FailureNodeRecord[], terminal: s
   const bad = [...before].reverse().find(n => !n.ok);
   if (bad) {
     const why = nodeFailureText(bad);
-    return why ? `${bad.nodeId}: ${why}` : `${NO_REASON}: node ${bad.nodeId} failed without a reason`;
+    return why ? repeatReason(before, bad, why) : `${NO_REASON}: node ${bad.nodeId} failed without a reason`;
   }
   // no failing record: the node before the terminal routed here by its outcome (e.g. {"outcome":"fail"} with exit 0)
   const last = before.at(-1);
   if (!last) return `${NO_REASON}: run ended at ${terminal} before any node ran`;
   const why = nodeFailureText(last);
-  if (why) return `${last.nodeId}: ${why}`;
+  if (why) return repeatReason(before, last, why);
   // TRIGGER-HEALTH-1208: a cleanup node (res-burst-lease `fail` · rail `unlock-fail`) ran ok and routed to the terminal — the cause
   // is the earlier node whose outcome sent the run down the failure path (pool_start {"outcome":"fail"} with exit 0). Name it.
   const cause = before.slice(0, -1).reverse().find(n => FAILURE_OUTCOMES.has(text(lastJson(n.output)?.outcome)));
   if (cause) {
     const causeWhy = nodeFailureText(cause);
     const causeOutcome = text(lastJson(cause.output)?.outcome);
-    return causeWhy ? `${cause.nodeId}: ${causeWhy}` : `${cause.nodeId}: outcome ${causeOutcome} (no reason given) → ${last.nodeId} → ${terminal}`;
+    return causeWhy ? repeatReason(before, cause, causeWhy) : `${cause.nodeId}: outcome ${causeOutcome} (no reason given) → ${last.nodeId} → ${terminal}`;
   }
   const outcome = text(lastJson(last.output)?.outcome);
   return `${NO_REASON}: node ${last.nodeId} routed to ${terminal}${outcome ? ` (outcome ${outcome})` : ''} without a reason`;

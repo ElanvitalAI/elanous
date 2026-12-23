@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: FLEET-HARVEST-RETRY-STALE-OWNER, module: src/ux-sim/sim-world/supervisors/FLEET-HARVEST-RETRY-STALE-OWNER.ts }

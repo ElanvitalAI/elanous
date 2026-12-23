@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-CODEX-PER-MEMBER": {
+      "expect": "green",
+      "greenSince": "RELAY-CODEX-PER-MEMBER",
+      "reason": "Three relayed members run on three codex accounts, an account at its line takes no new member, and no conversation changes its account."
+    }
+  }
+}

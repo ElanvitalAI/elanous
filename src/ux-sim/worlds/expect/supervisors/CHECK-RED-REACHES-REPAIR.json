@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHECK-RED-REACHES-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-23 CHECK-RED-REACHES-REPAIR",
+      "reason": "The landing audit sends every red check to the repair door; an ended goal starts again on the red head with the names of its new failures, a waiting goal is left alone, and a moved PR, a spent goal or a ledger that gives no turns is refused"
+    }
+  }
+}

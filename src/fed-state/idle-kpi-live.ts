@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { classifyIdleLive, type IdleLiveInput, type IdleLiveResult } from './idle-live.js';
 import { paneSeatOf } from '../seat/hand-pool-live.js';
 import { liveHandPredicate, liveSeatCanon } from './kpi.js';
+import type { WorkNextContext } from '../kit/work-pull/board-walk-live.js';
 
 // Read the ownership projection, not every board's complete event/evidence history. The
 // latest claim/status resets a writer; only yellow assignments expose a writer.
@@ -64,7 +65,15 @@ async function readIdleSnapshot(now: Date): Promise<IdleLiveInput | null> {
   const { liveWorkNextContext, liveWorkNext, liveWorkNextBoards } = await import('../kit/work-pull/board-walk-live.js');
   const ctx = liveWorkNextContext(now.getTime());
   if (ctx.pull.error) return null;
-  return { panes, cells, leases, nowMs: now.getTime(), isHand, canon: liveSeatCanon(), leaseSilenceMin: writerLeaseSilenceMin(), hasWork: seat => {
+  return { panes, cells, leases, nowMs: now.getTime(), isHand, canon: liveSeatCanon(), leaseSilenceMin: writerLeaseSilenceMin(),
+    hasWork: idleHasWork(ctx, liveWorkNextBoards, liveWorkNext) };
+}
+
+// Use the same fail-closed work probe for every idle hand in this snapshot.
+export function idleHasWork(ctx: WorkNextContext,
+  boards: typeof import('../kit/work-pull/board-walk-live.js').liveWorkNextBoards,
+  next: typeof import('../kit/work-pull/board-walk-live.js').liveWorkNext): (seat: string) => boolean | null {
+  return seat => {
     try {
       // These adapters otherwise turn unavailable sources into conservative empty/fallback
       // values. Force the reads and check their explicit failure signals before a no-work answer.
@@ -72,9 +81,9 @@ async function readIdleSnapshot(now: Date): Promise<IdleLiveInput | null> {
       if (!ctx.crossVersionStatus || !ctx.crossVersionStatusFailed) return null;
       ctx.crossVersionStatus();
       if (ctx.crossVersionStatusFailed()) return null;
-      for (const version of liveWorkNextBoards(seat, { ctx }).versions) ctx.cells(version);
-      const code = liveWorkNext(seat, { ctx, peek: true }).code;
+      for (const version of boards(seat, { ctx }).versions) if (!ctx.cells(version)) return null;
+      const code = next(seat, { ctx, peek: true }).code;
       return code === 0 || code === 4 ? true : code === 3 ? false : null;
     } catch { return null; }
-  } };
+  };
 }

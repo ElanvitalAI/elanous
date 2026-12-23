@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: DOCTOR-PROBE-ORPHAN, module: src/ux-sim/sim-world/supervisors/DOCTOR-PROBE-ORPHAN.ts }

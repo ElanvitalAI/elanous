@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-88E2A1F3B734F6635F65-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-88E2A1F3B734F6635F65",
+      "reason": "src/agent-mission/driver-workdir.test.ts provisions the shipped account policy and fixture team login home and stops git discovery above the out-of-repo workdir fixture with GIT_CEILING_DIRECTORIES (#51882); and FU-MAIN-88E2A1F3B734F6635F65 re-places after its first capsule aborted and harvests with PR #51882 open."
+    }
+  }
+}

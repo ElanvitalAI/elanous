@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PHASE-STANDING-TARGET-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "OP standing targets survive expiry, GUARDIAN renewal and RECOVERY release."
+    }
+  }
+}

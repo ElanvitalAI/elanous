@@ -35,6 +35,9 @@ export interface FleetDecomposePorts {
   readonly scalePolicy?: SubagentScaleOutPolicy;
 }
 
+/** The answer of `register` when HQ writes the pieces from the envelope. */
+export const HQ_TAKES_SPLIT = 'HQ writes this piece from the envelope';
+
 export const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 export const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 

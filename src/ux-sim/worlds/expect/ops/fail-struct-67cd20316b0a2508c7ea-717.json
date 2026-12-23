@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-67CD20316B0A2508C7EA-717": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "director-catch organPeriods honors failure.goal_deadline_min (15m * 2 = 30m) for stage-meter while still alerting past 30m"
+    }
+  }
+}

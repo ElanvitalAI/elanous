@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50179-2": {
+      "expect": "green",
+      "reason": "Multi-batch rollout preserves partial completions when remoting process times out or fails.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

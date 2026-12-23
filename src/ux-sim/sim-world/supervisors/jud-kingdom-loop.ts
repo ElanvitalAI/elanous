@@ -114,8 +114,17 @@ async function secLoop(seed: number, engine: SimWorldEngine, ctx: SimWorldScenar
   const lports: AgentPorts = { memory: fileAgentMemory(stateRoot, 'review-loop', card.supervisor), post: (k, to, b, kind) => deps.post(k, to, b, kind ?? 'info') as number | null, beat: () => {} };
   await supervisorTick(card, body, lports, new Date(clock));
   const picks = started.map(s => `${s.pr}:${s.reviewer}:${s.scope}:${s.author}`).sort();
-  const wantPicks = [`${S1.pr}:claude-acp:security-4:unknown`, `${S2.pr}:claude-acp:security-4:gemini`].sort();
-  if (!same(picks, wantPicks)) return fail('independence', `seed ${seed} ${engine}: ${JSON.stringify(picks)}`);
+  const byPr = new Map(started.map(s => [s.pr, s]));
+  const s1Pick = byPr.get(S1.pr);
+  const s2Pick = byPr.get(S2.pr);
+  if (
+    started.length !== 2 || !s1Pick || !s2Pick
+    || s1Pick.scope !== 'security-4' || s1Pick.author !== 'unknown' || !policy.independence?.reviewerFamily[s1Pick.reviewer]
+    || s2Pick.scope !== 'security-4' || s2Pick.author !== 'gemini'
+    || !policy.independence?.reviewerFamily[s2Pick.reviewer] || policy.independence?.reviewerFamily[s2Pick.reviewer] === 'gemini'
+  ) {
+    return fail('independence', `seed ${seed} ${engine}: ${JSON.stringify(picks)}`);
+  }
   clock += 5 * MIN;
   await supervisorTick(card, body, lports, new Date(clock)); // the children finished → settle → results in the ONE review ledger
   const settled = Object.values(readReviewLoopState(agentHome(stateRoot, 'review-loop')).settled).map(v => `${v.pr}:${v.disposition}`).sort();

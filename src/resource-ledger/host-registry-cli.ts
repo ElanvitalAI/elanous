@@ -108,12 +108,17 @@ export function registerHostSubcommands(world: Command): void {
         console.log(`  ${id} — ${b.enforced ? reason : 'pending enforcement'}`);
       }
       const cap = (row.guardian.capacity ?? {}) as Record<string, unknown>;
-      if (Object.keys(cap).length) console.log(`  capacity ${Object.entries(cap).map(([k, v]) => `${k}=${String(v)}`).join(' ')}`);
+      if (Object.keys(cap).length) console.log(`  capacity ${Object.entries(cap).map(([k, v]) => `${k}=${k === 'keep_until' && typeof v === 'number' ? new Date(v * 1000).toISOString() : String(v)}`).join(' ')}`);
       for (const e of audit) if (e.event === 'world-actor') console.log(`  ${e.at} ${e.by} ${String(e.actor.meta?.registryOp ?? '-')} — ${String(e.actor.meta?.registryReason ?? e.actor.purpose ?? '')}`.slice(0, 220));
       for (const p of props) console.log(`  ${p.at} ${p.by} ${p.op} ${p.result} — ${p.why}`.slice(0, 220));
     });
 
   const write = async (op: HostOp, name: string, o: Record<string, unknown>): Promise<void> => {
+    if (typeof o.keepHours === 'string') {
+      const hours = Number(o.keepHours);
+      if (!Number.isFinite(hours) || hours <= 0 || !capPairs(o).length) { console.error('--keep-hours needs a number above 0 and at least one --cap value to keep'); process.exitCode = 2; return; }
+      o.cap = [...(Array.isArray(o.cap) ? o.cap as string[] : []), `keep_until=${Math.round(Date.now() / 1000 + hours * 3600)}`];
+    }
     const hr = await import('./host-registry.js');
     const w: HostWrite = {
       op, host: name, by: writer(o as { by?: string }), reason: String(o.reason ?? ''),
@@ -130,7 +135,12 @@ export function registerHostSubcommands(world: Command): void {
       ...(capPairs(o).length ? { capacity: Object.fromEntries(capPairs(o)) } : {}),
     };
     // GUARDIAN-DIRECTOR-PRIORITY: the confirmed door — a DIRECTOR/OP claim is checked against this pane's els seat
-    report(await hr.writeHostConfirmed(w), o.json as boolean | undefined);
+    try { report(await hr.writeHostConfirmed(w), o.json as boolean | undefined); }
+    catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      console.log(o.json ? JSON.stringify({ result: 'error', why }) : `error · ${why}`);
+      process.exitCode = 1;
+    }
   };
   const common = (c: Command) => c.requiredOption('--reason <text>', 'why (audited)').option('--by <who>', 'writer (default ELANOUS_ACTOR, ELANOUS_TRACK, else OP)').option('--json');
 
@@ -141,7 +151,8 @@ export function registerHostSubcommands(world: Command): void {
   common(host.command('set <host>').description('GUARDIAN-only fields: health · heartbeat · sanitize · golden image · capacity')
     .option('--health <h>', 'ready · degraded · down · sanitizing · onboarding · retired').option('--heartbeat-at <iso>').option('--heartbeat-source <s>')
     .option('--sanitize-at <iso>').option('--sanitize-verdict <v>').option('--golden-image <id>').option('--capacity <k=v>', 'cores= memGb= memAvailGb= diskFreeGb= load1= (repeatable)', collect)
-    .option('--cap <knob=v>', 'capacity knob (host-registry.yaml capacity_knobs · range-checked): load_line= min_free_cores= mem_reserve_gb= eligible.<purpose>=0|1 · <knob>=- back to the YAML default (repeatable)', collect))
+    .option('--cap <knob=v>', 'capacity knob (host-registry.yaml capacity_knobs · range-checked): load_line= min_free_cores= mem_reserve_gb= eligible.<purpose>=0|1 · <knob>=- back to the YAML default (repeatable)', collect)
+    .option('--keep-hours <n>', 'the capacity rubric leaves these values alone for this long'))
     .action(async (name: string, o: Record<string, unknown>) => write('set', name, o));
   common(host.command('retire <host>').description('Retire: the host leaves every consumer at once (row kept)')).action(async (name: string, o: Record<string, unknown>) => write('retire', name, o));
   common(host.command('rm <host>').description('Remove: state removed (row kept · retire=never)')).action(async (name: string, o: Record<string, unknown>) => write('rm', name, o));

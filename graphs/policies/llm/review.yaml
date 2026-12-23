@@ -17,6 +17,10 @@ review:
   # REVIEW-INPUT-NO-SILENT-TRUNCATION (PR46558) ⊕ REVIEW-NO-HARDCODED-REVIEWERS B4: decimal UTF-8 byte budget per rendered review turn —
   # a reviewer row's input_cap_bytes wins (terra's ACP channel included) · before: `lane === 'terra'` in self-review-cli.
   input_cap_bytes: 200000
+  # #47149 r1 m1: a reviewer row's model_pattern (case-insensitive regex) claims model ids outside the catalog too (an explicit
+  # `--model gpt-custom-terra` keeps terra's budget · ledger rows of older ids count for its streak) — before: `/\bterra\b/` in code.
+  # REVIEW-NO-HARDCODED-REVIEWERS B3a: the reviewer set = these keys (written order = slot · fingerprint order) · omit_at_zero = absent
+  # from the mix / fingerprint at weight 0 · fallback_only = «no fallback in policy» when not a when_blocked reviewer (was names in code).
   reviewers:
     policy_file: review-reviewers.yaml
   # LAND-REVIEWER-ONE-SOURCE (대표 12-09 08:0x «리뷰어에 agy neon · agy Claude 추가» · 12-16 #47005: the land door refused a clear
@@ -75,6 +79,8 @@ review:
   sticky_reassign:
     rule: available-only
     pr_failure_runs: 3
+    # REVIEW-BODY-TIME-LIMIT: a reviewer whose time ran out this many times in a row on one PR gives way to another one.
+    pr_time_limit_runs: 2
     # Allow 45 minutes for the full review (provider turns and verification), plus 15 for result delivery.
     pending_expiry_min: 60
     pr_failure_cooldown_min: 60

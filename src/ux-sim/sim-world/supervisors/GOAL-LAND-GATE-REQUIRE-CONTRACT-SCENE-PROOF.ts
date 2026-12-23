@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { readPregateReceipt } from '../../../kit/receipt/index.js';
 import { landableCoverage, parsePipelineContract } from '../../../kit/pipeline/index.js';
 import { PIPELINE_CONTRACT_PATH } from '../../../kit/pipeline/live.js';
+import { decideCachePath, readDecideCache } from '../../../land-graph/incremental-decide.js';
 import { tickLand, type LandDeps, type PrInfo, type Receipt } from '../../../land-graph/land-graph.js';
 import { loadIncidentPolicy } from '../../../land-graph/lane-order.js';
 import { isActionRequiredRefusal } from '../../../land-graph/refusal-incident.js';
@@ -98,14 +99,85 @@ export function provedContractScene(p: ContractSceneProof): boolean {
     && asksForScene(p.claims[48402], 48402) && asksForScene(p.claims[48403], 48403);
 }
 
+/** #48401#1 (contract-scenes failed step alone and with status:green) and #48401#2 (stale land-decide-cache/2 invalidated). */
+export async function contractSceneStepAndCacheProof(root: string): Promise<{ ok: boolean; reason?: string; detail?: unknown }> {
+  const prs: PrInfo[] = [4, 5].map(n => ({
+    number: 48400 + n, head: String(n).repeat(40), base: 'main', draft: false, state: 'OPEN',
+    title: `[OP] ${CELL} fixture ${n}`, author: 'TC', files: ['src/land-graph/land-graph.ts'], body: `칸: ${CELL}`,
+  }));
+  const [stepOnly, greenWithFailedStep] = prs as [PrInfo, PrInfo];
+  const write = (pr: PrInfo, body: Record<string, unknown>, red: boolean): Receipt => {
+    const dir = join(root, 'receipts', String(pr.number));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'receipt.json'), JSON.stringify({
+      head: pr.head, pr: pr.number, status: 'LIGHT_PASS_NOT_FULL_GATE', host: 'sim',
+      focused: ['src/land-graph/land-graph.test.ts'], rawDir: dir, grade: 'L2',
+      steps: [{ name: 'focused', exit: 0 }, { name: 'contract-scenes', exit: 1 }], ...body,
+    }));
+    const r = readPregateReceipt(dir, { red, expectedPr: pr.number });
+    if (!r) throw new Error(`receipt unreadable: ${dir}`);
+    return r;
+  };
+  const receipts = new Map<number, Receipt>([
+    [stepOnly.number, write(stepOnly, {}, true)],
+    [greenWithFailedStep.number, write(greenWithFailedStep, { contractScenes: { status: 'green', plan: [`${CELL}·${SCENE}`] } }, true)],
+  ]);
+  const landed1: number[] = [];
+  const state1 = join(root, 'state-step');
+  mkdirSync(state1, { recursive: true });
+  const tick1 = await tickLand({
+    now: () => new Date('2026-12-21T00:00:00Z'), stateRoot: state1, mode: 'live', slots: 2,
+    listPrs: async () => prs, prNow: async n => prs.find(p => p.number === n) ?? null,
+    receipt: n => receipts.get(n) ?? null, olderReceiptHead: () => null,
+    focused: () => ({ pass: 9, fail: 0 }), security: () => [],
+    land: async pr => { landed1.push(pr.number); return { rc: 0, text: '' }; }, post: () => {}, record: () => {},
+  });
+  const d4 = tick1.decisions.find(d => d.pr === 48404);
+  const d5 = tick1.decisions.find(d => d.pr === 48405);
+  if (landed1.length !== 0 || d4?.action !== 'refuse' || d4.cls !== CLS || d5?.action !== 'refuse' || d5.cls !== CLS) {
+    return { ok: false, reason: '48401#1 failed contract-scenes step not refused contract-scene-absent', detail: { landed1, d4, d5 } };
+  }
+
+  // #48401#2: pre-gate land-decide-cache/2 with identical fingerprints must be invalidated and refused on contract-scenes=red
+  const cachePr: PrInfo = {
+    number: 48406, head: '6'.repeat(40), base: 'main', draft: false, state: 'OPEN',
+    title: `[OP] ${CELL} fixture 6`, author: 'TC', files: ['src/land-graph/land-graph.ts'], body: `칸: ${CELL}`,
+  };
+  const cacheRoot = join(root, 'state-cache');
+  mkdirSync(cacheRoot, { recursive: true });
+  const baseReceipt = write(cachePr, { contractScenes: { status: 'green', plan: [`${CELL}·${SCENE}`] }, coreProof: 'pass', steps: [{ name: 'focused', exit: 0 }] }, false);
+  const landed2: number[] = [];
+  const baseDeps: LandDeps = {
+    now: () => new Date('2026-12-21T00:00:00Z'), stateRoot: cacheRoot, mode: 'live', slots: 0,
+    listPrs: async () => [cachePr], prNow: async n => (n === cachePr.number ? cachePr : null),
+    receipt: () => baseReceipt, olderReceiptHead: () => null,
+    focused: () => ({ pass: 9, fail: 0 }), security: () => [],
+    land: async pr => { landed2.push(pr.number); return { rc: 0, text: '' }; }, post: () => {}, record: () => {},
+    incremental: { mainSha: () => 'a'.repeat(40), mainChangedFiles: () => new Set(), receiptFingerprint: () => 'unchanged' },
+  };
+  await tickLand(baseDeps);
+  const cache = readDecideCache(cacheRoot);
+  if (cache.entries[cachePr.number]?.action !== 'land') {
+    return { ok: false, reason: '48401#2 setup did not populate land cache', detail: cache.entries[cachePr.number] };
+  }
+  writeFileSync(decideCachePath(cacheRoot), JSON.stringify({ ...cache, schema: 'land-decide-cache/2' }));
+  const tick2 = await tickLand({ ...baseDeps, slots: 1, receipt: () => ({ ...baseReceipt, contractScenes: 'red' }) });
+  const d6 = tick2.decisions[0];
+  if (landed2.length !== 0 || d6?.action !== 'refuse' || d6.cls !== CLS) {
+    return { ok: false, reason: '48401#2 stale land-decide-cache/2 was not invalidated', detail: { landed2, d6 } };
+  }
+  return { ok: true };
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-LAND-GATE-REQUIRE-CONTRACT-SCENE-PROOF',
   title: 'A land tick refuses heads with no green contract scene and files a repair cell asking for the scene',
   async run(ctx: SimWorldScenarioContext) {
     const proof = await contractSceneProof(ctx.universeRoot);
-    const ok = provedContractScene(proof);
-    ctx.recorder.event('land.contract-scene-proof', { ...proof });
+    const stepAndCache = await contractSceneStepAndCacheProof(ctx.universeRoot);
+    const ok = provedContractScene(proof) && stepAndCache.ok;
+    ctx.recorder.event('land.contract-scene-proof', { ...proof, stepAndCache });
     ctx.recorder.event('simkit.metric', { tasks: 3, completed: ok ? 3 : 0, hints: 0, calls: 1, costUsd: 0, timeMs: 1 });
-    return ok ? { ok: true } : { ok: false, diff: JSON.stringify(proof) };
+    return ok ? { ok: true } : { ok: false, reason: stepAndCache.reason, diff: JSON.stringify({ proof, stepAndCache }) };
   },
 }];

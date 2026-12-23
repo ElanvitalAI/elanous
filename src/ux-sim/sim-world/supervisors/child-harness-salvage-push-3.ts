@@ -7,6 +7,26 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   run: salvagePushScene.run,
 }, {
   id: 'CHILD-HARNESS-SALVAGE-PUSH-3',
-  title: 'Replay missing-artifact and tool-cap exits through the child harness',
-  run: salvagePushScene.run,
+  title: 'Synthetic salvage exits survive fleet collection and restart',
+  async run(ctx) {
+    const restarts: unknown[] = [];
+    const outcome = await salvagePushScene.run({
+      ...ctx,
+      recorder: { ...ctx.recorder, event(kind, data) {
+        ctx.recorder.event(kind, data);
+        if (kind === 'salvage.restart') restarts.push(data);
+      } },
+    });
+    if (!outcome.ok) return outcome;
+    const expected = [
+      { seedId: 'done-needs-artifact-push-ok', state: 'done', draft: true },
+      { seedId: 'done-needs-artifact-push-fail', state: 'failed', draft: false },
+      { seedId: 'toolcap-push-ok', state: 'failed', draft: true },
+      { seedId: 'toolcap-push-fail', state: 'failed', draft: false },
+    ];
+    if (JSON.stringify(restarts) !== JSON.stringify(expected)) {
+      return { ok: false, diff: `Expected restart handoffs ${JSON.stringify(expected)}, got ${JSON.stringify(restarts)}` };
+    }
+    return { ok: true };
+  },
 }];

@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: CLASS-PRACTICE-CARD-WAIT-HANG-FU
-    module: src/ux-sim/sim-world/desktop/CLASS-PRACTICE-CARD-WAIT-HANG-FU.ts

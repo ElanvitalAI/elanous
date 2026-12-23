@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: WIN-FIRSTRUN-BUN-ADD-HANG
-    module: src/ux-sim/sim-world/desktop/WIN-FIRSTRUN-BUN-ADD-HANG.ts

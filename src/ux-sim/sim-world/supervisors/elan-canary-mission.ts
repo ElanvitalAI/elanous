@@ -1,6 +1,6 @@
 // Synthetic organ events enter startElan, then the same daily writer used by the cron.
 // Process lifecycle edges are n/a: this slice adds no process spawning or reaping.
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runDailyCanary, loadCanaryPolicy, readDailyCanary } from '../../../kit/elan-canary/daily.js';
 import { lintAgentDir } from '../../../loop-agent/v3/agent-yaml.js';
@@ -8,7 +8,7 @@ import { resetElanWorldCache, startElan } from '../../../loop-agent/v5/elan-life
 import { minimalWorld } from '../../../loop-agent/v5/world.js';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
 import { createWorkerFleet, loadWorkerFleetPolicy, type FleetDriver } from '../../../worker/fleet.js';
-import type { openTemplateElan } from '../../../loop-agent/v5/elan-template-run.js';
+import { insideGitCheckout, type openTemplateElan } from '../../../loop-agent/v5/elan-template-run.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -63,6 +63,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if ('refused' in o) return o;
       return { ...o, handle: { ...o.handle, done: o.handle.done.then(r => ({ ...r, hints: undefined })) } };
     } });
+    day = 6;
+    // the trigger's folder is an installed package; the body needs the repo to branch from, a bare one included
+    const bare = join(root, 'hq', 'repo.git');
+    for (const d of ['objects', 'refs']) mkdirSync(join(bare, d), { recursive: true });
+    writeFileSync(join(bare, 'HEAD'), 'ref: refs/heads/main');
+    let askedIn: string | undefined;
+    await runDailyCanary({ stateRoot: root, now, repo: () => bare, open: async (_template, _req, o) => { askedIn = o?.cwd; return { refused: 'recorded' }; } });
     const saved = readDailyCanary(root);
     const checks = [
       inFlight.status === 'running' && inFlight.completionRate === null,
@@ -72,7 +79,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       JSON.stringify(duplicate) === JSON.stringify(clean) && JSON.stringify(failedAgain) === JSON.stringify(failed) && opens === 4,
       refused.status === 'failed' && refused.completionRate === 0 && refused.reason === 'No organ capacity',
       missing.completionRate === 1 && missing.hints === null && missing.hintFreeCompletionRate === 0,
-      saved.length === 5 && saved.every(r => r.finishedAt !== null) && saved[2].status === 'failed',
+      askedIn === bare && insideGitCheckout(bare) && !insideGitCheckout(join(root, 'hq')),
+      saved.length === 6 && saved.every(r => r.finishedAt !== null) && saved[2].status === 'failed',
     ];
     ctx.recorder.event('canary.daily.proof', { checks, rows: saved });
     return checks.every(Boolean) ? { ok: true } : { ok: false, reason: 'Daily canary invariant failed', diff: JSON.stringify({ checks, rows: saved }) };

@@ -68,6 +68,7 @@ card:
     - recover-stalled-hand   # ELAN-GAP-DSP-DBA2C892: recover/unclaim+wake a stalled hand (holding a cell or no ready cell to requeue onto) to lift working_hands_ratio
     - recover-stopped-hand   # ELAN-GAP-DSP-DA7ED0B0: recover stopped/stalled/blocked hands so idle hands return to pair ready cells
     - spawn-hand
+    - seat-goals   # SEATS-AND-GOALS-MEET: free fleet seats next to waiting goals — solve the largest hold
     - risk-report-answer   # RISK-REPORT-RESPONDERS (#42264 declared the action without the card right — the shell could not run it)
   wake_events:
     - 손 유휴(idle-seats 변경)
@@ -102,6 +103,14 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   ready_to_claim_per_hour_min: $targets.lands_per_hour   # Source: graphs/policies/throughput-targets.yaml
   blocked_hands_max: 0   # STUCK-HAND-DETECTION (대표 12-01): hands waiting on someone (✋ · work block · blocked screen) — target 0
   blocked_hands_incident_min: 30   # … a hand waiting this long → one incident per awaited owner (blocked-hands:<owner>)
+  seat_and_goal_max_min: 5   # SEATS-AND-GOALS-MEET: minutes of the last hour with free fleet seats next to waiting goals
+  seat_late_min: 20          # … a goal waiting this long counts as held
+  seat_window_min: 60        # … the hour the minutes are counted in
+  seat_gap_min: 30           # … two looks further apart than this measured nothing in between (the longest tick rhythm is 10)
+  seat_settle_min: 30        # … a step is judged after this long, by how many goals its own hold still has; when they did not fall, one repair opens for the hold
+  seat_repairs_max: 2        # … a hold that stays after this many repairs goes to RUN-DOCTOR, once
+  seat_first_max: 4          # … goals placed first per step
+  seat_rest_min: 360         # … a hold whose repair is open rests this long; DSP takes the next one
   hand_switch_p50_max_min: 3     # WIP-GUARD-AUTOPARK (대표 12-01 06:1x «작업 완료 뒤 다음 배정이 빠르게 안 된다»): hand-off (PR ready ⊕ green receipt · block) → the same hand's next claim, p50
   hand_switch_window_h: 24       # … the p50 window (closed episodes whose hand-off falls in the last N hours)
   hand_switch_incident_min: 10   # … one hand past this = incident hand-switch-slow:<HAND> (reason: WIP 막힘 · 준비 칸 0 · 연료 · ✋) · kit/work-pull/hand-switch
@@ -174,7 +183,9 @@ phase:   # OP 국면 원장 구독 (칸 OP-PHASE-LEDGER · 내부 문서 `OP-PHA
 # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
 kpis:
-  - { name: hand_switch_p50_min, consumer: DSP, tier: primary, at_most: $policies.hand_switch_p50_max_min, unit: "분" }
+  # SEATS-AND-GOALS-MEET (CEO 12-23 19:41): the fleet does most of the work, so DSP answers for its seats first.
+  - { name: seat_and_goal_min, consumer: DSP, tier: primary, at_most: $policies.seat_and_goal_max_min, unit: "분", from: { file: fleet-seats.json, path: kpi.seat_and_goal_min }, note: "한 시간 가운데 함대 빈자리와 기다리는 골이 같이 있던 분 · <dsp>/fleet-seats.json" }
+  - { name: hand_switch_p50_min, consumer: DSP, tier: info, at_most: $policies.hand_switch_p50_max_min, unit: "분" }
   - { name: idle_hands_with_ready_cells, consumer: DSP, definition: "화면 있음·살아 있음·배정 가능 손 × 조율자 보유가 아닌 ready 칸 (min) — 손 모자람은 GUARDIAN · 멈춘 손은 RUN-DOCTOR 몫이라 세지 않는다 (12-09 실측 225 = 준비 225 중 조율자 보유 219 · 노는 손 0 · 손 모자람 225 를 섞어 셈 — 측정원 정정 DSP-IDLE-DEFINITION)", tier: info, at_most: $policies.idle_hands_with_ready_cells_max, unit: "손" }
   - { name: blocked_hands, consumer: RUN-DOCTOR, tier: info, at_most: $policies.blocked_hands_max, unit: "손", from: { file: blocked-hands.json, path: kpi.blocked_hands } }
   - { name: working_hands_ratio, consumer: DSP, tier: info, at_least: $policies.working_hands_ratio_min, unit: "비율", from: { file: working-hands.json, path: kpi.working_hands_ratio } }   # facet.causes · facet.owners = 원인 나눔(assign→DSP · stall→RUN-DOCTOR · supply→GUARDIAN)
@@ -276,11 +287,12 @@ actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices ·
   - { id: requeue-stalled-hand, channel: self, target: self, serves: [idle_hands_with_ready_cells, working_hands_ratio], cost: $policies.cost_act }   # ELAN-GAP-DSP: stalled, no cell to unclaim
   - { id: recover-stalled-hand, channel: self, target: self, serves: [working_hands_ratio], cost: $policies.cost_act }   # ELAN-GAP-DSP-DBA2C892: recover stalled hands (release held cell + wake/re-arm) to restore working_hands_ratio
   - { id: recover-stopped-hand, channel: self, target: self, serves: [idle_hands_with_ready_cells, working_hands_ratio], cost: $policies.cost_act }   # ELAN-GAP-DSP-DA7ED0B0: release blocked lease / wake stopped or stalled hand
+  - { id: seat-goals, channel: self, target: self, serves: [seat_and_goal_min], cost: $policies.cost_act }
   - { id: spawn-hand, channel: self, target: self, serves: [idle_hands_with_ready_cells, working_hands_ratio], cost: $policies.cost_act }
   - { id: risk-report-answer, channel: self, target: self, serves: [], cost: $policies.cost_act }   # RISK-REPORT-RESPONDERS: COS 위험 국면 보고 요청 10분 안 자동 응답
 execution_authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x) — an untaken hint is claimed for the hand, not hinted again
-  executes: [assign, claim-for, unclaim, release-unhealthy-lease, requeue-stalled-hand, recover-stalled-hand, recover-stopped-hand, spawn-hand, risk-report-answer]   # unclaim = ASSIGN-ACTIVE ① «턴 없는 대신 잡기 → 다음 손» · requeue-stalled-hand = 칸 없는 멈춘 손 · recover-stalled/stopped-hand = 멈춘·막힌 손 복구
-  undo: { assign: unassign, claim-for: unclaim, unclaim: claim-for, release-unhealthy-lease: claim-for, requeue-stalled-hand: unassign, recover-stalled-hand: unclaim, recover-stopped-hand: unassign, spawn-hand: observe-only, risk-report-answer: observe-only }
+  executes: [assign, claim-for, unclaim, release-unhealthy-lease, requeue-stalled-hand, recover-stalled-hand, recover-stopped-hand, spawn-hand, seat-goals, risk-report-answer]   # unclaim = ASSIGN-ACTIVE ① «턴 없는 대신 잡기 → 다음 손» · requeue-stalled-hand = 칸 없는 멈춘 손 · recover-stalled/stopped-hand = 멈춘·막힌 손 복구
+  undo: { assign: unassign, claim-for: unclaim, unclaim: claim-for, release-unhealthy-lease: claim-for, requeue-stalled-hand: unassign, recover-stalled-hand: unclaim, recover-stopped-hand: unassign, spawn-hand: observe-only, seat-goals: observe-only, risk-report-answer: observe-only }
   limits: [claim_after_hint_min, claim_hold_min, claim_start_min, max_per_tick, cooldown_min, tick_budget_sec, thread_assign_budget_sec, thread_claim_budget_sec, thread_backlog_ticks, dsp_stall_after_min]
   respect_hold: true   # an active HOLD naming the cell (or a wildcard) → no hint / no claim this tick (journal «held»)
 voice:   # tier ③ — one LLM turn only when spoken to (role router · coordinator) · facts-only fold over budget
@@ -304,4 +316,4 @@ levels:
   values: [live, L1, shadow, off]
 # ACTOR-RESOLVE (src/kit/actor-resolve · graphs/policies/actor-resolve.yaml): what this elan can be recruited for.
 capabilities:
-  - { verbs: [assign, unassign, claim-for, requeue, spawn-hand], domains: [hands, cells, supply], doors: [assign, claim-for, requeue-stalled-hand, release-unhealthy-lease, spawn-hand], kpis: [idle_hands_with_ready_cells, hand_switch_p50_min, working_hands_ratio, fleet_goals_to_pr_ratio] }
+  - { verbs: [assign, unassign, claim-for, requeue, spawn-hand], domains: [hands, cells, supply], doors: [assign, claim-for, requeue-stalled-hand, release-unhealthy-lease, spawn-hand, seat-goals], kpis: [seat_and_goal_min, idle_hands_with_ready_cells, hand_switch_p50_min, working_hands_ratio, fleet_goals_to_pr_ratio] }

@@ -1,0 +1,8 @@
+# Browser injection failure -> automatic reviewer learning scene policy.
+scenes_dir: browser-injection-scenes
+manifest_file: injection-reviewer-scenes.jsonl
+max_reason_chars: 240
+max_excerpt_chars: 200
+max_scenes: 500
+lock_stale_ms: 10000
+lock_timeout_ms: 5000

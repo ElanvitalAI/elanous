@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { machineLifecycle, type MachineDoors } from '../../../res-graphs/machine-lifecycle.js';
+import { machineSwitchesOn } from './machine-switches.js';
 import type { HostFact } from '../../../kit/resource-facts/types.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -14,6 +15,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const claim = join(dir, 'worker.json.pending');
     const host = { host: 'worker', paid: true, preemptible: false, paidApproved: true, hq: false, roles: [],
       health: 'healthy', priority: 1, ncpu: null, note: null, source: 'ledger' } as unknown as HostFact;
+    await machineSwitchesOn(root);
     const calls: string[] = [];
     const doors: MachineDoors = {
       async provision() { calls.push('provision'); throw Error('Tailnet HTTP 401'); },

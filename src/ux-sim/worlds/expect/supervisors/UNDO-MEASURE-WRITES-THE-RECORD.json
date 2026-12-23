@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNDO-MEASURE-WRITES-THE-RECORD": {
+      "expect": "green",
+      "greenSince": "2026-12-23 SC-306",
+      "reason": "The shipped undo-measure command measures proposals through an isolated scene port and writes records."
+    }
+  }
+}

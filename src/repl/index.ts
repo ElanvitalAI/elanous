@@ -1138,17 +1138,6 @@ export function createReplSystemPromptPin(
   };
 }
 
-/** DIRECTOR-BRAIN-PARITY — the decision seat of this session (null = not one) and its turn block. Fail-open. */
-function decisionParityForTurn(prompt: string, volatile: readonly string[]): { seat: string | null; block: string | null } {
-  try {
-    const seatContext = resolveSeatMemoryContext(getSessionCwd(), {});
-    if (!seatContext) return { seat: null, block: null };
-    const live = require('../kit/decision-parity/live.js') as typeof import('../kit/decision-parity/live.js');
-    const block = live.decisionParityBlockForSeatTurn(seatContext.seat, getSessionCwd(), [prompt, ...volatile].join('\n'));
-    return block ? { seat: seatContext.seat, block } : { seat: null, block: null };
-  } catch { return { seat: null, block: null }; }
-}
-
 /** DIRECTOR-BRAIN-PARITY — judge the reply's decisions; incomplete → one repair ask (appended); still incomplete → reject notice.
  *  Returns the reply to deliver (unchanged when nothing was decided or every decision is complete). Never throws. */
 export async function enforceDecisionTemplate(seat: string, sessionId: string | null, reply: string, ask: (prompt: string) => Promise<string>): Promise<string> {
@@ -2029,47 +2018,11 @@ export async function runRepl(opts: ReplOpts): Promise<number> {
       if (selfHealth && typeof turn.id === 'string') {
         process.stdout.write(`${JSON.stringify({ event: 'self-health', turnId: turn.id, sessionId: sessionIdRef.current, selfHealth })}\n`);
       }
-      const turnPrompt = systemPromptForTurn(turn.workReferences);
-      // ELN-PROMPT-CACHE-PIN — the self-health line changes per turn: volatile context, not the instructions.
-      const turnSystemPrompt = turnPrompt.stable;
-      const turnVolatileBase = selfHealth ? [...turnPrompt.volatile, selfHealth.line] : turnPrompt.volatile;
-      // SIGNAL-INBOX-SNAPSHOT (Q6) — a seat turn (incl. every goal-drive continuation) carries one «Inbox (unhandled)» block.
-      const inboxSnapshot = (() => {
-        try {
-          const seat = (require('../seat/seat-boot-preamble.js') as typeof import('../seat/seat-boot-preamble.js')).detectSeat(process.cwd())?.seat ?? null;
-          return (require('../msg/inbox-snapshot-turn.js') as typeof import('../msg/inbox-snapshot-turn.js')).seatInboxSnapshotText(seat);
-        } catch { return null; }
-      })();
-      // BUS-SEAT-TURN — a seat turn carries its OP-context-bus digest (digested work first · raw CEO words as context);
-      // the seat's cursor advances only after the turn completes (seat-turn.ts · fail-open).
-      // CONTEXT-BUS-FEDERATION — one block per space the seat reads (own · HQ for coordinators · OP addressed), org-map resolved.
-      const busTurn = await (async () => {
-        try {
-          const { remoteHandHqEln, callHqTool } = require('../kit/remote-hand/hq-ledger.js') as typeof import('../kit/remote-hand/hq-ledger.js');
-          const hq = remoteHandHqEln();
-          if (hq) {
-            const { HQ_MAIL_REST } = require('../kit/remote-hand/hq-mail-rest-contract.js') as typeof import('../kit/remote-hand/hq-mail-rest-contract.js');
-            const { liveHqMailPolicy } = require('../kit/remote-hand/hq-mail-policy.js') as typeof import('../kit/remote-hand/hq-mail-policy.js');
-            const call = (request: import('../kit/remote-hand/hq-mail-rest-contract.js').HqMailRestRequest) =>
-              callHqTool(hq, HQ_MAIL_REST, request, { surface: 'tui', signal: AbortSignal.timeout(liveHqMailPolicy().connectTimeoutMs) });
-            const digest = await call({ op: 'bus-digest' }) as import('../op-context-bus/seat-turn.js').SeatSpacesDigest;
-            return { digest, ack: () => call({
-              op: 'bus-ack', blocks: digest.blocks.map(({ space, ackTo }) => ({ space, ackTo })),
-            }) };
-          }
-          const seat = (require('../seat/seat-boot-preamble.js') as typeof import('../seat/seat-boot-preamble.js')).detectSeat(process.cwd())?.seat ?? null;
-          if (!seat) return null;
-          const stateRoot = (require('../autopilot/state-paths.js') as typeof import('../autopilot/state-paths.js')).elanousStateRoot();
-          const { seatBusDigests, ackSeatDigests } = require('../op-context-bus/seat-turn.js') as typeof import('../op-context-bus/seat-turn.js');
-          const digest = seatBusDigests(stateRoot, { seat, now: Date.now() });
-          return { digest, ack: () => ackSeatDigests(stateRoot, seat, digest) };
-        } catch { return null; }
-      })();
-      const turnVolatileContextBase = [...turnVolatileBase, ...(inboxSnapshot ? [inboxSnapshot] : []), ...(busTurn?.digest.text ? [busTurn.digest.text] : [])];
-      // DIRECTOR-BRAIN-PARITY — a decision seat's turn carries the recalled director rules ⊕ the decision template as one
-      // volatile block (same bytes whatever the brain · the situation = this turn's words ⊕ its volatile context).
-      const decisionParity = decisionParityForTurn(turn.prompt, turnVolatileContextBase);
-      const turnVolatileContext = decisionParity.block ? [...turnVolatileContextBase, decisionParity.block] : turnVolatileContextBase;
+      const { receiveSeatTurn } = await import('./seat-turn-context.js');
+      const { stable: turnSystemPrompt, blocks: turnVolatileContext, busTurn, decisionSeat } = await receiveSeatTurn({
+        cwd: getSessionCwd(), prompt: turn.prompt, memory: turn.memory, health: selfHealth?.line,
+        context: () => systemPromptForTurn(turn.workReferences),
+      });
       let result: Awaited<ReturnType<typeof runOneTurn>>;
       const turnAbort = new AbortController();
       const pushNowReady = new Set<string>();
@@ -2153,8 +2106,8 @@ export async function runRepl(opts: ReplOpts): Promise<number> {
           (require('../seat-memory/seat-memory-layers.js') as typeof import('../seat-memory/seat-memory-layers.js')).parseTaskMemoryMode(turn.memory),
         );
         // DIRECTOR-BRAIN-PARITY — a decision with an empty required field is asked once more; still empty → rejected (named).
-        if (decisionParity.seat) {
-          const repaired = await enforceDecisionTemplate(decisionParity.seat, sessionIdRef.current, result.reply, async (repairPrompt) => {
+        if (decisionSeat) {
+          const repaired = await enforceDecisionTemplate(decisionSeat, sessionIdRef.current, result.reply, async (repairPrompt) => {
             const again = await runOneTurn(sessionCfg, sessionIdRef.current, repairPrompt, [], tools, turnSystemPrompt, true, opts.nextTui === true, nextTuiDelivery,
               undefined, undefined, undefined, undefined, undefined, undefined, streamTurn ? turnAbort.signal : undefined, undefined, undefined, undefined,
               { kind: 'system', origin: 'decision-parity-repair' }, undefined, turn.workReferences, turnVolatileContext);

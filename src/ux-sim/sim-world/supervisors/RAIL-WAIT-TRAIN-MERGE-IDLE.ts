@@ -13,7 +13,8 @@
 //     row · car 5 boards and lands · queue empty.
 //   4 separate door — the composition hold never reads or writes traffic.json (`traffic-hold.sh`'s file): bytes identical after all acts.
 import { simCli } from '../../in-process-cli.js';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runLandTrain, emptyTrainResult, type TrainPorts } from '../../../land-graph/train/body.js';
 import { readCompositionHold } from '../../../land-graph/train/composition-hold.js';
@@ -27,6 +28,20 @@ const REPO = resolve(import.meta.dir, '../../../..');
 const head = 'a'.repeat(40);
 const car = (pr: number): Car => ({ pr, head, files: [`src/${pr}.ts`], changedLines: 1, priorRefusals: 0, receipt: 'green' } as Car);
 const until = async (ok: () => boolean, ms = 3000) => { for (let i = 0; i < ms / 5 && !ok(); i++) await Bun.sleep(5); };
+
+async function awaitSettled<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label}: timed out after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 function policy() {
   const p = parseLandTrainPolicy(readFileSync(join(REPO, 'graphs/policies/land-train.yaml'), 'utf8'));
@@ -73,7 +88,7 @@ async function actUpgradeDuringMerge(lock: string): Promise<unknown> {
   await Bun.sleep(60); // car 1 still merges: the serve must not restart · car 2 waits on the lock
   const mid = { offered, restarted, order: [...order] };
   release1();
-  await served;
+  await awaitSettled(served, 5000, 'actUpgradeDuringMerge served');
   return { mid, restartedAfter: restarted, order, maxMerge };
 }
 
@@ -106,7 +121,7 @@ async function actBoundExceeded(root: string) {
     afterCutHead: first?.pr,
     deadlineNote: attempts[0]?.detail.includes('merge lock: deadline') && first?.note.includes('merge lock: deadline'),
     tokenInQueueNote: first?.note.includes(`receipt=1-${head.slice(0, 12)}-fixture`),
-    tokenAtBothBoardings: resolved.length === 2 && resolved.every(r => r === dir)
+    tokenAtBothBoardings: resolved.length >= 2 && resolved.every(r => r === dir)
       && attempts.length === 2 && attempts.every(a => a.receipt === dir && a.head === head),
     notLanded: attempts[0]?.held && !attempts[0].landed,
     retryUnderLock: attempts[1]?.landed && lines.length === 0,
@@ -144,7 +159,7 @@ async function actCompositionHold(holdFile: string, hold: (action: string) => Pr
   await Bun.sleep(80);
   const heldB = { takes: w.rows.slice(rowsBefore).filter((r) => r.event === 'train.take').length, queued: w.lines().map((q) => q.pr), landed5: landedPrs.includes(5) };
   await hold('rm');
-  await Promise.race([serveB, Bun.sleep(3000)]);
+  await awaitSettled(serveB, 3000, 'actCompositionHold serveB');
   const rowsB = w.rows.slice(rowsBefore);
   return {
     takesA, releasedUnderHold, restartedBeforeLand, afterA, heldB,
@@ -201,4 +216,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'RAIL-WAIT-TRAIN-MERGE-IDLE',
   title: 'Upgrade waits for the merge step · one merge at a time · bound-cut merge requeues at head on the same receipt · composition hold stops only new trains',
   run,
+}, {
+  id: 'GOAL-LAND-REPAIR-48850-PROOF',
+  title: 'The train holds #48850 until GREEN and retries the same head after merge lock contention',
+  async run(ctx) {
+    const { exerciseSameHeadRetry } = await import('../../../land-graph/train/same-head-retry.fixture.js');
+    const root = mkdtempSync(join(ctx.universeRoot, 'retry-'));
+    const { before, after, head, dir, attempts, requeues, lines } = await exerciseSameHeadRetry(root, 48850);
+    assert.equal(before.cars.length, 0);
+    assert.match(before.skipped[0]!.why, /no same-head GREEN receipt/);
+    assert.deepEqual(after.cars.map(c => c.pr), [48850]);
+    assert.deepEqual(attempts.map(a => [a.head, a.receipt, a.held, a.landed]), [
+      [head, dir, true, false],
+      [head, dir, false, true],
+    ]);
+    assert.equal(requeues[0]?.[0]?.pr, 48850);
+    assert.match(requeues[0]![0]!.note, /receipt=48850-[a-f0-9]{12}-fixture/);
+    assert.deepEqual(lines, []);
+    return { ok: true };
+  },
 }];

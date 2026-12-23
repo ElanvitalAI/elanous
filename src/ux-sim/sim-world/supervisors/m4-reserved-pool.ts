@@ -20,6 +20,7 @@ const POLICY = {
   dispatchWindowSec: 120,
   coresPerSlot: 1,
   minDiskFreeMb: 0,
+  diskFactMaxAgeMin: 0,
 } as const;
 
 function host(id: string, health: HostFact['health'], priority: number): HostFact {

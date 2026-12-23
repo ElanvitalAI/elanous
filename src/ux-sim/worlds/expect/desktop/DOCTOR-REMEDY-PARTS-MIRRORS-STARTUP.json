@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DOCTOR-REMEDY-PARTS-MIRRORS-STARTUP": {
+      "expect": "green",
+      "reason": "Startup awaits checkInstalledParts before creating the window or starting daemon work.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

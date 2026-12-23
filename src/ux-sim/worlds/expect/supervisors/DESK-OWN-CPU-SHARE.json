@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESK-OWN-CPU-SHARE": {
+      "expect": "green",
+      "reason": "DESK-OWN-CPU-SHARE: shipped tickLoadPolicy gives ownCpuGroup=true to gate-desk-agent and gate-desk, spawnTick bootstraps each in its own launchd job and falls back cleanly on refusal.",
+      "greenSince": "DESK-OWN-CPU-SHARE"
+    }
+  }
+}

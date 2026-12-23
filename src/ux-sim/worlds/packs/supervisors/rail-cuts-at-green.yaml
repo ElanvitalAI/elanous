@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RAIL-CUTS-ONLY-AT-GREEN
+    module: src/ux-sim/sim-world/supervisors/rail-cuts-at-green.ts
+  - id: RAIL-APPROVED-RANGE-FIRST
+    module: src/ux-sim/sim-world/supervisors/rail-cuts-at-green.ts
+  - id: OLD-APPROVAL-ENDS-WITH-CARD
+    module: src/ux-sim/sim-world/supervisors/rail-cuts-at-green.ts

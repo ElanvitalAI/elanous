@@ -68,10 +68,18 @@ export class SandboxUnavailableError extends Error {
 export function buildMacOsProfile(opts: {
   cwd: string;
   network: NetworkMode;
+  extraWriteDirs?: readonly string[];
+  denyWriteDirs?: readonly string[];
 }): string {
   const networkClause = opts.network === 'off'
     ? '(deny network*)'
     : '(allow network*)';
+  const extraAllows = (opts.extraWriteDirs ?? [])
+    .filter(Boolean)
+    .map(d => `(allow file-write* (subpath "${escapeSbpl(d)}"))`);
+  const denies = (opts.denyWriteDirs ?? [])
+    .filter(Boolean)
+    .map(d => `(deny file-write* (subpath "${escapeSbpl(d)}"))`);
   // `(import "system.sb")` brings in the baseline darwin policy
   // (libSystem, dyld, …). Without it even `echo` fails because the
   // child can't open dyld shared cache.
@@ -81,9 +89,11 @@ export function buildMacOsProfile(opts: {
     '(allow default)',                // start permissive, then narrow
     '(deny file-write*)',
     `(allow file-write* (subpath "${escapeSbpl(opts.cwd)}"))`,
+    ...extraAllows,
     '(allow file-write* (subpath "/tmp"))',
     '(allow file-write* (subpath "/private/tmp"))',
     '(allow file-write* (subpath "/private/var/folders"))',
+    ...denies,
     '(allow file-read*)',
     networkClause,
     '(allow process-exec)',
@@ -120,13 +130,24 @@ export function buildLinuxBwrapArgs(opts: {
   cwd: string;
   network: NetworkMode;
   command: string[];
+  extraWriteDirs?: readonly string[];
+  denyWriteDirs?: readonly string[];
+  tempDir?: string;
 }): string[] {
   const argv: string[] = [opts.bwrapBinary];
   argv.push('--ro-bind', '/', '/');
-  argv.push('--bind', opts.cwd, opts.cwd);
-  argv.push('--tmpfs', '/tmp');
+  // With a folder of its own as /tmp, what one command leaves there is still there for the next one, and nobody else sees it.
+  if (opts.tempDir) argv.push('--bind', opts.tempDir, '/tmp', '--setenv', 'TMPDIR', '/tmp');
+  else argv.push('--tmpfs', '/tmp');
   argv.push('--proc', '/proc');
   argv.push('--dev', '/dev');
+  argv.push('--bind', opts.cwd, opts.cwd);
+  for (const dir of opts.extraWriteDirs ?? []) {
+    if (dir) argv.push('--bind', dir, dir);
+  }
+  for (const dir of opts.denyWriteDirs ?? []) {
+    if (dir) argv.push('--ro-bind', dir, dir);
+  }
   argv.push('--die-with-parent');
   argv.push('--new-session');
   if (opts.network === 'off') {
@@ -165,7 +186,13 @@ export function _resetBwrapPathCacheForTesting(override?: string | null): void {
 /** Decide whether + how to wrap a command in a sandbox. Platform-
  *  dispatch lives here so the runtime stays OS-agnostic. */
 export function applySandbox(
-  req: Pick<ShellRequest, 'command' | 'cwd' | 'network'> & { sandbox?: SandboxMode },
+  req: Pick<ShellRequest, 'command' | 'cwd' | 'network'> & {
+    sandbox?: SandboxMode;
+    extraWriteDirs?: readonly string[];
+    denyWriteDirs?: readonly string[];
+    /** A folder the command uses as /tmp (Linux). Without it each command has an empty /tmp of its own. */
+    tempDir?: string;
+  },
   options: {
     platform?: NodeJS.Platform;
     resolveBwrap?: typeof resolveBwrapPath;
@@ -185,7 +212,12 @@ export function applySandbox(
   const platform = options.platform ?? process.platform;
   const resolveBwrap = options.resolveBwrap ?? resolveBwrapPath;
   if (platform === 'darwin') {
-    const profile = buildMacOsProfile({ cwd, network });
+    const profile = buildMacOsProfile({
+      cwd,
+      network,
+      extraWriteDirs: req.extraWriteDirs,
+      denyWriteDirs: req.denyWriteDirs,
+    });
     return {
       sandboxed: true,
       tool: 'sandbox-exec',
@@ -196,9 +228,17 @@ export function applySandbox(
   if (platform === 'linux') {
     const bwrap = resolveBwrap();
     if (bwrap) {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const fs = require('node:fs') as typeof import('node:fs');
+      const existing = (dirs?: readonly string[]) => (dirs ?? []).filter(d => d && fs.existsSync(d));
       const argv = buildLinuxBwrapArgs({
         bwrapBinary: bwrap,
-        cwd, network, command: req.command,
+        cwd,
+        network,
+        command: req.command,
+        extraWriteDirs: existing(req.extraWriteDirs),
+        denyWriteDirs: existing(req.denyWriteDirs),
+        tempDir: existing(req.tempDir ? [req.tempDir] : [])[0],
       });
       return { sandboxed: true, tool: 'bwrap', command: argv };
     }

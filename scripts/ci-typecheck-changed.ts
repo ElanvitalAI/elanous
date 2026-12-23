@@ -1,8 +1,8 @@
 /** Changed-file tsc gate with a visible ratchet for pre-existing test-only debt. */
-import { execFileSync, execSync } from 'node:child_process';
+import { execFileSync, execSync, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import ts from 'typescript';
 import {
   TYPECHECK_GATE_CONFIG,
@@ -28,7 +28,7 @@ import {
 import { TSC_OOM_RETRY_HEAP_MB, TSC_HEAP_MB, tscEnv } from '../src/typecheck-ratchet.js';
 import { runIncrementalCachedTsc } from './tsc-incremental-cache.js';
 import { placementRemoteHosts, type GateRemoteFlags } from '../src/self-implement/gate-remote.js';
-import type { SlotKind } from '../src/kit/tsc-radius/index.js';
+import type { SlotCompiler, SlotKind } from '../src/kit/tsc-radius/index.js';
 import { loadTscRadiusPolicy, resolveCompiler, withTscSlot } from '../src/kit/tsc-radius/live.js';
 import { buildOverlay } from './land/tsc-dts-overlay.js';
 import { ensureDts } from './land/tsc-dts-cache.js';
@@ -1035,7 +1035,7 @@ export function readMergeBaseDiagnostics(base: string, command: string, cwd = pr
     // A baseline cache miss launches a compiler too; it must share the host ledger
     // with the head check. Injected test runners do not launch a real compiler.
     const kind: SlotKind = pwaCheck || command.includes('tsconfig.pwa-env.json') ? 'pwa-env' : 'gate-full';
-    const compiler = /(?:^|[/\\])tsgo(?:['"\s]|$)/.test(command) ? 'tsgo' : 'tsc';
+    const compiler: SlotCompiler = /(?:^|[/\\])bun-check\.ts(?:['"\s]|$)/.test(command) ? 'bun' : /(?:^|[/\\])tsgo(?:['"\s]|$)/.test(command) ? 'tsgo' : 'tsc';
     const measuredRun = run === runTsc
       ? withTscSlot(kind, `pregate-base:${base.slice(0, 12)}`, () => run(command, baselineExec), cacheIo.log, compiler)
       : run(command, baselineExec);
@@ -1439,7 +1439,7 @@ export function runGate(io: Partial<GateIo> = {}): void {
   // One full wait per gate: a refusal already waited wait_sec, so later compilers and configs ask once and do not queue again
   // (12-22 minih: 5 GB never came free, and one gate queued for 44 min, 600 s at a time).
   let slotRefused = false;
-  const inSlot = (config: string, cmd: string, compiler: 'tsc' | 'tsgo') => {
+  const inSlot = (config: string, cmd: string, compiler: SlotCompiler) => {
     const r = (io.withSlot ?? withTscSlot)(slotKind(config), `pregate:${(head ?? 'head').slice(0, 12)}`, () => runTscCmd(cmd), log, compiler, slotRefused ? 0 : 'required');
     if ('refused' in r) slotRefused = true;
     return r;
@@ -1479,11 +1479,12 @@ export function runGate(io: Partial<GateIo> = {}): void {
       rmSync(headOutput, { force: true });
       rmSync(headOutput + '.tsgo', { force: true });
     }
-    const fullScope = promotion !== undefined;
+    const fullScope = promotion !== undefined, isBun = tsgoScript?.endsWith('bun-check.ts') === true;
+    let bunRed: JudgedRun | undefined;
     if (tsgoBin && command.includes(tscBin)) {
       const fastCommand = command.replace(tscBin, tsgoBin);
       const fast = io.runTscCmd && !io.withSlot ? runTscCmd(fastCommand) : (() => {
-        const r = inSlot(config, fastCommand, 'tsgo');
+        const r = inSlot(config, fastCommand, isBun ? 'bun' : 'tsgo');
         return 'refused' in r ? { out: '', ran: false, why: `tsgo slot 없음 — ${r.refused}` } as TscRun : r;
       })();
       const fastBaseline = fast.ran ? promotion?.(tsgoBin) : undefined;
@@ -1491,10 +1492,14 @@ export function runGate(io: Partial<GateIo> = {}): void {
         log(`[tsc-gate] 판정 = tsgo PASS (${config})`);
         return { ...fast, promotionBaseline: fastBaseline };
       }
+      if (isBun && fast.ran) bunRed = { ...fast, promotionBaseline: fastBaseline };
       log(`[tsc-gate] tsgo ${fast.ran ? 'FAIL' : `못 잼(${fast.why ?? '?'})`} (${config}) → tsc 로 확정한다.`);
     }
     const promotionBaseline = promotion?.(tscBin);
     const measured = checkedTscOnly(command, config, scope, excluded, included, fullScope, promotionBaseline, excludeTests);
+    // No room for tsc (27 GB where `bun check` took 4): the lines `bun check` gave are the answer. «Not measured» would block the same push and
+    // tell nobody what to repair. Over ten commits of main it missed nothing tsc said.
+    if (bunRed && !measured.ran && measured.why?.startsWith('tsc slot 없음')) { log(`[tsc-gate] tsc 자리 없음 → bun check 의 진단으로 판정한다 (${config})`); return bunRed; }
     // An injected runner returns before the caller can attach the baseline, so the verdict
     // below would otherwise judge the head diagnostics with no merge-base comparison.
     return { ...measured, promotionBaseline };
@@ -1840,6 +1845,16 @@ export function diagnoseRemoteOutcome(
   };
 }
 
+/** A subagent's checkout carries the mark in its git folder. One it made below its own has no mark of its own, so every checkout above is asked. */
+function inBodyFolder(repo: string): boolean {
+  for (let at = repo; at !== dirname(at); at = dirname(at)) {
+    if (!existsSync(join(at, '.git'))) continue;
+    const git = spawnSync('git', ['-C', at, 'rev-parse', '--absolute-git-dir'], { encoding: 'utf8' });
+    if (git.status === 0 && existsSync(join(git.stdout.trim(), 'capsule-hooks', 'types-elsewhere'))) return true;
+  }
+  return false;
+}
+
 if (import.meta.main) void (async () => {
   // GATE-REMOTE (10-06): the only accepted arguments are the dispatch flags `--remote [host]` / `--local` — they choose
   //   «where» the same commit is measured, never «what» (the base stays merge-base(origin/main) on both sides).
@@ -1855,6 +1870,11 @@ if (import.meta.main) void (async () => {
     process.exit(2);
   }
   const repo = sh('git rev-parse --show-toplevel').trim();
+  // BODY-TYPES-ELSEWHERE: in the folder of a subagent no compiler starts, whoever asked for it. Exit 0 lets its work go on; it is no verdict.
+  if (inBodyFolder(repo)) {
+    console.log('[tsc-gate] NOT MEASURED HERE — the types of this commit are checked once on a check host after you hand it over. Go on with your work.');
+    process.exit(0);
+  }
   const onMbp = forbidFullTypecheckOnLocal(process.env, hostname(), repo);
   const dispatchFlags = typecheckDispatchFlags(flags, process.env, hostname(), repo);
   if (dispatchFlags.error) {

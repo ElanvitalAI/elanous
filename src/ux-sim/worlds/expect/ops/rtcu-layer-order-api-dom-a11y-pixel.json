@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-LAYER-ORDER-API-DOM-A11Y-PIXEL": {
+      "expect": "green",
+      "reason": "Layer-order decisions (API > DOM > accessibility > pixel) are recorded per step with selection reasons, dry-run replanning, tampered signature refusal, and API promotion fallback to retained screen steps.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

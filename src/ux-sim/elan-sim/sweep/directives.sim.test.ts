@@ -111,6 +111,8 @@ describe('directive layer — a directive metric breach becomes the owner\'s P0 
     // REVIEW-TRIAGE-AT-HAND-DOOR: the review-triage status rows (16800 · 16859 · 3461) within their bounds — only 5045 breaches.
     mkdirSync(join(stateRoot, 'review-triage'), { recursive: true });
     writeFileSync(join(stateRoot, 'review-triage/status.json'), JSON.stringify({ fail_rounds_p90: 1, pre_land_security_waits: 0, edge_blocked_lands: 0 }));
+    mkdirSync(join(stateRoot, 'fleet-spot-kpi'), { recursive: true });
+    writeFileSync(join(stateRoot, 'fleet-spot-kpi/status.json'), JSON.stringify({ idleOverLimitCount: 0, unjustifiedOnDemandHours: 0 }));
     const was = process.env.ELANOUS_STATE_DIR;
     process.env.ELANOUS_STATE_DIR = stateRoot;
     try {

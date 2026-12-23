@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { CATALOG_DOMAIN, runCatalogPatrol } from '../../../kit/immune/catalog-patrol.js';
+import { loadChaosCatalog } from '../../../kit/chaos-drill/catalog.js';
 import { readCases } from '../../../kit/case-ledger/index.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -46,6 +47,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     save();
     assert.equal(runCatalogPatrol(ports).unpaired, 0);
     assert.equal(readCases(ctx.universeRoot, CATALOG_DOMAIN)[0]!.state, 'resolved');
+    // A missing reference must not bypass either pairing check.
+    const path = join(policyDir, 'chaos-monkeys.yaml');
+    const broken = parse(chaos);
+    const monkey = broken.monkeys[0];
+    const antigen = monkey.antigen;
+    delete monkey.antigen;
+    monkey.expect.detect_by = [];
+    monkey.expect.heal_by = [' '];
+    writeFileSync(path, stringify(broken));
+    const invalid = `invalid-monkey-${monkey.id}`;
+    assert.deepEqual(runCatalogPatrol(ports).gaps, [
+      { id: invalid, missing: ['chaos.antigen', 'chaos.detect_by', 'chaos.heal_by'] },
+    ]);
+    monkey.antigen = antigen;
+    writeFileSync(path, stringify(broken));
+    assert.throws(() => loadChaosCatalog(path), /expect\.detect_by.*expect\.heal_by/);
+    assert.deepEqual(runCatalogPatrol(ports).gaps, [
+      { id: antigen, missing: ['chaos.detect_by', 'chaos.heal_by'] },
+    ]);
+    writeFileSync(path, chaos);
+    assert.ok(loadChaosCatalog(path).monkeys.length > 0);
+    assert.equal(runCatalogPatrol(ports).unpaired, 0);
+    assert.ok(readCases(ctx.universeRoot, CATALOG_DOMAIN).every(c => c.state === 'resolved'));
     ctx.recorder.event('sup:immune-catalog-coverage', { unpaired: 0, handoffs: deliveries.length, resolved: true });
     return { ok: true };
     } catch (error) { return { ok: false, reason: 'catalog-coverage-mismatch', diff: String(error) }; }

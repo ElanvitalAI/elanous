@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-88A152887A357ECC2840-1488": {
+      "expect": "green",
+      "reason": "A fixed worker regains B-HAND only after a successful dependency recheck.",
+      "greenSince": "2026-12-22 FAIL-STRUCT-88A152887A357ECC2840-1488"
+    }
+  }
+}

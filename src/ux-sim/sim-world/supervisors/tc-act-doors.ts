@@ -30,6 +30,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const undo = o.acts?.undoFile ? (JSON.parse(readFileSync(o.acts.undoFile, 'utf8')) as { items: { id: string }[] }).items.map(i => i.id) : [];
     const got = { closed, acted: o.acts?.acted ?? 0, undo };
     const want = { closed: ['TC-MAIL-21', 'TC-MAIL-23'], acted: 2, undo: ['TC-MAIL-21', 'TC-MAIL-23'] };
+    // The door refuses every cell for one reason: it stops, and COS gets one card. The first post fails. By the next tick
+    // somebody else closed the cells, so there is nothing to do, and the card still goes out, once.
+    const root = join(ctx.universeRoot, 'refused'); mkdirSync(join(root, 'release'), { recursive: true });
+    const old = new Database(join(root, 'release', 'features.sqlite'));
+    old.exec(`CREATE TABLE features (id TEXT PRIMARY KEY, title TEXT NOT NULL, owner TEXT, kind TEXT, created_at TEXT NOT NULL);
+      CREATE TABLE assignments (feature_id TEXT NOT NULL, version TEXT NOT NULL, status TEXT NOT NULL, owner TEXT, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL, priority TEXT, PRIMARY KEY(feature_id, version));`);
+    for (const n of [31, 32, 33, 34]) {
+      old.run('INSERT INTO features VALUES (?, ?, ?, NULL, ?)', [`TC-MAIL-${n}`, `[LAND-GRAPH mail#${n}] [land-graph incident] pr-${n}-tsc`, 'TC', '2026-12-16T00:00:00.000Z']);
+      old.run('INSERT INTO assignments VALUES (?, ?, ?, NULL, ?, ?, NULL)', [`TC-MAIL-${n}`, '0.4.16', 'yellow', `2026-12-16T00:0${n - 30}:00.000Z`, 'sim']);
+    }
+    old.close();
+    const posts: string[] = [], stops: unknown[] = [];
+    for (const tick of [0, 1, 2]) {
+      if (tick === 1) { const d = new Database(join(root, 'release', 'features.sqlite')); d.run("UPDATE assignments SET status = 'done'"); d.close(); }
+      const r = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: new Date(Date.parse('2026-12-17T04:00:00.000Z') + tick * 300_000), organs: loadOrgans().flatMap(x => (x.spec ? [x.spec] : [])),
+        mail: { ...mail, get: (id: number) => ({ id, from: 'LAND-GRAPH', body: `[land-graph incident] pr-${id}-tsc` }), cosCard: (_: string, body: string) => { if (!/mail-drain stopped/u.test(body)) return true; posts.push(tick === 0 ? 'failed' : 'sent'); if (tick === 0) throw new Error('mail store busy'); return true; } },
+        actPort: { run: (_door: string, item: { id: string }) => ({ ok: false, detail: `rc=1 ${item.id}: use the judge door` }) } });
+      stops.push([r.acts?.failed ?? null, r.acts?.stopped?.count ?? null]);
+    }
+    ctx.recorder.event('stop-card', { posts, stops });
+    if (JSON.stringify({ posts, stops }) !== '{"posts":["failed","sent"],"stops":[[3,3],[0,null],[0,null]]}') return { ok: false, diff: `one stop card, sent again after it failed · got ${JSON.stringify({ posts, stops })}` };
     return JSON.stringify(got) === JSON.stringify(want) ? { ok: true } : { ok: false, diff: `want ${JSON.stringify(want)} · got ${JSON.stringify(got)}` };
   },
 }];

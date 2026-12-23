@@ -316,7 +316,11 @@ describe('DESKTOP-WIN-SIGN-RAIL policy, graph schema, and helpers', () => {
       kind: 'hitl',
       recipe: 'approval:win-signed-upload',
     });
-    expect(graph.edges.find((e) => e.from === 'desktop-build')?.map?.ok).toBe('desktop-win-sign');
+    expect(graph.edges.find((e) => e.from === 'desktop-build')?.map).toMatchObject({
+      ok: 'desktop-win-sign',
+      fail: 'traffic-failed-restore',
+      error: 'desktop-win-sign',
+    });
     expect(graph.edges.find((e) => e.from === 'desktop-win-sign')?.map).toMatchObject({
       ok: 'desktop-win-feed-stage',
       partial: 'desktop-assets-upload',

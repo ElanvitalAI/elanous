@@ -30,6 +30,8 @@ export interface ConditionDecl {
   cooldownFile?: string;
   cooldownExemptInput?: string;
   coalescePending?: boolean;
+  /** Words of a refusal that only a new request can answer: a run that ends with one is not tried again. */
+  refusedAs?: string[];
   maxWaitMin?: number;
   maxWaitAt?: string;
   onMaxWait: 'fire' | 'card';
@@ -204,6 +206,7 @@ export function readTriggerDecl(file: string, root: string, source?: ReturnType<
       ...(typeof c.cooldown_file === 'string' && c.cooldown_file ? { cooldownFile: c.cooldown_file } : {}),
       ...(typeof c.cooldown_exempt_input === 'string' && c.cooldown_exempt_input ? { cooldownExemptInput: c.cooldown_exempt_input } : {}),
       ...(c.coalesce_pending === true ? { coalescePending: true } : {}),
+      ...(Array.isArray(c.refused_as) && c.refused_as.every(w => typeof w === 'string' && w.trim()) && c.refused_as.length ? { refusedAs: c.refused_as as string[] } : {}),
       ...(typeof c.max_wait_min === 'number' ? { maxWaitMin: num(c.max_wait_min, 0) } : {}),
       ...(typeof c.max_wait_at === 'string' ? { maxWaitAt: c.max_wait_at } : {}),
       onMaxWait: c.on_max_wait === 'card' ? 'card' : 'fire' };

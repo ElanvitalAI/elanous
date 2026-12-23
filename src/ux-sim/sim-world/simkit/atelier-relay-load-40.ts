@@ -719,6 +719,20 @@ export function evaluateRelayLoad40(r: RelayLoad40Result): SimWorldScenarioOutco
     failures.push(`files own=${r.ownFilesOk} crossRefused=${r.crossSeatRefused} leaked=${r.crossSeatLeaked}`);
   }
   if (!r.secretFree) failures.push('secret-leak');
+  const maybe = r as Partial<RelayLoad40Result>;
+  const expectedRunSamples = r.totalRunRequests + r.llmAuditRows;
+  const expectedFileSamples = r.ownFilesOk + r.crossSeatRefused + r.crossSeatLeaked;
+  if (
+    maybe.runLatencyMs?.samples !== expectedRunSamples ||
+    maybe.latencyByKindMs?.run?.samples !== expectedRunSamples ||
+    maybe.latencyByKindMs?.redeem?.samples !== r.devicesAttempted ||
+    maybe.latencyByKindMs?.file?.samples !== expectedFileSamples ||
+    maybe.runP95Ms !== maybe.runLatencyMs?.p95 ||
+    !Number.isFinite(maybe.runP95Ms) ||
+    (maybe.runP95Ms ?? -1) < 0
+  ) {
+    failures.push(`run-latency=${JSON.stringify({ run: maybe.runLatencyMs, byKind: maybe.latencyByKindMs, runP95Ms: maybe.runP95Ms })}`);
+  }
   return failures.length === 0
     ? { ok: true }
     : { ok: false, reason: r.busyProbeFailure ? 'busy-probe-timeout' : 'relay-load-40', diff: failures.join(' · ') };

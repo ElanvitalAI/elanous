@@ -2,7 +2,7 @@
 // all four read projections (land · judge · guardian · situation), legacy file projections, self-review slot door,
 // and all four required failure paths. Expected values are literals.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ReviewSlotLedger } from '../../agent-substrate/review-runner-guard.js';
@@ -189,6 +189,47 @@ describe('REVIEW-STAGE-ONE-LEDGER policy & lifecycle', () => {
 });
 
 describe('REVIEW-STAGE-ONE-LEDGER required failure paths', () => {
+  test('a rotation loses neither an open request nor a finished review', () => {
+    const root = tempDir('review-rotated-');
+    const path = stageLedgerPath(root, REVIEW_STAGE);
+    const io: ReviewIo = { store: fileReviewLedgerStore(root), policy: loadReviewStagePolicy().policy! };
+    const passed = (pr: number) => recordReviewResult(io, { pr, head: H1, actor: 'OP', via: 'self-review', reviewer: 'terra', model: PRIMARY_MODEL, reviewed: true, verdict: 'pass', securityFindings: [] });
+    expect(requestReview(io, { pr: 801, head: H1, actor: 'JUDGE-BUTLER', via: 'judge', scope: 'core' }).ok).toBe(true);
+    expect(passed(802).ok).toBe(true);
+    renameSync(path, `${path}.1`);
+    expect(passed(803).ok).toBe(true);
+    const after = projectReviewLedger(fileReviewLedgerStore(root).read().rows);
+    expect(after.list.map(e => [e.pr, e.state]).sort()).toEqual([[801, 'requested'], [802, 'result'], [803, 'result']]);
+    expect(readLandReview(after, 802, H1)?.verdict).toBe('pass');
+    // One more rotation: the file that was live is read in the place of the older one.
+    renameSync(`${path}.1`, `${path}.2`); renameSync(path, `${path}.1`);
+    expect(projectReviewLedger(fileReviewLedgerStore(root).read().rows).list.map(e => e.pr)).toEqual([803]);
+    writeFileSync(`${path}.1`, '{"torn');
+    expect(fileReviewLedgerStore(root).read().ok).toBe(false);
+  });
+
+  test('a rotation during the read starts it over · two are survived, the third is a failed read · an unreadable rotated file is one too', () => {
+    const root = tempDir('review-rotating-');
+    const path = stageLedgerPath(root, REVIEW_STAGE);
+    const io: ReviewIo = { store: fileReviewLedgerStore(root), policy: loadReviewStagePolicy().policy! };
+    const ask = (pr: number) => expect(requestReview(io, { pr, head: H1, actor: 'JUDGE-BUTLER', via: 'judge', scope: 'core' }).ok).toBe(true);
+    const readWhileRotating = (times: number) => {
+      let reads = 0;
+      const got = fileReviewLedgerStore(root, { afterLiveRead: () => { if (reads++ < times) { renameSync(path, `${path}.1`); ask(900 + reads); } } }).read();
+      return { got, reads };
+    };
+    ask(811);
+    const twice = readWhileRotating(2);
+    expect(twice.reads).toBe(3);
+    expect(projectReviewLedger(twice.got.rows).list.map(e => e.pr).sort()).toEqual([901, 902]);
+    const thrice = readWhileRotating(3);
+    expect(thrice.reads).toBe(3);
+    expect(thrice.got).toMatchObject({ ok: false, rows: [], error: expect.stringContaining('rotated three times') });
+    rmSync(`${path}.1`);
+    symlinkSync(`${path}.1`, `${path}.1`);
+    expect(fileReviewLedgerStore(root).read()).toMatchObject({ ok: false, rows: [], error: expect.stringContaining('ELOOP') });
+  });
+
   test('failure path 1: ledger read failure (corrupt JSON & unreadable path) is explicitly observed', () => {
     const root = tempDir('review-read-fail-');
     const ledgerPath = stageLedgerPath(root, REVIEW_STAGE);

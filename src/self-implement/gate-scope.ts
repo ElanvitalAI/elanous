@@ -71,9 +71,9 @@ function isTestFile(f: string): boolean {
 /** 소스 파일 판정(테스트 파일도 포함된다 — 호출 순서로 분기한다).
  *  `.sh` 는 bun 이 직접 실행하지 않지만, 같은 stem 의 co-located `*.test.ts` 가
  *  `Bun.spawnSync` 로 그 스크립트를 띄우면 그 테스트가 커버다. 없으면 종전처럼 unverified. */
-const SOURCE_RE = /\.(ts|tsx|js|jsx|mjs|cjs|kt|sh)$/;
+const SOURCE_RE = /\.(ts|tsx|js|jsx|mjs|cjs|kt|sh|ps1)$/;
 /** 모호성 판정용 소스 확장자(SOURCE_RE 와 동일 집합 · 경로 조립에 쓰므로 리터럴 필요). */
-const SOURCE_SUFFIXES = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.kt', '.sh'] as const;
+const SOURCE_SUFFIXES = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.kt', '.sh', '.ps1'] as const;
 
 /** ⭐ **문서 allowlist**(2026-07-27 · **사후 리뷰가 찾은 결함** 수리) — **문서 확장자만**(경로 prefix 미사용).
  *
@@ -225,7 +225,9 @@ export function deriveRelatedTests(
     // ⭐ 순서 계약(리뷰 should-fix 3R·5R) — **소스별로** co-located 전부 → `test/` 전부.
     //   3R 이 "접미사-우선"을 고쳤고, 5R 이 "전역 우선순위"로 읽히는 문구를 지적했다. 실제는 **소스별
     //   그룹**이며 그게 의도다(한 소스의 연관 테스트가 인접해 로그·디버깅이 읽기 쉽다).
-    const cands = [...TEST_SUFFIXES.map((sfx) => `${stem}${sfx}`)];
+    const cands = f.endsWith('.ps1')
+      ? TEST_SUFFIXES.map((sfx) => `${f}${sfx}`)
+      : TEST_SUFFIXES.map((sfx) => `${stem}${sfx}`);
     if (f.startsWith('src/')) {
       const rel = f.slice('src/'.length).replace(SOURCE_RE, '');
       // ⚠️ **평탄화 모호성 방어** — `test/` 관례는 `/`→`-` 라 여러 소스가 **같은** 평탄 이름으로 접힌다.
@@ -309,7 +311,7 @@ export function resolveGateScope(
   changed: readonly string[],
   exists: (path: string) => boolean,
   importerTestIndex?: ImporterTestIndex,
-  opts?: { mode?: GateScopeMode; isDeleted?: (path: string) => boolean; routeConsumerTestIndex?: RouteConsumerTestIndex; runChanged?: readonly string[]; round?: number },
+  opts?: { mode?: GateScopeMode; isDeleted?: (path: string) => boolean; routeConsumerTestIndex?: RouteConsumerTestIndex; runChanged?: readonly string[]; round?: number; allCallers?: boolean },
 ): GateScopeDecision {
   // ⚠️ **실존 검증(리뷰 must-fix 4R)** — `gitChangedFiles` 는 `git diff --name-only HEAD` 라
   //   **삭제·rename 前 경로도 포함**한다. 그걸 그대로 `testArgs` 로 넘기면 필터가 아무것도 매치하지
@@ -388,7 +390,7 @@ export function resolveGateScope(
   const callerTestsOverflow = candidates.slice(GATE_CALLER_TEST_LIMIT);
   const pairedRegistryTests = userChanged.some((file) => PAIRED_REGISTRY_TESTS.registries.some((registry) => registry === file))
     ? PAIRED_REGISTRY_TESTS.tests.filter(exists) : [];
-  const runWithCallers = (tests: readonly string[]) => [...new Set([...tests, ...callerTests.map(({ file }) => file), ...pairedRegistryTests])];
+  const runWithCallers = (tests: readonly string[]) => [...new Set([...tests, ...callerTests.map(({ file }) => file), ...pairedRegistryTests, ...(opts?.allCallers ? callerTestsOverflow.map(({ file }) => file) : [])])];
   const base = { sourceFiles, documentPaths, ignoredOutsideSrc, missingTestFiles, elanousRuntimeArtifacts, callerTests, callerTestsOverflow,
     // ⭐ IMPORTER-TEST-INDEX-EDGE · 런타임 spawn/git/파일 상태 간선의 영향 크기를 «여기서» 잰다
     // (생산 호출자 = 이 함수 · gate-cli 가 부른다). 손 목록은 착지 열차의 GATE_SPAWN_LANE_FILES 다 —

@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -272,13 +273,17 @@ test('a paused lock owner survives a contender and records one row after resumin
   const owner = Bun.spawn(['bun', 'src/harness/harness-incidents-writer.fixture.ts', dir, JSON.stringify(exit), 'hold'], {
     stdout: 'pipe', stderr: 'pipe',
   });
+  const ownerError = new Response(owner.stderr).text();
+  let contenderError: Promise<string> = Promise.resolve('(not started)');
   try {
     const reader = owner.stdout.getReader();
-    expect(new TextDecoder().decode((await reader.read()).value)).toContain('locked');
+    const ready = await reader.read();
     reader.releaseLock();
+    expect(new TextDecoder().decode(ready.value)).toContain('locked');
     const contender = Bun.spawn(['bun', 'src/harness/harness-incidents-writer.fixture.ts', dir, JSON.stringify(exit)], {
       stdout: 'pipe', stderr: 'pipe',
     });
+    contenderError = new Response(contender.stderr).text();
     try {
       await Bun.sleep(100);
       expect(contender.exitCode).toBeNull();
@@ -289,9 +294,44 @@ test('a paused lock owner survives a contender and records one row after resumin
       expect(readFileSync(join(dir, 'incidents', '2026-10-02.jsonl'), 'utf8').trim().split('\n')).toHaveLength(1);
     } finally {
       if (contender.exitCode === null) contender.kill();
+      await contender.exited;
     }
+  } catch (error) {
+    if (owner.exitCode === null) owner.kill();
+    await owner.exited;
+    throw new Error(`${error}\nowner stderr: ${await ownerError}\ncontender stderr: ${await contenderError}`);
   } finally {
     if (owner.exitCode === null) owner.kill();
+    await owner.exited;
+  }
+});
+
+test('the hold fixture waits when another connection owns its initial lock', async () => {
+  const dir = root();
+  const exit = row('initial-lock', 'signal', Date.parse('2026-10-02T13:49:07Z'));
+  const lock = new Database(join(dir, '.incident-write-lock.sqlite'));
+  lock.exec('BEGIN IMMEDIATE');
+  const owner = Bun.spawn(['bun', 'src/harness/harness-incidents-writer.fixture.ts', dir, JSON.stringify(exit), 'hold'], { stdout: 'pipe', stderr: 'pipe' });
+  const stderr = new Response(owner.stderr).text();
+  try {
+    await Bun.sleep(200);
+    expect(owner.exitCode).toBeNull();
+    lock.exec('COMMIT');
+    const reader = owner.stdout.getReader();
+    const ready = await reader.read();
+    reader.releaseLock();
+    expect(new TextDecoder().decode(ready.value)).toContain('locked');
+    writeFileSync(join(dir, 'release-hold'), '');
+    expect(await owner.exited).toBe(0);
+    expect(readRunExits(dir)).toEqual([exit]);
+  } catch (error) {
+    if (owner.exitCode === null) owner.kill();
+    await owner.exited;
+    throw new Error(`${error}\nowner stderr: ${await stderr}`);
+  } finally {
+    if (owner.exitCode === null) owner.kill();
+    await owner.exited;
+    lock.close();
   }
 });
 

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-SUPERVISOR-METRICS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-SUPERVISOR-METRICS",
+      "reason": "Real attachComputerUseSupervisor runs and immune false-positive marks aggregate into eln rtcu supervisor stats --json; disabling false-positive aggregation turns this scene RED. Process lifecycle edges are not applicable: no process is spawned."
+    },
+    "supervisors/RTCU-SUPERVISOR-METRICS-EMPTY": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-SUPERVISOR-METRICS",
+      "reason": "Missing supervisor/immune ledgers report zeroed KPIs without crashing, and invalid --since windows fail closed."
+    },
+    "supervisors/RTCU-SUPERVISOR-METRICS-CORRUPT-AND-WINDOW": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-SUPERVISOR-METRICS",
+      "reason": "Window filtering excludes stale and undated rows, and truncated/corrupt JSONL ledger rows fail closed."
+    }
+  }
+}

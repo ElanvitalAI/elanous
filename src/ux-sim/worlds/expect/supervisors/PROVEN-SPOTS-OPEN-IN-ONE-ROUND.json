@@ -1,0 +1,1 @@
+{"schema": 1, "entries": {"supervisors/PROVEN-SPOTS-OPEN-IN-ONE-ROUND": {"expect": "green", "greenSince": "2026-12-23", "reason": "A key renewal that never answers uses its own wait only; five proven spots get the implementation role in the same round, one whose relay does not answer and one of an unproven image do not"}}}

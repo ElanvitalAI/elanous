@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50404-4": {
+      "expect": "green",
+      "reason": "Resending a carried-over order that fails with no-act-door routes through pendingOrders and Director card escalation.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

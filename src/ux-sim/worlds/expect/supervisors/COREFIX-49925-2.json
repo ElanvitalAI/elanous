@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49925-2": {
+      "expect": "green",
+      "greenSince": "COREFIX-49925",
+      "reason": "Synthesis-phase whole-batch rejection still invokes refuseToolCall for each call, counts over-reach rows, and returns non-error refusal results."
+    }
+  }
+}

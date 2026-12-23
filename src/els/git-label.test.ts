@@ -3,7 +3,7 @@
 // answer may not delay a label read (#39546 lesson — typing latency zero). Synthetic repos are the test universe.
 import { describe, expect, test } from 'bun:test';
 import { execSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGitLabels, gitLabelRunner, type GitLabelRunner } from './git-label.js';
@@ -43,7 +43,7 @@ describe('createGitLabels (event-driven and off the request path)', () => {
     const first = Promise.withResolvers<{ branch: string; root: string; ahead: number; behind: number; dirty: boolean }>();
     const result = { branch: 'main', root: '/repo', ahead: 0, behind: 0, dirty: false };
     const labels = createGitLabels(() => { calls++; return calls === 1 ? first.promise : Promise.resolve(result); }, undefined, () => '/repo',
-      (_root, cb) => { changed = cb; return () => {}; });
+      (_root, cb) => { changed = cb; return () => {}; }, 0);
     labels.refresh(['/repo']); await tick(10);
     changed(); labels.refresh(['/repo']); await tick(10);
     expect(calls).toBe(1);
@@ -51,6 +51,65 @@ describe('createGitLabels (event-driven and off the request path)', () => {
     labels.refresh(['/repo']); await tick(10);
     expect(calls).toBe(2);
   });
+});
+
+describe('SIDE-GIT-LABEL-STORM', () => {
+  test('a change right after a probe waits for the gap, then is answered', async () => {
+    let at = 0, calls = 0, changed = () => {};
+    const labels = createGitLabels(async (root) => { calls++; return { branch: `b${calls}`, root, ahead: 0, behind: 0, dirty: false }; }, () => at, () => '/repo',
+      (_root, cb) => { changed = cb; return () => {}; }, 100);
+    labels.refresh(['/repo']); await tick(5);
+    for (at = 10; at < 100; at += 10) { changed(); labels.refresh(['/repo']); await tick(1); }
+    expect(calls).toBe(1);
+    at = 100; labels.refresh(['/repo']); await tick(5);
+    expect(calls).toBe(2);
+    expect(labels.labelFor('/repo')?.branch).toBe('b2');
+  });
+
+  test('one listing is enough: a change inside the gap is looked at when the gap ends', async () => {
+    let calls = 0, changed = () => {};
+    const labels = createGitLabels(async (root) => { calls++; return { branch: `b${calls}`, root, ahead: 0, behind: 0, dirty: false }; }, undefined, () => '/repo',
+      (_root, cb) => { changed = cb; return () => {}; }, 400);
+    labels.refresh(['/repo']); await tick(10);
+    changed(); labels.refresh(['/repo']); labels.refresh(['/repo']); await tick(10);
+    expect(calls).toBe(1);
+    for (let i = 0; i < 200 && calls < 2; i++) await tick(20);
+    await tick(20);
+    expect(calls).toBe(2);
+    expect(labels.labelFor('/repo')?.branch).toBe('b2');
+  });
+
+  test('real folders: another checkout, objects and audit refs do not touch a label · its own index, a first remote ref and the config do', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'label-storm-')));
+    try {
+      const sh = (cwd: string, cmd: string) => execSync(`git -C ${JSON.stringify(cwd)} ${cmd}`, { stdio: 'pipe' }).toString().trim();
+      const work = join(dir, 'work'), linked = join(dir, 'linked'), other = join(dir, 'other');
+      mkdirSync(work); sh(work, 'init -b main'); sh(work, 'config user.email probe@elanous.local'); sh(work, 'config user.name probe');
+      writeFileSync(join(work, 'seed.txt'), 's'); sh(work, 'add .'); sh(work, 'commit -m seed');
+      sh(work, `worktree add ${JSON.stringify(linked)} -b linked`); sh(work, `worktree add ${JSON.stringify(other)} -b other`);
+      const head = sh(work, 'rev-parse HEAD');
+      const calls: string[] = [];
+      const labels = createGitLabels(async (root) => { calls.push(root); return gitLabelRunner(root); }, undefined, undefined, undefined, 0);
+      const look = async () => { await tick(400); calls.length = 0; labels.refresh([work, linked]); await tick(200); return [...calls].sort(); };
+      await look(); await look(); await look();   // the watch of a new folder may still report how it was made
+      expect(await look()).toEqual([]);
+      writeFileSync(join(other, 'seed.txt'), 'other'); sh(other, 'add .'); sh(work, `update-ref refs/op-audit/x ${head}`);
+      expect(await look()).toEqual([]);
+      sh(work, `update-ref refs/remotes/origin/main ${head}`);
+      expect(await look()).toEqual([linked, work]);
+      sh(linked, 'config branch.linked.remote origin');
+      expect(await look()).toEqual([linked, work]);
+      await look();
+      sh(work, 'pack-refs --all');
+      expect(await look()).toEqual([linked, work]);
+      await look();
+      writeFileSync(join(work, '.git', 'packed-refs'), readFileSync(join(work, '.git', 'packed-refs'), 'utf8').replaceAll(' refs/remotes/origin/main', ' refs/remotes/origin/next'));
+      expect(await look()).toEqual([linked, work]);   // only packed-refs changed
+      writeFileSync(join(linked, 'seed.txt'), 'mine'); sh(linked, 'add .');
+      expect(await look()).toEqual([linked]);
+      labels.refresh([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 30_000);
 });
 
 describe('gitLabelRunner (accuracy against a real synthetic repo — 판정식 ①)', () => {
@@ -111,7 +170,8 @@ describe('gitLabelRunner (accuracy against a real synthetic repo — 판정식 �
       writeFileSync(join(work, 'seed.txt'), 'before');
       git(work, 'add .'); git(work, 'commit -m seed');
       let calls = 0;
-      const labels = createGitLabels(async (root) => { calls++; return gitLabelRunner(root); });
+      // no gap: this case is about the watcher, the gap has its own case above
+      const labels = createGitLabels(async (root) => { calls++; return gitLabelRunner(root); }, undefined, undefined, undefined, 0);
       const waitFor = async (predicate: () => boolean) => {
         for (let i = 0; i < 100 && !predicate(); i++) { labels.refresh([work]); await tick(20); }
         expect(predicate()).toBe(true);

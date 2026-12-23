@@ -20,8 +20,8 @@ export function fileBlocker(prs: readonly Pull[], running: ReadonlyMap<string, s
   return goal => {
     for (const file of goal.files ?? []) {
       if (running.has(file)) return `${file} · batch ${running.get(file)}`;
-      for (const n of open.get(file) ?? []) {
-        if (!n || n !== goal.pr) return `${file} · open PR #${n ?? '?'}`;
+      if (goal.pr == null) for (const n of open.get(file) ?? []) {
+        return `${file} · open PR #${n ?? '?'}`;
       }
     }
     return undefined;
@@ -32,11 +32,13 @@ export function fileBlocker(prs: readonly Pull[], running: ReadonlyMap<string, s
 // Acquire the entire lane before dispatch, releasing partial sets on contention.
 export function batchFileDoor(root: string, read: () => readonly Pull[]) {
   const path = (f: string) => join(root, createHash('sha256').update(f).digest('hex'));
+  const prPath = (pr: number) => join(root, `pr-${pr}`);
   const snapshot = (): FileBlocker => {
     let blocked: FileBlocker;
     try { blocked = fileBlocker(read(), new Map()); }
-    catch { return goal => goal.files?.length ? 'waiting for open PR files' : undefined; }
+    catch { blocked = goal => goal.pr == null && goal.files?.length ? 'waiting for open PR files' : undefined; }
     return goal => {
+      if (goal.pr != null && existsSync(prPath(goal.pr))) return `PR #${goal.pr} · running batch`;
       const busy = goal.files?.find(f => existsSync(path(f)));
       return busy ? `${busy} · running batch` : blocked(goal);
     };
@@ -46,14 +48,20 @@ export function batchFileDoor(root: string, read: () => readonly Pull[]) {
     const release = () => locks.forEach(lock => lock.release());
     let acquiring: string | undefined;
     try {
+      const fresh = goals.filter(g => g.pr == null && g.files?.length);
+      const before = fresh.length ? fresh.map(fileBlocker(read(), new Map())).find(Boolean) : undefined;
+      if (before) return before;
       mkdirSync(root, { recursive: true });
+      for (const pr of [...new Set(goals.flatMap(g => g.pr == null ? [] : [g.pr]))].sort((a, b) => a - b)) {
+        acquiring = `PR #${pr}`;
+        locks.push(await acquireLockAsync(prPath(pr), { breakDeadHolder: true, maxTries: 1 }));
+      }
       for (const file of [...new Set(goals.flatMap(g => g.files ?? []))].sort()) {
         acquiring = file;
         locks.push(await acquireLockAsync(path(file), { breakDeadHolder: true, maxTries: 1 }));
       }
       acquiring = undefined;
-      const blocked = fileBlocker(read(), new Map());
-      const reason = goals.map(blocked).find(Boolean);
+      const reason = fresh.length ? fresh.map(fileBlocker(read(), new Map())).find(Boolean) : undefined;
       if (!reason) return release;
       release();
       return reason;

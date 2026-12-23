@@ -46,7 +46,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         : act(pc, step, signal);
       const r = await runOfficeJob(f.job, f.host);
       assert.deepEqual(r.success, f.facts.pcs.slice(0, 3).map(p => p.id));
-      assert.deepEqual(r.failures, [{ pc: failed, status: 'failed', reason: 'Application did not open' }]);
+      assert.deepEqual(r.failures, [{ pc: failed, status: 'failed', reason: 'Application did not open', retrySafe: false }]);
       assert.equal(r.status, 'failed');
       assert.equal(r.screenshots.length, 4);
       assert.equal(f.peak(), Math.min(officePolicy().throttleLimit, f.facts.pcs.length));
@@ -67,7 +67,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       };
       const r = await runOfficeJob(f.job, f.host);
       assert.equal(r.success.length, 3);
-      assert.deepEqual(r.failures, [{ pc: lost, status: 'failed', reason: 'Host disconnected' }]);
+      assert.deepEqual(r.failures, [{ pc: lost, status: 'failed', reason: 'Host disconnected', retrySafe: false }]);
       assert.ok(!f.calls.some(c => c.startsWith(`${lost}:`)));
       assert.equal(r.screenshots.length, 3);
       assert.equal(f.receipts.length, 1);

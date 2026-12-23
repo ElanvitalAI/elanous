@@ -23,6 +23,6 @@ for (const engine of ['legacy', 'graph'] as const) {
     expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
     const rows = events.filter(e => e.kind === 'sup:silence-notice').map(e => e.data);
     expect(rows.map(r => r.seed)).toEqual([1, 2, 3, 4, 5]);
-    for (const r of rows) expect([r.kpi, r.settled, r.closed, r.rung.map(([to]) => to)]).toEqual([[5, 2], 3, [7, 3], ['TC']]);
+    for (const r of rows) expect([r.kpi, r.settled, r.closed, r.rung.map(([to]) => to)]).toEqual([[5, 2], 3, [7, 3], ['SIM-A']]);
   }, 60_000);
 }

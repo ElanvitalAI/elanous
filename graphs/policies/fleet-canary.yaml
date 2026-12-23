@@ -3,17 +3,23 @@ min_spot: 1   # wanted, not required: without a spot the canary runs on a fixed 
 file: .fleet-canary/probe.txt
 regression_reasons: [verify/focused-red, verify/tsc-red, pr/head-mismatch, launch/spot-refused,
   launch/entrance-missing, launch/env-dropped, launch/universe-not-derived, commit/nothing-to-commit]
+# RAIL-NEVER-LEFT-WAITING: a canary that ended for one of these reasons did not measure the build. Any reason in neither list is unknown, and an
+# unknown one never lets the next build go by itself.
+environment_reasons: [place/no-room, place/not-eligible, host/disk, host/fetch-lock, host/unreachable, brain/relay-unreachable, brain/account-gate,
+  brain/tier-unavailable, verify/wall-timeout, pr/open-failed, harvest/connection-closed, harvest/lease-expired,
+  canary/next-install-due]
 pass: { stage: S10, reason: ok }
 goals:
   - { kind: implement, task: Create the probe file. }
   - { kind: repair, task: Replace the pending marker in the probe file. }
-  - { kind: repair, task: Correct the pending marker in the probe file. }
+  - { kind: repair, body: subagent, task: Let the test replace the pending marker in the probe file. }
 # FLEET-CANARY-ONE-PROBE (대표 12-21 01:1x «카나리 3회 너무 많아요 · 1번 성공이면 시작»): the bulk-open rule. Operating values — the YAML is
 # only the default; OP moves them by one ledger row (`eln ops-value set fleet-canary.yaml#bulk_open.required 2 --by OP --why …`), never a PR.
 # gates.pN = probe N (goals order) decides bulk placement · false = observe (runs · incident · autopsy mail, never holds).
 # required = how many gating probes must reach pass (≤ gating count). OP decision open without a pass = `eln rail canary-open`.
 bulk_open:
   hold_min: 15
+  alone_min: 8 # A gating canary at work keeps its server this long, then ends when the next install is due. A normal one takes 4 to 6 minutes.
   fence_min: 45 # request recovery only
   host_fence_sec: 5
   idle_min: 20

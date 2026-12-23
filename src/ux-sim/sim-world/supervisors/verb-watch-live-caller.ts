@@ -1,7 +1,8 @@
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readGraphRun } from '../../../graph-runner/runner.js';
+import { budget, withTickBudget } from '../../../kit/tick-clock/index.js';
 import { loadCard } from '../../../loop-agent/card.js';
 import { fileAgentMemory } from '../../../loop-agent/memory.js';
 import type { AgentBody, TickReport } from '../../../loop-agent/runtime.js';
@@ -23,6 +24,7 @@ export function watchWorld(root: string) {
   const receipt = (report: TickReport) => {
     const watch = report.verbWatch;
     if (!watch?.ok) throw new Error(JSON.stringify(watch ?? 'missing verb-watch'));
+    if (!existsSync(join(root, 'graph-runs', 'verb-watch', `${watch.runId}.json`))) throw new Error('missing returned verb-watch receipt');
     const child = readGraphRun('verb-watch', watch.runId, root);
     const raw = child.nodes[0].output;
     if (typeof raw !== 'string') throw new Error('missing watch output');
@@ -45,6 +47,34 @@ export async function exerciseWatch(root: string) {
     exact: green.runId !== red.runId && files.length === 2 && [green, red].every(w => files.includes(`${w.runId}.json`)) };
 }
 
+async function exercisePending(root: string) {
+  const { tick, runs, receipt, observation } = watchWorld(root);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let entered = false;
+  const result = withTickBudget(budget('tick_wall_budget_sec', { tick_wall_budget_sec: 1 }), () => tick(async () => {
+    entered = true;
+    await pending;
+    return observation;
+  }));
+  let failedWhilePending = false;
+  try {
+    const until = Date.now() + 5000;
+    while (Date.now() < until) {
+      const file = existsSync(join(root, 'graph-runs', 'verb-watch')) && runs()[0];
+      if (file && readGraphRun('verb-watch', file.slice(0, -5), root).status === 'failed') {
+        failedWhilePending = true;
+        break;
+      }
+      await Bun.sleep(20);
+    }
+  } finally {
+    release();
+  }
+  const watch = receipt(await result);
+  return { entered, failedWhilePending, outcome: watch.outcome, met: watch.met, runs: runs().length };
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'VERB-WATCH-LIVE-CALLER',
   title: 'Live supervisor ticks record distinct verb-watch outcomes and skip shadow ticks',
@@ -54,9 +84,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const result = await exerciseWatch(root);
       const { green, red, shadow, exact } = result;
       ctx.recorder.event('verb-watch-live-caller', result);
+      const pending = await exercisePending(join(root, 'pending'));
+      ctx.recorder.event('verb-watch-pending', pending);
       return green.met && green.outcome === 'done' && !red.met && red.outcome === 'failed' && shadow && exact
+        && pending.entered && pending.failedWhilePending && pending.outcome === 'failed' && !pending.met && pending.runs === 1
         ? { ok: true }
-        : simWorldFailure(JSON.stringify(result), 'verb-watch live caller met/unmet');
+        : simWorldFailure(JSON.stringify({ result, pending }), 'verb-watch live caller met/unmet including pending tick');
+    } catch (error) {
+      return simWorldFailure(String(error), 'verb-watch receipt and pending tick');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

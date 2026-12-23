@@ -171,11 +171,11 @@ describe('patrol thresholds trigger once', () => {
     test('parsers read the real command shapes', () => {
       expect(parseDarwinMemory('The system has 137438953472 (33554432 pages with a page size of 4096).\nSystem-wide memory free percentage: 91%\n',
         'total = 6144.00M  used = 4741.69M  free = 1402.31M  (encrypted)', '1\n'))
-        .toEqual({ memoryAvailablePercent: 91, swapUsedMb: 4742, memoryPressureLevel: 'normal' });
+        .toEqual({ memoryAvailablePercent: 91, swapUsedMb: 4742, swapTotalMb: 6144, memoryPressureLevel: 'normal' });
       expect(parseDarwinMemory('', 'total = 0.00M  used = 0.00M  free = 0.00M', '4')).toEqual({ swapUsedMb: 0, memoryPressureLevel: 'critical' });
       expect(parseLinuxMemory('MemTotal:       1000000 kB\nMemFree:          100000 kB\nMemAvailable:    400000 kB\nSwapTotal:      8388608 kB\nSwapFree:              0 kB\n',
         'some avg10=12.50 avg60=3.00 avg300=1.00 total=1\nfull avg10=1.00 avg60=0.00 avg300=0.00 total=1\n'))
-        .toEqual({ memoryAvailablePercent: 40, swapUsedMb: 8192, memoryPsiSomeAvg10: 12.5 });
+        .toEqual({ memoryAvailablePercent: 40, swapUsedMb: 8192, swapTotalMb: 8192, memoryPsiSomeAvg10: 12.5 });
     });
   });
   test('safe chains are reaped; a chain holding a terminal is carded, not touched', () => {

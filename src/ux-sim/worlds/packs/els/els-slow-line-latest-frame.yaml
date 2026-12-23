@@ -1,0 +1,7 @@
+schema: 1
+world: els
+scenarios:
+  - id: ELS-SLOW-LINE-LATEST-FRAME
+    module: src/ux-sim/sim-world/els/slow-line-latest-frame.ts
+fixture:
+  { cols: 200, rows: 50, bytes_per_second: 10000, one_way_ms: 90, retransmit_ms: 380, loss: 0.2, frame_ms: 125, key_ms: 700, keys: 30, goal_ms: 1000 }

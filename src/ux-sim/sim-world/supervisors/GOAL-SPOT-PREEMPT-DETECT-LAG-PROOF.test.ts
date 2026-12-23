@@ -135,3 +135,34 @@ test('an implementation spot whose notice does not reach HQ is held with that re
   expect(await relayReadiness(kit, host)).toEqual({ relay: 'no-notice', why: `a reclaim notice from ${host} does not reach HQ: no spot-notify.ts on this host` });
   expect((await relayReadiness({ ...kit, notice: async () => ({ ok: true, detail: '' }) }, host)).relay).toBe('ok');
 });
+
+test('a warning HQ refuses is asked again more and more slowly, and the two-minute notice still goes out at once', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'spot-backoff-')), bin = join(root, 'bin'), reclaim = join(root, 'reclaim');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'curl'), `#!/bin/bash
+case "\${*: -1}" in
+  */api/token) printf 'fixture-token' ;;
+  */spot/instance-action) [[ -e ${reclaim} ]] && printf '%s' '{"action":"terminate","time":"${time}"}' || exit 22 ;;
+  */recommendations/rebalance) printf '%s' '{"noticeTime":"${time}"}' ;;
+  *) exit 22 ;;
+esac
+`, { mode: 0o755 });
+  const gdate = Bun.spawnSync(['date', '-u', '-d', '@0']).exitCode === 0 ? null : Bun.which('gdate');
+  if (gdate) writeFileSync(join(bin, 'date'), `#!/bin/bash\nexec ${JSON.stringify(gdate)} "$@"\n`, { mode: 0o755 });
+  const seen: string[] = [];
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) { seen.push((await request.json() as { signal: string }).signal); return new Response('no', { status: 403 }); } });
+  const child = Bun.spawn(['bash', 'scripts/res/spot-notice-watch.sh', host, 'aws', 'live', '0.1', resolve('.')], {
+    env: { HOME: root, TMPDIR: root, PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, ELANOUS_STATE_DIR: root, ELANOUS_CONFIG_DIR: root, ELANOUS_KEY_CACHE_DIR: join(root, 'keys'),
+      ELANOUS_BRAIN_RELAY_URL: server.url.origin, ELANOUS_BRAIN_RELAY_TOKEN: 'synthetic-not-a-credential' }, stdout: 'ignore', stderr: 'ignore' });
+  try {
+    await Bun.sleep(9_000);
+    const warned = seen.length;
+    expect(warned).toBeGreaterThanOrEqual(2);
+    expect(warned).toBeLessThanOrEqual(5);   // after 0, 1, 3 and 7 seconds; every pass before
+    expect(existsSync(join(root, '.elanous/spot/draining'))).toBe(false);   // advice does not close the machine to new work
+    writeFileSync(reclaim, '');
+    const until = Date.now() + 5_000;
+    while (!seen.includes('interrupt') && Date.now() < until) await Bun.sleep(50);
+    expect(seen).toContain('interrupt');
+  } finally { child.kill(); await child.exited; server.stop(true); rmSync(root, { recursive: true, force: true }); }
+}, 30_000);

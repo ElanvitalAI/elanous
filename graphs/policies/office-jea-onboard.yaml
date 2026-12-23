@@ -1,0 +1,11 @@
+# OFFICE-JEA-ENDPOINT-ONBOARD-CARD policy: HTTPS/Kerberos only, 3 allowed JEA functions, signed one-time admin script.
+endpoint_name: ElanousOfficeSubcaptain
+role_capability_name: ElanousOfficeSubcaptainRole
+transport: https
+winrm_port: 5986
+auth: kerberos
+session_type: RestrictedRemoteServer
+allowed_functions:
+  - Start-ElanousOfficeUnit
+  - Get-ElanousOfficeReceipt
+  - Stop-ElanousOfficeUnit

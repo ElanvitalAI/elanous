@@ -4,6 +4,7 @@
 //   eln policy explain [llm-accounts] [--account x]   the decision chain («credits OFF because override by 대표 until …»)
 //   eln policy override set --scope s --action a --why w [--until <ISO|6h>] [--until-event reset:…] [--crown <decision id>]
 //   eln policy override ls [--all] [--json] · eln policy override clear <id> --why w [--crown <decision id>]
+//   eln policy reach ls [--json] · eln policy reach push [--send]   which host holds HQ's overrides, how old · what would be sent where (--send = send it · HQ only)
 //   The actor is the caller's seat identity (OP · RES · GUARDIAN); CEO only via --crown (a decision in the ledger).
 // Exit codes: 0 = ok · 1 = lint error / refused · 2 = usage.
 import type { Command } from 'commander';
@@ -157,6 +158,10 @@ export function registerPolicyCommands(program: Command): void {
         ...(o.until ? { until: o.until } : {}), ...(o.untilEvent ? { untilEvent: o.untilEvent } : {}), ...(o.crown ? { ref: o.crown } : {}) });
       if ('error' in r) { console.error(`policy override set: ${r.error}`); process.exitCode = 1; return; }
       console.log(o.json ? JSON.stringify(r.event) : `${r.event.id} · ${r.event.by} ${r.event.scope} ${r.event.action} until ${r.event.until}${r.event.untilEvent ? ` | ${r.event.untilEvent}` : ''}`);
+      const reach = await import('./policy-reach.js');
+      const unread = reach.overrideUnread(r.event.scope, r.event.action, (await import('./llm-accounts.js')).loadLlmAccountPack().pack?.providers ?? {});
+      if (unread) console.error(`⚠ 이 값은 아무도 읽지 않는다: ${r.event.scope} ${r.event.action} — ${unread}`);
+      if (reach.startPolicyReachPush() && !o.json) console.log('sending it to the other hosts — eln policy reach ls shows who has it');
     });
   ov.command('ls').description('Active overrides (--all = with the expired and why)').option('--all').option('--json')
     .action(async (o: { all?: boolean; json?: boolean }) => {
@@ -173,5 +178,25 @@ export function registerPolicyCommands(program: Command): void {
       const r = m.clearOverride({ by: actorOf(o.crown), id, why: o.why, ...(o.crown ? { ref: o.crown } : {}) });
       if ('error' in r) { console.error(`policy override clear: ${r.error}`); process.exitCode = 1; return; }
       console.log(`${id} cleared by ${r.event.by}`);
+      (await import('./policy-reach.js')).startPolicyReachPush();
     });
+  const reach = policy.command('reach').description('HQ overrides on the other hosts — who holds which revision (HQ-POLICY-REACH)');
+  const table = (r: import('./policy-reach.js').ReachRecord | null): string[] => !r ? ['(nothing sent yet)'] : [`revision ${new Date(r.revision).toISOString()} · bans ${r.bans} since ${r.bansSince}`,
+    ...Object.entries(r.hosts).map(([h, x]) => `${x.bans === r.bans ? '✓' : '✗'} ${h} · has ${x.revision ? `revision ${new Date(x.revision).toISOString()} (${Math.round((Date.now() - x.revision) / 60_000)} min old)` : 'nothing'}${x.error ? ` · ${x.errorAt} ${x.error}` : ''}`)];
+  reach.command('ls').description('Per host: the revision it holds, its age, the last error').option('--json').action(async (o: { json?: boolean }) => {
+    const m = await import('./policy-reach.js'); const r = m.readReachRecord();
+    console.log(o.json ? JSON.stringify(r) : table(r).join('\n'));
+  });
+  reach.command('push').description('Show which overrides would go to which hosts · --send sends them (HQ only)').option('--send', 'really send').action(async (o: { send?: boolean }) => {
+    const m = await import('./policy-reach.js'); const ports = m.liveReachPorts();
+    if ('refused' in ports) { console.error(`policy reach push: ${ports.refused}`); process.exitCode = 1; return; }
+    if (!o.send) {
+      const b = m.policyBundle(ports.active(), Date.now(), ports.validMin);
+      console.log([`nothing sent (add --send) · good for ${ports.validMin} min`, `hosts: ${ports.hosts().join(' ')}`, ...b.overrides.map(x => `  ${x.scope} ${x.action} until ${x.until} (${x.by} ${x.id})`)].join('\n'));
+      return;
+    }
+    const r = await m.pushPolicyReach(ports);
+    console.log(table(r).join('\n'));
+    if (m.lateHosts(r, 0, Date.now()).length) process.exitCode = 1;
+  });
 }

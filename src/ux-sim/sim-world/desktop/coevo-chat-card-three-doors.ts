@@ -49,8 +49,12 @@ export async function chatSurface(root: string) {
     return response ?? new Response(null, { status: 404 });
   };
   const posts: number[] = [];
+  /** Doors whose request never reaches the daemon (the connection is lost on the way). */
+  const lost = new Set<string>();
   const client = {
     async fetchJson(path: string, init: RequestInit) {
+      const { event } = JSON.parse(String(init.body)) as { event: OutputCardEvent };
+      if ('door' in event && lost.has(event.door)) throw new Error('The connection was lost');
       const response = await post(path, String(init.body));
       posts.push(response.status);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -60,6 +64,7 @@ export async function chatSurface(root: string) {
   const trees: Renderer[] = [];
   return {
     posts,
+    lost,
     /** The tool answer reaches the chat and the assistant message draws its card. */
     async show(card: OutputCard) {
       const blocks: ChatBlock[] = [];

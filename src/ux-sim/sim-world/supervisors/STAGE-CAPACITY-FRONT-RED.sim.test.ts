@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { loadStageCapacity, reviewReadings } from '../../../kit/stage-capacity/live.js';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { SimWorldScenarioContext } from '../types.js';
@@ -20,3 +21,17 @@ test('supervisors/STAGE-CAPACITY-FRONT-RED sim scenario passes and matches shard
     expect(result, JSON.stringify(events)).toEqual({ ok: true });
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 }, 60_000);
+
+test('truncated review history leaves reviewer liveness unmeasured', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sim-review-short-'));
+  try {
+    const dir = join(root, 'stage-ledger');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'review.jsonl');
+    writeFileSync(file + '.1', '');
+    writeFileSync(file, JSON.stringify({ at: '2026-12-18T03:50:00Z', meta: { state: 'assigned', reviewer: 'terra' } }) + '\n');
+    const reading = reviewReadings(root, Date.parse('2026-12-18T04:00:00Z'), loadStageCapacity());
+    expect(reading.resultsPerHour).toBeNull();
+    expect(reading.reviewers).toBeNull();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

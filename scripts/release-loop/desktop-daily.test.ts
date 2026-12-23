@@ -42,6 +42,29 @@ function setupPrepared(root: string, version: string, commit: string) {
 }
 
 describe('desktop-daily', () => {
+  for (const scenario of ['version', 'commit', 'missing-cut', 'matching'] as const) {
+    test(`retry preserves only matching current identity: ${scenario}`, async () => {
+      const root = scratch(), version = '0.4.25', commit = 'a'.repeat(40);
+      const { prepared, logs, cut } = setupPrepared(root, version, commit);
+      const receipt = join(logs, 'desktop-build.receipt.json');
+      const output = join(logs, 'desktop-build.output.json');
+      const oldReceipt = JSON.stringify({ outcome: 'ok', version, commit });
+      const oldOutput = JSON.stringify({ outcome: 'ok', version, commit });
+      writeFileSync(receipt, oldReceipt); writeFileSync(output, oldOutput);
+      if (scenario === 'commit') writeFileSync(cut, 'b'.repeat(40));
+      if (scenario === 'missing-cut') rmSync(cut);
+      const code = await runDailyDesktopCli(['desktop-build', scenario === 'version' ? '0.4.26' : version, prepared, cut], receipt,
+        { build: async () => { throw new Error('Mac signing failed'); }, logError: () => {} });
+      expect(code).toBe(1);
+      if (scenario === 'matching') {
+        expect(readFileSync(receipt, 'utf8')).toBe(oldReceipt);
+        expect(readFileSync(output, 'utf8')).toBe(oldOutput);
+      } else {
+        expect(JSON.parse(readFileSync(receipt, 'utf8')).outcome).toBe('fail');
+        expect(existsSync(output)).toBe(false);
+      }
+    });
+  }
   test('C1/E1: runDailyDesktopCli writes masked cause line to log and failure receipt without leaking signing secrets', async () => {
     const root = scratch();
     const version = loadFeedPolicy().windows_first_stable;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-FACTS-OWN-CHANGE-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Each immutable own change is read once while mutable facts are refreshed."
+    }
+  }
+}

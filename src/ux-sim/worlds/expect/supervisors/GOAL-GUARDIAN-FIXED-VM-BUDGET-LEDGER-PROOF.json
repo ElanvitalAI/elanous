@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-FIXED-VM-BUDGET-LEDGER-PROOF": {
+      "expect": "green",
+      "greenSince": "GUARDIAN-FIXED-VM-BUDGET-LEDGER",
+      "reason": "Guardian pace counts external VM costs once and records missing prices as breaches."
+    }
+  }
+}

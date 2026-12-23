@@ -1,12 +1,12 @@
 import type { Command } from 'commander';
 import { debug } from '../debug/log.js';
 import { CliUserError } from './cli-user-error.js';
-import { awaitLandingMergesDrained, disableLandingFreeze, enableLandingFreeze, readLandingFreeze, landingFreezeMessage } from '../release-loop/landing-freeze.js';
+import { awaitLandingMergesDrained, disableLandingFreeze, enableLandingFreeze, readLandingFreeze, landingFreezeFault, landingFreezeMessage } from '../release-loop/landing-freeze.js';
 import { pendingFrozenMerges, sweepFrozenMerges } from '../self-implement/frozen-merges.js';
 
 export function registerFreezeCommands(program: Command): void {
   const freeze = program.command('freeze').description('착지 동결 상태 on/off/status');
-  freeze.command('on').option('--reason <text>', '동결 이유').option('--until <timestamp>', '끝 시각(타임존 포함 ISO)')
+  freeze.command('on').option('--reason <text>', '동결 이유').option('--until <timestamp>', '끝 시각(타임존 포함 ISO · 없으면 60분 뒤)')
     .option('--hold-launches', '착지와 함께 새 하니스 launch도 보류')
     .option('--wait-seconds <n>', '이미 동결 검사를 지난 병합이 끝나기를 기다릴 최대 초', '600')
     .action(async (opts: { reason?: string; until?: string; holdLaunches?: boolean; waitSeconds: string }) => {
@@ -32,10 +32,10 @@ export function registerFreezeCommands(program: Command): void {
   });
   freeze.command('resume').description('동결이 풀렸으면 보류된 병합을 지금 이어 한다').action(async () => { await resume(); });
   freeze.command('status').option('--json', '상태 JSON').action((opts: { json?: boolean }) => {
-    const state = readLandingFreeze();
+    const state = readLandingFreeze(), fault = landingFreezeFault();
     const pending = pendingFrozenMerges();
-    if (opts.json) console.log(JSON.stringify({ frozen: state !== null, freeze: state, pendingMerges: pending }));
-    else console.log(`${state ? landingFreezeMessage(state) : '동결 없음'} · launch 보류 ${state?.holdLaunches === true ? '예' : '아니오'} · 보류 병합 ${pending}건`);
+    if (opts.json) console.log(JSON.stringify({ frozen: state !== null, freeze: state, pendingMerges: pending, ...(fault ? { unreadable: fault } : {}) }));
+    else console.log(`${state ? landingFreezeMessage(state) : '동결 없음'} · launch 보류 ${state?.holdLaunches === true ? '예' : '아니오'} · 보류 병합 ${pending}건${fault ? ` · ⚠ 동결 파일을 읽지 못함(${fault})` : ''}`);
   });
 }
 

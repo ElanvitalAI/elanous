@@ -2,10 +2,11 @@
 // same conversation seen as a «conductor»: one engine, one memory, two views. In the Terminal mode a turn carries the open
 // terminal cells (body · state word · last line) on the turn's existing `_meta.elanous` envelope, and three conductor tools
 // light up (send a line to cells · a one-line summary per cell · one suggested next cell). The Chat mode's view is plain:
-// no cell context, no tools. Every number and the view of each mode live in graphs/policies/desktop-layout.yaml `modes:`.
+// no cell context, no tools. The mode-specific values live in graphs/policies/desktop-modes.yaml.
 import { createContext, useContext } from 'react';
 import { parse } from 'yaml';
 import layoutPack from '../../../../graphs/policies/desktop-layout.yaml';
+import modesPack from '../../../../graphs/policies/desktop-modes.yaml';
 import { PANE_STATE_DOT, PANE_STATE_LABEL, type PaneState } from '../../../../src/maturity/desktop-overview';
 import type { DesktopSpace } from './desktop-space';
 
@@ -54,7 +55,11 @@ export function parseConductorPolicy(source: unknown): ConductorPolicy {
 
 let cached: ConductorPolicy | null = null;
 export function conductorPolicy(): ConductorPolicy {
-  cached ??= parseConductorPolicy(layoutPack);
+  if (cached === null) {
+    const layout = (typeof layoutPack === 'string' ? parse(layoutPack) : layoutPack) as { cells?: unknown } | null;
+    const modes = (typeof modesPack === 'string' ? parse(modesPack) : modesPack) as { modes?: unknown } | null;
+    cached = parseConductorPolicy({ cells: layout?.cells, modes: modes?.modes });
+  }
   return cached;
 }
 

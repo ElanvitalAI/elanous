@@ -99,7 +99,7 @@ import type { TrustedTlsEdge } from "./tls-edge.js";
 import { ensureAuthToken } from "../../auth/acp-token.js";
 import { listChecklist, type Checklist } from "../../release-loop/checklist.js";
 import { pushEvent, type NexusState } from "../state/state.js";
-import { spotAccess, type PeerWhois } from "./spot-access.js";
+import { loggedInIphone, spotAccess, type PeerWhois } from "./spot-access.js";
 import { DEFAULT_NEXUS_HTTP_PORT } from "../default-port.js";
 import { effectiveInstanceRoot } from "../../instance/resolve.js";
 import {
@@ -428,7 +428,7 @@ import {
   handleDesignDirectionPost,
 } from "./design-check.js";
 import { handleDesignPreviews } from "./design-previews-route.js";
-import { handleDesignBoards } from "./design-boards.js";
+import { handleDesignBoards, type DesignBoardsRouteDeps } from "./design-boards.js";
 import { handleDesignSystemCreate } from "./design-system-create-route.js";
 import {
   handleHitlAuditRecent,
@@ -699,7 +699,7 @@ import {
   handleGraphWizardPost,
   handleGraphWizardPacksGet,
 } from "./graph-wizard-api.js";
-import { OUTPUT_CARD_ACTION_PATH, handleOutputCardActionPost } from "./output-card-handler.js";
+import { OUTPUT_CARD_ACTION_PATH, handleOutputCardActionPost, type OutputCardActionDeps } from "./output-card-handler.js";
 import { GRAPH_AUTHOR_DRAFT_ROUTE, handleGraphAuthorChatPost, handleGraphAuthorDraftGet, handleGraphAuthorPost } from "./graph-author-handler.js";
 import { syncInstalledPluginNodes } from "../../graph-kinds/installed-plugin-nodes.js";
 import { elanousStateRoot } from "../../autopilot/state-paths.js";
@@ -1977,6 +1977,8 @@ export function probeNexusHttpPort(
 export type NexusWsBridgeInit = Omit<WsBridgeOpts, "hostname" | "port">;
 
 export interface NexusHttpServerOpts {
+  /** Optional board screen ports and repository seam; absent ports are reported as unmeasured. */
+  designBoards?: Partial<DesignBoardsRouteDeps>;
   peerWhois?: PeerWhois;
   hqQueryHandler?: (req: Request) => Promise<Response>;
   /** Nexus-owned worker registry snapshot; never supplied by a TUI request. */
@@ -1999,6 +2001,8 @@ export interface NexusHttpServerOpts {
   graphWizard?: import("../../graph-wizard/generate.js").GraphWizardDeps;
   /** COEVO-CHAT-CARD-THREE-DOORS — recipe-ledger root for chat card doors (default: the instance rtcu folder). */
   outputCardRoot?: string;
+  /** COREFIX-49345 — optional replay/recapture runner wired for POST /v1/rtcu/output-card/action. */
+  outputCardActionDeps?: OutputCardActionDeps;
   /** Roots the remote folder picker may browse (default: the daemon user's home). Tests inject a temp root. */
   projectFolderRoots?: string[];
   /** Optional installer state root for isolated API consumers and tests. */
@@ -2060,6 +2064,8 @@ export interface NexusHttpServerOpts {
   metaApi?: MetaApiOpts;
   /** Public member signup API is self-authenticated by OAuth state and member session. */
   membersApi?: MembersApi;
+  /** Isolated Design board dependencies for route-level simulation. */
+  designBoardsDeps?: Partial<import("./design-boards.js").DesignBoardsRouteDeps>;
   /** ENT-MARKET-SERVE: per-org signed marketplace index API (self-authenticated by member session + org membership). */
   orgMarketApi?: OrgMarketApi;
   /** Explicit TLS terminator proof for loopback HTTP forwarded by a trusted local edge. */
@@ -3833,6 +3839,24 @@ retry.addEventListener('click',async()=>{
     pathname,
     opts.workflowDaemon,
   );
+  // These three board actions use a verified member, not a person supplied by the request.
+  // Handle them before default-deny so an absent person and a different person are indistinguishable.
+  if (method === "POST" && pathname.startsWith(DESIGN_BOARD_PATH_PREFIX)) {
+    let action: unknown;
+    try { action = (await req.clone().json() as { action?: unknown })?.action; } catch { /* normal board handler */ }
+    if (action === "one-line-start" || action === "one-line-state" || action === "one-line-pick") {
+      let person: string | null = null;
+      try {
+        const members = opts.membersApi ?? defaultMembersApi(opts.appHost, opts.capabilityProviders);
+        const passed = !!opts.metaApi && checkAuth(req, opts.metaApi);
+        // A server with members needs the signed-in one: the owner's key alone names nobody there.
+        // One person's own computer has no members, so its owner is the person.
+        if (members) person = passed ? members.sessionBinding?.(req)?.memberId ?? null : null;
+        else if (passed && ownerCredentialAuth(req)) person = "owner";
+      } catch { /* fail closed */ }
+      return handleDesignBoards(req, pathname, { ...opts.designBoardsDeps, person });
+    }
+  }
   // ROOMS-LEDGER-P0 — Rooms answer their own identity (owner bearer or member session) before the default gate.
   const roomsRoute = pathname === "/v1/rooms" || pathname.startsWith("/v1/rooms/");
   if (roomsRoute && method !== "OPTIONS") {
@@ -4390,7 +4414,9 @@ retry.addEventListener('click',async()=>{
       if (credential !== "bearer-match" && credential !== "temp-token")
         return jsonResponse({ error: "unauthorized" }, 401);
     }
-    return handleExecRequests(req, opts.execRequests ?? execRequestRunner());
+    return handleExecRequests(req, opts.execRequests ?? execRequestRunner(), undefined, undefined, () => loggedInIphone((server as BunServerLike & {
+      requestIP?: (request: Request) => { address: string } | null;
+    }).requestIP?.(req)?.address, opts.peerWhois));
   }
 
   if (
@@ -4831,7 +4857,7 @@ retry.addEventListener('click',async()=>{
         return jsonResponse({ error: "unauthorized" }, 401);
     }
     if (method === "GET" || method === "POST" || method === "PUT")
-      return handleDesignBoards(req, pathname);
+      return handleDesignBoards(req, pathname, opts.designBoards);
   }
   // Design direction is a write: check owner auth before the handler reads the body.
   // Keep this POST ahead of the mutation fallback, and never make it a public route.
@@ -4883,7 +4909,7 @@ retry.addEventListener('click',async()=>{
   if (method === "POST" && pathname === OUTPUT_CARD_ACTION_PATH) {
     if (!opts.metaApi) return jsonResponse({ error: "meta-api-not-wired" }, 503);
     if (!checkAuth(req, opts.metaApi)) return jsonResponse({ error: "unauthorized" }, 401);
-    return handleOutputCardActionPost(req, opts.outputCardRoot);
+    return handleOutputCardActionPost(req, opts.outputCardRoot, opts.outputCardActionDeps);
   }
   // CANVAS-CHAT-TO-CANVAS — the chat card's «open in Weave» reads the kept draft (read-only · same owner auth as author).
   if (method === "GET" && GRAPH_AUTHOR_DRAFT_ROUTE.test(pathname)) {

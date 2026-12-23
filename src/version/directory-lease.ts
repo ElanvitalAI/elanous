@@ -1,5 +1,5 @@
-import { closeSync, openSync } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
+import { closeSync, openSync, readFileSync, realpathSync, renameSync, statSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 
 // flock follows the directory inode, including across a rename. No heartbeat,
 // stale PID cleanup or inherited child descriptor is needed.
@@ -19,7 +19,59 @@ export function directoryLease(path: string, exclusive: boolean): (() => void) |
 export function pinInstalledEntry(bin: string) {
   const dir = resolve(bin, '../../..');
   if (process.platform === 'win32' || basename(dirname(dir)) !== 'versions') return;
+  dropOtherVersionRoot(dir);
   const release = directoryLease(dir, false);
   if (!release) throw Error('Installed version is being retired. Retry through current.');
   process.once('exit', release);
+}
+
+/** CLI-READS-ITS-OWN-VERSION: a graph run of the version before an install stamps its own code root (ELANOUS_RUNTIME_ROOT) on every child. `eln` in that
+ * child is already the new version, and read its policy files from the old folder: a file the old version does not have stopped the command
+ * (12-23 08:39, `trigger register` after the HQ install). An installed CLI reads its own folder; a root outside the installed versions stays. */
+function dropOtherVersionRoot(dir: string) {
+  const stamped = process.env.ELANOUS_RUNTIME_ROOT?.trim();
+  if (!stamped) return;
+  let root = resolve(stamped);
+  try { root = realpathSync(root); } catch { /* a version that is gone: compared by name */ }
+  const version = resolve(root, '../..');
+  if (basename(root) === 'elanous' && dirname(version) === dirname(dir) && version !== dir) process.env.ELANOUS_RUNTIME_ROOT = resolve(dir, 'node_modules/elanous');
+}
+
+// ELN-COMPILED-AT-INSTALL: an installed CLI whose version was compiled after its install goes on in that file (same process, same Bun).
+// It lives in this module because every `eln` reads it first anyway: one more file would be one more read for each command.
+/** Under this name every reader of a process list (`… /bin/elanous.mjs loop trigger tick`) still knows the command. */
+export const COMPILED = 'compiled/bin/elanous.mjs', COMPILED_READY = 'compiled/ready.json';
+export interface CompiledReady { bun: string; platform: string; roots: string[]; bytes: number }
+
+type Env = Record<string, string | undefined>;
+export interface CompiledCall { packageBin: string; argv: readonly string[]; execArgv: readonly string[]; env: Env; bun: string; platform: string }
+
+/** The compiled file this call may go on in · null = run the source. */
+export function compiledCli(call: CompiledCall): string | null {
+  const { env } = call, dir = resolve(call.packageBin, '../../..');
+  // The build fixes NODE_ENV to `production`: a run under a test must stay in the source, where its guards read the real value.
+  if (env.ELANOUS_COMPILED_CLI === '0' || (env.NODE_ENV && env.NODE_ENV !== 'production')) return null;
+  // Bun's own flags and a parent's message channel do not pass through the exec.
+  if (call.execArgv.length || env.NODE_CHANNEL_FD || env.BUN_OPTIONS || basename(call.argv[1] ?? '') !== 'elanous.mjs') return null;
+  try {
+    const ready = JSON.parse(readFileSync(join(dir, COMPILED_READY), 'utf8')) as CompiledReady;
+    const file = join(dir, COMPILED);
+    return ready.bun === call.bun && ready.platform === call.platform && ready.roots.some(r => r.split(' ').every((word, i) => call.argv[2 + i] === word)) && statSync(file).size === ready.bytes ? file : null;
+  } catch { return null; } // not compiled, or cut short
+}
+
+const compiled = (): boolean => 'isStandaloneExecutable' in Bun && Bun.isStandaloneExecutable === true;
+
+export function enterCompiledCli(packageBin: string): void {
+  if (!Bun.isMainThread || compiled() || typeof process.execve !== 'function') return;
+  const file = compiledCli({ packageBin, argv: process.argv, execArgv: process.execArgv, env: process.env, bun: Bun.version, platform: `${process.platform}-${process.arch}` });
+  if (!file) return;
+  try { process.execve(process.execPath, [process.execPath, `--aot-program-file=${file}`, ...process.argv.slice(2)], process.env); } catch { /* the source runs */ }
+}
+
+/** A module the compiled file cannot load is a fault of the file: put it aside, so the next command runs from source. */
+export function putCompiledAside(packageBin: string, error: unknown, isCompiled = compiled()): boolean {
+  if (!isCompiled || (error as { code?: string } | null)?.code !== 'ERR_MODULE_NOT_FOUND') return false;
+  const ready = join(resolve(packageBin, '../../..'), COMPILED_READY);
+  try { renameSync(ready, `${ready}.aside`); return true; } catch { return false; }
 }

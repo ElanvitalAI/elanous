@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-PROJECT-COPY": {
+      "expect": "green",
+      "reason": "The real Design card and API copy both boards and system without changing the source or an existing destination.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

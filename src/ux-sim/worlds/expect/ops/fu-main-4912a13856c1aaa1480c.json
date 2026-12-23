@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-4912A13856C1AAA1480C": {
+      "expect": "green",
+      "reason": "Real workspace provisioning and isolated child launch replace the obsolete shell fixture.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -74,13 +74,13 @@ describe('TRAIN-RATCHET-BEFORE-BOARD (shipped pregate-light.yaml · real pregate
     const after = pregate('.rules/reviews/hand-agy-1%2Freview-fix.md', ONLY_RATCHETS);
     const r = after.steps.find((s) => s.name === 'ratchet');
     console.log(`[pregate-ratchet ①] before: failure ${before.failure} · steps ${before.steps.map((s) => s.name).join(',')} | after: failure ${after.failure} · ratchet exit ${r?.exit} · ${r?.sec}s`);
-    expect([before.failure, before.steps.map((s) => s.name)]).toEqual([null, ['diff-check']]);
+    expect([before.failure, before.steps.map((s) => s.name)]).toEqual([null, ['diff-check', 'public-imports']]);
     expect([after.failure, r?.exit !== 0, typeof r?.sec]).toEqual(['ratchet', true, 'number']);
   });
 
   test('② a PR the ratchet accepts stays GREEN with the ratchet step on record', () => {
     const ok = pregate('docs/notes.md', ONLY_RATCHETS);
-    expect([ok.failure, ok.steps.map((s) => [s.name, s.exit])]).toEqual([null, [['diff-check', 0], ['ratchet', 0]]]);
+    expect([ok.failure, ok.steps.map((s) => [s.name, s.exit])]).toEqual([null, [['diff-check', 0], ['public-imports', 0], ['ratchet', 0]]]);
   });
 
   test('④b a listed ratchet test absent from the checkout (older base) → RED ratchet-missing (shipped on_missing: fail) · record runs the rest', () => {
@@ -96,7 +96,7 @@ describe('TRAIN-RATCHET-BEFORE-BOARD (shipped pregate-light.yaml · real pregate
       "import { expect, test } from 'bun:test';",
       "test('work item', () => { expect(process.env.ELANOUS_REVIEW_WORK_ITEM).toBe('OP/rules-touch'); });", ''].join('\n')];
     const named = pregate('.rules/reviews/OP%2Frules-touch.md', ONLY_RATCHETS, false, probe);
-    expect([named.failure, named.steps.map((s) => [s.name, s.exit])]).toEqual([null, [['diff-check', 0], ['ratchet', 0]]]);
+    expect([named.failure, named.steps.map((s) => [s.name, s.exit])]).toEqual([null, [['diff-check', 0], ['public-imports', 0], ['ratchet', 0]]]);
   });
 
   test('④ fail closed: the policy asks for a ratchet and none of its tests is in the checkout → RED ratchet-missing (never a silent GREEN)', () => {
@@ -109,10 +109,10 @@ describe('TRAIN-RATCHET-BEFORE-BOARD (shipped pregate-light.yaml · real pregate
     const covered = pregate('src/land-graph/covered.ts', null, true, undefined, true);
     const doc = pregate('docs/notes.md', null);
     console.log(`[no-focused-stage] bare ${bare.failure} ${bare.grade} ${bare.steps.map((s) => s.name).join(',')} | covered ${covered.failure} ${covered.grade} ${covered.steps.map((s) => s.name).join(',')} | doc ${doc.failure} ${doc.grade}`);
-    expect([bare.failure, bare.grade, bare.steps.map((s) => [s.name, s.exit])]).toEqual(['no-focused-stage', 'L2', [['diff-check', 0], ['no-focused-stage', 1]]]);
+    expect([bare.failure, bare.grade, bare.steps.map((s) => [s.name, s.exit])]).toEqual(['no-focused-stage', 'L2', [['diff-check', 0], ['no-focused-stage', 1], ['public-imports', 0]]]);
     const focused = covered.steps.find((s) => s.name === 'focused');
     expect([focused?.exit === 0, covered.steps.some((s) => s.name === 'no-focused-stage')]).toEqual([true, false]);
-    expect([doc.failure, doc.grade, doc.steps.map((s) => s.name)]).toEqual([null, 'L0', ['diff-check']]);
+    expect([doc.failure, doc.grade, doc.steps.map((s) => s.name)]).toEqual([null, 'L0', ['diff-check', 'public-imports']]);
   });
 
   test('③ the policy is the switch · shell characters in the test list are refused', () => {
@@ -142,7 +142,7 @@ describe('TRAIN-RATCHET-BEFORE-BOARD (shipped pregate-light.yaml · real pregate
     console.log(`[pregate-ratchet ⑥] without per_test_timeout_sec: failure ${withoutLimit.failure} · exit ${rWithout?.exit} · ${rWithout?.sec}s | with ${ONLY_RATCHETS.perTestTimeoutSec}s: failure ${withLimit.failure} · exit ${rWith?.exit} · ${rWith?.sec}s`);
     // main times out on it as well, so it does not stop the PR
     expect([withoutLimit.ratchetBaseline?.preexisting?.length, rWithout?.baseline]).toEqual([1, 'preexisting-only']);
-    expect([withLimit.failure, withLimit.steps.map((s) => [s.name, s.exit])]).toEqual([null, [['diff-check', 0], ['ratchet', 0]]]);
+    expect([withLimit.failure, withLimit.steps.map((s) => [s.name, s.exit])]).toEqual([null, [['diff-check', 0], ['public-imports', 0], ['ratchet', 0]]]);
   }, 30_000);
 });
 

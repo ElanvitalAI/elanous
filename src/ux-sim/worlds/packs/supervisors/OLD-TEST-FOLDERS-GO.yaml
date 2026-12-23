@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: OLD-TEST-FOLDERS-GO, module: src/ux-sim/sim-world/supervisors/OLD-TEST-FOLDERS-GO.ts }

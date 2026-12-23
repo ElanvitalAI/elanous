@@ -97,6 +97,41 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.ok(calls.includes('child-harness'));
       ctx.recorder.event('institution.ledger', { starts, rows });
 
+      // Row E1: a failed live ELAN start request starts 0 ELANs and persists 0 ledger rows.
+      const failRoot = join(root, 'failed-start');
+      mkdirSync(join(failRoot, 'workspace'), { recursive: true });
+      const failLedger = () => createElanLedger(join(failRoot, 'ledger'), now);
+      const failDeps: ElanDeps = {
+        ...deps,
+        ledger: failLedger,
+      };
+      let failAttempts = 0;
+      let failStarts = 0;
+      const refusals: string[] = [];
+      const failStart = templateElanStart(async (template, request) => {
+        assert.equal(template, 'land-repair-task');
+        failAttempts++;
+        const handle = await startElan(request, failDeps);
+        if ('refused' in handle) refusals.push(handle.refused);
+        else failStarts++;
+        return 'refused' in handle ? handle : { handle, close() {} };
+      }, 'organ:land-stage', join(failRoot, 'workspace'), (event, data) => ctx.recorder.event(event, data));
+      const failResult = await driveLiveOrgan({ spec: liveSpec, units: [{ id: 'part-fail', goal: 'Repair without done-when' }],
+        maxTicks: 3, tickEveryMs: 1 }, {
+        start: failStart,
+        door: { async open(_need, _brain, open) { const handle = await open(); return 'refused' in handle ? handle : { body: `elan:${handle.elan}`, handle }; }, release() {} },
+        brainOf: () => ({ declared: null, grade: null, route: 'sim-brain', family: 'sim', channel: 'native', model: 'sim:model', skipped: [] }),
+        tick: (facts, time, ports) => runOrganTick(liveSpec, join(failRoot, 'institution'), facts, time, ports),
+        now, sleep: async () => { await new Promise(r => setTimeout(r, 1)); },
+        emit: line => ctx.recorder.event('institution.event', { ...line }),
+      });
+      assert.ok(failAttempts >= 1, 'failed start request must reach startElan');
+      assert.ok(refusals.every(reason => reason.includes('done_when is required')) && refusals.length > 0,
+        'startElan must refuse the request because it lacks done-when');
+      assert.equal(failStarts, 0, 'failed live ELAN start request must leave starts === 0');
+      assert.equal(failResult.elans.length, 0, 'failed live ELAN start request must record 0 elans');
+      assert.equal(failLedger().list().length, 0, 'failed live ELAN start request must leave ledger rows.length === 0');
+
       // The synthetic trigger uses the real graph dispatcher, with only its shell device faked.
       const graphRoot = join(root, 'graph');
       const graphSpec = { ...spec, verbs: spec.verbs.slice(0, 1) };

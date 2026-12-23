@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LEDGER-SNAPSHOT-CHAIN-LEAK": {
+      "expect": "green",
+      "greenSince": "2026-12-23 LEDGER-SNAPSHOT-CHAIN-LEAK",
+      "reason": "200 reads of a growing ledger keep the memory of one read and the policy rows are still answered."
+    }
+  }
+}

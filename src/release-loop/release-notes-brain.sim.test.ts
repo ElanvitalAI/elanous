@@ -94,13 +94,15 @@ test('no route of this role may spend the codex default account or credits', () 
   for (const c of chain) { expect(c.accounts).not.toContain('default'); expect(c.billing).toBe('subscription'); }
 });
 
-test('the rehearsal runs the release\'s own notes command and writes into the rehearsal home', () => {
+test('the rehearsal runs the release\'s own notes command with isolated writes and live reads', () => {
   const clock = { rehearsalAt: '2026-12-22T13:00:00Z', cutAt: '2026-12-22T19:00:00Z', publishAt: '2026-12-22T21:00:00Z' };
   const opts = { repo: '/r', instanceRoot: '/live' } as never;
   const files = { notesFile: '/h/rehearsal/notes.md', prepDir: '/h/rehearsal/prep' };
   const cmd = rehearsalSteps('0.4.24', clock, files, opts).find(s => s.id === 'notes')!.cmd!;
-  expect(cmd).toContain('--config-dir /live ');
+  expect(cmd).toContain('export ELANOUS_RELEASE_LIVE_READ_ROOT=/live && ');
+  expect(cmd).toContain('--config-dir /h/rehearsal/instance ');
+  expect(cmd).not.toContain('--config-dir /live ');
   expect(cmd).toContain('--out /h/rehearsal/notes.md');
   const real = releaseSteps('0.4.24', clock, files, opts).find(s => s.id === 'notes')!.cmd!;
-  expect(cmd.replace('release-0.4.24-rehearsal', 'release-0.4.24')).toBe(real);
+  expect(cmd.replace('export ELANOUS_RELEASE_LIVE_READ_ROOT=/live && ', '').replace('--config-dir /h/rehearsal/instance', '--config-dir /live').replace('release-0.4.24-rehearsal', 'release-0.4.24')).toBe(real);
 });

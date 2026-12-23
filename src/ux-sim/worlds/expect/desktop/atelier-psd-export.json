@@ -1,7 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/ATELIER-PSD-EXPORT": { "expect": "green", "reason": "Panel layers round-trip through the export and reopen handlers and Korean text survives a Type edit.", "greenSince": "2026-12-14" },
-    "desktop/ATELIER-PSD-EXPORT-EDGES": { "expect": "green", "reason": "PNG recovery, integrity refusal, raster text, and preservation of existing files.", "greenSince": "2026-12-14" }
-  }
-}

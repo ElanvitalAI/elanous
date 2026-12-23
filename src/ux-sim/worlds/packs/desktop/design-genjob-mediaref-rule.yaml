@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESIGN-GENJOB-MEDIAREF-RULE
+    module: src/ux-sim/sim-world/desktop/design-genjob-mediaref-rule.ts

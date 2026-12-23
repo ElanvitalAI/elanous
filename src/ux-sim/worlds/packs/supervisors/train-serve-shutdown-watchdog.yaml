@@ -1,0 +1,14 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: TRAIN-SERVE-SHUTDOWN-WATCHDOG
+    module: src/ux-sim/sim-world/supervisors/train-serve-shutdown-watchdog.ts
+fixture:
+  blockSeconds: 600
+  graceMs: 4500
+  deliveryMs: 500
+  startupMs: 5000
+  pollMs: 25
+  testTimeoutMs: 12000
+  queueLine: "41001|queued before shutdown"
+  heldLine: "41002|parked during shutdown"

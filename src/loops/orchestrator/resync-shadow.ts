@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realp
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { EVERY_OPEN_PR } from '../../git-fs/every-open-pr.js';
 import { debug } from '../../debug/log.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { PR_LABEL_NAMES } from '../../github/pr-labels.js';
@@ -116,8 +117,8 @@ function changedTests(gh: (args: string[]) => string, number: number): string[] 
 }
 
 function listOpenPrs(gh: (args: string[]) => string): OpenPr[] {
-  const observed: unknown = JSON.parse(gh(['pr', 'list', '--state', 'open', '--json', 'number,headRefName,headRefOid,mergeable,isDraft,labels', '--limit', '1000']));
-  if (!Array.isArray(observed) || observed.length >= 1000 || observed.some(pr => !pr || !Number.isSafeInteger(pr.number)
+  const observed: unknown = JSON.parse(gh(['pr', 'list', '--state', 'open', '--json', 'number,headRefName,headRefOid,mergeable,isDraft,labels', '--limit', String(EVERY_OPEN_PR)]));
+  if (!Array.isArray(observed) || observed.length >= EVERY_OPEN_PR || observed.some(pr => !pr || !Number.isSafeInteger(pr.number)
     || typeof pr.headRefName !== 'string' || typeof pr.mergeable !== 'string' || typeof pr.isDraft !== 'boolean'
     || !Array.isArray(pr.labels) || pr.labels.some((label: unknown) => !label || typeof label !== 'object' || typeof (label as { name?: unknown }).name !== 'string')))
     throw new Error('incomplete or invalid PR observation');

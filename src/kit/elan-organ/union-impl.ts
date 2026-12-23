@@ -2,11 +2,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { debug } from '../../debug/log.js';
 import { isQuotaWording, parseResetAt } from '../../llm/quota-reset.js';
+import { isSameResponseModel } from '../../llm/response-model.js';
+import { parseHqRelayRef } from '../../llm/brain-relay/policy.js';
 import raw from '../../../graphs/policies/union-live.yaml';
 import { appendReceiptRow } from '../receipt/index.js';
 import { validateCodeDeliverable, type CodeGit } from '../../worker/code-deliverable.js';
 import { unionCostReceipt, type UnionCostRow } from './union-cost.js';
 import { codeSliceBody, loadHeteroBodyContract } from '../hetero-body/contract.js';
+import { independentOf, memberAvoids } from './union-placement.js';
 import type { ElanBrain } from './brain.js';
 import type { CaptainPlacement, LiveOrganDeps, LiveUnit } from './live.js';
 
@@ -99,27 +102,28 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
     if (roles.some(r => policy.waves.flat().filter((w: string) => w === r).length !== 1)) throw Error('Every union role needs exactly one wave');
     const ordered = [...units].sort((a, b) => roles.indexOf(a.role!) - roles.indexOf(b.role!));
     p.git(['switch', '-c', branch, 'origin/main']);
+    const unionBase = p.git(['rev-parse', 'HEAD']).trim();
     pushUnion(p.git, branch);
     const known = new Set<string>();
     const avoidFor = (role: string): string[] => {
       for (const h of p.hosts?.() ?? []) known.add(h);
-      if (role === 'verify') return [...madeHosts];
-      if (role === 'review') return placements.length ? [placements.at(-1)!.host!] : [];
-      if (role !== 'make' || !makerHosts.size) return [];
-      // A host that is full for a moment is still the one kept free for the check.
-      const unused = [...known].filter(h => !makerHosts.has(h) && !gone.has(h));
-      return unused.length === 1 ? unused : [];
+      return independentOf(role, { known, makerHosts, madeHosts, last: placements.at(-1)?.host ?? undefined, gone });
     };
     // One launch at a time, so each sees the room the one before it took. The bodies run side by side.
     let turn: Promise<unknown> = Promise.resolve();
     const inTurn = <T>(fn: () => Promise<T>): Promise<T> => { const run = turn.then(fn); turn = run.catch(() => {}); return run; };
     const member = async (unit: LiveUnit, index: number): Promise<void> => {
       const role = unit.role!; const verb = policy.roles[role as keyof typeof policy.roles];
+      /** What this attempt may not use. The server a slice names holds for its first attempt; a retry may need another. */
+      const asks = (attempt: number) => attempt ? { ...unit, host: undefined } : unit;
+      const avoids = (attempt: number) => memberAvoids(asks(attempt), avoidFor(role), known);
       const nth = ordered.filter(u => u.role === role).indexOf(unit);
-      let brain = p.brain(role, index, 0, madeBodies, avoidFor(role), unit.brain), body: string | undefined;
+      let brain = p.brain(role, index, 0, madeBodies, avoids(0), unit.brain), body: string | undefined;
       let complete = false, quotaResumes = 0;
+      /** What an earlier body of this slice committed. The next one starts there, and its work still counts from the commit the slice was cut from. */
+      let start = unit.start;
       for (let attempt = 0; attempt < policy.attempts && !complete; attempt++) {
-        brain = p.brain(role, index, attempt, madeBodies, avoidFor(role), unit.brain);
+        brain = p.brain(role, index, attempt, madeBodies, avoids(attempt), unit.brain);
         body = p.body?.(role, nth, attempt);
         let lease = '', launches = 0;
         const release = () => { if (leases.delete(lease)) p.door.release(runId, lease); };
@@ -131,21 +135,29 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
           const launch = () => inTurn(async () => {
             if ((using.get(brain.route) ?? 0) >= policy.max_per_brain) return { refused: `${brain.route} already runs ${policy.max_per_brain} members`, busy: true as const };
             lease = `${runId}-${unit.id}-${attempt}-q${quotaResumes}${launches++ ? `-w${launches}` : ''}`;
-            const base = p.git(['rev-parse', 'HEAD']).trim();
+            const base = p.git(start ? ['merge-base', start, 'HEAD'] : ['rev-parse', 'HEAD']).trim();
+            const isCheck = role === 'verify' || role === 'review';
+            const changedFiles = isCheck && unionBase && base && unionBase !== base
+              ? p.git(['diff', '--name-only', '-z', unionBase, base]).split('\0').filter(Boolean).sort()
+              : [];
+            const compareNote = isCheck
+              ? `Compare ${unionBase}..${base} (merge-base ${unionBase}, combined head ${base}; run \`git diff ${unionBase}..${base}\`). Changed files (${changedFiles.length}): ${changedFiles.join(', ') || 'none'}.`
+              : '';
             // A route that answers on one host only is launched there and nowhere else.
-            const avoidHosts = [...new Set([...avoidFor(role), ...(brain.host ? [...known].filter(h => h !== brain.host) : [])])];
-            const goalText = `${unit.goal}\nUnion ${cell}: ${role}. Work from ${base}. Never open or merge a PR. ${paths ? `Only change files matching ${paths}.` : ''} ${role === 'verify' ? 'Run the changed tests for all union changes against origin/main.' : role === 'review' ? 'Review the combined change against origin/main. Any must-fix finding means failure; do not return done. Commit only your review evidence.' : ''}`;
+            const avoidHosts = [...new Set([...avoids(attempt), ...(brain.host ? [...known].filter(h => h !== brain.host) : [])])];
+            const goalText = `${unit.goal}\nUnion ${cell}: ${role}. Work from ${base}. ${start ? `An earlier body of this slice stopped, and its work is commit ${start}. Your folder starts there: read \`git diff ${base}..${start}\`, keep what is right and make only what is missing. ` : ''}Never open or merge a PR. ${paths ? `Only change files matching ${paths}.` : ''} ${role === 'verify' ? `${compareNote} Run the changed tests for all union changes in ${unionBase}..${base}.` : role === 'review' ? `${compareNote} Review the combined change in ${unionBase}..${base}. Any must-fix finding means failure; do not return done. Commit only your review evidence.` : ''}`;
             const request = { organ: runId, lease, role, template: policy.template, brain, goal: goalText, lane: lease,
-              units: [{ ...unit, ...(body ? { body } : {}), timeoutMin: policy.member_minutes, verb, deliverable: 'code', base, avoidHosts }] };
+              units: [{ ...asks(attempt), start, ...(body ? { body } : {}), timeoutMin: policy.member_minutes, verb, deliverable: 'code', base, avoidHosts }] };
             leases.add(lease);
             const opened = await p.door.open({ organ: runId, lease, isolation: 'worktree', verbs: [verb], exclude: [], units: [unit.id] }, brain, () => p.start(request));
             if ('refused' in opened) return opened;
             handle = opened.handle;
             const host = opened.host ?? handle.host;
             if (!host || avoidHosts.includes(host)) throw Error('Placement violates host independence');
+            if (!attempt && unit.host && host !== unit.host) throw Error(`${unit.id} asks for ${unit.host} and was given ${host}`);
             if (role === 'make') makerHosts.add(host);
             using.set(brain.route, (using.get(brain.route) ?? 0) + 1); held = brain.route;
-            placements.push({ slot: lease, units: [unit.id], host, body: opened.body, route: brain.route, reason: brain.routerReason ?? 'policy', branch: handle.branch, base });
+            placements.push({ slot: lease, units: [unit.id], host, body: opened.body, route: brain.route, reason: brain.routerReason ?? 'policy', branch: handle.branch, base, ...(start ? { start } : {}) });
             return { handle: opened.handle, host, base };
           });
           let opened = await launch();
@@ -157,7 +169,7 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
           if ('refused' in opened) { quotaReason = opened.refused; if (opened.busy) { queued = true; next = 'queue'; } noRoom = !!opened.busy; throw Error(opened.refused); }
           const { host, base } = opened;
           startedAt = new Date(clock.now()).toISOString();
-          debug.log('union', 'member-start', { cell, runId, unit: unit.id, role, attempt, host, route: brain.route, base });
+          debug.log('union', 'member-start', { cell, runId, unit: unit.id, role, attempt, host, route: brain.route, base, start });
           const running = opened.handle;
           let timer: ReturnType<typeof setTimeout> | undefined;
           const end = await Promise.race([running.done, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Error('Member timeout')), policy.timeout_ms); })]).finally(() => clearTimeout(timer));
@@ -166,6 +178,8 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
           if (end.verdict !== 'done') quotaReason = end.reason;
           if (end.verdict !== 'done' || !end.code || !end.pid || !end.bodyKind) throw Error(end.reason || 'Missing CODE receipt');
           if (!end.selectedBrain || !Number.isFinite(end.gbHours) || end.gbHours! < 0) throw Error('Missing member resource measurement');
+          // `hq:<backend>` names a relay session, not a model: its answer names HQ's model, and the captain has read whose subscription that is.
+          if (brain.model && !parseHqRelayRef(brain.model) && !isSameResponseModel(brain.model, end.selectedBrain)) throw Error(`Member model mismatch: selected ${brain.model}, answered ${end.selectedBrain}`);
           if (role === 'review' && [...madeBodies].some(b => payer(b) === payer(end.bodyKind!))) throw Error('Review must use another body kind');
           const d = validateCodeDeliverable(end.code, base, p.git);
           assertUnionPaths(d.files, paths);
@@ -182,6 +196,8 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
           if (startedAt && String(error).includes('pod-vanished')) gone.add(placed);
           if (startedAt) debug.log('union', 'member-end', { cell, runId, unit: unit.id, role, attempt, ok: false, why: String(error).slice(0, 300) });
           if (handle && !('refused' in handle)) { handle.stop?.('Union member failed'); await handle.done.catch(() => {}); }
+          // A slice that was finished and then turned down is not gone on from: its commit is why it was turned down.
+          if (cost.outcome !== 'done' && handle && !('refused' in handle)) start = handle.made?.() ?? start;
           if (isQuotaWording(quotaReason)) {
             const now = clock.now();
             const parsed = parseResetAt(quotaReason!, new Date(now));

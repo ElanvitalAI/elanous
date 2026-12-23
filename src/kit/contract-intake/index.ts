@@ -95,7 +95,7 @@ export function contractMail(agent: string, address: string, root: string, now: 
     let draft: GoalContract | undefined;
     board.mutate(version, board.releasedVersion(), devVersion(), data => {
       const item = data.items.find(x => x.id === cell);
-      if (!item || item.status !== 'yellow') throw Error('not a yellow cell');
+      if (!item || (!undo && item.status !== 'yellow')) throw Error('not a yellow cell');
       const history = rows();
       const before = item.contract;
       if (undo) {
@@ -113,7 +113,10 @@ export function contractMail(agent: string, address: string, root: string, now: 
         if (used.length >= p.per_hour_max) throw Error('hourly cap');
         // The external-goal template assumes clearance. Board mail follows the
         // registration door and preserves uncertainty for post-land review.
-        const template = elanGoalContract(cell, item.doneCriterion || item.title);
+        const own = { edge: one('edge:'), event: one('event:') };
+        if (!own.edge.trim() || !own.event.trim())
+          throw Error(`no edge and event of its own; ${mail.from} sends the request again with refs edge:<the case at its edge> and event:<what shows it on the shipped path>`);
+        const template = elanGoalContract(cell, item.doneCriterion || item.title, own);
         draft = { ...template, goal: cell, core: template.core.map(row => ({
           ...row, security4: refs.includes('security4:none') ? 'none' : 'unknown',
         })) };
@@ -128,7 +131,7 @@ export function contractMail(agent: string, address: string, root: string, now: 
       return true;
     }, stored => {
       const item = stored.items.find(x => x.id === cell);
-      if (!item || item.status !== 'yellow' || !isDeepStrictEqual(item.contract, draft) || (!undo && (!cellContractOf(item) || !admission(item).eligible.length)))
+      if (!item || !isDeepStrictEqual(item.contract, draft) || (!undo && (item.status !== 'yellow' || !cellContractOf(item) || !admission(item).eligible.length)))
         throw Error('verify failed');
     });
   } catch (error) {

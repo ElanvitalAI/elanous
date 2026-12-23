@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: BROWSER-AUDIT-FAILURE-ISOLATED
+    module: src/ux-sim/sim-world/desktop/BROWSER-AUDIT-FAILURE-ISOLATED.ts

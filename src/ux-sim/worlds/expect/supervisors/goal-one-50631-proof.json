@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-50631-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 (COREFIX-50631)",
+      "reason": "fed-org/scenarios.test.ts pins all 12 external scenario IDs independently and verifies every registered ID in real runSimWorlds kernel results"
+    }
+  }
+}

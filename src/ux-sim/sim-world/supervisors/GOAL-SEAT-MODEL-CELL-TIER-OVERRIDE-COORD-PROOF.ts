@@ -77,7 +77,7 @@ export async function scene(root: string) {
   assert(written.ok);
   const stale = { ...d, seat };
   writeSeatModelDirective(root, stale);
-  assert(!existsSync(seatModelPath(root, seat)));
+  assert(!existsSync(seatModelPath(root, seat)), 'Coordinator must not write a difficulty directive');
   // Simulate a previous binary's file, newer than the operator's choice.
   writeFileSync(seatModelPath(root, seat), JSON.stringify(stale));
   const sweep = enforceHandModelPolicy([{ seat, model: desired.model }], {
@@ -85,7 +85,7 @@ export async function scene(root: string) {
   });
   assert.equal(sweep.verdicts[0]?.kind, 'exempt');
   const expected = { kind: 'applied', selections: [written.choice.selection.model] };
-  assert.deepEqual(await turn(root), expected);
+  assert.deepEqual(await turn(root), expected, 'Coordinator must keep its seat model when a newer difficulty directive exists');
   assert.deepEqual(readSeatModelDirective(root, seat), stale);
   return expected;
 }

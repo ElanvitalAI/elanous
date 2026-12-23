@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: B9-SLOT-LEDGER-COUNTS-UNKNOWN-KINDS-1, module: src/ux-sim/sim-world/supervisors/b9-slot-ledger-counts-unknown-kinds.ts }

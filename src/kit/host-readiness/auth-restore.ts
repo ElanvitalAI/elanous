@@ -54,6 +54,12 @@ export async function restoreAuth(root: string, h: HostFact, p: ReadinessPolicy,
   const actions = [...initial.actions ?? []];
   for (const id of wantedAuth(h, p)) {
     const provider = authChecks[id]!;
+    // Remote Codex credentials belong to the owner: device login would create a refresh-capable hand copy.
+    // Keep the measured failure visible; the mirror/lease repair path owns recovery.
+    if (provider === 'codex' && !h.hq && !devicePolicy.local_hosts.includes(h.host)) {
+      if (!result.passed?.includes(id)) actions.push(`${id}:mirror-required`);
+      continue;
+    }
     const dir = join(root, 'host-readiness', 'auth');
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const key = createHash('sha256').update(JSON.stringify([h.host, provider])).digest('hex');
@@ -76,7 +82,9 @@ export async function restoreAuth(root: string, h: HostFact, p: ReadinessPolicy,
         if (typeof state.pending !== 'object') { state.pending = { id: 'unnumbered', at: now().toISOString() }; save(); }
         const age = now().getTime() - Date.parse(state.pending.at);
         if (age < pendingExpiry()) { actions.push(`${id}:relogin:pending`); continue; }
-        delete state.pending; save();
+        delete state.pending;
+        if (state.blocked === 'interrupted-login') delete state.blocked;
+        save();
       }
       let step = state.blocked, late = false;
       while (!step && state.attempts < deviceAttemptCap()) {

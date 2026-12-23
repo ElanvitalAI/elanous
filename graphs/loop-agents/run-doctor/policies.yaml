@@ -9,6 +9,9 @@ heartbeat_every_min: 10
 subject_lost_ticks: 3   # unreadable subject this many ticks → reattach proposal to the L0
 window_h: 24   # RED·실패 런을 보는 창
 settle_min: 60   # 첫 RED 뒤 재성공을 셀 때까지 기다림
+fleet_card_wait_min: 10   # RUN-DOCTOR-HEALS-THE-FLEET: a new card is the conductor's own for two of its rounds (5 min each)
+fleet_ways_max: 4   # SIX-WAY-TRIAGE: ways on for one goal before its cause gets a repair goal
+fleet_note_chars: 600   # the last body's words handed to the next one (the conductor keeps as many)
 retry_max_age_h: 6   # 이보다 오래된 기반 RED 는 재시도하지 않음
 # LOOP-EXCEPTION-WATCH (순찰대 · reconcile: 본다 → 정상화 → 다시 본다 · kit/case-ledger 도메인 loop-exception)
 loop_exception_min: 5   # 이보다 어린 트리거 exception 은 레지스트리 자체 재시도 몫
@@ -71,3 +74,6 @@ stuck_hand_progress_min: 15
 stuck_hands_open_max: $stage.stuck_hands_open
 heal_success_ratio_min: $stage.heal_success_ratio
 harvested_commit_ratio_min: 1
+hand_relaunch_fresh_min: 30
+migrate_min_interval_min: 60
+turn_boundary_deadline_min: 15

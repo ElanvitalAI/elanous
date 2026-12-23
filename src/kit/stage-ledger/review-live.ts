@@ -66,6 +66,12 @@ export function readLandReviewLive(
   return review;
 }
 
+/** The verdict of the last finished review of a head that is known by its first characters (a judge refusal prints 12 of them) · null = none. */
+export function readReviewVerdictLive(stateRoot: string, pr: number, headStart: string): string | null {
+  for (const e of landProjectionLive(stateRoot)?.entries.values() ?? []) if (e.pr === pr && e.head.startsWith(headStart)) return readLandReviewLive(stateRoot, pr, e.head)?.verdict ?? null;
+  return null;
+}
+
 /** Guardian stage-slots live read from `<stateRoot>/stage-ledger/review.jsonl` (null when no ledger exists yet). */
 export function readGuardianReviewActivityLive(
   stateRoot: string,

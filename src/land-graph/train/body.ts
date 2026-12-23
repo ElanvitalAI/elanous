@@ -68,16 +68,18 @@ export function redFailKey(signature: string, failingFiles: readonly string[]): 
 export type CheckVerdict = 'green' | 'red' | 'unmeasured';
 interface CheapStage {
   waiting?: Record<number, string>;
+  /** PRs whose GREEN was taken although main gained a ratchet: the gates of this ride must measure it */
+  overRatchet?: readonly number[];
   carriedFrom?: Record<number, string>;
 }
-export interface CheckResult extends CheapStage { failingTests?: string[]; measuredHost?: string; infra?: boolean; verdict: CheckVerdict; detail: string; signature?: string; redHosts?: Partial<Record<ShardKind, string>>; /** repo paths the failing output names (ownership-first eject) */ failingFiles?: string[] }
+export interface CheckResult extends CheapStage { failingTests?: string[]; measuredHost?: string; infra?: boolean; /** green without a result: what was not measured */ unmeasured?: string; verdict: CheckVerdict; detail: string; signature?: string; redHosts?: Partial<Record<ShardKind, string>>; /** repo paths the failing output names (ownership-first eject) */ failingFiles?: string[] }
 
 /** The batch receipt of a passing combined check (op-direct-land-v2 LAND_BATCH_RECEIPT). `checks` names what passed. */
-export interface LandReceipt { lane?: 'individual'; main: string; commit: string; prs: Record<string, string>; checks: string }
+export interface LandReceipt { lane?: 'individual'; /** what had no result when this train landed (UNMEASURED-DOES-NOT-HOLD) */ unmeasured?: string; main: string; commit: string; prs: Record<string, string>; checks: string }
 
 /** A host of the check pool. `spot` = interruptible: a preempted shard there is unmeasured, never red. */
 export interface PoolHost { host: string; spot: boolean }
-export interface ShardResult { failingTests?: string[]; infra?: boolean; priorUnmeasured?: { host: string; rc: number }[]; verdict: CheckVerdict | 'preempted'; detail: string; signature?: string; measuredHost?: string; failingFiles?: string[] }
+export interface ShardResult { failingTests?: string[]; infra?: boolean; /** the host was refused only because its slots were all taken */ slotsFull?: boolean; priorUnmeasured?: { host: string; rc: number }[]; verdict: CheckVerdict | 'preempted'; detail: string; signature?: string; measuredHost?: string; failingFiles?: string[] }
 
 /** REVIEW-REFUSAL-NOT-REVIEWER: the review port's first finding when the review mix has no usable reviewer (every tier blocked). */
 export const REVIEWER_SUPPLY_EMPTY = 'reviewer-supply-empty';
@@ -136,7 +138,11 @@ export interface TrainPorts {
   /** GREEN-OUTLIVES-MAIN: the car's check on `from` still answers on `to` (kit/receipt-carry). Absent = any main move re-checks. */
   covers?(car: Car, from: string, to: string): boolean;
   /** LAND-SYSTEM-SHARE: percent of PR numbers this system may land now (absent = 100). */
-  systemSharePct?(): number;
+  systemSharePct?(car?: Car): number;
+  /** SYSTEM-LANDS-NAMED-KINDS: the kinds of this PR that the system may not land yet (absent = none). */
+  unnamedKinds?(car: Car): string[] | 'unread';
+  /** SYSTEM-LANDS-LEFT: landings the system may still make · a PR that already took one is not refused (absent = no count). */
+  landsLeft?(pr: number, car?: Car): number;
   now(): number;
   /** Run ledger line (one JSON object per event). */
   ledger(event: Record<string, unknown>): void;
@@ -145,7 +151,7 @@ export interface TrainPorts {
   // ── v2 ──
   /** Map-reduce check shards: the pool and one shard run on one host. Absent = the combined check() port. */
   shards?: {
-    health?: ReturnType<typeof import('./shard-health.js').trainShardHealth>;
+    health?: Pick<ReturnType<typeof import('./shard-health.js').trainShardHealth>, 'blocked' | 'fail'> & { slotFullMin?: number };
     capable?(kind: ShardKind, hosts: PoolHost[]): PoolHost[];
     pool(): Promise<PoolHost[]>; ratchetPool?(cars: readonly Car[]): PoolHost[]; run(shard: ShardKind, host: PoolHost, commit: string, main: string, cars: readonly Car[], signal?: AbortSignal, gates?: readonly string[], excluded?: ReadonlySet<string>): Promise<ShardResult> };
   /** Same tree (speculation is reused only when main moved to exactly the train it was built on). Absent = no speculation. */
@@ -163,6 +169,8 @@ export interface TrainPorts {
    *  (policy verify.read_retries × verify.read_retry_sec) before it sends anything back (TRAIN-VERIFY-RECEIPT-TRANSIENT). */
   /** `reviewFail` = LAND-REVIEW-FAIL-BLOCKS-AT-MERGE: the admission re-read blocks the exact head on a review FAIL (the car parks). */
   verifyReceipt?(car: Car): Promise<{ reviewRequired: boolean; head?: string; receipt?: string; boarding?: Car['boarding'] } | { why: string; reboard?: { to: string | null }; transient?: boolean; reviewFail?: true }>;
+  /** TRAIN-WAITS-OUT-GITHUB: how long GitHub still answers nobody (the governor's cooldown), 0 = it answers. */
+  readPauseMs?(): number;
   /** Wait this long (live: a timer · sims: the virtual clock) — absent = a real timer. */
   wait?(ms: number): Promise<void>;
   /** Whether to defer the security review until after landing. */
@@ -228,7 +236,7 @@ export interface TrainRunResult {
   kpis: ReturnType<typeof trainKpis>;
 }
 
-type Current = Probe & CheapStage & { failingTests?: string[]; infra?: boolean; id: number; main: string; commit: string | null; sig?: string; measuredRed?: { signature: string; hosts?: CheckResult['redHosts'] }; isolation?: boolean; failingFiles?: string[]; fresh?: boolean };
+type Current = Probe & CheapStage & { failingTests?: string[]; unmeasured?: string; infra?: boolean; id: number; main: string; commit: string | null; sig?: string; measuredRed?: { signature: string; hosts?: CheckResult['redHosts'] }; isolation?: boolean; failingFiles?: string[]; fresh?: boolean };
 interface Speculation { probe: Probe; base: Current; built: Awaited<ReturnType<TrainPorts['build']>>; result: Promise<CheckResult>; mainAfter?: string }
 
 /** The handlers bound to one run's state (exported for the graph runner registry and tests). */
@@ -330,15 +338,42 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
   /** cars key → unmeasured re-checks spent (policy check.unmeasured_keep_bundle) */
   const againSpent = new Map<string, number>();
   const isSecurity = (car: Car) => fast ? !eligible(car) : ports.securityRequired?.(car) === true;
+  const sleep = (ms: number): Promise<void> => ports.wait ? ports.wait(ms) : new Promise<void>((r) => setTimeout(r, ms));
+  /** TRAIN-WAITS-OUT-GITHUB (12-23 01:12–01:27Z: GitHub was closed until 01:26:44; a train that had just passed its type check re-read six
+   *  cars one after another, 3 × 45 s each, and sent all six back to the start at 01:27:56). One train waits at most
+   *  `verify.read_pause_max_min` in all; a longer pause is the old way: retries, then back to the queue. */
+  /** What one train has waited for its reads: the pauses in ms, and the re-reads. They are the train's, not each car's: an outage is one, and
+   *  six cars waited 15 min for it in turn. A run builds several trains; each starts with nothing spent (0 = the cars before a train). */
+  const readWaits = new Map<number, { paused: number; rereads: number; tooLong?: number }>();
+  const waitOutGithub = async (car: Car, spent: { paused: number; tooLong?: number }): Promise<boolean> => {
+    const left = ports.readPauseMs?.() ?? 0, max = (policy.verify?.readPauseMaxMin ?? 0) * 60_000;
+    if (left <= 0) return false;
+    const until = ports.now() + left;
+    // A pause that was too long when it was first seen stays too long: the re-reads take minutes, and what is left of it shrinks below the limit.
+    if (until <= (spent.tooLong ?? 0)) return false;
+    if (spent.paused + left > max) { spent.tooLong = until; return false; }
+    spent.paused += left;
+    ports.ledger({ event: 'train.read-pause', pr: car.pr, until: new Date(until).toISOString(), why: 'GitHub answers nobody until then; the train goes on from here' });
+    while (!signal?.aborted && ports.now() < until) await sleep(Math.min(30_000, until - ports.now()));
+    return true;
+  };
   /** TRAIN-VERIFY-RECEIPT-TRANSIENT (12-08 18:15 KST: a GREEN 7-car train went back whole — every car «Pull request commit could not be
    *  verified» in the same 20 s, a read outage, not 7 facts): a transient read is re-read on the policy's retries before it counts. */
   const verifyCar = async (car: Car): ReturnType<NonNullable<TrainPorts['verifyReceipt']>> => {
     const retries = policy.verify?.readRetries ?? 0;
     const waitMs = (policy.verify?.readRetrySec ?? 0) * 1000;
+    if (signal?.aborted) return { why: 'the train was stopped before this car was read', reboard: { to: car.head }, transient: true };
+    const train = current?.id ?? 0, spent = readWaits.get(train) ?? { paused: 0, rereads: 0 };
+    readWaits.set(train, spent);
     let result = await ports.verifyReceipt!(car);
-    for (let i = 0; i < retries && 'why' in result && result.transient; i++) {
-      ports.ledger({ event: 'train.verify-retry', pr: car.pr, attempt: i + 1, why: result.why });
-      await (ports.wait ? ports.wait(waitMs) : new Promise<void>((r) => setTimeout(r, waitMs)));
+    while ('why' in result && result.transient && !signal?.aborted) {
+      // a read that GitHub refuses until a known time costs no re-read, and waits also when the re-reads are spent
+      if (!await waitOutGithub(car, spent)) {
+        if (spent.rereads >= retries) break;
+        ports.ledger({ event: 'train.verify-retry', pr: car.pr, attempt: ++spent.rereads, why: result.why });
+        await sleep(waitMs);
+      }
+      if (signal?.aborted) break;
       result = await ports.verifyReceipt!(car);
     }
     return result;
@@ -354,16 +389,67 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
     return true;
   };
   const combined = createTrainCheck(ports, () => policy, signal);
-  const runCheck = async (commit: string, main: string, cars: readonly Car[], isolation: boolean, offset = 0, carry = true): Promise<CheckResult> => {
+  /** Every failure this red names is a type error in code: no test, ratchet, build or option error among them. */
+  const typesOnly = (signature?: string): boolean => {
+    try {
+      const all = JSON.parse(signature ?? '') as unknown[], rows = (all[0] === 'tsc' ? [all] : all) as [string, number, string[]][];
+      return rows.length > 0 && rows.every(([kind, , lines]) => kind === 'tsc' && lines.length > 0 && lines.every(l => TRAIN_CODE_TS_ERROR.test(l)));
+    } catch { return false; }
+  };
+  /** UNMEASURED-DOES-NOT-HOLD: another host was tried and there is still no result. The car is not held for that; what was not measured
+   *  is named for the checks of main after landing. A running check, a stopped run and a look at main itself are not that. */
+  // cars of a combined check that was red in this run: until the red is pinned on one of them, a missing result clears none of them
+  const reddened = new Set<string>();
+  const carKey = (c: Car) => `${c.pr}:${c.head}`;
+  /** cars key → hosts that gave this train no result */
+  const silentHosts = new Map<string, Set<string>>();
+  const landsUnmeasured = (cars: readonly Car[], what: string, detail: string, commit?: string): boolean => {
+    if (!policy.check.unmeasuredLands || !cars.length || signal?.aborted || cars.some(c => reddened.has(carKey(c)))) return false;
+    ports.ledger({ event: 'train.unmeasured-lands', what, cars: head(cars), heads: cars.map(c => c.head), ...(commit ? { commit } : {}), detail: detail.slice(0, 300) });
+    return true;
+  };
+  const runCheck = async (commit: string, main: string, cars: readonly Car[], isolation: boolean, offset = 0, carry = true, last = false): Promise<CheckResult> => {
+    const secondDone = () => (againSpent.get(head(cars).join(',')) ?? 0) >= (policy.check.unmeasuredKeepBundle ?? 0);
+    let r = await measureCheck(commit, main, cars, isolation, offset, carry);
+    // a last look (new head, new main tip) has no later check to rely on: it asks another host itself
+    if (last && (r.verdict === 'unmeasured' || r.verdict === 'red' && r.unmeasured) && !r.waiting && !r.infra && !signal?.aborted)
+      r = await measureCheck(commit, main, cars, isolation, offset + policy.check.shards.length, carry);
+    if (r.verdict === 'red' && policy.check.unmeasuredLands && cars.length && typesOnly(r.signature)) {
+      // the same type errors on main without these cars are not theirs: the train goes on and main is repaired beside it
+      let m = mainChecked.get(main);
+      if (!m) {
+        const x = await measureCheck(main, main, [], isolation, 0, false);
+        mainChecked.set(main, m = { verdict: x.verdict, sig: x.signature ?? x.detail });
+        ports.ledger({ event: 'train.main-probe', main, verdict: x.verdict, sameSignature: m.sig === r.signature });
+      }
+      if (signal?.aborted || m.verdict !== 'red' || m.sig !== r.signature) return r;
+      // main's type errors say nothing about the gates: a missing answer of theirs gets the train's second check first, as below
+      if (r.unmeasured && !last && !secondDone()) return { ...r, verdict: 'unmeasured', signature: r.unmeasured, detail: r.unmeasured };
+      if (r.unmeasured && !landsUnmeasured(cars, 'gates', r.unmeasured, commit)) return r;
+      ports.ledger({ event: 'train.main-types-red', main, cars: head(cars), commit, signature: r.signature!.slice(0, 300) });
+      return { ...r, verdict: 'green', signature: '', detail: `main has the same type errors · ${r.detail}` };
+    }
+    // green, but one part of it has no result (TRAIN-GATES-WITHOUT-TYPES)
+    if (r.verdict === 'green' && r.unmeasured) return landsUnmeasured(cars, 'types', r.unmeasured, commit) ? r : { ...r, verdict: 'unmeasured', signature: r.unmeasured };
+    // an infrastructure fault was already checked again on another host; any other missing result gets the train's second check first
+    if (r.verdict === 'unmeasured' && !r.waiting && !last && !r.infra && !secondDone()) return r;
+    return r.verdict === 'unmeasured' && !r.waiting && landsUnmeasured(cars, 'check', r.detail, commit)
+      ? { ...r, verdict: 'green', infra: false, signature: '', unmeasured: r.detail.slice(0, 200), detail: `not measured before landing · ${r.detail}` } : r;
+  };
+  const measureCheck = async (commit: string, main: string, cars: readonly Car[], isolation: boolean, offset: number, carry: boolean): Promise<CheckResult> => {
     const quick = fast && cars.every(eligible) ? fast : undefined;
     // Pooled checks already rehost the failed shard. Fast checks run one remote command.
     if (!quick && ports.shards) return combined(commit, main, cars, isolation, offset, carry);
-    const excluded = new Set(policy.check.avoidHosts);
+    const silent = silentHosts.get(head(cars).join(','));
+    const excluded = new Set([...policy.check.avoidHosts ?? [], ...silent ?? []]);
     const measure = () => quick ? quick.check(commit, main, cars, signal, excluded)
       : ports.check(commit, main, cars, { isolation, signal, excluded });
     const fault = (r: CheckResult) => r.verdict !== 'green' && (r.infra || infraRedOf(r.detail + ' ' + (r.signature ?? ''), policy));
     const first = await measure();
-    if (first.waiting || !fault(first)) return first;
+    if (first.waiting || !fault(first)) {
+      if (first.verdict === 'unmeasured' && first.measuredHost) silentHosts.set(head(cars).join(','), new Set([...silent ?? [], first.measuredHost]));
+      return first;
+    }
     const from = first.measuredHost ?? first.redHosts?.tsc;
     if (from) excluded.add(from);
     const exhausted: CheckResult = { verdict: 'unmeasured', infra: true, detail: first.detail };
@@ -574,13 +660,14 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
             let r: ShardResult | 'timeout';
             const pretsc = freshness.pretsc(car, commit, main, signal ? AbortSignal.any([signal, ac.signal]) : ac.signal);
             try { r = await Promise.race([pretsc, wall]); }
-            catch (e) { hold(car, `freshness unavailable · ${String(e).slice(0, 300)}`, false, true); return null; }
+            catch (e) { if (landsUnmeasured([car], 'pre-tsc', String(e), commit)) return car; hold(car, `freshness unavailable · ${String(e).slice(0, 300)}`, false, true); return null; }
             finally { if (timer) clearTimeout(timer); }
             if (signal?.aborted) { await pretsc; return null; }
             if (r === 'timeout' || (r.verdict !== 'green' && r.verdict !== 'red' && /\brc=124\b/.test(r.detail))) {
               ac.abort();
               const sec = Math.round((ports.now() - startedAt) / 1000);
               ports.ledger({ event: 'train.pretsc-timeout', pr: car.pr, head: car.head, sec, capSec: policy.freshness.pretscTimeoutSec, ...(r === 'timeout' ? { by: 'train-wall' } : { by: 'runner', detail: r.detail.slice(0, 300) }) });
+              if (landsUnmeasured([car], 'pre-tsc', 'timeout', commit)) return car;
               hold(car, `pretsc-timeout · ${r === 'timeout' ? `no answer in ${policy.freshness.pretscTimeoutSec} s` : r.detail.slice(0, 300)} · retry later`, false, true);
               return null;
             }
@@ -589,6 +676,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
               return null;
             }
             if (r.verdict !== 'green') {
+              if (landsUnmeasured([car], 'pre-tsc', r.detail, commit)) return car;
               hold(car, `freshness pre-tsc unmeasured · ${r.detail}`, false, true);
               return null;
             }
@@ -805,8 +893,10 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
       count(r);
       c.waiting = r.waiting;
       c.carriedFrom = r.carriedFrom;
+      c.unmeasured = r.unmeasured;
       c.infra = r.infra;
       c.sig = r.signature ?? r.detail;
+      if (r.verdict === 'red' && c.cars.length > 1) for (const car of c.cars) reddened.add(carKey(car));
       if (r.verdict === 'red') c.failingTests = r.failingTests?.length ? r.failingTests : redFailKey(c.sig, []);
       if (r.verdict === 'red' && r.signature) c.measuredRed = { signature: r.signature, hosts: r.redHosts };
       const frame = /(?:^|[\s("'\\/])((?:src|scripts|test|apps|graphs)\/[\w./-]+\.[\w]+)(?=[:(]\d+)/m.exec(r.detail + ' ' + c.sig)?.[1];
@@ -830,31 +920,26 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
       const c = current!;
       if (ports.verifyReceipt) {
         const updated: Car[] = [];
-        let invalid = false;
+        let removedInvalid = false;
         const before = new Map(c.cars.map((car) => [car.pr, car.head]));
         for (const car of c.cars) {
           const result = await verifyCar(car);
           if ('why' in result && landedByOther(car, result, c.id)) continue;
           if ('why' in result) {
-            invalid = true;
+            removedInvalid = true;
             if (result.reboard) {
               out.sentBack.push({ pr: car.pr, why: `reboard-wait: ${result.why}` });
               ports.ledger({ event: 'train.reboard-wait', pr: car.pr, from: car.head, to: result.reboard.to, why: result.why });
             } else if (result.reviewFail) parkReviewFail(car, result.why);
             else hold(car, result.why, false, true);
           } else if (result.reviewRequired && !car.reviewRequired) {
-            invalid = true;
+            removedInvalid = true;
             out.sentBack.push({ pr: car.pr, why: 'review required after receipt revalidation' });
           } else updated.push({ ...car, head: result.head ?? car.head, receipt: result.receipt ?? car.receipt, boarding: result.boarding ?? car.boarding });
         }
-        if (invalid) {
-          for (const car of updated) out.sentBack.push({ pr: car.pr, why: 'bundle changed during receipt revalidation' });
-          dropSpeculation('receipt revalidation failed');
-          return ok({ landed: 0, cars: c.cars.length });
-        }
         if (!updated.length) { dropSpeculation('every car landed by another lane'); return ok({ landed: 0, cars: 0 }); }
-        if (updated.length !== c.cars.length) { dropSpeculation('a car landed by another lane'); c.cars = updated; }
-        if (updated.some((car) => car.head !== before.get(car.pr))) {
+        if (updated.length !== c.cars.length && !removedInvalid) { dropSpeculation('a car landed by another lane'); c.cars = updated; }
+        if (removedInvalid || updated.some((car) => car.head !== before.get(car.pr))) {
           const built = await ports.build(c.main, updated);
           if (!built.commit || built.merged.length !== updated.length || built.conflicts.length) {
             for (const car of updated) out.sentBack.push({ pr: car.pr, why: 'could not rebuild bundle after head changed' });
@@ -863,8 +948,9 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
           }
           const same = !updated.every(eligible) && ports.sameTree ? await ports.sameTree(c.commit!, built.commit) : false;
           if (!same) {
-            const checked = await runCheck(built.commit, c.main, built.merged, c.isolation !== false, 0, false);
+            const checked = await runCheck(built.commit, c.main, built.merged, c.isolation !== false, 0, false, true);
             c.carriedFrom = checked.carriedFrom;
+            c.unmeasured = checked.unmeasured;
             count(checked);
             ports.ledger({ event: 'train.check', run: runTag, train: c.id, commit: built.commit, verdict: checked.verdict, cars: head(built.merged), isolation: c.isolation !== false, detail: checked.detail.slice(0, 400), revalidated: true });
             if (checked.verdict !== 'green') {
@@ -877,7 +963,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
           c.commit = built.commit;
         }
       }
-      let receipt: LandReceipt = { main: c.main, commit: c.commit!, prs: Object.fromEntries(c.cars.map((car) => [String(car.pr), car.head])), checks: c.cars.every(eligible) ? FAST_CHECKS : c.isolation === false ? 'ratchet+tsc (scene-only train · isolation skipped)' : 'ratchet+tsc+isolation' };
+      let receipt: LandReceipt = { main: c.main, commit: c.commit!, prs: Object.fromEntries(c.cars.map((car) => [String(car.pr), car.head])), checks: c.cars.every(eligible) ? FAST_CHECKS : c.isolation === false ? 'ratchet+tsc (scene-only train · isolation skipped)' : 'ratchet+tsc+isolation', ...(c.unmeasured ? { unmeasured: c.unmeasured } : {}) };
       let landed = 0;
       for (const [index, car] of c.cars.entries()) {
         if (ports.verifyReceipt) {
@@ -907,8 +993,9 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
             if (tip !== receipt.main && !rest.every(x => ports.covers?.(x, receipt.main, tip))) {
               const built = await ports.build(tip, rest);
               if (!built.commit || built.merged.length !== rest.length) return { landed: false, held: true, stopTrain: true, detail: 'New main conflicts with train' };
-              const checked = await runCheck(built.commit, tip, rest, !trainSkipsIsolation(rest, policy), 0, false);
+              const checked = await runCheck(built.commit, tip, rest, !trainSkipsIsolation(rest, policy), 0, false, true);
               c.carriedFrom = checked.carriedFrom;
+              c.unmeasured = checked.unmeasured;
               count(checked);
               ports.ledger({ event: 'train.tip-recheck', main: tip, commit: built.commit, cars: head(rest), verdict: checked.verdict, detail: checked.detail });
               if (checked.verdict !== 'green') {
@@ -916,7 +1003,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
                 revisiting = true;
                 return { landed: false, held: true, detail: checked.detail };
               }
-              receipt = { ...receipt, main: tip, commit: built.commit, prs: Object.fromEntries(rest.map(x => [x.pr, x.head])) };
+              receipt = { ...receipt, unmeasured: checked.unmeasured, main: tip, commit: built.commit, prs: Object.fromEntries(rest.map(x => [x.pr, x.head])) };
             }
           }
           const windowOpen = () => missionLandingWait(c.cars.slice(index), policy, ports.now()) === null && (!beforeLand || beforeLand());
@@ -944,7 +1031,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
         }
         else if (r.shadow) out.sentBack.push({ pr: car.pr, why: r.detail, park: { head: car.head, until: Infinity } });
         else if (r.unproven) out.sentBack.push({ pr: car.pr, why: r.detail, park: { head: car.head, backoff: true } }); // unparked, the queue would retake it at once
-        else if (r.held) out.sentBack.push({ pr: car.pr, why: `land held (transport): ${r.detail.slice(0, 200)}` });
+        else if (r.held) out.sentBack.push({ pr: car.pr, park: { head: car.head, backoff: true, transport: true }, why: `land held (transport): ${r.detail.slice(0, 200)}` });
         else {
           // A stale-base refusal goes to the repair hook (smart merge) when it is there; taken = back to the queue, not refused.
           const rep = ports.repair && /stale[- ]base/i.test(r.detail) ? await ports.repair(car, 'stale-base', r.detail).catch((e: unknown) => ({ requested: false, note: String(e) })) : null;
@@ -973,7 +1060,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
         }
         if (r.guardInfra) return ok({ landed, cars: c.cars.length });
         if (r.stopTrain) {
-          for (const later of c.cars.slice(index + 1)) out.sentBack.push({ pr: later.pr, why: 'Train stopped before this car could land' });
+          for (const later of c.cars.slice(index + 1)) out.sentBack.push({ pr: later.pr, infra: true, park: { head: later.head, backoff: true }, why: 'Train stopped before this car could land' });
           dropSpeculation('train stopped');
           return ok({ landed, cars: c.cars.length });
         }

@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: COMPARE-READS-THE-WHOLE-VERDICT
+    module: src/ux-sim/sim-world/land/compare-reads-the-whole-verdict.ts

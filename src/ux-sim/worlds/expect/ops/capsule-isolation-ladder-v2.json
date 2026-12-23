@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CAPSULE-ISOLATION-LADDER-V2": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Parent resolves L0-L3 from ops-value floors with clamping and fail-closed unknown tags, passes workspace in ElanWorkdirContract, enforces tool/snapshot boundaries at the body, and refuses L3 in subagent batches."
+    }
+  }
+}

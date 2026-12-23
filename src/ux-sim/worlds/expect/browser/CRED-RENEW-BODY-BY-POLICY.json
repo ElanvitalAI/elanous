@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/CRED-RENEW-BODY-BY-POLICY": {
+      "expect": "green",
+      "greenSince": "CRED-RENEW-BODY-BY-POLICY",
+      "reason": "Synthetic expiry uses the configured body order and records recipe repair with handoff."
+    }
+  }
+}

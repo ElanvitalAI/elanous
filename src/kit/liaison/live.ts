@@ -109,11 +109,9 @@ export function writeSituation(
     // RES-MAINT-WINDOW-ON-BOARD: «정비 N · 복귀 HH:MM» from the world rows the guardian maintenance tick writes (fail-open: unread → no segment)
     let maintenance: Situation['maintenance'] = null;
     try {
-      const rl = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
-      const { foldWorld } = require('../../resource-ledger/world-registry.js') as typeof import('../../resource-ledger/world-registry.js');
+      const { readWorldView } = require('../../resource-ledger/room-view.js') as typeof import('../../resource-ledger/room-view.js');
       const { maintStateOf } = require('../../guardian-agent/maintenance.js') as typeof import('../../guardian-agent/maintenance.js');
-      const events = options.resourceLedger ? rl.readResourceLedger(options.resourceLedger) : rl.readResourceLedger();
-      const out = foldWorld(events, new Date(tp.now)).actors.flatMap(a => {
+      const out = readWorldView(options.resourceLedger, new Date(tp.now)).actors.flatMap(a => {
         if (a.kind !== 'host' || !a.host) return [];
         const m = maintStateOf(a.meta);
         return m.phase === 'pool' ? [] : [{ host: a.host, phase: m.phase, until: m.windowEnd ?? null }];
@@ -182,7 +180,7 @@ export function writeSituation(
       return out;
     })();
     // PR-INVENTORY-KPI: the «PR 재고» stage (A = TC) — the PR triage's last inventory (land-graph/pr-triage.json) · absent / stale → null each
-    let inventory: import('../pr-aging/inventory.js').PrInventoryMeasures = { openPrInventory: null, prAgeP90H: null, draftStale24h: null, redFailUntouched4h: null };
+    let inventory: import('../pr-aging/inventory.js').PrInventoryMeasures = { openPrInventory: null, prAgeP90H: null, draftStale24h: null, redFailUntouched4h: null, passedWaiting1h: null };
     try {
       const inv = require('../pr-aging/inventory.js') as typeof import('../pr-aging/inventory.js');
       inventory = inv.readInventoryMeasures(join(stateRoot, 'land-graph', 'pr-triage.json'), Number.isFinite(nowMs) ? nowMs : Date.now());
@@ -210,7 +208,7 @@ export function unmeasuredKpiRx(stateRoot: string, situation: Readonly<Record<st
     if (!map) return 0;
     const p = el.loadElanLedgerPolicy(); const file = el.rxPath(stateRoot, 'kpi-tree', {}, p);
     const measureOf = new Map(map.kpiTree.stages.map(st => [st.kpi, st.measure]));
-    el.sweepRxFile(file, now, kpi => { const m = measureOf.get(kpi); const v = m ? situation[m] : null; return typeof v === 'number' && Number.isFinite(v) ? v : null; }, p);
+    el.sweepRxFile(file, now, kpi => { const m = measureOf.get(kpi); const v = m ? situation[m] : null; return typeof v === 'number' && Number.isFinite(v) ? v : null; }, p, el.fileProbe(stateRoot));
     return el.appendRxOnce(file, el.unmeasuredRx(map.kpiTree.stages, m => situation[m], now, p)).length;
   } catch { return 0; }
 }

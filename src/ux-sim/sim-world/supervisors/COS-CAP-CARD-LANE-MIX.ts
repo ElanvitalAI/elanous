@@ -3,7 +3,9 @@
 // lane (graphs/loop-agents/gate-desk/agent.yaml queue = Σ lanes.queued: pregate ⊕ pr-facts ⊕ sim-scene) and the board read that sum
 // as pregate demand. Contract: a stage with its own desk lane reads queue · running · needSlots from that lane; the card's need is the
 // lane's needSlots. Real parts: deskLaneDemand (the live reader's parse) → foldPipelineBoard → decideStageCapacity. No shadow path.
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendRow, readRows, type OpMail } from '../../../kit/op-phase/live.js';
+import { livePipelineBoard, stageCapacityStep } from '../../../kit/pipeline/live.js';
 import { join, resolve } from 'node:path';
 import { decideStageCapacity, foldPipelineBoard, parsePipelineContract, type BoardSources } from '../../../kit/pipeline/index.js';
 import { deskLaneDemand } from '../../../kit/pipeline/live.js';
@@ -43,6 +45,34 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (stage?.demand?.queue !== 21) return simWorldFailure(`board pregate queue ${stage?.demand?.queue} ≠ lane 21`, 'the board read the whole desk queue');
     if (!card || card.needSlots === undefined || Math.abs(card.needSlots - LANE_NEED) > TOLERANCE) return simWorldFailure(`card need ${card?.needSlots ?? 'none'} not within ±${TOLERANCE} of lane ${LANE_NEED}`, card?.why ?? 'no OP card');
     if (/\b(91|46)\b/u.test(card.why)) return simWorldFailure('card names the desk-queue need', card.why);
+    // Exercise the shipped tick and its real state readers, not just the pure decision helper above.
+    for (const variant of ['mixed', 'read-failure', 'empty'] as const) {
+      const root = join(ctx.universeRoot, `cos-card-${variant}`);
+      mkdirSync(join(root, 'gate-desk'), { recursive: true });
+      mkdirSync(join(root, 'loop-agents', 'guardian'), { recursive: true });
+      writeFileSync(join(root, 'loop-agents', 'guardian', 'stage-slots.json'), JSON.stringify(src.slots));
+      const scalePath = join(root, 'gate-desk', 'last-scale.json');
+      if (variant === 'read-failure') mkdirSync(scalePath, { recursive: true });
+      else writeFileSync(scalePath, JSON.stringify(variant === 'mixed' ? LAST_SCALE : { at: at(-1), lanes: [{ lane: 'pregate', queued: 0, running: 0, needSlots: 0 }] }));
+      let readFailure: string | null = null;
+      try { readFileSync(scalePath, 'utf8'); } catch (e) { readFailure = String(e); }
+      for (const m of [-35, -25, -15, -5]) appendRow(root, { v: 1, id: `capacity-${variant}-${m}`, type: 'capacity', at: at(m), by: 'GATE-DESK', why: 'sim', actor: 'GATE-DESK', phase: 'NORMAL', fields: { queue: variant === 'empty' ? 0 : 91, running: 8, executed: 10, failed: 0 }, knobs: {} });
+      const liveStage = livePipelineBoard(root, T0)?.stages.find(s => s.id === 'pregate');
+      const mails: OpMail[] = [];
+      const lines = stageCapacityStep(root, new Date(T0), { mail: m => { mails.push(m); return mails.length; } });
+      const actualCard = mails.find(m => m.key.startsWith('pipeline-capacity:pregate:')) ?? null;
+      const recordedCard = readRows(root).find(r => r.type === 'op-card' && r.of === 'stage-capacity:pregate') ?? null;
+      const match = actualCard?.body.match(/레인 필요 슬롯 \+([\d.]+)/u);
+      const need = match ? Number(match[1]) : null;
+      const pass = variant === 'mixed' ? liveStage?.demand?.queue === 21 && need !== null && Math.abs(need - 2.5) <= 3 && need !== 91 && recordedCard !== null
+        : variant === 'read-failure' ? actualCard !== null && recordedCard !== null && readFailure !== null
+          : liveStage?.demand?.queue === 0 && actualCard === null && recordedCard === null;
+      // injectionReadFailure is measured by the harness; the product tick itself suppresses this error.
+      ctx.recorder.event('cos.pipeline.live-card', { variant, input: variant === 'mixed' ? LAST_SCALE : variant, lane: liveStage?.lane ?? null, card: actualCard, recordedCard, lines, injectionReadFailure: readFailure, pass });
+      if (!pass && variant === 'mixed') return simWorldFailure('U1 real tick card does not match pregate lane', JSON.stringify({ liveStage, actualCard, recordedCard, lines }));
+      if (!pass && variant === 'read-failure') return simWorldFailure('E1 read-failure card or injected failure missing', JSON.stringify({ actualCard, recordedCard, readFailure, lines }));
+      if (!pass && variant === 'empty') return simWorldFailure('E1 empty queue result differs', JSON.stringify({ liveStage, actualCard, recordedCard, lines }));
+    }
     return { ok: true };
   },
 }];

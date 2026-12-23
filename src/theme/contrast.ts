@@ -1,4 +1,4 @@
-import { hexToRgb } from '../expression/color.js';
+import { hexToRgb } from '../expression/hex.js';
 
 /** WCAG 2.x normal-text minimum contrast ratio. */
 export const WCAG_NORMAL_TEXT_CONTRAST_RATIO = 4.5;

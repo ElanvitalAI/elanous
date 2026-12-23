@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CAPSULE-GATEWAY-BRAIN-PROBE": {
+      "expect": "red",
+      "reason": "Partial evidence: a gateway with no selected brain waits; transport and fallback remain unproved.",
+      "redReason": "Gateway capability probe and real worker fallback remain unproved"
+    }
+  }
+}

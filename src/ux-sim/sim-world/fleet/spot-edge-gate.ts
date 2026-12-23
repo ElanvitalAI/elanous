@@ -161,7 +161,7 @@ export async function observeEdgeI(seed: number) {
     async *chat() { yield 'FB'; }, async *streamChat(): AsyncGenerator<LLMStreamEvent> { yield { type: 'text', delta: 'FB' }; } } as unknown as LLMProvider;
   const turn = async (fetchImpl: (n: number) => Response | Promise<Response>, token: () => string) => {
     let calls = 0; const logs: string[] = [];
-    const p = makeHqRelayProvider('claude', { url: () => `http://relay-sim-${seed}:7841`, token, now: () => t, downForMs: 60_000, turnTimeoutMs: () => 5_000,
+    const p = makeHqRelayProvider('claude', { url: () => `http://relay-sim-${seed}:7841`, token, now: () => t, downForMs: 60_000, restartWaitMs: 0, turnTimeoutMs: () => 5_000,
       fallback: async () => ({ provider: fbProvider, model: 'fb' }), log: (e) => logs.push(e),
       fetch: (async () => fetchImpl(calls++)) as unknown as typeof fetch });
     let out = '';
@@ -170,7 +170,7 @@ export async function observeEdgeI(seed: number) {
   };
   // ① HQ cut mid-turn (no done frame) once → retried once → answered by the relay
   const cut = await turn(n => (n === 0 ? ndjson([{ admitted: { ref: 'x' } }, { event: { type: 'text', delta: 'half' } }]) : okTurn('R')), () => 'tok');
-  // ② relay unreachable → fallback now · skipped inside its window (no call) · tried again after it
+  // ② relay unreachable, the wait for a swap over → fallback · skipped inside its window (no call) · tried again after it
   const down1 = await turn(() => { throw new TypeError('fetch failed: ECONNREFUSED'); }, () => 'tok');
   t += 30_000; const down2 = await turn(() => okTurn('R'), () => 'tok');
   t += 61_000; const down3 = await turn(() => okTurn('R'), () => 'tok');

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REVIEW-OBSERVE-STALE-SCALE
+    module: src/ux-sim/sim-world/supervisors/review-observe-stale-scale.ts

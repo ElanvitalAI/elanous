@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-98F7731B2FC7D707F353-343": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-RECOVERY-98F7731B2FC7D707F353-343",
+      "reason": "One hot review wait with an empty review room opens incident 98F7731B2FC7D707F353 once. Three later checks of the same open shortage keep count 1 and observation 3, so no structural cell is minted."
+    }
+  }
+}

@@ -66,6 +66,12 @@ antigens:
     first_aid: { action: supply-next-brain, undo: discard-receipt, grade: auto }
     inject: "The preferred brain has no usable lease"
     owner: GUARDIAN
+  - id: dr.readiness
+    zone: ledger
+    normal: "No measured disaster recovery item is blocked on the Guardian situation board."
+    door: "src/guardian-agent/pulse.ts runResidentPulse → situationBoard"
+    first_aid: { action: guardian-board-ladder, undo: none, grade: signal-only }
+    owner: GUARDIAN
   - id: supply.launch-without-receipt
     zone: supply
     normal: "a supply-gated fleet launch carries a matching issued receipt, not only a requisition ID"
@@ -244,8 +250,8 @@ antigens:
   - id: doctor.disk-full
     zone: host
     normal: "Host disk has policy-required free space"
-    door: "guardian host disk probe"
-    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    door: "guardian lease disk-pressure"
+    first_aid: { action: route-away, undo: "Fresh free-space evidence restores route eligibility", grade: auto }
     owner: GUARDIAN
   - id: doctor.mirror-zero-bytes
     zone: host
@@ -316,3 +322,60 @@ vaccines:
     scene: IMMUNE-HEALER-DEAD-BUT-READY-REPLACE
     proof_sha: c01e0f08e900681e62f81513bb44ca46b661121a
     proven_at: "2026-12-21T17:40:45Z"
+  # 0.4.24 installer rows — auto antigens whose healer scene already passed. proof_sha is that landing commit
+  # (an installed package recognizes it from this list; a checkout still requires the commit in history).
+  # supply.launch-without-receipt stays out: its zone is not an immune memory zone, so a row would be skipped.
+  - id: queue-car-stuck-outside-intake
+    signature: { zone: queue, antigen: queue.car-stuck, cause: outside-intake }
+    treatment: { action: promote-to-intake, undo: restore-queue-order }
+    scene: GOAL-IMMUNE-QUEUE-CAR-STUCK-HEAL-PROOF
+    proof_sha: 07c11ac781f95fc6c300fb66dcf176a08320789a
+    proven_at: "2026-12-22T03:30:25Z"
+  - id: fleet-spot-oscillation
+    signature: { zone: host, antigen: fleet.spot-oscillation, cause: snapshot-churn }
+    treatment: { action: reserve-pregate-capacity, undo: expire-reservation }
+    scene: GOAL-IMMUNE-SPOT-OSCILLATION-ANTIGEN-PROOF
+    proof_sha: 15a3ba29cd3743a7b6596782cb2ef926eeff7cd4
+    proven_at: "2026-12-22T02:47:07Z"
+  - id: gh-graphql-quota-exhausted
+    signature: { zone: pr, antigen: gh.graphql-quota, cause: exhausted }
+    treatment: { action: defer-graphql, undo: resume-at-reset }
+    scene: GOAL-IMMUNE-GH-QUOTA-ANTIGEN-PROOF
+    proof_sha: 0de237b28da9400da1b91dcb1ead08168695507b
+    proven_at: "2026-12-22T02:13:28Z"
+  - id: fleet-batch-brain-unleased
+    signature: { zone: hand, antigen: fleet.batch-brain-unleased, cause: no-lease }
+    treatment: { action: supply-next-brain, undo: discard-receipt }
+    scene: GOAL-IMMUNE-HEALER-BATCH-BRAIN-UNLEASED-PROOF
+    proof_sha: 511caf65853f7ccc52d2f117b7d7b8d62820542a
+    proven_at: "2026-12-22T01:27:52Z"
+  - id: loops-supervisor-starved
+    signature: { zone: loop, antigen: loops.supervisor-starved, cause: run-cap }
+    treatment: { action: kill-exact-pid, undo: retry-shed-run-on-next-tick }
+    scene: GOAL-IMMUNE-HEALER-SUPERVISOR-STARVED-PROOF
+    proof_sha: 86217c68c32198c41acb1ccc7204db2598b7f701
+    proven_at: "2026-12-22T00:08:05Z"
+  - id: ledger-card-ownerless
+    signature: { zone: ledger, antigen: ledger.card-ownerless, cause: empty-owner }
+    treatment: { action: assign-owner, undo: none }
+    scene: GOAL-IMMUNE-HEALER-CARD-OWNERLESS-PROOF
+    proof_sha: 22ab0d6042a71dbd1c5bc7cfc8c020dfcccfb439
+    proven_at: "2026-12-22T01:36:15Z"
+  - id: ledger-stale-clamp
+    signature: { zone: ledger, antigen: ledger.stale-clamp, cause: ttl-exceeded }
+    treatment: { action: prune-stage-clamp, undo: rederive-from-current-signals }
+    scene: GOAL-IMMUNE-STALE-CLAMP-HEAL-PROOF
+    proof_sha: 68bdcb139f4c2ed8bbeda653f16cf36490259995
+    proven_at: "2026-12-22T02:21:51Z"
+  - id: pr-pregate-infra-red
+    signature: { zone: pr, antigen: pr.pregate-infra-red, cause: host-unreachable }
+    treatment: { action: rerun-other-host, undo: cancel-replacement }
+    scene: GOAL-IMMUNE-PREGATE-INFRA-RED-HEAL-PROOF
+    proof_sha: 4cd44f820983ae0bdd6016c0b89093309b3adec2
+    proven_at: "2026-12-22T02:12:27Z"
+  - id: loops-trigger-tick-stale
+    signature: { zone: loop, antigen: loops.trigger-tick.stale, cause: tick-over-lock-stale-sec }
+    treatment: { action: kill-exact-pid, undo: "none needed — the next crontab tick (≤ 2 min) runs the full pass" }
+    scene: TRIGGER-TICK-LOCK-SPIRAL
+    proof_sha: f0f9837230fe2d90f82a2ec6dd3938e7fb18e92c
+    proven_at: "2026-12-08T13:45:11Z"

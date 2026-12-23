@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-2965C1C18D3679C523FB-567": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Non-covering GREEN receipts no longer trigger hostDisagreement, and retryHost records Host environment failed pregate only when the desk accepts the regate token."
+    }
+  }
+}

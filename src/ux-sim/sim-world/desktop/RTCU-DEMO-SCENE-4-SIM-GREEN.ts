@@ -51,6 +51,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
               // Reaching UAC proves dispatch reached the next host; never fabricate a pass receipt.
               yield JSON.stringify({ id: 'install', result: 'needs-human', reason: 'uac', ms: 1 });
             },
+            async stop() { return true; },
             async fetch() { throw Error('No frames expected'); },
           };
         },

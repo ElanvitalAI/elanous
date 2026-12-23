@@ -1,3 +1,4 @@
+import { AUTO_PAID_DIR, autoPaidDays } from '../kit/resource-facts/auto-paid.js';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
 
@@ -6,7 +7,9 @@ export const CODEX_LEASE_REMOTE_DIR = '.elanous/remote-parent-credentials/cli-mi
 type Verdict = 'absent' | 'expired' | 'revoked' | 'invalid' | 'ready';
 
 // Self-contained for the SSH probe. Only a verdict and a constrained directory can leave this function.
-function inspectMirror(io: typeof fs, dir: string, account?: string, accessOnly = false): { status: Verdict; home?: string } {
+// MIRROR-REAL-ACCOUNT-NAME: a push without `default` used to write its first account under that name too. Such an entry says so
+// (`aliasOf`); it is never `default`, and a store without it is as good. Nobody named = the first account that was really sent.
+function inspectMirror(io: typeof fs, dir: string, asked?: string, accessOnly = false): { status: Verdict; home?: string; leaseStatus?: 'ready' | 'none' | 'unverified' } {
   const invalid = { status: 'invalid' } as const;
   const read = (file: string) => {
     if (!io.lstatSync(file).isFile()) throw Error();
@@ -15,7 +18,12 @@ function inspectMirror(io: typeof fs, dir: string, account?: string, accessOnly 
   try {
     if (!io.lstatSync(dir).isDirectory()) return invalid;
     const store = read(dir + '/auth.json');
-    const primary = store.providers?.['openai-codex'];
+    const bare = store.providers?.['openai-codex'];
+    // The installer writes the entries in the order they were sent, so the first real one leads.
+    const lead = Object.keys(store.providers || {}).find(key => key === 'openai-codex' ? bare && !bare.aliasOf : key.startsWith('openai-codex:') && store.providers[key]?.source === 'mirror');
+    if (asked === 'default' && lead && (!bare || bare.aliasOf)) return { status: 'absent' };
+    const account = asked || (lead?.startsWith('openai-codex:') ? lead.slice('openai-codex:'.length) : undefined);
+    const primary = asked === 'default' || !lead ? bare : store.providers[lead];
     // Other-provider stores and pod snapshots without CLI bindings have their own login path.
     if (!primary || (primary.lease === undefined && !primary.codexHome && primary.source !== 'mirror')) {
       return io.existsSync(dir + '/codex-default') ? invalid : { status: 'absent' };
@@ -43,7 +51,8 @@ function inspectMirror(io: typeof fs, dir: string, account?: string, accessOnly 
     const cli = read(home + '/auth.json');
     if (cli.auth_mode !== 'chatgpt' || cli.OPENAI_API_KEY || cli.tokens?.refresh_token || cli.tokens?.refreshToken
       || typeof tokens.accessToken !== 'string' || !tokens.accessToken || cli.tokens?.access_token !== tokens.accessToken) return invalid;
-    return { status: 'ready', home };
+    const leaseStatus = lease === undefined ? 'none' : lease.owner && lease.issuedAt <= now ? 'ready' : 'unverified';
+    return { status: 'ready', home, leaseStatus };
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT' && !io.existsSync(dir) ? { status: 'absent' } : invalid;
   }
@@ -70,7 +79,7 @@ export function codexMirrorHomes(home: string, accounts: readonly string[]): { h
   const status: Record<string, Verdict> = {};
   let managed = false;
   for (const account of accounts) {
-    const unlisted = account !== 'default' && providers['openai-codex'] !== undefined && providers['openai-codex:' + account] === undefined;
+    const unlisted = account !== 'default' && Object.keys(providers).some(key => /^openai-codex(?::|$)/u.test(key)) && providers['openai-codex:' + account] === undefined;
     const result = unlisted ? { status: 'absent' as Verdict } : inspectMirror(fs, dir, account);
     status[account] = result.status;
     managed ||= result.status !== 'absent';
@@ -89,16 +98,44 @@ try {
   const accounts = (${runningCodexAccounts.toString()})(fs, homes);
   if (accounts.length) emit("codex_cli_accounts=" + JSON.stringify(accounts));
 } catch {}
+const autoPaid = (${autoPaidDays.toString()})(fs, (process.env.ELANOUS_STATE_DIR || host + "/.elanous") + "/${AUTO_PAID_DIR}");
+if (Object.keys(autoPaid).length) emit("auto_paid=" + JSON.stringify(autoPaid));
 `;
 export const codexAccountsProbe = "node -e 'const fs=require(\"node:fs\"),host=process.env.HOME;const emit=console.log;" + codexAccountsScript.replaceAll("'", "'\\''") + "' 2>/dev/null";
+
+/** Who still signs in with this server's own ~/.codex/auth.json. A plain `codex` reads CODEX_HOME of its shell, or ~/.codex: a verified mirror
+ *  elsewhere does not help it. Remote node source, no single quotes. `copyUse()` = "" when nobody does. Another user's process is not looked at: it has another home. */
+export const nativeCopyUse = `
+const plainShells = [["sh", "-c"], [process.env.SHELL || "bash", "-lc"]];
+const run = (sh, line) => require("node:child_process").spawnSync(sh[0], [sh[1], line], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }); // not-policy: one shell start on the server
+const copyUse = () => {
+  const own = fs.realpathSync(host + "/.codex");
+  const isOwn = dir => { try { return !dir || fs.realpathSync(dir) === own; } catch { return true; } };
+  for (const sh of plainShells) {
+    const r = run(sh, "printf \\"\\\\n%s\\" \\"$CODEX_HOME\\"");
+    if (r.status !== 0 || isOwn(r.stdout.split("\\n").pop())) return "a plain codex call signs in with it";
+  }
+  if (!fs.existsSync("/proc/self/environ")) return run(["sh", "-c"], "ps -axo comm=").stdout.split("\\n").some(c => /(^|\\/)codex$/.test(c.trim())) ? "a codex process is running" : "";
+  for (const pid of fs.readdirSync("/proc").filter(p => /^[0-9]+$/.test(p))) try {
+    if (!fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").split("\\0").some(c => /(^|\\/)codex$/.test(c))) continue;
+    if (isOwn((fs.readFileSync("/proc/" + pid + "/environ", "utf8").split("\\0").find(e => e.startsWith("CODEX_HOME=")) || "").slice(11))) return "a running codex process uses it";
+  } catch { /* gone, or another user */ }
+  return "";
+};`;
 
 const probe = (accessOnly: boolean) => `
 const fs = require("node:fs"), host = process.env.HOME;
 const result = (${inspectMirror.toString()})(fs, host + "/${CODEX_LEASE_REMOTE_DIR}", process.env.ELANOUS_CODEX_ACCOUNT, ${accessOnly});
 const emit = line => fs.writeSync(1, line + "\\n");
 emit("brain_mirror=" + result.status);
+emit("brain_lease=" + (result.status === "ready" ? result.leaseStatus : "unverified"));
 ${codexAccountsScript}
-if (fs.existsSync(host + "/.codex/auth.json")) emit("brain_copy=present");
+if (fs.existsSync(host + "/.codex/auth.json")) {
+  emit("brain_copy=present");
+  ${nativeCopyUse}
+  let used; try { used = copyUse(); } catch { used = "its use could not be read"; }
+  if (used) emit("brain_copy_used=" + used);
+}
 if (result.status === "ready" || result.status === "absent") {
   const env = { ...process.env, CODEX_HOME: result.home || host + "/.codex" };
   if (require("node:child_process").spawnSync("codex", ["login", "status"], { env, stdio: "ignore" }).status === 0)

@@ -6,10 +6,17 @@ main_red_minutes_per_day: 60
 main_red_auto_repair_ratio: 1
 train_slowdown_during_main_red: 0
 period_min: 5
+check_limit_min: 5 # verification timeout; independent of measurement cadence
 status_max_age_min: 10
+result_overdue_min: 15 # no result for main for so long: one case with every server's reason goes to HEAL (DIRECTOR 2026-12-24)
 open_repair_cap: 20
 open_repairs_keep_min: 120 # GitHub unread: the last list of open repair PRs still counts for the cap this long
+known_goals_per_tick: 20 # new repair goals one tick opens for failures the gates saw on main, newest first
 running_max: 4 # main repairs the fleet runs at once, ahead of the roster (DIRECTOR 2026-12-22)
 poll_sec: 30
 web_build_min: 60 # shared source changed: build the web screen from a clean copy of main at most this often (a web or desktop change builds at once)
+types_min: 10 # the whole main's types are read at most this often, beside the main check (MAIN-TYPES-CHECK)
+types_free_gb: 22 # free memory a server needs for it (the checker peaked at about 20 GB on 2026-12-23)
+types_bundle_files: 12 # max files in one main-types repair bundle
+types_bundles_max: 4 # max live main-types repair bundles at a time
 reserved_gates: 1

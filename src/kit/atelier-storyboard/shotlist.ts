@@ -28,7 +28,7 @@ export type Take = Engine & {
   note: string;
 };
 export type Shot = {
-  capture?: { recipeKey?: string; reasons: string[] };
+  capture?: { recipeKey?: string; kind?: 'capture' | 'terminal'; reasons: string[] };
   id: string;
   dur_s: number;
   camera: Camera;
@@ -152,6 +152,7 @@ export function parseShotlist(input: unknown): { ok: true; value: Shotlist } | {
       if (shot.capture !== undefined) {
         const c = shot.capture;
         if (!c || (c.recipeKey !== undefined && !/^recipe-[0-9a-f]+$/.test(c.recipeKey)) ||
+            (c.kind !== undefined && c.kind !== 'capture' && c.kind !== 'terminal') ||
             !Array.isArray(c.reasons) || !c.reasons.every(r => typeof r === 'string' && r.trim())) bad('capture');
       }
       if (!engine(shot.pick)) bad('pick.provider');

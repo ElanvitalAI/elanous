@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: DEAD-CHILD-NOT-IMPLEMENTED
+    module: src/ux-sim/sim-world/fleet/dead-child-not-implemented.ts
+  - id: DEAD-CHILD-LEFT-WORK
+    module: src/ux-sim/sim-world/fleet/dead-child-not-implemented.ts

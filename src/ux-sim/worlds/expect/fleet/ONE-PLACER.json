@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ONE-PLACER": {
+      "expect": "green",
+      "greenSince": "2026-12-23 ONE-PLACER",
+      "reason": "While the refill looks at the hosts, a round of the conductor leaves placing to it; with no sign of the refill the round places."
+    }
+  }
+}

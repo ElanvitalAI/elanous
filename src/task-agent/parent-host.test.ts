@@ -1119,7 +1119,7 @@ describe('원격 스크립트 — 실제 셸', () => {
       const store = JSON.parse(readFileSync(join(dir, 'auth.json'), 'utf8'));
       expect(store.providers['openai-codex'].tokens).toMatchObject({ accessToken: 'fixture-access', refreshToken: '', refresh_token: '' });
       expect(readFileSync(cliAuth, 'utf8')).toBe(JSON.stringify({ sentinel: 'must-stay' }));
-      expect(statSync(join(dir, 'auth.json')).mode & 0o777).toBe(0o600);
+      expect(statSync(join(dir, 'auth.json')).mode & 0o777).toBe(0o400); // replaced whole, never written into
       expect(REMOTE_CODEX_CLI_MIRROR_DIR).toBe('$HOME/.elanous/remote-parent-credentials/cli-mirror');
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
@@ -1183,6 +1183,8 @@ describe('원격 스크립트 — 실제 셸', () => {
       expect(JSON.parse(readFileSync(join(firstParent.configDir, 'auth.json'), 'utf8')).providers['openai-codex:third']).toBeDefined();
       expect(existsSync(join(firstParent.configDir, 'codex-accounts', 'third', 'auth.json'))).toBe(true);
       expect(JSON.parse(readFileSync(join(secondParent.configDir, 'auth.json'), 'utf8')).providers['openai-codex:third']).toBeUndefined();
+      // Without `default` in the push, the file under its name holds the first account that was sent: a new time on it is not a copy of `default`.
+      expect(JSON.parse(readFileSync(join(secondParent.configDir, 'codex-default', 'auth.json'), 'utf8')).tokens.access_token).toBe('access-team');
       const parentEntry = spawnSync('bun', [join(process.cwd(), 'bin', 'elanous.mjs'), '--config-dir', firstParent.configDir, 'provider', 'codex', 'account', 'list'], {
         cwd: process.cwd(), encoding: 'utf8', timeout: 15_000,
         env: { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, 'parent-a'), CODEX_HOME: join(firstParent.configDir, 'codex-default') },
@@ -1599,24 +1601,26 @@ describe('LLM 자격 사실 — 막지 않고 경고', () => {
     };
     const credentials = join(configDir, 'remote-parent-credentials');
     try {
-      for (const [account, runId] of [['team', 'run-singlea'], ['third', 'run-singleb']] as const) {
+      for (const [account, runId] of [['team', 'run-singlea'], ['third', 'run-singleb'], ['order', 'run-order']] as const) {
         await defaultTaskLauncher(['harness', 'say', 'g'], undefined,
           { runId, launchId: `tl-${account}`, env: { ELANOUS_RUN_ID: runId } },
           { parentHost: { ...TARGET, configDir }, ssh, launchHoldActive: () => false, localVersion: '0.2.20-dev.0',
-            codexAccessMirror: async () => mirror(account), ownerCodexLeaseHolder: () => true, spawn: () => { throw Error('local fallback'); } });
+            // the last one sends `default` too, but second: the launch still starts in the first account's folder
+            codexAccessMirror: async () => account === 'order' ? { ...mirror('team'), mirrors: ['team', 'default'].map(a => ({ ...mirror(a), thresholdPercent: 95, expiresAt: Date.now() + 3_600_000 })) } : mirror(account), ownerCodexLeaseHolder: () => true, spawn: () => { throw Error('local fallback'); } });
         const dirs = readdirSync(credentials);
-        expect(dirs).toHaveLength(account === 'team' ? 1 : 2);
+        expect(dirs).toHaveLength(launches.length);
       }
       const stores = readdirSync(credentials).map((name) => join(credentials, name, 'elanous'));
       const installed = stores.map((store) => JSON.parse(readFileSync(join(store, 'auth.json'), 'utf8')).providers['openai-codex'].tokens.accessToken).sort();
-      expect(installed).toEqual(['access-team', 'access-third']);
-      expect(launches).toHaveLength(2);
+      expect(installed).toEqual(['access-default', 'access-team', 'access-third']);
+      expect(launches).toHaveLength(3);
       for (const script of launches) {
         expect(script).toContain('XDG_CONFIG_HOME=');
         expect(script).toContain('CODEX_HOME=');
         expect(script).toContain('remote-parent-credentials/');
       }
       expect(existsSync(join(home, '.codex', 'auth.json'))).toBe(false);
+      expect(launches[2]).toMatch(/CODEX_HOME=\S*\/codex-accounts\/team/);
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 

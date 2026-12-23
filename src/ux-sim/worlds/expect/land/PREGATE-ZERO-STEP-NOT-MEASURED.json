@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PREGATE-ZERO-STEP-NOT-MEASURED": {
+      "expect": "green",
+      "reason": "A run without a single step, or with only a failed setup step, is measured again away from that server. The same reason on a second server returns only that PR, and a run that reached the PR keeps its red",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

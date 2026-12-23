@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-B408AC4C3F6061152D10-290-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-B408AC4C3F6061152D10-290",
+      "reason": "Shared main-red and unmeasured bundles park instead of Batch requeue, so the override-owner loop does not reopen."
+    }
+  }
+}

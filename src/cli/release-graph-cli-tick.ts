@@ -3,8 +3,10 @@ import type { Command } from 'commander';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readBoardRecord } from '../release-loop/current-board.js';
-import { scheduleIncident } from '../release-loop/next-board-schedule.js';
+import { openNextSchedule, scheduleIncident } from '../release-loop/next-board-schedule.js';
 import { readSchedule } from '../release-loop/feature-store.js';
+import { deriveCadenceClock, loadReleaseCadencePolicy } from '../kit/release-cadence/index.js';
+import { logDiagnostic } from '../mss/logging/diagnostic-sink.js';
 import { opsNumber } from '../kit/ops-values/reader.js';
 import { claimScheduledGraphAction } from '../release-loop/scheduled-graph-claim.js';
 import { utcIso } from '../release-loop/release-schedule.js';
@@ -112,6 +114,27 @@ export async function scheduleGraphTick(input: {
       }
     } catch (error) {
       incident(`no run, cannot read schedule: ${error instanceof Error ? error.message : String(error)}`);
+      return 'red';
+    }
+  }
+  try { openNextSchedule({ version, now, by: 'release-rocket', ledgerRoot: d.ledgerRoot ?? stateRoot, stateRoot, read: v => v === version && !hasRun ? schedule : input.schedule(v) }); }
+  catch (error) { d.post('OP', 'alert', `🔴 release graph ${version}: the next release has no schedule, so hands find no work after the cut: ${error instanceof Error ? error.message : String(error)}`); }
+  // A published predecessor authorizes quiet time for its successor, not an inferred run.
+  // Anchor to the durable publish receipt: recomputing from each tick would hide a missed cut forever.
+  if (!hasRun && (!schedule || schedule.version !== version)) {
+    try {
+      const predecessor = listRuns(stateRoot).map(v => loadRun(stateRoot, v)).find(r =>
+        r?.kind !== 'rehearsal' && r?.publishedSuccessor === version && r.steps.publish?.status === 'done');
+      const publishedAt = predecessor?.steps.publish?.endedAt;
+      if (publishedAt && Number.isFinite(Date.parse(publishedAt))) {
+        const clock = deriveCadenceClock(loadReleaseCadencePolicy(), new Date(publishedAt));
+        if (now.getTime() < Date.parse(clock.cutAt)) {
+          logDiagnostic('release-graph', 'awaiting-next-cut', { version, cutAt: clock.cutAt, publishedAt }, { level: 'info' });
+          return 'info';
+        }
+      }
+    } catch (error) {
+      incident(`no run, cannot resolve release cadence: ${String(error)}`);
       return 'red';
     }
   }

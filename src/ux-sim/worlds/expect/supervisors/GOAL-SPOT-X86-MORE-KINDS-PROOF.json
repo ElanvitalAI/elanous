@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-SPOT-X86-MORE-KINDS-PROOF":{"expect":"green","greenSince":"2026-12-23","reason":"A spot is bought only when its CPU, its disk and its place all fit, and a full kind of machine passes to the next"}}}

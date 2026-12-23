@@ -69,7 +69,7 @@ function idleCloseHours(): number | undefined {
   } catch { return undefined; }
 }
 
-export async function liveHandPool(input: { panes?: readonly { seat?: unknown; cwd?: unknown; status?: unknown; host?: unknown; model?: unknown; lastEventAtMs?: unknown; stalled?: unknown }[]; now?: number; cwd?: string; home?: string; stateRoot?: string;
+export async function liveHandPool(input: { panes?: readonly { seat?: unknown; cwd?: unknown; status?: unknown; host?: unknown; model?: unknown; lastEventAtMs?: unknown; stalled?: unknown }[] | null; now?: number; cwd?: string; home?: string; stateRoot?: string;
   /** FED-SNAPSHOT-SINGLE-FLIGHT light path: the landed PRs from a local source — given, no `git log` runs. */
   landedPrs?: ReadonlySet<number> } = {}): Promise<HandPoolEntry[]> {
   const now = input.now ?? Date.now();
@@ -101,7 +101,7 @@ export async function liveHandPool(input: { panes?: readonly { seat?: unknown; c
   }
   // OWNER-IDLE-WAKE: an unreadable pane list (null) is «unknown», not «no panes» — the ledgers alone decide then.
   let panes: readonly { seat?: unknown; cwd?: unknown; status?: unknown; host?: unknown; model?: unknown; lastEventAtMs?: unknown; stalled?: unknown }[] | null | undefined = input.panes;
-  if (!panes) {
+  if (panes === undefined) { // null = the caller already asked and could not read it: a second read would wait for the same host again
     try { panes = await (require('../els/federation-client.js') as typeof import('../els/federation-client.js')).federationPanesForPool(); } catch { panes = null; }
   }
   const hours = idleCloseHours();

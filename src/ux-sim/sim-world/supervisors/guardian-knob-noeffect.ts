@@ -51,6 +51,43 @@ export function replayGuardian() {
     cap: run([...invalid, job(6)], 1), tie: run([job(6)], 0), host: run([job(6)], -1) };
 }
 
+// Replay old overlapping ledger rows and an outage using the actual gate.
+function reviewCases() {
+  const base = liveStageSlotsPolicy();
+  const policy = { ...base, stages: { ...base.stages, test: { ...base.stages.test!, floor: 1 } } };
+  const elanPolicy = loadElanLedgerPolicy();
+  const atMinute = (minutes: number) => new Date(start + minutes * MIN_MS);
+  const snapshot = (prev: number, cap: number, queue?: number): StageSlotsSnapshot => ({
+    at: atMinute(0).toISOString(), line: '', stages: { test: { wired: true, prev, cap, doneInWindow: 0,
+      ...(queue === undefined ? {} : { queueDepth: queue }), lastGoodCap: cap } } as never,
+  });
+  const gate = (snap: StageSlotsSnapshot, ledger: KnobRow[], minute: number, available = true, actions: string[] = []) => {
+    let attempts = 0;
+    return gateStageSlots({ snapshot: snap, ledger, policy, elan: 'GUARDIAN', parent: 'OP', now: atMinute(minute), elanPolicy, actions,
+      // Verification fails, while a later baseline read can recover in the same tick.
+      verifyStage: (_stage, cap) => !available && attempts++ === 0 ? null : { demand: 6, hostRoom: 1, capRoom: cap } });
+  };
+  const first = gate(snapshot(1, 3, 6), [], 0).rows[0]!;
+  const second = gate(snapshot(3, 5, 6), [], 10).rows[0]!;
+  let reads = 0;
+  const overlap = gateStageSlots({ snapshot: snapshot(5, 5, 6), ledger: [first, second], policy, elan: 'GUARDIAN', parent: 'OP', now: atMinute(30), elanPolicy,
+    verifyStage: () => { reads++; return { demand: 6, hostRoom: 1, capRoom: 5 }; } });
+  const ledger: KnobRow[] = [first];
+  const outage = [10, 20].map(minute => { const g = gate(snapshot(3, 5, 6), ledger, minute, false); ledger.push(...g.rows); return [g.rows.length, (g.snapshot.stages.test as {cap: number}).cap]; });
+  const recovery = gate(snapshot(3, 5, 6), ledger, 30);
+  const tail = gate(snapshot(3, 5, 6), [first], 10).rows;
+  const previous = [first, ...tail];
+  const missing = ['stage', 'queueDepth'].map(kind => {
+    const actions: string[] = [];
+    const snap = kind === 'stage' ? { ...snapshot(5, 5, 6), stages: {} as StageSlotsSnapshot['stages'] } : snapshot(5, 5);
+    const g = gate(snap, previous, 20, true, actions);
+    const restored = gate(snapshot(5, 5, 6), previous, 30);
+    return [g.rows.length, actions, restored.rows.map(r => r.status)];
+  });
+  return { overlap: [reads, overlap.rows.map(r => [r.id === first.id ? 'first' : 'second', r.status]), overlap.rows[0]?.why?.includes(second.id), overlap.escalations.length],
+    outage, recovery: [recovery.rows.map(r => r.status), recovery.escalations.length], missing };
+}
+
 const kept = (demand: number, why: string) => [['kept', 'applied'], demand, why, [], 0];
 const quiet = Array(2).fill(kept(0, 'unmeasured-no-demand'));
 const frozen = [[['reverted', 'applied'], 1, null, [], 0], [['reverted', 'frozen'], 1, null, ['test'], 1]];
@@ -61,6 +98,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-GUARDIAN-KNOB-NOEFFECT-FALSE-FREEZE-PROOF',
   title: 'Guardian verifies stage caps against runnable jobs and free dispatch room',
   async run(ctx) {
+    const cases = reviewCases();
+    const expectedCases = { overlap: [1, [['first', 'kept'], ['second', 'reverted']], true, 0], outage: [[0, 3], [0, 3]], recovery: [['reverted', 'applied'], 0], missing: [[0, ['knob test verification unavailable: missing stage'], ['reverted', 'frozen']], [0, ['knob test verification unavailable: missing queueDepth'], ['reverted', 'frozen']]] };
+    if (!isDeepStrictEqual(cases, expectedCases)) return simWorldFailure(JSON.stringify(cases), JSON.stringify(expectedCases));
     const observed = replayGuardian();
     ctx.recorder.event('guardian.knob.verify', observed);
     if (!isDeepStrictEqual(observed, expectedGuardian)) return simWorldFailure(JSON.stringify(observed), 'stage cap verification');

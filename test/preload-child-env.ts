@@ -12,7 +12,7 @@
 // Bun's startup semantics (existing tests depend on them — a whole-env version broke 10 git tests). A call that passes its own `env` only
 // gets the GitHub block added (github-block.ts). A test that mocks
 // `node:child_process` itself still wins (its mock.module replaces this one for that file).
-import { afterEach, mock } from 'bun:test';
+import { afterAll, afterEach, mock } from 'bun:test';
 import * as real from 'node:child_process';
 import { promisify } from 'node:util';
 import { gitLocationWasCleared } from './preload-isolation.js';
@@ -28,6 +28,18 @@ type Env = Readonly<Record<string, string | undefined>>;
  *  current process.env (Bun 1.4.2: a test sets a variable, starts a child without `env`, and only the node form sees it). */
 const childEnv = (otherwise: Env): Env => pathOnlyEnv(STARTUP_ENV, process.env, gitLocationWasCleared) ?? otherwise;
 afterEach(() => { const calls = takeGithubCalls(); if (calls && !isKnownGithubCaller()) throw new Error(`TESTS-NEVER-CALL-GITHUB: ${calls}`); });
+const SUBAGENT_SLOT_LEAK_PROBE_KEY = Symbol.for('elanous.subagentSlotLeakProbe');
+afterAll(() => {
+  const probe = (globalThis as Record<symbol, (() => { slots: number; queued: number; liveTasks: number }) | undefined>)[SUBAGENT_SLOT_LEAK_PROBE_KEY];
+  if (!probe) return;
+  const { slots, queued, liveTasks } = probe();
+  if (slots > 0 || queued > 0 || liveTasks > 0) {
+    throw new Error(
+      `SUBAGENT-SLOT-LEAK: test file exited with remaining subagent slots ` +
+      `(slots=${slots}, queued=${queued}, liveTasks=${liveTasks})`,
+    );
+  }
+});
 const withCurrentEnv = (args: readonly unknown[]): unknown[] => {
   return withEnv(args, childEnv(blockOwnEnv(process.env)), blockOwnEnv);
 };

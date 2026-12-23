@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: SUBAGENT-SEVEN-VERBS-LIVE-EDGE-E3
+    module: src/ux-sim/sim-world/enterprise/subagent-seven-verbs-live-edge-e3.ts

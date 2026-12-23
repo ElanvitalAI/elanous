@@ -4,7 +4,8 @@ import type { GoalRow } from '../kit/fleet-conductor/graph-nodes.js';
 import { existsSync, readdirSync, rmSync, watch, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 export type SpotSignal = 'park' | 'rebalance' | 'interrupt';
-type Drain = { voluntary?: true; host: string; signal: SpotSignal; at: number; time: string };
+/** `until` = the drain ends by itself then (advice the machine passed on). */
+type Drain = { voluntary?: true; host: string; signal: SpotSignal; at: number; time: string; until?: number };
 const path = (root: string, host: string) => join(root, 'spot-park', host + '.json');
 export function watchSpotDrain(root: string, host: string, abort: () => void) {
   if (!/^[a-z0-9][a-z0-9._-]*$/i.test(host)) throw Error('Invalid spot host');
@@ -16,9 +17,47 @@ export function watchSpotDrain(root: string, host: string, abort: () => void) {
   check();
   return () => watcher.close();
 }
-export function spotDrain(root: string, host: string): Drain | null {
+export function spotDrain(root: string, host: string, now = Date.now()): Drain | null {
+  const row = lastDrain(root, host);
+  return row?.until !== undefined && row.until <= now ? null : row;
+}
+function lastDrain(root: string, host: string): Drain | null {
   if (!/^[a-z0-9][a-z0-9._-]*$/i.test(host)) return null;
   try { return JSON.parse(readFileSync(path(root, host), 'utf8')); } catch { return null; }
+}
+function writeDrain(root: string, row: Drain): void {
+  mkdirSync(join(root, 'spot-park'), { recursive: true });
+  const file = path(root, row.host), tmp = file + '.' + process.pid + '.tmp';
+  writeFileSync(tmp, JSON.stringify(row));
+  renameSync(tmp, file);
+}
+/** SPOT-KEY-CARRIES-NOTICE: the cloud advised that this machine may be taken back. It gets no new work until then, its running work stays,
+ *  and the registry is not touched. The time runs from the first word of it: only advice with a newer time of the cloud starts anew. It never replaces a reclaim. */
+export function adviseLeaving(root: string, host: string, time: string, now: number, until: number): void {
+  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(host)) throw Error('Invalid spot host');
+  const prev = lastDrain(root, host);
+  if (prev && (prev.until === undefined || Date.parse(time) <= Date.parse(prev.time))) return;
+  writeDrain(root, { host, signal: 'rebalance', at: now, time, until });
+}
+/** SPOT-KEY-CARRIES-NOTICE: the machine itself said that it is taken back. A hint, not a fact: until this time HQ asks the cloud about it. */
+const saidDir = (root: string) => join(root, 'spot-park', 'said');
+export function sayLeaving(root: string, host: string, until: number): void {
+  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(host)) throw Error('Invalid spot host');
+  mkdirSync(saidDir(root), { recursive: true });
+  const file = join(saidDir(root), host), tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, String(until));
+  renameSync(tmp, file);
+}
+export function saidLeaving(root: string, now: number): string[] {
+  if (!existsSync(saidDir(root))) return [];
+  return readdirSync(saidDir(root)).filter(f => {
+    if (f.endsWith('.tmp')) return false;
+    let until = 0;
+    try { until = Number(readFileSync(join(saidDir(root), f), 'utf8')); } catch { return false; }
+    if (until > now) return true;
+    rmSync(join(saidDir(root), f), { force: true });
+    return false;
+  });
 }
 // A warning never cancels a lease, and a delayed warning cannot downgrade an interruption.
 export function acceptSpotSignal(root: string, host: string, signal: SpotSignal, time: string, now: number,
@@ -26,17 +65,31 @@ export function acceptSpotSignal(root: string, host: string, signal: SpotSignal,
   if (!/^[a-z0-9][a-z0-9._-]*$/i.test(host) || !Number.isFinite(Date.parse(time))) throw Error('Invalid spot notice');
   const prev = spotDrain(root, host);
   if (prev?.signal === 'interrupt' && signal !== 'interrupt') return;
-  const row: Drain = prev?.signal === signal && (!prev.voluntary || voluntary) ? prev
+  const row: Drain = prev?.signal === signal && prev.until === undefined && (!prev.voluntary || voluntary) ? prev
     : { host, signal, at: now, time, ...(voluntary ? { voluntary: true } : {}) };
-  mkdirSync(join(root, 'spot-park'), { recursive: true });
-  const file = path(root, host);
-  const tmp = file + '.' + process.pid + '.tmp';
-  writeFileSync(tmp, JSON.stringify(row));
-  renameSync(tmp, file);
+  writeDrain(root, row);
   // Publish the safety fact before fallible registry maintenance. A failed reservation is
   // retried by the watcher, but must never leave a preempting host eligible meanwhile.
   if (signal === 'interrupt') interrupt(row);
   reserve(host, `HEAL draining: ${signal} ${time}`);
+}
+/** HQ empties a server that no cloud takes back (BODY-PARKS-AND-FREES-ITS-SEAT). Until `until` its bodies are told to stop, like on a notice; if HQ
+ *  dies meanwhile that ends by itself. The cloud's own word stays, and replaces this one. False = the cloud has said it already. */
+export function parkServerFrom(root: string, host: string, goneBy: string, now: number, until: number): boolean {
+  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(host)) throw Error('Invalid host');
+  const prev = spotDrain(root, host, now);
+  if (prev?.signal === 'interrupt' && prev.until === undefined) return false;
+  writeDrain(root, { host, signal: 'interrupt', at: now, time: goneBy, until });
+  return true;
+}
+/** The bodies have moved: the server stays closed to new work, and what still runs there ends as always. */
+export function parkedServer(root: string, host: string, now: number): void {
+  const prev = lastDrain(root, host);
+  if (prev?.signal === 'interrupt' && prev.until !== undefined) writeDrain(root, { host, signal: 'park', at: now, time: new Date(now).toISOString() });
+}
+/** The guardian took its own «park» back: the machine gets work again. The cloud's word stays. */
+export function endPark(root: string, host: string): void {
+  if (lastDrain(root, host)?.signal === 'park') rmSync(path(root, host), { force: true });
 }
 export interface HealSpotDeps {
   goingAwayDir?: string;
@@ -93,13 +146,17 @@ function handoffBodies(root: string, host: string) {
   return active;
 }
 
+/** The checks, reviews and train runs on a server that is taken back: told to stop, and back in line for another server. True = a body still ends. */
+export function handDeskJobs(root: string, host: string, now: number): boolean {
+  const active = handoffBodies(root, host);
+  (require('../kit/gate-desk/live.js') as typeof import('../kit/gate-desk/live.js')).interruptSpotJobs(root, host, now);
+  return active;
+}
 // HQ owns the retry and receipt. Never wait for the next dispatch or minute pull.
 export async function drainSpotJobs(root: string, host: string, now: number,
   conductor?: import('../kit/fleet-conductor/graph-nodes.js').ConductorDeps) {
   if (spotDrain(root, host)?.signal !== 'interrupt') return false;
-  const active = handoffBodies(root, host);
-  const { interruptSpotJobs } = await import('../kit/gate-desk/live.js');
-  interruptSpotJobs(root, host, now);
+  const active = handDeskJobs(root, host, now);
   const fleet = await import('../kit/fleet-conductor/graph-nodes.js');
   const dir = conductor?.dir ?? join(root, 'loop-agents', 'fleet-conductor');
   const state = fleet.ledgerReadState({ dir });

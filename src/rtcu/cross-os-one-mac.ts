@@ -13,6 +13,8 @@
 //   failed step and a one-line redacted reason.
 // - User protection: focus stays unchanged (focus steal turns the run into failed), only THINKING_LINE reaches chat,
 //   and secrets/tool lines never appear in the card.
+import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { redactSecretText } from '../debug/secret-redaction.js';
 import {
   OUTPUT_CARD_KIND, REPLAY_LABEL, THINKING_LINE, defaultReplayLink,
@@ -31,6 +33,8 @@ import type {
   LedgeredActResult, RedactedFrame, ScreenArtifactRef, ScreenFrame, ScreenLedger,
 } from '../../apps/desktop/src/computer-use-ledger.js';
 import { desktopOnly } from '../platform/desktop-only.js';
+import { cardMap, stopAll, type PlaceRow } from './multi-os/card-map.js';
+import type { GuestRow } from './multi-os/guests.js';
 
 export type CrossOsLegStatus = OutputCardStatus | 'skipped';
 
@@ -46,6 +50,7 @@ export interface CrossOsLegResult {
 }
 
 export interface CrossOsOutputCard extends OutputCard {
+  readonly guests?: readonly GuestRow[];
   readonly legs: readonly [CrossOsLegResult, CrossOsLegResult];
   readonly artifactRef?: ScreenArtifactRef;
 }
@@ -63,6 +68,8 @@ export interface CrossOsInstruction {
     readonly app: string;
     readonly task: string;
     readonly artifactWhat: string;
+    /** File and cell of the value when known by the caller. */
+    readonly source?: string;
     readonly frame: () => ScreenFrame | Promise<ScreenFrame>;
   };
   readonly mac: {
@@ -78,11 +85,17 @@ export interface CrossOsHandStepOutcome {
   readonly step?: string;
   readonly reason: string;
   readonly artifact?: ScreenArtifactRef;
+  /** The host the step really ran on, when the hand knows it. */
+  readonly host?: string;
 }
 
 export interface CrossOsDeps {
+  readonly eligible?: (host: SelectedVmHost) => boolean;
+  readonly unavailableReason?: () => string | undefined;
   readonly ledger: ScreenLedger;
   readonly focus: FocusProbe;
+  /** Accept only a focus transition independently observed as the person's action. */
+  readonly focusChangeAllowed?: (before: string, after: string) => boolean;
   readonly prlRun: PrlRun;
   readonly prlUnstick?: PrlUnstick;
   /** Isolated or live state root holding the world ledger (used when `ledgerPath` is omitted). */
@@ -93,16 +106,37 @@ export interface CrossOsDeps {
   /** Resolves the Parallels VM name and clean snapshot for a ledger-selected host (no hardcoded host literals). */
   readonly vmTargetFor: (selected: SelectedVmHost) => Pick<PrlTarget, 'vm' | 'snapshot'> | null;
   readonly macHostName?: string;
+  /** Directory on macOS where Windows result files are staged before snapshot restore (defaults to `<ledger.dir>/artifacts`). */
+  readonly macArtifactDir?: string;
+  /** Stages the Windows result file into `macDir` while the VM is still running (before snapshot restore). */
+  readonly stageWindowsArtifact?: (ctx: {
+    readonly target: PrlTarget;
+    readonly artifact: ScreenArtifactRef;
+    readonly macDir: string;
+    readonly signal: AbortSignal;
+  }) => Promise<string | null> | string | null;
   readonly runWindows: (ctx: {
     readonly target: PrlTarget;
     readonly frame: RedactedFrame;
     readonly signal: AbortSignal;
+    readonly initialFocus: string;
   }) => Promise<CrossOsHandStepOutcome>;
   readonly runMac: (ctx: {
     readonly artifact: ScreenArtifactRef;
     readonly frame: RedactedFrame;
     readonly signal: AbortSignal;
   }) => Promise<CrossOsHandStepOutcome>;
+  /** Host-provided, read-only guest observations. Adapters must not start or alter a person's VM. */
+  /** How long the other PCs get to answer once the first pair is done. */
+  readonly guestAnswerMs?: number;
+  readonly additionalGuests?: readonly {
+    readonly label: string;
+    readonly did: string;
+    readonly source?: string;
+    readonly read: (signal: AbortSignal) => Promise<'done' | 'failed' | 'needs-human'>;
+    /** Resolves only after this guest has acknowledged the stop. */
+    readonly stop: () => Promise<void>;
+  }[];
   readonly onProgress?: (line: string) => void;
   readonly replayLink?: (ref: OutputRunRef, frames: readonly string[]) => string;
   readonly now?: () => Date;
@@ -169,12 +203,12 @@ function buildCard(input: {
 }): CrossOsOutputCard {
   const actionRows = input.ledger.rows().filter(r => r.kind === 'action');
   const frameHashes = actionRows.map(r => r.frameSha256).filter((h): h is string => typeof h === 'string');
-  const title = clean(input.instruction.say) || '(빈 지시)';
+  const title = clean(input.instruction.say) || '(empty request)';
   const app = `${clean(input.instruction.windows.app)} → ${clean(input.instruction.mac.app)}`;
   const [winLeg, macLeg] = input.legs;
   const result = input.status === 'done'
-    ? `${winLeg.app} 산출물을 화면 원장(E-ARTIFACT-REF)으로 ${macLeg.app} 에 전달했다`
-    : `${input.status === 'needs-human' ? '사람 확인 필요' : '실패'} — ${input.blocked?.what ?? clean(input.stopReason)}`;
+    ? `Transferred the ${winLeg.app} artifact to ${macLeg.app} via E-ARTIFACT-REF`
+    : `${input.status === 'needs-human' ? 'Needs a person' : 'Failed'} — ${input.blocked?.what ?? clean(input.stopReason)}`;
   return {
     kind: OUTPUT_CARD_KIND,
     ref: { ...input.ref },
@@ -184,6 +218,13 @@ function buildCard(input: {
     title,
     app,
     result,
+    placeLines: cardMap(input.ref.run, input.legs.map(leg => ({
+      place: leg.os === 'macos' ? 'mac' : 'guest',
+      name: 'Windows guest',
+      did: `${clean(leg.app)}: ${clean(leg.status === 'done' ? leg.reason : leg.step)}`,
+      status: leg.status === 'skipped' ? 'needs-human' : leg.status,
+      ...(leg.os === 'windows' && input.instruction.windows.source ? { source: clean(input.instruction.windows.source) } : {}),
+    }))).lines,
     evidence: {
       mode: 'cross-os-prl-mac',
       steps: actionRows.filter(r => r.result === 'done').length,
@@ -204,7 +245,7 @@ function buildCard(input: {
  * Execute one cross-OS instruction across a Parallels Windows VM hand (inside `withSnapshot`) and a Mac hand
  * (consuming the artifact via `E-ARTIFACT-REF` from the screen ledger), returning exactly one result card.
  */
-export async function runCrossOsOneMac(
+async function runCrossOsPair(
   instruction: CrossOsInstruction,
   ref: OutputRunRef,
   deps: CrossOsDeps,
@@ -212,29 +253,30 @@ export async function runCrossOsOneMac(
   const { resolveArtifactRef, runLedgeredAction } = await desktopOnly(() => import('../../apps/desktop/src/computer-use-ledger.js'));
   deps.onProgress?.(THINKING_LINE);
   const beforeFocus = await deps.focus.current();
-  const macHost = clean(deps.macHostName ?? 'local-mac');
   const winApp = clean(instruction.windows.app);
   const macApp = clean(instruction.mac.app);
 
   // 1. Select VM host strictly via world-ledger tag `experiment:allowed`.
   const selected = selectExperimentVmHost({
+    eligible: deps.eligible,
     stateRoot: deps.stateRoot,
     ledgerPath: deps.ledgerPath,
     selector: deps.vmSelector,
     now: deps.now?.(),
   });
   const vmMeta = selected ? deps.vmTargetFor(selected) : null;
+  const macHost = clean(deps.macHostName ?? selected?.host ?? 'unavailable');
   if (!selected || !vmMeta?.vm || !vmMeta.snapshot) {
-    const why = !selected
-      ? '원장 태그(experiment:allowed)를 가진 가용 Parallels VM 호스트를 찾지 못했다'
-      : '선택된 VM 호스트의 Parallels VM·스냅샷 대상이 지정되지 않았다';
+    const why = deps.unavailableReason?.() ?? (!selected
+      ? 'No available Parallels VM host has the experiment:allowed ledger tag'
+      : 'The selected VM or clean snapshot could not be reserved');
     const afterFocus = await deps.focus.current();
     const winLeg: CrossOsLegResult = {
       os: 'windows', host: selected?.host ?? '-', app: winApp, status: 'needs-human', step: 'vm-select', reason: why,
     };
     const macLeg: CrossOsLegResult = {
       os: 'macos', host: macHost, app: macApp, status: 'skipped', step: 'artifact-ref',
-      reason: 'Windows VM 호스트 미선택으로 Mac 단계를 건너뛰었다',
+      reason: 'Mac step skipped because no Windows VM was selected',
     };
     return buildCard({
       status: 'needs-human',
@@ -243,8 +285,8 @@ export async function runCrossOsOneMac(
       legs: [winLeg, macLeg],
       stopReason: 'vm-select: ' + why,
       blocked: {
-        what: `vm-select 단계 막힘 — ${why}`,
-        humanAction: '원장에 experiment:allowed 호스트와 VM 스냅샷을 등록한 뒤 다시 시킨다',
+        what: `Blocked at vm-select — ${why}`,
+        humanAction: 'Check the VM lock and register an experiment:allowed host with a clean snapshot, then retry',
       },
       focus: { before: beforeFocus, after: afterFocus, changed: beforeFocus !== afterFocus },
       ledger: deps.ledger,
@@ -258,21 +300,25 @@ export async function runCrossOsOneMac(
   type WinInner = {
     readonly stepOutcome: CrossOsHandStepOutcome;
     readonly ledgeredOk: boolean;
+    readonly ledgerRecorded: boolean;
+    readonly winRowSeq?: number;
+    readonly winRunId?: string;
     readonly ledgerReason?: string;
   };
+  const macDir = deps.macArtifactDir ?? join(deps.ledger.dir, 'artifacts');
   const snapOut = await withSnapshot<WinInner>(target, deps.prlRun, async () => {
     const frame = await instruction.windows.frame();
-    let stepOutcome: CrossOsHandStepOutcome = { ok: false, step: 'windows-hand', reason: 'Windows 손 실행이 끝나지 않았다' };
+    let stepOutcome: CrossOsHandStepOutcome = { ok: false, step: 'windows-hand', reason: 'The Windows hand did not finish' };
     const ledgered = await runLedgeredAction(
       deps.ledger,
       { frame, line: instruction.windows.task, reason: `${winApp}: ${instruction.windows.task}` },
       async (redacted, signal): Promise<LedgeredActResult> => {
         if (redacted.blocked) {
-          stepOutcome = { ok: false, step: 'windows-hand', reason: redacted.blockedReason ?? '차단된 앱이 앞에 있다' };
+          stepOutcome = { ok: false, step: 'windows-hand', reason: redacted.blockedReason ?? 'A blocked app is in the foreground' };
           return 'failed';
         }
         try {
-          stepOutcome = await deps.runWindows({ target, frame: redacted, signal });
+          stepOutcome = await deps.runWindows({ target, frame: redacted, signal, initialFocus: beforeFocus });
         } catch (err) {
           stepOutcome = {
             ok: false,
@@ -282,20 +328,52 @@ export async function runCrossOsOneMac(
           return 'failed';
         }
         if (!stepOutcome.ok) return 'failed';
-        const artifact: ScreenArtifactRef = stepOutcome.artifact ?? {
+        const rawArtifact: ScreenArtifactRef = stepOutcome.artifact ?? {
           id: `${ref.run}-win-artifact`,
           what: instruction.windows.artifactWhat,
           app: winApp,
           where: `${target.vm}:${winApp}`,
           os: 'windows',
         };
-        return { result: 'done', artifact };
+        // Place the Windows result file where macOS can read it before `withSnapshot` restores the snapshot.
+        let macPath = rawArtifact.where;
+        if (deps.stageWindowsArtifact) {
+          try {
+            mkdirSync(macDir, { recursive: true });
+            const staged = await deps.stageWindowsArtifact({ target, artifact: rawArtifact, macDir, signal });
+            macPath = staged?.trim() ?? '';
+          } catch (err) {
+            stepOutcome = {
+              ok: false,
+              step: 'artifact-handoff',
+              reason: err instanceof Error ? err.message : String(err),
+            };
+            return 'failed';
+          }
+        }
+        if (!macPath || !existsSync(macPath) || !statSync(macPath).isFile()) {
+          stepOutcome = {
+            ok: false,
+            step: 'artifact-handoff',
+            reason: 'Windows result file is missing on macOS before snapshot restore',
+          };
+          return 'failed';
+        }
+        return { result: 'done', artifact: { ...rawArtifact, where: macPath } };
       },
     );
+    const ledgerRecorded = !ledgered.acted || ledgered.outcome.recorded;
+    const ledgerReason = !ledgered.acted
+      ? ledgered.reason
+      : !ledgerRecorded
+        ? 'Applied but not recorded'
+        : undefined;
     return {
       stepOutcome,
-      ledgeredOk: ledgered.acted && ledgered.result === 'done',
-      ...(!ledgered.acted ? { ledgerReason: ledgered.reason } : {}),
+      ledgeredOk: ledgered.acted && ledgered.result === 'done' && ledgerRecorded,
+      ledgerRecorded,
+      ...(ledgered.acted && ledgered.row ? { winRowSeq: ledgered.row.seq, winRunId: ledgered.row.runId } : {}),
+      ...(ledgerReason ? { ledgerReason } : {}),
     };
   }, deps.prlUnstick);
 
@@ -310,9 +388,9 @@ export async function runCrossOsOneMac(
   if ('error' in snapOut) {
     const step = snapOut.error === 'snapshot-switch' || snapOut.error === 'resume' ? snapOut.error : 'windows-hand';
     const reason = snapOut.error === 'snapshot-switch'
-      ? 'VM 스냅샷 전환에 실패해 게스트 실행을 열지 않았다'
+      ? 'Snapshot switching failed; the guest was not started'
       : snapOut.error === 'resume'
-        ? 'VM resume 에 실패해 Windows 손에 닿지 못했다'
+        ? 'VM resume failed; the Windows hand was not reached'
         : clean(snapOut.error ?? 'Windows hand failed');
     winLeg = { os: 'windows', host: target.host, app: winApp, status: 'failed', step, reason, restore };
   } else if (!restore.ok) {
@@ -323,7 +401,17 @@ export async function runCrossOsOneMac(
       app: winApp,
       status: 'failed',
       step: 'snapshot-restore',
-      reason: `VM 스냅샷 되돌림 실패(${restore.state})로 실기 결과를 무효 처리했다`,
+      reason: `Snapshot rollback failed (${restore.state}); the result is invalid`,
+      restore,
+    };
+  } else if (!snapOut.value.ledgerRecorded) {
+    winLeg = {
+      os: 'windows',
+      host: target.host,
+      app: winApp,
+      status: 'failed',
+      step: 'ledger-record',
+      reason: 'Applied but not recorded',
       restore,
     };
   } else if (!snapOut.value.ledgeredOk || !snapOut.value.stepOutcome.ok) {
@@ -339,11 +427,15 @@ export async function runCrossOsOneMac(
       restore,
     };
   } else {
-    const resolved = resolveArtifactRef(deps.ledger.rows(), {
-      app: winApp,
-      what: instruction.windows.artifactWhat,
-      os: 'windows',
-    });
+    const resolved = snapOut.value.winRowSeq === undefined
+      ? null
+      : resolveArtifactRef(deps.ledger.rows(), {
+          app: winApp,
+          what: instruction.windows.artifactWhat,
+          os: 'windows',
+          ...(snapOut.value.winRunId ? { runId: snapOut.value.winRunId } : {}),
+          seq: snapOut.value.winRowSeq,
+        });
     if (!resolved) {
       winLeg = {
         os: 'windows',
@@ -351,7 +443,17 @@ export async function runCrossOsOneMac(
         app: winApp,
         status: 'failed',
         step: 'artifact-ref',
-        reason: '화면 원장(E-ARTIFACT-REF)에 Windows 산출물 참조가 기록되지 않았다',
+        reason: 'The screen ledger has no Windows artifact reference (E-ARTIFACT-REF)',
+        restore,
+      };
+    } else if (!existsSync(resolved.where) || !statSync(resolved.where).isFile()) {
+      winLeg = {
+        os: 'windows',
+        host: target.host,
+        app: winApp,
+        status: 'failed',
+        step: 'artifact-handoff',
+        reason: 'Windows result file is missing on macOS',
         restore,
       };
     } else {
@@ -361,7 +463,7 @@ export async function runCrossOsOneMac(
         app: winApp,
         status: 'done',
         step: 'windows-hand',
-        reason: clean(snapOut.value.stepOutcome.reason || '산출물 생성 및 스냅샷 되돌림 완료'),
+        reason: clean(snapOut.value.stepOutcome.reason || 'Artifact created and snapshot restored'),
         artifactRef: resolved,
         restore,
       };
@@ -377,7 +479,7 @@ export async function runCrossOsOneMac(
       app: macApp,
       status: 'skipped',
       step: 'artifact-ref',
-      reason: '앞선 Windows VM 단계가 완료되지 않아 Mac 단계를 건너뛰었다',
+      reason: 'Mac step skipped because the Windows VM step did not finish',
     };
     const status: OutputCardStatus = winLeg.status === 'needs-human' ? 'needs-human' : 'failed';
     return buildCard({
@@ -389,8 +491,8 @@ export async function runCrossOsOneMac(
       blocked: {
         what: `${winLeg.step} — ${winLeg.reason}`,
         humanAction: winLeg.step === 'snapshot-restore'
-          ? 'Parallels VM 스냅샷 상태를 확인하고 수동 복구한다'
-          : '«과정 보기» 로 막힌 단계를 보고 VM 상태를 점검한 뒤 다시 시킨다',
+          ? 'Check the Parallels VM snapshot and restore it manually'
+          : 'Review the blocked step in replay, check the VM, then retry',
       },
       focus: { before: beforeFocus, after: afterFocus, changed: beforeFocus !== afterFocus },
       ledger: deps.ledger,
@@ -400,7 +502,7 @@ export async function runCrossOsOneMac(
 
   // 3. Run Mac hand using the E-ARTIFACT-REF resolved from the screen ledger.
   const artifact = winLeg.artifactRef;
-  let macOutcome: CrossOsHandStepOutcome = { ok: false, step: 'mac-hand', reason: 'Mac 손 실행이 끝나지 않았다' };
+  let macOutcome: CrossOsHandStepOutcome = { ok: false, step: 'mac-hand', reason: 'The Mac hand did not finish' };
   let macLedgeredOk = false;
   let macLedgerReason: string | undefined;
   try {
@@ -410,7 +512,7 @@ export async function runCrossOsOneMac(
       { frame: macFrame, line: instruction.mac.task, reason: `${macApp}: ${instruction.mac.task} (from ${artifact.id})` },
       async (redacted, signal): Promise<LedgeredActResult> => {
         if (redacted.blocked) {
-          macOutcome = { ok: false, step: 'mac-hand', reason: redacted.blockedReason ?? '차단된 앱이 앞에 있다' };
+          macOutcome = { ok: false, step: 'mac-hand', reason: redacted.blockedReason ?? 'A blocked app is in the foreground' };
           return 'failed';
         }
         try {
@@ -426,8 +528,13 @@ export async function runCrossOsOneMac(
         return macOutcome.ok ? 'done' : 'failed';
       },
     );
-    macLedgeredOk = macLedgered.acted && macLedgered.result === 'done';
+    const macLedgerRecorded = !macLedgered.acted || macLedgered.outcome.recorded;
+    macLedgeredOk = macLedgered.acted && macLedgered.result === 'done' && macLedgerRecorded;
     if (!macLedgered.acted) macLedgerReason = macLedgered.reason;
+    else if (!macLedgerRecorded) {
+      macLedgerReason = 'Applied but not recorded';
+      macOutcome = { ok: false, step: 'ledger-record', reason: 'Applied but not recorded' };
+    }
   } catch (err) {
     macOutcome = {
       ok: false,
@@ -438,21 +545,22 @@ export async function runCrossOsOneMac(
 
   const afterFocus = await deps.focus.current();
   const focusChanged = beforeFocus !== afterFocus;
+  const macRanOn = clean(macOutcome.host ?? '') || macHost;
 
   let macLeg: CrossOsLegResult;
-  if (focusChanged) {
+  if (focusChanged && !deps.focusChangeAllowed?.(beforeFocus, afterFocus)) {
     macLeg = {
       os: 'macos',
-      host: macHost,
+      host: macRanOn,
       app: macApp,
       status: 'failed',
       step: 'focus',
-      reason: '백그라운드 실행이 사용자 창 포커스를 바꿨다',
+      reason: 'Background execution changed the focused window',
     };
   } else if (!macLedgeredOk || !macOutcome.ok) {
     macLeg = {
       os: 'macos',
-      host: macHost,
+      host: macRanOn,
       app: macApp,
       status: macOutcome.needsHuman ? 'needs-human' : 'failed',
       step: macOutcome.step ?? 'mac-hand',
@@ -461,11 +569,11 @@ export async function runCrossOsOneMac(
   } else {
     macLeg = {
       os: 'macos',
-      host: macHost,
+      host: macRanOn,
       app: macApp,
       status: 'done',
       step: 'mac-hand',
-      reason: clean(macOutcome.reason || `${artifact.what} 붙이기 완료`),
+      reason: clean(macOutcome.reason || `Imported ${artifact.what}`),
       artifactRef: artifact,
     };
   }
@@ -487,8 +595,8 @@ export async function runCrossOsOneMac(
       blocked: {
         what: `${macLeg.step} — ${macLeg.reason}`,
         humanAction: macLeg.step === 'focus'
-          ? '원래 창으로 돌아가고 이 런을 결함으로 보고한다'
-          : '«과정 보기» 로 Mac 단계 실패를 확인하고 다시 시킨다',
+          ? 'Return to the original window and report this run as a defect'
+          : 'Review the Mac failure in replay, then retry',
       },
     } : {}),
     focus: { before: beforeFocus, after: afterFocus, changed: focusChanged },
@@ -497,19 +605,67 @@ export async function runCrossOsOneMac(
   });
 }
 
+/** One run and one card. The existing ledger stop is also the fan-out stop. */
+export async function runCrossOsOneMac(instruction: CrossOsInstruction, ref: OutputRunRef, deps: CrossOsDeps): Promise<CrossOsOutputCard> {
+  const guests = deps.additionalGuests ?? [];
+  if (!guests.length) return runCrossOsPair(instruction, ref, deps);
+  const rows: PlaceRow[] = guests.map(g => ({ place: 'guest', name: clean(g.label), did: clean(g.did), status: 'running', ...(g.source ? { source: clean(g.source) } : {}) }));
+  let sealed = false;
+  let stopping: Promise<{ stopped: number; unsure: number }> | undefined;
+  const stop = () => {
+    stopping ??= stopAll(ref.run, guests.flatMap((g, i) => rows[i]!.status !== 'running' ? [] : [async () => {
+      await g.stop();
+      if (!sealed && rows[i]!.status === 'running') rows[i]!.status = 'stopped';
+    }]));
+  };
+  const unsubscribe = deps.ledger.onStop(stop);
+  if (deps.ledger.stopped) stop();
+  const reads = guests.map((g, i) => {
+    if (deps.ledger.stopped) return Promise.resolve();
+    return Promise.resolve().then(() => g.read(deps.ledger.signal)).then(status => {
+      if (!sealed && !deps.ledger.stopped && rows[i]!.status === 'running') {
+        rows[i]!.status = ['done', 'failed', 'needs-human'].includes(status) ? status : 'no-answer';
+      }
+    }, () => { if (!sealed && !deps.ledger.stopped) rows[i]!.status = 'no-answer'; });
+  });
+  try {
+    const card = await runCrossOsPair(instruction, ref, deps);
+    if (!deps.ledger.stopped) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      // The first pair is done; the other PCs get this long to answer before their lines say «no answer».
+      await Promise.race([Promise.all(reads), new Promise<void>(resolve => { timer = setTimeout(resolve, deps.guestAnswerMs ?? 30_000); })]);
+      if (timer) clearTimeout(timer);
+    }
+    const stopped = stopping ? await stopping : undefined;
+    sealed = true;
+    for (const row of rows) if (row.status === 'running') row.status = 'no-answer';
+    const mapped = cardMap(ref.run, rows);
+    const status: OutputCardStatus = card.status === 'failed' || mapped.status === 'failed' ? 'failed'
+      : card.status !== 'done' || mapped.status !== 'done' || deps.ledger.stopped ? 'needs-human' : 'done';
+    const placeLines = [...(card.placeLines ?? []), ...mapped.lines];
+    if (stopped) placeLines.push(`Stop: ${stopped.stopped} acknowledged, ${stopped.unsure} unsure`);
+    return { ...card, status, ...(card.status === 'done' && status !== 'done' ? { result: `${card.result} Another computer did not finish.` } : {}), buttons: outputCardButtons(ref.run, status), placeLines,
+      ...(status !== 'done' && !card.blocked ? { blocked: { what: 'A computer did not finish', humanAction: 'Review the computer lines before retrying' } } : {}) };
+  } finally { sealed = true; unsubscribe(); }
+}
+
 /** Render one cross-OS card for chat: preserves both OS leg results, artifact ref, and blocked step/reason. */
 export function renderCrossOsCard(card: CrossOsOutputCard): string {
-  const head = card.status === 'done' ? '✓ 완료' : card.status === 'needs-human' ? '✋ 사람 확인' : '✗ 실패';
+  const head = card.status === 'done' ? '✓ Done' : card.status === 'needs-human' ? '✋ Needs a person' : '✗ Failed';
   const rows = [`${head} · ${card.title}`, card.result];
+  if (card.placeLines) rows.push(`Run: ${card.ref.run}`, ...card.placeLines);
+  for (const guest of card.guests ?? []) {
+    rows.push(`${clean(guest.name)} · ${guest.state} · ${guest.memoryMb === null ? 'memory unknown' : `${guest.memoryMb} MB`} · ${guest.can === 'ready' ? 'ready' : 'not yet'} — ${clean(guest.why)}`);
+  }
   for (const leg of card.legs) {
     const tag = leg.os === 'windows' ? 'Windows VM' : 'Mac';
-    const restoreText = leg.restore ? ` · 되돌림 ${leg.restore.ok ? 'ok' : `실패(${leg.restore.state})`}` : '';
+    const restoreText = leg.restore ? ` · rollback ${leg.restore.ok ? 'ok' : `failed(${leg.restore.state})`}` : '';
     rows.push(`[${tag}] ${leg.status} · ${leg.app} · ${leg.step} — ${leg.reason}${restoreText}`);
   }
   if (card.artifactRef) {
-    rows.push(`산출물(E-ARTIFACT-REF): ${card.artifactRef.what} · ${card.artifactRef.app} · ${card.artifactRef.where}`);
+    rows.push(`Artifact (E-ARTIFACT-REF): ${card.artifactRef.what} · ${card.artifactRef.app} · ${card.artifactRef.where}`);
   }
-  if (card.blocked) rows.push(`막힘: ${card.blocked.what}`, `할 일 하나: ${card.blocked.humanAction}`);
-  rows.push(`증거: 프레임 ${card.evidence.frameHashes.length} · ${card.evidence.mode}`, `${card.replay.label}: ${card.replay.href}`);
+  if (card.blocked) rows.push(`Blocked: ${card.blocked.what}`, `Next action: ${card.blocked.humanAction}`);
+  rows.push(`Evidence: frames ${card.evidence.frameHashes.length} · ${card.evidence.mode}`, `${card.replay.label}: ${card.replay.href}`);
   return redactSecretText(rows.join('\n'));
 }

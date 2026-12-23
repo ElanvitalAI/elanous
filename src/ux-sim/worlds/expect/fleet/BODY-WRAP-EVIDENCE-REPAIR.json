@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BODY-WRAP-EVIDENCE-REPAIR": {
+      "expect": "green",
+      "greenSince": "BODY-WRAP-EVIDENCE",
+      "reason": "A failed evidence search returns the goal once without reserving a seat."
+    }
+  }
+}

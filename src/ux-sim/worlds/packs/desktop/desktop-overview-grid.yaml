@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: DESKTOP-OVERVIEW-GRID
-    module: src/ux-sim/sim-world/desktop/desktop-overview-grid.ts

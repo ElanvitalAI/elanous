@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,17 +33,22 @@ export interface SpotResult {
   result: null | { receipt: unknown; seat: string; artifact?: { sha256: string } };
 }
 
-/** `seconds` = a shorter limit for one call than the policy's io_seconds. */
-export function hqGateway(seconds = Infinity) {
+function relayConfig() {
   const read = (name: string) => readFileSync(new URL('../../../graphs/policies/' + name + '.yaml', import.meta.url), 'utf8');
   const config = read('spot-pull');
   const p = parse(config);
   const { loadSpotPolicy } = require('../../res-graphs/spot-workers.js') as typeof import('../../res-graphs/spot-workers.js');
   const policy = loadSpotPolicy() as { gateway?: { admin: string } };
   const admin = policy.gateway?.admin;
-  const signer = process.env.ELANOUS_SPOT_GCS_SIGNER;
   if (!admin || !/^[a-zA-Z0-9][\w.-]*$/.test(admin)) throw Error('Missing spot relay admin host');
   if (!/^~\/[\w./-]+$/.test(p.admin_cli) || p.admin_cli.includes('..')) throw Error('Invalid relay CLI path');
+  return { config, p, admin };
+}
+
+/** `seconds` = a shorter limit for one call than the policy's io_seconds. */
+export function hqGateway(seconds = Infinity) {
+  const { config, p, admin } = relayConfig();
+  const signer = process.env.ELANOUS_SPOT_GCS_SIGNER;
   const storage = process.env.ELANOUS_SPOT_GCS_BUCKET;
   if (storage && !/^gs:\/\/[a-z0-9][a-z0-9.-]+$/.test(storage)) throw Error('Missing private spot bucket');
   const bucket = storage + '/spot-cells/';
@@ -100,4 +105,26 @@ export function hqGateway(seconds = Infinity) {
       if (bundleHash(file) !== digest) throw Error('Spot result digest mismatch');
     },
   };
+}
+
+// Fixed relay administration only; no command text comes from a Windows job.
+export function officeGateway(op: 'enqueue' | 'result' | 'event', input: object, signal: AbortSignal): Promise<unknown> {
+  if (!['enqueue', 'result', 'event'].includes(op)) throw Error('Invalid office operation');
+  const { config, p, admin } = relayConfig();
+  signal.throwIfAborted();
+  const data = op === 'enqueue' ? { ...input, bundle_url: '',
+    version: JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')).version,
+    policyHash: createHash('sha256').update(config).digest('hex'),
+    sha256: createHash('sha256').update(config).digest('hex') } : input;
+  return new Promise((resolve, reject) => {
+    const child = execFile('ssh', ['-oBatchMode=yes', admin, p.admin_cli + ' grant spot ' + op], {
+      signal, timeout: Math.max(1, Math.min(p.io_seconds, 600)) * 1000,
+      maxBuffer: Math.min(32 << 20, p.max_body_bytes * 2), encoding: 'utf8',
+    }, (error, stdout) => {
+      if (error) return reject(Error('Office relay unavailable'));
+      try { resolve(JSON.parse(stdout)); } catch { reject(Error('Invalid office relay reply')); }
+    });
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(JSON.stringify(data));
+  });
 }

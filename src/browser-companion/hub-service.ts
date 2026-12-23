@@ -64,7 +64,8 @@ export function controlHubService(action: 'install' | 'stop' | 'restart', execut
     const xmlPath = join(effectiveStateRoot(), 'companion', `${name}.task.xml`);
     if (action === 'install') {
       mkdirSync(dirname(xmlPath), { recursive: true });
-      writeFileSync(xmlPath, renderWindowsService(executable, args), { mode: 0o600 });
+      // schtasks refuses an XML file that says UTF-16 and is not; any other encoding also loses a Korean account folder.
+      writeFileSync(xmlPath, Buffer.from(`\uFEFF${renderWindowsService(executable, args)}`, 'utf16le'), { mode: 0o600 });
       run('schtasks', ['/Create', '/TN', name, '/XML', xmlPath, '/F']);
     } else if (action === 'stop') {
       run('schtasks', ['/End', '/TN', name]);
@@ -81,8 +82,10 @@ export function renderSystemdService(executable: string, args: string[]): string
   return `[Unit]\nDescription=Elanous browser companion hub\n\n[Service]\nType=simple\nExecStart=${[executable, ...args].map(unitArg).join(' ')}\nRestart=always\nRestartSec=${restartDelaySeconds}\n\n[Install]\nWantedBy=default.target\n`;
 }
 
-/** Per-user Task Scheduler XML: logon trigger, the hub command, and a restart-on-failure after the policy delay. */
+/** Per-user Task Scheduler XML: logon trigger, the hub command, and a restart-on-failure after the policy delay (at least a minute). */
 export function renderWindowsService(executable: string, args: string[]): string {
   const { name, restartDelaySeconds } = serviceIdentity();
-  return `<?xml version="1.0" encoding="UTF-16"?>\n<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n  <RegistrationInfo>\n    <URI>\\${name}</URI>\n  </RegistrationInfo>\n  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n    </LogonTrigger>\n  </Triggers>\n  <Settings>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <RestartOnFailure>\n      <Interval>PT${restartDelaySeconds}S</Interval>\n      <Count>3</Count>\n    </RestartOnFailure>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <AllowHardTerminate>true</AllowHardTerminate>\n    <StartWhenAvailable>true</StartWhenAvailable>\n  </Settings>\n  <Actions Context="LeastPrivilege">\n    <Exec>\n      <Command>${xml(executable)}</Command>\n      <Arguments>${xml(args.join(' '))}</Arguments>\n    </Exec>\n  </Actions>\n</Task>\n`;
+  // Task Scheduler refuses a restart interval under one minute («Interval:PT5S» on a real PC).
+  const interval = Math.max(60, restartDelaySeconds);
+  return `<?xml version="1.0" encoding="UTF-16"?>\n<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n  <RegistrationInfo>\n    <URI>\\${name}</URI>\n  </RegistrationInfo>\n  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n    </LogonTrigger>\n  </Triggers>\n  <Settings>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <RestartOnFailure>\n      <Interval>PT${interval}S</Interval>\n      <Count>3</Count>\n    </RestartOnFailure>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <AllowHardTerminate>true</AllowHardTerminate>\n    <StartWhenAvailable>true</StartWhenAvailable>\n  </Settings>\n  <Actions Context="LeastPrivilege">\n    <Exec>\n      <Command>${xml(executable)}</Command>\n      <Arguments>${xml(args.join(' '))}</Arguments>\n    </Exec>\n  </Actions>\n</Task>\n`;
 }

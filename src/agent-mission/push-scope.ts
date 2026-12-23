@@ -20,11 +20,16 @@ export function parsePushScopePolicy(raw: unknown): PushScopePolicy {
     throw new Error('Invalid mission-push-scope policy');
   return { enabled: p.enabled, repo: String(p.repo), branchPrefix: String(p.branch_prefix), base: String(p.base), readTimeoutMs: ms };
 }
-/** For one launch on a mission host, which has no ledger of its own: whoever starts it there passes `on` while the HQ switch is on. */
+/** For one launch on a mission host, which has no ledger of its own: the launcher passes `on` while the HQ switch is on (launchEnv). */
 export const PUSH_SCOPE_ENV = 'ELANOUS_MISSION_PUSH_SCOPE';
-export function readPushScopePolicy(stateRoot: string): PushScopePolicy {
+export function readPushScopePolicy(stateRoot?: string): PushScopePolicy {
   const file = 'mission-push-scope.yaml';
   return parsePushScopePolicy(withOpsValues(file, parse(readFileSync(join(policiesDir(), file), 'utf8')), { stateRoot }));
+}
+/** What a launcher here adds for a mission on another host: the switch while it is on, nothing while it is off or cannot be read. */
+export function pushScopeEnv(stateRoot?: string): Record<string, string> {
+  try { return readPushScopePolicy(stateRoot).enabled ? { [PUSH_SCOPE_ENV]: 'on' } : {}; }
+  catch (error) { debug.log('agent-mission', 'push-scope-none', { launcher: true, why: String(error) }, { level: 'warn' }); return {}; }
 }
 export const commandIn = (cwd: string, timeout: number): Run => (command, args) => {
   const r = spawnSync(command, [...args], { cwd, encoding: 'utf8', timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
@@ -87,11 +92,12 @@ export function pushScopeUse(run: Run, s: PushScope, since: string): PushScopeUs
   return { pushes, prs: read ? prs.size : null, outside };
 }
 
-/** The scope for a mission started in `cwd` when the switch is on: in the ledger here, or carried by the launcher. */
-export function launchPushScope(root: string, cwd: string, env: Readonly<Record<string, string | undefined>> = process.env): PushScope | undefined {
+/** The scope for a mission started in `cwd` when the switch is on: in the ledger here, or carried by the launcher. The carried switch
+ *  counts for codex only: the owner's approval was about codex missions (12-22), so this way opens for no other agent. */
+export function launchPushScope(root: string, cwd: string, agent: string, env: Readonly<Record<string, string | undefined>> = process.env): PushScope | undefined {
   try {
     const policy = readPushScopePolicy(root);
-    if (!policy.enabled && env[PUSH_SCOPE_ENV] !== 'on') return undefined;
+    if (!policy.enabled && !(agent === 'codex' && env[PUSH_SCOPE_ENV] === 'on')) return undefined;
     const scope = pushScopeOf(commandIn(cwd, policy.readTimeoutMs), policy);
     if (!('none' in scope)) return scope;
     debug.log('agent-mission', 'push-scope-none', { cwd, why: scope.none });

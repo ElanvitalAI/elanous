@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/VM-LEASE-EXTEND-SAME-LOCK": {
+      "expect": "green",
+      "reason": "The VM ledger lock excludes overlapping extension and stop, and stopped leases stay stopped.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

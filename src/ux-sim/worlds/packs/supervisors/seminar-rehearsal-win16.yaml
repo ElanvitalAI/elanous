@@ -1,5 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - id: SUP-SEMINAR-REHEARSAL-WIN16
-    module: src/ux-sim/sim-world/supervisors/seminar-rehearsal-win16.ts

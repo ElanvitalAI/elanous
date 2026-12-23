@@ -5,8 +5,13 @@ spot_relays() {
   local e url
   e=$(jq -c '.gateway.egress // .egress' <<<"$offer"); url=$(jq -r '.derp_map // empty' <<<"$e"); [[ $url == https://* ]] || return 1
   curl -fsS --max-time 15 "$url" 2>/dev/null | jq -er --argjson e "$e" '
-    [.Regions[] | select(.RegionCode as $c | $e.derp_regions | index($c)) | .Nodes[] | select(.STUNOnly != true and (.DERPPort // 443) == 443)
-      | .HostName | select(test("^derp[0-9]+[a-z]?[.]tailscale[.]com$"))] | unique | select(length > 0) | join(" ")' 2>/dev/null
+    if ((.Regions | type == "object") and ($e.derp_regions | type == "array" and length > 0)) then . else error("bad map") end |
+    [ $e.derp_regions[] as $c |
+      [ .Regions[] | select(.RegionCode == $c) | (.Nodes | if type == "array" then .[] else error("bad nodes") end)
+        | select(.STUNOnly != true and (.DERPPort // 443) == 443)
+        | .HostName | select(type == "string" and test("^derp[0-9]+[a-z][.]tailscale[.]com$"))
+      ] | select(length > 0)
+    ] | select(length == ($e.derp_regions | length)) | flatten | unique | join(" ")' 2>/dev/null
 }
 spot_egress() {
   local names hq live=''; RELAYS=none
@@ -31,6 +36,11 @@ mv "$seen.new" "$seen"
 ips=$(awk '{print $1}' "$seen" | sort -u | paste -sd, -)
 [[ $ips =~ ^[0-9.,]+$ ]]
 gid=$(getent group spotnotice | cut -d: -f3)
+# SPOT-DIRECT-TO-HQ: HQ's own public address, written by HQ over ssh. With it root's mesh client may send UDP there, to that one address only,
+# so its traffic need not go through a relay abroad. No file, an empty one or anything but one address = no such rule.
+direct=$(cat /etc/spot-hq-direct 2>/dev/null || true)
+v4='^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}$'
+[[ $direct =~ $v4 ]] || direct=''
 nft -f - <<RULES
 add table inet spot
 flush table inet spot
@@ -46,6 +56,7 @@ table inet spot {
   meta skuid 0 udp sport 68 udp dport 67 accept
   ${hq:+ip daddr ${hq%:*} tcp dport ${hq#*:} accept}
   ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } counter drop
+  ${direct:+meta skuid 0 ip daddr $direct udp sport 41641 accept}
   ip daddr { $ips } tcp dport 443 accept
   counter drop
  }

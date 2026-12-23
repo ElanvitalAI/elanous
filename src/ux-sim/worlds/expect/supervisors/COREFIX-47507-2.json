@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-47507-2": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-47507",
+      "reason": "freezeVenvBeforeReplace catches policy read, YAML parse, and schema errors so replacement continues fail-open with the failure reason."
+    }
+  }
+}

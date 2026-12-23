@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/DECIDE-LOOKS-AT-EVERY-PR-IN-ONE-TICK": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "640 open PRs, 40 with a receipt: one tick looks at all of them in its 180 s, and reads the reviews of 40"
+    },
+    "land/DECIDE-LOOKS-AT-EVERY-PR-NEXT-TICK-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Too many receipts for one tick: PRs without one are still looked at, the rest is «not seen», no decision, and is first next tick"
+    },
+    "land/DECIDE-LOOKS-AT-EVERY-PR-SAME-ANSWER": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Without a receipt the mark alone gives the answer all reviews would give, for every kind of review"
+    },
+    "land/DECIDE-LOOKS-AT-EVERY-PR-MARK-STILL-HOLDS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A PR with a hold mark and no receipt is held; when the mark cannot be read, all of its reviews are asked as before"
+    }
+  }
+}

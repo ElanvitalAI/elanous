@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-E2E-SCENE-EDGES": {
+      "expect": "green",
+      "reason": "Freeze and unknown-brain S1 refusals are returned by the real fleet batch entry with classified stage/reason and persisted identically to the harvest ledger.",
+      "greenSince": "FLEET-E2E-SCENE-EDGES"
+    }
+  }
+}

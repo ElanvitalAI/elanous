@@ -24,6 +24,7 @@ export function replay(root: string, pr: number, lines: string[], frame = 'frame
           assert.deepEqual(steps.map(s => s.id), ['install','first-window','no-wsl','doctor','atelier']);
         },
         async *run() { yield* lines; },
+        async stop() { return true; },
         async fetch(files) { for (const file of files) writeFileSync(join(dir, file), frame); },
       };
     },

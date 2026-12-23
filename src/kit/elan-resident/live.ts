@@ -1,4 +1,5 @@
 import { organizationSummary } from '../../nexus/world/guide/organization.js';
+import { liveGoalBrief } from '../op-phase/goal-live.js';
 // kit/elan-resident live ports — the brain LLM of a declared model and the live worker ledgers (fail-soft: null / empty).
 import type { VoiceLlm } from '../../loop-agent/runtime.js';
 import { join } from 'node:path';
@@ -63,7 +64,7 @@ export function liveBuildFacts(): BuildFacts | null {
 /** `address` = the Elan's mail address (agent.yaml identity.address) — the owner name pipeline-check.yaml stages[] use · absent = the id. */
 export function liveElanOrganDeps(agentId: string, stateRoot: string, existence: string, address: string = agentId.toUpperCase()): ElanOrganDeps {
   return {
-    agentId, existence, organization: now => organizationSummary(stateRoot, now), brain: (model, timeoutMs) => liveElanBrain(agentId, model, timeoutMs), receipt: fileReceipt(stateRoot, agentId),
+    agentId, existence, organization: now => `${liveGoalBrief(stateRoot, now)}\n\n${organizationSummary(stateRoot, now)}`, brain: (model, timeoutMs) => liveElanBrain(agentId, model, timeoutMs), receipt: fileReceipt(stateRoot, agentId),
     // PRESCRIPTION-TO-OWNER-KPI ①: the stage lines this address owns (pipeline-check.yaml) ⊕ the check's last reading
     stageContract: now => (require('../pipeline-check/owner-contract.js') as typeof import('../pipeline-check/owner-contract.js')).liveOwnerContract(stateRoot, address, now),
     contract: {

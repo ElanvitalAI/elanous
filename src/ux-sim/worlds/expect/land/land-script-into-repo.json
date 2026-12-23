@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-SCRIPT-INTO-REPO": {
+      "expect": "green",
+      "greenSince": "2026-12-23 LAND-SCRIPT-INTO-REPO",
+      "reason": "Real git-fixture scenes verify in-lock revalidation in src/land-guard/direct-land-git.ts: main moved on PR files -> reguard rc 76, main moved on unrelated files -> landed rc 0, PR head changed -> refused rc 7."
+    }
+  }
+}

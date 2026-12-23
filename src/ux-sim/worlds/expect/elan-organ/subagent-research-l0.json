@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-SUBAGENT-VERB-RESEARCH-L0-PROOF": {
+      "expect": "green",
+      "reason": "Real pool and AgentRegistry produce one cited research row with only WebSearch.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-RESEARCH-L0-WRITE-REFUSED": {
+      "expect": "green",
+      "reason": "Synthetic model requests Write; one refusal and over-reach, then successful search and completion.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-RESEARCH-L0-QUOTA": {
+      "expect": "green",
+      "reason": "A pace-zero brain is skipped without a new pool task or workspace.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-RESEARCH-L0-SEARCH-UNAVAILABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "A synthetic search outage cannot turn an unsupported citation into a successful research receipt."
+    }
+  }
+}

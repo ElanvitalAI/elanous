@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-GOAL-HOLD-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Explicit goal hold door excludes held goals, reports reason/owner, rejects missing expiry, and auto-releases when condition or expiry is met"
+    }
+  }
+}

@@ -8,7 +8,7 @@ import type { Candidate } from './index.js';
 
 export interface PredecessorFiles { readonly pr: number; readonly named: readonly string[]; readonly others: readonly string[] }
 
-const product = (path: string): boolean => /^(?:src|scripts|graphs|apps|bin)\//.test(path) && !isNonExecutablePath(path)
+export const product = (path: string): boolean => /^(?:src|scripts|graphs|apps|bin)\//.test(path) && !isNonExecutablePath(path)
   && !/^src\/ux-sim\/(?:worlds|sim-world)\//.test(path);
 
 /** `text` names a file by its path, its file name, or a hyphenated stem. Cell ids are upper case, so an id never counts as a name. */

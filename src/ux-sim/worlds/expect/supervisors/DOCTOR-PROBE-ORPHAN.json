@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DOCTOR-PROBE-ORPHAN": {
+      "expect": "green",
+      "greenSince": "DOCTOR-PROBE-ORPHAN",
+      "reason": "A blocked real doctor probe times out as unmeasured, leaves no child, and succeeds after the blockage is removed."
+    }
+  }
+}

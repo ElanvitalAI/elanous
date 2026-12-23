@@ -118,7 +118,7 @@ export function liveOnboardKind(host: string, d: OnboardDone = loadOnboardDone()
 export function spotOnboardBlock(f: Partial<import('../resource-facts/types.js').HostFact> | undefined): string | null {
   const { readinessCurrent, liveReadinessGate } = require('../host-readiness/index.js') as typeof import('../host-readiness/index.js');
   const { laneBlocks } = require('../host-readiness/contract.js') as typeof import('../host-readiness/contract.js');
-  const { PURPOSE_ROLE, isRoutePurpose } = require('../resource-facts/route.js') as typeof import('../resource-facts/route.js');
+  const { servesPurpose, isRoutePurpose } = require('../resource-facts/route.js') as typeof import('../resource-facts/route.js');
   const row = f && readinessCurrent(f);
   if (!f || !row || row.verdict !== 'ready') return row?.failed.join(',') || 'readiness pending';
   if (f.registryHealth && f.registryHealth !== 'ready') return `registry ${f.registryHealth}`;
@@ -127,7 +127,7 @@ export function spotOnboardBlock(f: Partial<import('../resource-facts/types.js')
   let blocked = 'no assigned onboard lane';
   for (const lane of done.lanes) {
     if (!isRoutePurpose(lane) || !contract.lanes.has(lane)) return `unknown onboard lane ${lane}`;
-    if (!f.roles.includes(PURPOSE_ROLE[lane])) continue;
+    if (!servesPurpose(f.roles, lane)) continue;
     const why = laneBlocks({ passed: row.passed ?? [] }, lane, contract);
     if (!why) return null;
     blocked = why;

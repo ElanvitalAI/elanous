@@ -22,22 +22,24 @@ export default function DesignBoardPage() {
 function DesignBoardRoute() {
   const params = useSearchParams();
   const id = params.get('id');
+  const runId = params.get('runId') || undefined;
   return (
     <div>
       <DesignTabs active="board" />
-      {id ? <SelectedBoard key={id} id={id} /> : <DesignHome />}
+      {id ? <SelectedBoard key={JSON.stringify([id, runId])} id={id} runId={runId} /> : <DesignHome />}
     </div>
   );
 }
 
-function SelectedBoard({ id }: { readonly id: string }) {
+function SelectedBoard({ id, runId }: { readonly id: string; readonly runId?: string }) {
   const router = useRouter();
   const { client } = useDaemon();
   return (
     <DesignBoardScreen
       id={id}
       client={client}
-      onOpenFrame={(boardId, frameId) => router.push(canvasHref(boardId, frameId))}
+      runId={runId}
+      onOpenFrame={(boardId, frameId) => router.push(`${canvasHref(boardId, frameId)}${runId ? `&runId=${encodeURIComponent(runId)}` : ''}`)}
     />
   );
 }

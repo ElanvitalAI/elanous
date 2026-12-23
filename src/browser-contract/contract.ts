@@ -15,8 +15,8 @@ import type { RelayDriveRequest } from '../browser-companion/relay-drive.js';
 import { debug } from '../debug/log.js';
 import { hostOf, type BrowserProfile, type ProfileBook, type SignInCard } from './profiles.js';
 
-export type ContractAction = 'state' | 'tabs' | 'open' | 'visit' | 'snapshot' | 'screenshot' | 'click' | 'type' | 'handoff' | 'takeover';
-export const CONTRACT_ACTIONS: readonly ContractAction[] = ['state', 'tabs', 'open', 'visit', 'snapshot', 'screenshot', 'click', 'type', 'handoff', 'takeover'];
+export type ContractAction = 'state' | 'tabs' | 'open' | 'back' | 'forward' | 'reload' | 'visit' | 'snapshot' | 'screenshot' | 'click' | 'type' | 'handoff' | 'takeover';
+export const CONTRACT_ACTIONS: readonly ContractAction[] = ['state', 'tabs', 'open', 'back', 'forward', 'reload', 'visit', 'snapshot', 'screenshot', 'click', 'type', 'handoff', 'takeover'];
 
 export interface ToolsBody { id: string; label: string; kind: 'tools'; session: string; actions: Record<string, string> }
 export interface VisitBody { id: string; label: string; kind: 'visit'; session: string; provider: string; actions: string[] }
@@ -138,8 +138,8 @@ export class BrowserContract {
           return { status: 'done', value: { ...value, trust: 'untrusted' } };
         } catch { return { status: 'retryable' }; } // Read-only fetch has no browser actions to repeat.
       },
-      handoff: (task, rows) => this.act({ ...target, action: 'handoff', args: {
-        reason: 'agent-request', prompt: [task.goal, ...rows.map(row => row.reason)].join(' '),
+      handoff: (task, rows, ask) => this.act({ ...target, action: 'handoff', args: {
+        reason: 'agent-request', prompt: ask ?? [task.goal, ...rows.map(row => row.reason)].join(' '),
       } }),
     });
   }
@@ -179,7 +179,7 @@ export class BrowserContract {
     if (!this.ports.present(bodyId)) {
       return { ok: false, code: 'not-running', detail: bodyId === 'companion' ? 'the Elanous extension hub is not running' : `${b.label} is not running` };
     }
-    if (b.actions.tabs) {
+    if (b.session === 'human' && b.actions.tabs) {
       // The person's browser counts only when the extension is paired and at least one tab is shared.
       const s = await this.ports.runTool(b.actions.state!, {});
       if (s.ok !== true) return { ok: false, code: String(s.code ?? 'failed'), detail: String(s.output ?? s.error ?? 'state failed') };

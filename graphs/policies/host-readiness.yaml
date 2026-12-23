@@ -28,6 +28,13 @@ sweep:
   # 몇 대를 한 번에 재나 · ssh 한 번의 시계
   concurrency: 8
   probe_timeout_s: 40
+  # No server is started after this. The rest are first in the next sweep.
+  start_within_s: 100
+  # Every probe still running ends here, and its server is first in the next sweep too. It is under the 210 s at which the graph cuts the
+  # sweep (graphs/triggers/recipes.yaml) and loses the report. 12-22: 6 sweeps ended that way.
+  ends_within_s: 195
+  # A server that did not answer is asked once more after this, in the same sweep, and never later than start_within_s.
+  ask_again_after_s: 60
   # Capsule folder cleanup starts after the last measurement and runs apart from it, one at a time, for at most this long.
   # Source: 12-22 16:40 msb1, over 100 s for 12 folders at load 52. 30 min leaves room for more folders and still ends a hung `du`.
   cleanup_timeout_s: 1800
@@ -60,7 +67,12 @@ checks:
   clock: { required: true, max_skew_s: 120 }
   # RESOURCE-READINESS-CONTRACT gate_runtime (12-21 pregate auto 가 공식 guard 없는 호스트를 골라 OFFICIAL_GUARD_MISSING RED) —
   # RES pregate(seat-state/RES/tools/pregate.py runtime binding)가 실행하는 파일들(HOME 기준). base 판정이 아니다 — pregate lane 이 요구한다.
-  gate_runtime: { required: false, files: [.bun/bin/bun, elanous-hq/seat-state/OP/tools/hq-find-guard/bin/bun, elanous-hq/seat-state/K-EAST/tools/heavy-slot.py] }
+  gate_runtime: { required: false, files: [.bun/bin/bun, elanous-hq/seat-state/OP/tools/hq-find-guard/bin/bun, elanous-hq/seat-state/K-EAST/tools/heavy-slot.py,
+    elanous-hq/seat-state/K-EAST/tools/heavy-slot-review-cap.txt] }   # pregate reads this number before its first step; 12-23 no new spot had it
+
+# GATE-HOST-TOOLCHAIN-PARITY: binaries tests may spawn; advertised in meta.readiness.toolchain without quarantining hosts missing optional tools.
+toolchain:
+  binaries: [node, bun, git, ffmpeg]
 
 # Windows workers enter only these lanes; POSIX gate-host facts do not apply.
 platforms:

@@ -357,7 +357,7 @@ export function factsDesk(
       const r = submit(store, kinds, { kind: kindId, by: LAND_FACTS_BY, params: { ...params, ...avoid } }, nowMs());
       // LAND-FACTS-OPEN-REFRESH: a new input fingerprint (main moved) supersedes this PR's older queued fact jobs — they can never
       // be the facts this tick reads (12-10 09:5x: 444 queued · 228 PRs · up to 5 stale fps per PR, none ever cancelled).
-      for (const j of store.list()) {
+      for (const j of store.open()) {
         if (j.kind === kindId && j.by === LAND_FACTS_BY && j.status === 'queued' && j.key !== r.job.key && j.params.pr === params.pr) cancel(store, j.key, nowMs());
       }
       return {
@@ -377,12 +377,12 @@ export function factsDesk(
         exclude_fleet: opts.policy.excludeFleet ? '1' : '0',
         exclude_roles: opts.policy.excludeRoles.join(','),
       };
-      for (const j of store.list()) {
+      for (const j of store.open()) {
         if (j.kind !== kindId || j.by !== LAND_FACTS_BY || j.status !== 'queued') continue;
         if (Object.entries(want).some(([k, v]) => j.params[k] !== v)) submit(store, kinds, { kind: kindId, by: LAND_FACTS_BY, params: { ...j.params, ...want } }, nowMs());
       }
       return store
-        .list()
+        .open()
         .filter((j) => j.kind === kindId && j.by === LAND_FACTS_BY && !TERMINAL.has(j.status))
         .map((j) => {
           const p = jobParams(j);

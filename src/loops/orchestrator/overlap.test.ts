@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { EVERY_OPEN_PR } from '../../git-fs/every-open-pr.js';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -70,7 +71,7 @@ test('collectWork reads open PR title/body and running goal documents, keeping u
     listProcesses: () => ({ status: 'ok', records, excludedCount: 0 }),
     listTrackedPaths: () => ['src/a.ts', 'release/next.md', 'src/b.ts'],
   });
-  expect(calls).toEqual([['pr', 'list', '--state', 'open', '--limit', '1000', '--json', 'number,title,body,headRefName,files,isDraft,labels']]);
+  expect(calls).toEqual([['pr', 'list', '--state', 'open', '--limit', String(EVERY_OPEN_PR), '--json', 'number,title,body,headRefName,files,isDraft,labels']]);
   expect(observed).toEqual({ work, excluded: { stalled: 0, superseded: 0, draft: 0 }, unreadableTrees: 0, unreadableGoals: 0 });
   expect(findOverlaps(observed.work)).toEqual(findOverlaps(work));
 });

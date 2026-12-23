@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { defaultLandDeps } from '../../cli/land-graph-cli.js';
 import { liveGreenDir } from '../../commitment/pregate-receipt-dir.js';
-import { localGitLatestPath } from '../../kit/gh-governor/open-pr-snapshot.js';
+import { localGitLatestPath, snapshotSlug } from '../../kit/gh-governor/open-pr-snapshot.js';
 import { findSameHeadPregateReceipt, writePregateReceipt } from '../../kit/receipt/index.js';
 import { landMergeLocked, livePaths, resolveCars } from './live.js';
 import { runLandTrain } from './body.js';
@@ -11,7 +11,7 @@ import { parseLandTrainPolicy } from './plan.js';
 import { parseQueue, serveQueue, type QueueLine } from './queue.js';
 import { withTrainMergeLock } from './upgrade-handoff.js';
 
-export function sameHeadFixture(root: string) {
+export function sameHeadFixture(root: string, prNumber = 1) {
   const git = (...args: string[]) => {
     const r = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
     if (r.status !== 0) throw new Error(r.stderr);
@@ -25,25 +25,27 @@ export function sameHeadFixture(root: string) {
   writeFileSync(join(root, 'a.txt'), 'changed\n'); git('commit', '-qam', 'change');
   const head = git('rev-parse', 'HEAD');
   const now = Date.now();
-  const snapshot = localGitLatestPath(root, { slug: null });
+  // OPEN-PR-ONE-COPY (#50299): a checkout with no origin resolves to this code's repository, so the
+  // shared snapshot the train reads is keyed by that slug. Writing `{ slug: null }` lands in a file nobody reads.
+  const snapshot = localGitLatestPath(root, { slug: snapshotSlug({ slug: null, cwd: root }), cwd: root });
   mkdirSync(dirname(snapshot), { recursive: true });
   writeFileSync(snapshot, JSON.stringify({ v: 1, slug: null, repo: root, mainRef: 'refs/remotes/origin/main', mainSha: main,
-    prRefPrefix: 'refs/remotes/origin/pr', prHeads: { 1: head }, lastOkAt: now, lastTryAt: now,
+    prRefPrefix: 'refs/remotes/origin/pr', prHeads: { [prNumber]: head }, lastOkAt: now, lastTryAt: now,
     lastError: null, lastFailure: null, lastRecovery: null, refreshes: 1, failures: 0 }));
-  const pr = { number: 1, head, base: 'main', draft: false, state: 'OPEN' as const, title: 'fixture', author: 'fixture', files: ['a.txt'] };
+  const pr = { number: prNumber, head, base: 'main', draft: false, state: 'OPEN' as const, title: 'fixture', author: 'fixture', files: ['a.txt'] };
   const paths = { ...livePaths({ ...process.env, LAND_TRAIN_REPO: root }), seatState: root, stateRoot: root, ledgerFile: join(root, 'train.jsonl') };
   return { pr, paths, main, head };
 }
 
-export async function exerciseSameHeadRetry(root: string) {
-  const { pr, paths, main, head } = sameHeadFixture(root);
+export async function exerciseSameHeadRetry(root: string, prNumber = 1) {
+  const { pr, paths, main, head } = sameHeadFixture(root, prNumber);
   const deps = defaultLandDeps({ stateRoot: root, prNow: async () => pr, listPrs: async () => [pr],
     receipt: (n, h) => findSameHeadPregateReceipt(root, n, h),
     reviewHold: () => ({ admit: true, via: 'clear', why: 'fixture review' }) });
-  const resolve = () => resolveCars([1], paths, deps, undefined, () => null);
+  const resolve = () => resolveCars([prNumber], paths, deps, undefined, () => null);
   const before = await resolve();
-  const dir = join(liveGreenDir(root, {}), `1-${head.slice(0, 12)}-fixture`);
-  const mark = { pr: 1, head, host: 'fixture', status: 'LIGHT_PASS_NOT_FULL_GATE' };
+  const dir = join(liveGreenDir(root, { NODE_ENV: 'test' }), `${prNumber}-${head.slice(0, 12)}-fixture`);
+  const mark = { pr: prNumber, head, host: 'fixture', status: 'LIGHT_PASS_NOT_FULL_GATE' };
   writePregateReceipt(dir, { ...mark, focused: ['a.test.ts'], steps: [{ name: 'focused', exit: 0 }],
     security: { scanned: true, status: 'CLEAR', candidates: [] } }, mark);
   const after = await resolve();
@@ -53,7 +55,7 @@ export async function exerciseSameHeadRetry(root: string) {
   // The receipt is discovered from disk both times, never reconstructed from the note.
   const policy = parseLandTrainPolicy(readFileSync(join(import.meta.dir, '../../../graphs/policies/land-train.yaml'), 'utf8'));
   policy.intake = { ...policy.intake, workers: 1, idleSec: 0.01, holdBackoffSec: 0.01 };
-  let lines: QueueLine[] = parseQueue(`1|p0 head=${head} receipt=1-${head.slice(0, 12)}-fixture\n`);
+  let lines: QueueLine[] = parseQueue(`${prNumber}|p0 head=${head} receipt=${prNumber}-${head.slice(0, 12)}-fixture\n`);
   const attempts: { head: string; receipt: string; held: boolean; landed: boolean; detail: string }[] = [];
   const requeues: QueueLine[][] = [];
   const lock = join(root, 'merge.lock');

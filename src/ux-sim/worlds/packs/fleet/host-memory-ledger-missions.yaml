@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: HOST-MEMORY-LEDGER-MISSIONS
+    module: src/ux-sim/sim-world/fleet/host-memory-ledger-missions.ts
+  - id: HOST-MEMORY-LEDGER-MISSIONS-HAND
+    module: src/ux-sim/sim-world/fleet/host-memory-ledger-missions.ts

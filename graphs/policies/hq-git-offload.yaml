@@ -31,4 +31,4 @@ git_memo:
   commands:                      # the only shapes cached (args after `git -C <repo>`) — every positional is a revision
     merge-base: { flags: ['--is-ancestor'] }
     rev-list: { flags: ['--count'], require: ['--count'] }
-    diff: { flags: ['--name-only', '--numstat', '--name-status', '-U0', '--no-color', '--no-ext-diff', '--shortstat'] }
+    diff: { flags: ['--name-only', '--numstat', '--name-status', '-U0', '--no-color', '--no-ext-diff', '--shortstat', '--no-renames', '-z'] }

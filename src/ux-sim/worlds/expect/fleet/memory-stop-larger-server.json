@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/MEMORY-STOP-LARGER-SERVER": {
+      "expect": "green",
+      "reason": "12-23: a goal that ended for memory could go to a server of the same size and end there again. RED before: launched on `same`, one try counted.",
+      "greenSince": "2026-12-23 HOST-MEMORY-ONE-RESERVATION"
+    },
+    "fleet/MEMORY-STOP-LARGER-SERVER-FULL": {
+      "expect": "green",
+      "reason": "The wait for a larger server has an end.",
+      "greenSince": "2026-12-23 HOST-MEMORY-ONE-RESERVATION"
+    },
+    "fleet/MEMORY-STOP-LARGER-SERVER-NONE-LARGER": {
+      "expect": "green",
+      "reason": "A goal never waits for a server that does not exist.",
+      "greenSince": "2026-12-23 HOST-MEMORY-ONE-RESERVATION"
+    }
+  }
+}

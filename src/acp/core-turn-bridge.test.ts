@@ -14,6 +14,12 @@ import { bridgeCoreTurnToAcp, toolsForTuiRoute } from './core-turn-bridge.js';
 import { buildWebSearchTool } from '../boot/daemon-tools/web-search.js';
 import { buildUserConfig } from '../user-config.js';
 import * as researchTurnModule from '../auto-research/research-turn.js';
+import * as acp from '@agentclientprotocol/sdk';
+import { setElanousConfigDir, resetElanousConfigDir } from '../elanous-config-dir.js';
+import { defaultMsgStorePath, openMsgStore } from '../msg/msg-store.js';
+import { webMail } from '../skills/tools/ops-ledger.js';
+import { createInProcessAcpBridge } from '../tui-client/acp-transport-local.js';
+import { WEBTERM_EXT_METHOD_ALLOWLIST, runAcpServer } from './server.js';
 
 const question = 'OpenAI 최근 모델이 뭐야?';
 const search = { name: 'WebSearch', description: '', parameters: { type: 'object' as const } };
@@ -56,7 +62,7 @@ function fixture(text = question, overrides: { max?: number; configMax?: number;
     pushToolCall: async () => {}, pushToolResult: async () => {}, pushUsage: async () => {},
     requestApproval: async () => 'deny-once' as const,
   } as unknown as AcpTurnContext;
-  return { runTurn: () => runTurn(turn), calls, pushes, metaPushes, persisted, completed, dispatched, updates, log };
+  return { runTurn: (extra: Partial<AcpTurnContext> = {}) => runTurn({ ...turn, ...extra }), calls, pushes, metaPushes, persisted, completed, dispatched, updates, log };
 }
 
 afterEach(() => mock.restore());
@@ -660,3 +666,122 @@ test('TUI-SPEECH-STYLE-DAEMON: 자동 수복 1회 — aborted(수렴 실패)를 
   } as unknown as AcpTurnContext);
   expect(cancelledAttempts).toHaveLength(1);
 }, 10_000);
+
+test('web mail offers only verified operators a confirmation-gated MsgPost', async () => {
+  const f = fixture('OP에게 전해줘');
+  const requestApproval = mock(async () => 'deny-once' as const);
+  await f.runTurn({ audience: 'operator', requestApproval });
+  const ctx = f.calls[0]!;
+  expect(ctx.tools.map(t => t.name)).toContain('MsgPost');
+  await ctx.dispatchTool('MsgPost', { from: 'TC', to: 'OP', body: 'check' });
+  expect(requestApproval).toHaveBeenCalledTimes(1);
+  expect(requestApproval.mock.calls[0]).toMatchObject([{ toolName: 'MsgPost', toolArgs: { to: 'OP', body: 'check' } }]);
+  expect(f.dispatched).toEqual([]);
+});
+
+test('member cannot dispatch MsgPost even if the model invents the tool', async () => {
+  const f = fixture('@OP text');
+  await f.runTurn({ audience: 'member' });
+  expect(f.calls[0]!.tools.map(t => t.name)).not.toContain('MsgPost');
+  await expect(f.calls[0]!.dispatchTool('MsgPost', { from: 'OP' })).rejects.toThrow('operator');
+  expect(f.dispatched).toEqual([]);
+});
+
+test('approved mail reaches the isolated ledger only after the card and round-trips an OP answer', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'webchat-mail-'));
+  const previous = process.env.ELANOUS_STATE_DIR;
+  try {
+    process.env.ELANOUS_STATE_DIR = root;
+    setElanousConfigDir(root);
+    expect(defaultMsgStorePath()).toBe(defaultMsgStorePath(root));
+    const f = fixture('OP에게 전해줘');
+    await f.runTurn({ audience: 'operator', requestApproval: async () => {
+      expect((await webMail('operator', 'fact-test', {})).items).toEqual([]);
+      return 'allow-once';
+    } });
+    await f.calls[0]!.dispatchTool('MsgPost', { from: 'TC', to: 'OP', body: '확인 부탁' });
+    const [sent] = (await webMail('operator', 'fact-test', {})).items;
+    expect(sent).toMatchObject({ from: 'HUMAN-WEB', to: 'OP', body: '확인 부탁' });
+    const store = openMsgStore();
+    try { store.post({ from: 'OP', to: sent!.from, replyTo: sent!.id, body: '확인했습니다' }); }
+    finally { store.close(); }
+    expect((await webMail('operator', 'fact-test', {})).items.map(m => m.body)).toEqual(['확인 부탁', '확인했습니다']);
+  } finally {
+    resetElanousConfigDir();
+    if (previous === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('web mail ACP chip uses connection audience and ignores client identity', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mail-wire-'));
+  const previous = process.env.ELANOUS_STATE_DIR;
+  try {
+    process.env.ELANOUS_STATE_DIR = root;
+    setElanousConfigDir(root);
+    expect(defaultMsgStorePath()).toBe(defaultMsgStorePath(root));
+    for (const audience of ['member', 'unknown', 'operator'] as const) {
+      const bridge = createInProcessAcpBridge();
+      const abort = new AbortController();
+      const server = runAcpServer({
+        shutdownSignal: abort.signal, extMethodAllowlist: WEBTERM_EXT_METHOD_ALLOWLIST,
+        transportFactory: async onConnection => {
+          const close = async () => { try { await bridge.a.writable.close(); } catch {} };
+          void onConnection({ readable: bridge.a.readable, writable: bridge.a.writable, peerId: audience, audience, close });
+          return { kind: 'in-process', address: 'test://web-mail', close };
+        },
+      });
+      try {
+        const client = acp.client({ name: 'test' }).connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
+        await client.agent.request(acp.methods.agent.initialize, { protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: {} });
+        const { sessionId } = await client.agent.request(acp.methods.agent.session.new, { cwd: root, mcpServers: [] });
+        const read = () => client.agent.request('elanous/mail/thread', { sessionId });
+        const post = () => client.agent.request('elanous/mail/post', { sessionId, audience: 'operator', from: 'TC', recipientId: 'OP', body: '회의' });
+        if (audience !== 'operator') {
+          expect(await read()).toEqual({ seats: [], items: [] });
+          expect(await post().then(() => false, () => true)).toBe(true);
+        } else {
+          await post();
+          expect(await read()).toMatchObject({ items: [{ from: 'HUMAN-WEB', to: 'OP', body: '회의' }] });
+        }
+      } finally { abort.abort(); await server; }
+    }
+  } finally {
+    resetElanousConfigDir();
+    if (previous === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('native non-web ACP preserves MsgPost sender while webClient unknown stays gated', async () => {
+  const calls: CoreTurnContext[] = [];
+  const dispatched: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const base = config.getUserConfig();
+  spyOn(config, 'getUserConfig').mockReturnValue({ ...base, llm: { ...base.llm, model: 'gpt-4o-mini' } });
+  spyOn(core, 'runCoreTurn').mockImplementation(async (ctx) => {
+    calls.push(ctx);
+    return { stopReason: 'end_turn', finalText: '' };
+  });
+  const nativeMsgPost = { name: 'MsgPost', description: 'native', parameters: { type: 'object' as const, properties: { from: { type: 'string' }, to: { type: 'string' }, body: { type: 'string' } } } };
+  const runTurn = bridgeCoreTurnToAcp({
+    getMessages: () => [{ role: 'user', content: 'send' }],
+    getTools: () => [nativeMsgPost],
+    dispatchTool: async (name, args) => { dispatched.push({ name, args }); return { output: 'ok' }; },
+  });
+  const baseTurn = {
+    sessionId: 'native-vs-web', cwd: '/tmp', userText: 'send',
+    promptBlocks: [{ type: 'text', text: 'send' }], isAborted: () => false,
+    push: async () => {}, pushWithMeta: async () => {}, pushSessionUpdate: async () => {},
+    pushToolCall: async () => {}, pushToolResult: async () => {}, pushUsage: async () => {},
+    requestApproval: async () => 'deny-once' as const,
+  } as unknown as AcpTurnContext;
+
+  await runTurn({ ...baseTurn });
+  expect(calls[0]!.tools.map(t => t.name)).toContain('MsgPost');
+  await calls[0]!.dispatchTool('MsgPost', { from: 'TC', to: 'MK', body: 'native' });
+  expect(dispatched).toEqual([{ name: 'MsgPost', args: { from: 'TC', to: 'MK', body: 'native' } }]);
+
+  await runTurn({ ...baseTurn, webClient: true, audience: 'unknown' });
+  expect(calls[1]!.tools.map(t => t.name)).not.toContain('MsgPost');
+  await expect(calls[1]!.dispatchTool('MsgPost', { from: 'TC', to: 'OP', body: 'spoof' })).rejects.toThrow('operator');
+});

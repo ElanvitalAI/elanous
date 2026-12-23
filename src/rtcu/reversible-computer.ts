@@ -19,6 +19,22 @@ import { withSnapshot, type PrlRun, type PrlTarget, type PrlUnstick } from '../l
 import { selectExperimentVmHost, type SelectedVmHost } from './cross-os-one-mac.js';
 import { copyResultDiffs, type VmResultDiff } from './vm-result-diff.js';
 import type { OutputRunRef } from './output-first-card.js';
+import { tryThree, type TryRow } from './multi-os/try-three.js';
+import { openThere, type OpenThere } from './multi-os/open-there.js';
+
+// A guest that failed to restore must not be used again in this process.
+const openThereUnavailable = new Set<string>();
+
+function guestNetworkOff(run: PrlRun, guest: string): boolean | null {
+  try {
+    const result = run(['list', guest, '-i', '-j'], 30_000);
+    if (result.status !== 0 || result.timedOut) return null;
+    const rows = JSON.parse(result.stdout);
+    if (!Array.isArray(rows) || rows.length !== 1) return null;
+    const enabled = rows[0]?.Hardware?.net0?.enabled;
+    return typeof enabled === 'boolean' ? !enabled : null;
+  } catch { return null; }
+}
 
 const DEFAULT_POLICY_PATH = resolve(import.meta.dir, '../../graphs/policies/reversible-computer.yaml');
 
@@ -52,6 +68,7 @@ export interface RiskyTask {
   /** One of the policy's `risky_kinds`. */
   readonly kind: string;
   readonly say: string;
+  readonly fileToOpen?: { readonly path: string; readonly sha256: string; readonly bytes: number };
 }
 
 export interface VmTaskOutcome {
@@ -72,6 +89,7 @@ export interface ReversibleCard {
   readonly result: string;
   readonly step: 'policy' | 'vm-select' | 'snapshot-switch' | 'resume' | 'task' | 'snapshot-restore' | 'done';
   readonly receipt?: VmTaskOutcome['receipt'];
+  readonly fileView?: OpenThere;
   readonly snapshot?: { readonly ok: boolean; readonly state: string };
   readonly restore?: { readonly ok: boolean; readonly state: string; readonly ms: number; readonly withinTarget: boolean };
   /** The run itself never touches the real PC; applying the result there waits for the user. */
@@ -90,6 +108,10 @@ export interface ReversibleDeps {
   readonly vmTargetFor: (selected: SelectedVmHost) => Pick<PrlTarget, 'vm' | 'snapshot'> | null;
   /** The task body. It receives only the VM target — there is no real-PC handle to reach for. */
   readonly runInVm: (ctx: { readonly target: PrlTarget; readonly task: RiskyTask }) => Promise<VmTaskOutcome>;
+  readonly fileInVm?: {
+    copyIn(guest: string, path: string): Promise<void>;
+    read(guest: string): Promise<{ text: string; pngBase64: string | null }>;
+  };
   readonly now?: () => Date;
 }
 
@@ -104,6 +126,9 @@ export async function runReversibly(task: RiskyTask, ref: OutputRunRef, deps: Re
   const stop = (step: ReversibleCard['step'], what: string, humanAction: string, extra: Partial<ReversibleCard> = {}): ReversibleCard =>
     card('needs-human', step, `Needs a person — ${what}`, { blocked: { what: clean(what), humanAction: clean(humanAction) }, ...extra });
 
+  if (task.fileToOpen && !deps.fileInVm) {
+    return stop('task', 'the guest file reader is unavailable', 'A configured isolated guest reader is required');
+  }
   if (!policy.riskyKinds.includes(task.kind)) {
     return stop('policy', `task kind «${clean(task.kind)}» is not covered by the sandbox policy`, 'Ask for a covered task kind or run it yourself');
   }
@@ -129,19 +154,51 @@ export async function runReversibly(task: RiskyTask, ref: OutputRunRef, deps: Re
     } catch { /* Treat transport errors as failed calls so rollback can still run. */ }
     return { status: null, stdout: '' };
   };
+  const guestKey = `${target.host}\u0000${target.vm}`;
+  if (openThereUnavailable.has(guestKey)) return stop('vm-select', 'the guest is unavailable after an earlier attempt', 'Inspect and reset the guest before using it again');
+  if (task.fileToOpen) openThereUnavailable.add(guestKey);
+  let fileView: OpenThere | undefined;
   const out = await withSnapshot<VmTaskOutcome>(target, safeRun, async () => {
     try {
+      if (task.fileToOpen) {
+        if (!deps.fileInVm) return { ok: false, unavailable: true, reason: 'The guest file reader is unavailable.' };
+        fileView = await openThere(task.fileToOpen, {
+          guest: target.vm,
+          async cutNetwork(guest) {
+            const r = safeRun(['set', guest, '--device-set', 'net0', '--disable'], 30_000);
+            if (r.status !== 0 || r.timedOut) throw new Error('Network could not be disabled');
+          },
+          async networkOff(guest) { return guestNetworkOff(safeRun, guest); },
+          copyIn: deps.fileInVm.copyIn,
+          read: deps.fileInVm.read,
+          async back(guest) {
+            const r = safeRun(['snapshot-switch', guest, '--id', target.snapshot], 120_000);
+            if (r.status !== 0 || r.timedOut) return false;
+            const state = safeRun(['status', guest], 30_000);
+            return state.status === 0 && !state.timedOut && /\b(?:stopped|suspended)\b/i.test(state.stdout);
+          },
+        });
+        return { ok: fileView.status === 'read', unavailable: fileView.status === 'needs-human', reason: fileView.why };
+      }
       return await deps.runInVm({ target, task });
     } catch (err) {
       return { ok: false, reason: err instanceof Error ? err.message : String(err) };
     }
-  }, deps.prlUnstick);
+  }, deps.prlUnstick, task.fileToOpen ? () => {
+    const cut = safeRun(['set', target.vm, '--device-set', 'net0', '--disable'], 30_000);
+    return cut.status === 0 && !cut.timedOut && guestNetworkOff(safeRun, target.vm) === true;
+  } : undefined);
   const restore = {
     ok: out.restore.ok, state: clean(out.restore.state), ms: out.restore.ms,
     withinTarget: out.restore.ok && out.restore.ms <= policy.restoreTargetMs,
   };
   const snapshot = { ok: out.before.switched, state: clean(out.before.state) };
+  if (task.fileToOpen && restore.ok && (!fileView || fileView.guestBack)) openThereUnavailable.delete(guestKey);
   if ('error' in out) {
+    if (out.error === 'pre-start') {
+      if (!restore.ok) return stop('snapshot-restore', 'the guest did not return to its snapshot', 'Inspect and reset the guest before using it again', { snapshot, restore });
+      return card('rolled-back', 'task', 'The guest network could not be confirmed off. The file was not opened.', { snapshot, restore });
+    }
     // The guest never opened: the real PC is NOT the fallback.
     const step = out.error === 'snapshot-switch' ? 'snapshot-switch' : 'resume';
     return stop(step, out.error === 'snapshot-switch' ? 'the VM snapshot could not be switched' : 'the VM did not start',
@@ -159,8 +216,66 @@ export async function runReversibly(task: RiskyTask, ref: OutputRunRef, deps: Re
     return card('rolled-back', 'task', `Rolled back to the snapshot in ${restore.ms} ms — ${out.value.reason}`, { snapshot, restore });
   }
   return card('done', 'done', `Worked in the VM and rolled back — ${out.value.reason}`, {
-    snapshot, restore, ...(out.value.receipt ? { receipt: { what: clean(out.value.receipt.what), diffs: copyResultDiffs(out.value.receipt.diffs), ...(out.value.receipt.sha256 && /^[a-f0-9]{64}$/iu.test(out.value.receipt.sha256) ? { sha256: out.value.receipt.sha256 } : {}) } } : {}),
+    snapshot, restore, ...(fileView ? { fileView, realPc: { touched: false, apply: 'not-offered' } as const } : {}), ...(out.value.receipt ? { receipt: { what: clean(out.value.receipt.what), diffs: copyResultDiffs(out.value.receipt.diffs), ...(out.value.receipt.sha256 && /^[a-f0-9]{64}$/iu.test(out.value.receipt.sha256) ? { sha256: out.value.receipt.sha256 } : {}) } } : {}),
   });
+}
+
+type ThreeWork = { ok: boolean; why: string; file: string | null; facts: Record<string, number> };
+
+/** The resolver must supply three owned, isolated guests made from the same clean baseline. */
+export async function runThreeReversibly(task: RiskyTask, ref: OutputRunRef, ways: readonly string[], deps: Omit<ReversibleDeps, 'vmTargetFor' | 'runInVm'> & {
+  targets: readonly { vm: string; snapshot: string }[];
+  work: (target: PrlTarget, way: string) => Promise<ThreeWork>;
+  ask: (rows: readonly TryRow[]) => Promise<number | null>;
+  bring: (target: PrlTarget, file: string) => Promise<string>;
+  report: (result: { rows: readonly TryRow[]; picked: number | null; brought: string | null; notBack: readonly string[] }) => Promise<void>;
+}) {
+  if (ways.length !== 3 || deps.targets.length !== 3 || new Set(deps.targets.map(t => t.vm)).size !== 3 || deps.targets.some(t => !t.vm || !t.snapshot) || new Set(deps.targets.map(t => t.snapshot)).size !== 1) throw new Error('Three distinct guests with the same clean snapshot are required');
+  const running = new Map<string, { target: PrlTarget; work: () => Promise<ThreeWork>; release: () => void; done: Promise<ReversibleCard> }>();
+  let index = 0;
+  const result = await tryThree(ways, {
+    async start(way) {
+      const meta = deps.targets[index++];
+      let ready!: (target: PrlTarget | null) => void;
+      const entered = new Promise<PrlTarget | null>(resolve => { ready = resolve; });
+      let release!: () => void;
+      const wait = new Promise<void>(resolve => { release = resolve; });
+      let perform!: () => void;
+      const requested = new Promise<void>(resolve => { perform = resolve; });
+      let finish!: (value: ThreeWork) => void;
+      const worked = new Promise<ThreeWork>(resolve => { finish = resolve; });
+      const done = runReversibly(task, ref, { ...deps, vmTargetFor: () => meta, async runInVm({ target }) {
+        ready(target);
+        await requested;
+        let outcome: ThreeWork;
+        try { outcome = await deps.work(target, way); }
+        catch { outcome = { ok: false, why: 'Work failed', file: null, facts: {} }; }
+        finish(outcome);
+        await wait;
+        return { ok: outcome.ok, reason: outcome.why };
+      } });
+      void done.then(() => ready(null), () => ready(null));
+      const target = await entered;
+      if (!target) {
+        const card = await done;
+        running.set(meta.vm, { target: { host: '', ...meta }, work: async () => ({ ok: false, why: card.result, file: null, facts: {} }), release: () => {}, done });
+        return { guest: meta.vm };
+      }
+      running.set(meta.vm, { target, work: async () => { perform(); return worked; }, release, done });
+      return { guest: meta.vm };
+    },
+    async work(guest) { return running.get(guest)!.work(); },
+    ask: deps.ask,
+    async bring(guest, file) { return deps.bring(running.get(guest)!.target, file); },
+    async back(guest) {
+      const run = running.get(guest)!;
+      run.release();
+      const card = await run.done;
+      return card.restore?.ok === true && card.restore.withinTarget === true;
+    },
+  });
+  await deps.report(result);
+  return result;
 }
 
 // Cards live in the issuing process; claim before awaiting the executor to reject double clicks.

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/unused-read-policy-export": { "expect": "green", "greenSince": "2026-12-22", "reason": "The shell uses policy without exporting its reader" },
+    "supervisors/off-home-real-red": { "expect": "green", "greenSince": "2026-12-22", "reason": "An inherited failing scene remains a regression" },
+    "supervisors/rtcu-weave-play-node-wiring": { "expect": "green", "greenSince": "2026-12-22", "reason": "The canvas adds a screen action and Play runs recorded actions" },
+    "supervisors/rtcu-weave-play-node-e2e": { "expect": "green", "greenSince": "2026-12-22", "reason": "Weave Play returns recorded dry-run outputs" },
+    "supervisors/recipe-step-cap-card": { "expect": "green", "greenSince": "2026-12-22", "reason": "An overlong recipe creates a cap card without running" },
+    "supervisors/S58-003-SCENES": { "expect": "green", "greenSince": "2026-12-22", "reason": "The available finding scenes pass together" }
+  }
+}

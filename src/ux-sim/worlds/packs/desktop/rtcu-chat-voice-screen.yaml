@@ -3,3 +3,6 @@ world: desktop
 scenarios:
   - id: RTCU-CHAT-VOICE-SCREEN
     module: src/ux-sim/sim-world/desktop/rtcu-chat-voice-screen.ts
+  - id: rtcu-chat-voice-screen
+    module: src/ux-sim/sim-world/desktop/rtcu-chat-voice-screen-entry.ts
+    packages: [apps/pwa]

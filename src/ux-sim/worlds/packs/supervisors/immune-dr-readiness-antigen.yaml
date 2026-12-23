@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-IMMUNE-DR-READINESS-ANTIGEN-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-DR-READINESS-ANTIGEN-PROOF.ts
+  - id: GOAL-IMMUNE-DR-READINESS-ANTIGEN-PROOF-STALE
+    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-DR-READINESS-ANTIGEN-PROOF.ts
+  - id: GOAL-IMMUNE-DR-READINESS-ANTIGEN-PROOF-VERSION
+    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-DR-READINESS-ANTIGEN-PROOF.ts

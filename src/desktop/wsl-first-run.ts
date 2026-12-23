@@ -14,9 +14,13 @@ export function wslPresenceFrom(facts: { services: ReadonlyArray<boolean | null>
 }
 
 /** `sc.exe query <service>` exit code → present · absent · unreadable. Win32 codes, the same in every Windows language:
- *  0 = the service exists · 1060 ERROR_SERVICE_DOES_NOT_EXIST = absent · anything else (5 access denied, a timeout, no sc.exe) = null. */
+ *  0 = the service exists · 1060 ERROR_SERVICE_DOES_NOT_EXIST = absent · anything else (5 access denied, a timeout, no sc.exe) = null.
+ *  WSL-PRESENCE-BUN-EXIT-CODE: Bun on Windows reports only the low 8 bits of an exit code (1060 → 36, measured with Bun 1.4.2), so the
+ *  eln CLI sees 36 where the desktop (Node) sees 1060. 36 alone is a file-sharing error the service manager never returns. */
+const SERVICE_DOES_NOT_EXIST = 1060;
 export function serviceFromScExit(code: number | null): boolean | null {
-  return code === 0 ? true : code === 1060 ? false : null;
+  if (code === 0) return true;
+  return code === SERVICE_DOES_NOT_EXIST || code === (SERVICE_DOES_NOT_EXIST & 0xff) ? false : null;
 }
 
 /** Classify a failed WSL distro listing; a successful listing is handled by the caller. No output text is read (it is localized). */

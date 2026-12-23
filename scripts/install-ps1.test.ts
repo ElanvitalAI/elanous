@@ -1,9 +1,11 @@
 import { spawnSync } from 'node:child_process';
+import { catalogCommands } from './lib/install-test-catalog.js';
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, test } from 'bun:test';
+import { resolveGateScope } from '../src/self-implement/gate-scope.js';
 
 const repoRoot = resolve(import.meta.dir, '..');
 const installer = resolve(import.meta.dir, 'install.ps1');
@@ -34,10 +36,7 @@ function fixture(): string {
   return directory;
 }
 
-function requiredFromCatalog(tier: string): string[] {
-  const lines = readFileSync(join(repoRoot, 'catalog/external-commands.yaml'), 'utf8').split('\n');
-  return lines.flatMap((line, index) => line.includes(`tier: ${tier}`) ? [lines[index - 1]?.match(/name:\s*(\S+)/)?.[1] ?? ''] : []).filter(Boolean).sort();
-}
+const requiredFromCatalog = (tier: string) => catalogCommands(join(repoRoot, 'catalog/external-commands.yaml'), tier);
 
 function requiredFromBash(): string[] {
   return readFileSync(resolve(import.meta.dir, 'install.sh'), 'utf8').match(/REQUIRED_COMMANDS=\(([^)]*)\)/)?.[1].trim().split(/\s+/).sort() ?? [];
@@ -102,6 +101,12 @@ function standalonePackage(home: string): string {
 }
 
 describe('scripts/install.ps1', () => {
+  test('finds the installed eln through PowerShell, not where.exe — it writes ? for letters the character set lacks (WIN-INSTALLER-WHERE-NON-ASCII)', () => {
+    const code = readFileSync(join(repoRoot, 'scripts/install.ps1'), 'utf8').split(/\r?\n/).filter((line) => !line.trim().startsWith('#')).join('\n');
+    expect(code).not.toMatch(/\bwhere(?:\.exe)?\s+eln\b/);
+    expect(code).toContain('$resolvedElnPaths = @(Get-Command eln -CommandType Application -All');
+  });
+
   test('keeps exactly one Bun version placeholder for release substitution', () => {
     const source = readFileSync(installer, 'utf8');
     expect(source.match(/__ELANOUS_BUN_VERSION__/g)).toHaveLength(1);
@@ -118,6 +123,14 @@ describe('scripts/install.ps1', () => {
     expect(requiredFromBash()).toEqual(requiredFromCatalog('required'));
     // Pin the boot contract as well as cross-platform parity; update this when that policy changes.
     expect(requiredFromBash()).toEqual(['bun']);
+  });
+
+  test('gate-scope selects the co-located install.ps1.test.ts entrypoint when only scripts/install.ps1 changes', () => {
+    const scope = resolveGateScope(['scripts/install.ps1'], (relativePath) => existsSync(resolve(repoRoot, relativePath)));
+    expect(scope.reason).toBe('derived');
+    expect(scope.testArgs).toEqual(['scripts/install.ps1.test.ts']);
+    expect(scope.unverified).toEqual([]);
+    expect(readFileSync(resolve(import.meta.dir, 'install.ps1.test.ts'), 'utf8')).toContain("import './install-ps1.test.ts';");
   });
 
   test('declares the four named installer parameters and append-only marker PATH contract', () => {
@@ -156,30 +169,128 @@ describe('scripts/install.ps1', () => {
 
   // WIN-FIRSTRUN-BUN-ADD-HANG (12-18 Azure D2s · fresh Windows 11: the registry road stalled 25 min+) — the desktop app ships
   // the dependency cache next to its package; the offline try uses it, the registry road stays the fallback.
-  test('installs dependencies from the bundled cache next to -Source before any registry road', () => {
+  test('installs dependencies from the bundled cache next to -Source before any registry road and restores env', () => {
     const source = readFileSync(installer, 'utf8');
-    const desktopPolicy = readFileSync(resolve(import.meta.dir, '..', 'graphs/policies/desktop-win-native-fallback.yaml'), 'utf8');
+    expect(source).toContain('$env:ELANOUS_DEPS_CACHE_ARCHIVE');
     expect(source).toContain("Join-Path (Split-Path -Parent $Source) 'elanous-deps-cache.tgz'");
-    expect(source).toContain('tar -xzf $depsCacheArchive -C $bundledDepsCache');
+    // plain-ASCII names from the private temp folder (WIN-KOREAN-USER-FIRST-SETUP)
+    expect(source).toContain("tar -xzf 'deps-cache.tgz' -C 'bun-cache'");
     const setCache = source.indexOf('$env:BUN_INSTALL_CACHE_DIR = $bundledDepsCache');
+    const pinRegistry = source.indexOf("$env:BUN_CONFIG_REGISTRY = 'https://registry.npmjs.org/'");
     const offline = source.indexOf('bun add --no-save --offline $installTarball');
+    const restoreRegistry = source.indexOf('$env:BUN_CONFIG_REGISTRY = $registryBefore');
     const registry = source.search(/& bun add --no-save \$installTarball/);
+    const restoreCache = source.indexOf('$env:BUN_INSTALL_CACHE_DIR = $cacheDirBefore');
     expect(setCache).toBeGreaterThan(0);
-    expect(setCache).toBeLessThan(offline);
-    expect(offline).toBeLessThan(registry);
+    expect(pinRegistry).toBeGreaterThan(setCache);
+    expect(offline).toBeGreaterThan(pinRegistry);
+    expect(restoreRegistry).toBeGreaterThan(offline);
+    expect(registry).toBeGreaterThan(restoreRegistry);
+    expect(restoreCache).toBeGreaterThan(registry);
     // a company registry mirror must not make the offline try miss: the try names the registry the cache was filled against,
     // and the person's registry comes back before the registry road
-    const pin = source.indexOf("$env:BUN_CONFIG_REGISTRY = 'https://registry.npmjs.org/'");
-    expect(pin).toBeGreaterThan(setCache);
-    expect(pin).toBeLessThan(offline);
-    expect(source).toMatch(/finally \{ \$env:BUN_CONFIG_REGISTRY = \$registryBefore \}/);
-    expect(source.indexOf('$env:BUN_CONFIG_REGISTRY = $registryBefore')).toBeLessThan(registry);
+    expect(source).toMatch(/finally\s*\{\s*\$env:BUN_CONFIG_REGISTRY\s*=\s*\$registryBefore\s*\}/);
     // the person's own cache setting comes back whatever happened
-    expect(source).toMatch(/finally \{\s*\$env:BUN_INSTALL_CACHE_DIR = \$cacheDirBefore/);
-    // the desktop progress reads the end of the bundled road as a stage
-    expect(source).toContain("Write-Output 'Unpacking bundled dependencies");
+    expect(source).toMatch(/finally\s*\{\s*\$env:BUN_INSTALL_CACHE_DIR\s*=\s*\$cacheDirBefore/);
+    // the desktop progress reads the bundled cache unpacking and install stages
+    expect(source).toContain("Write-Output 'Unpacking bundled dependencies (no network needed)'");
     expect(source).toContain("Write-Output 'Installed dependencies from the bundled cache'");
-    expect(desktopPolicy).toContain("prefix: 'Installed dependencies from the bundled cache'");
+  });
+
+  nonWindowsExecutionTest('PowerShell simulation: bundled cache next to -Source runs offline first, falls back on miss, and restores registry and cache env', () => {
+    const home = fixture();
+    const source = standalonePackage(home);
+    const cacheStaging = join(home, 'cache-staging');
+    mkdirSync(cacheStaging, { recursive: true });
+    writeFileSync(join(cacheStaging, 'cached-marker.txt'), 'ok');
+    const depsCache = join(home, 'elanous-deps-cache.tgz');
+    const packedCache = spawnSync('tar', ['-czf', depsCache, '-C', cacheStaging, 'cached-marker.txt'], { encoding: 'utf8' });
+    expect(packedCache.status, packedCache.stderr).toBe(0);
+
+    const binDir = join(home, 'bin');
+    mkdirSync(binDir, { recursive: true });
+    const traceLog = join(home, 'bun-calls.log');
+    const bunPath = join(binDir, 'bun');
+    const requestedVersion = readFileSync(join(repoRoot, '.bun-version'), 'utf8').trim();
+    writeFileSync(bunPath, `#!/bin/sh
+if [ "$1" = "--version" ]; then printf '%s\\n' '${requestedVersion}'; exit 0; fi
+if [ "$1" = "add" ]; then
+  printf 'ARGS=%s|CACHE=%s|REG=%s\\n' "$*" "$BUN_INSTALL_CACHE_DIR" "$BUN_CONFIG_REGISTRY" >> '${traceLog.replaceAll("'", "'\\''")}'
+  case " $* " in
+    *" --offline "*)
+      if [ "$ELANOUS_TEST_FAIL_OFFLINE" = "1" ]; then exit 1; fi
+      ;;
+  esac
+  for argument in "$@"; do case "$argument" in *.tgz) archive="$argument" ;; esac; done
+  mkdir -p node_modules/elanous
+  tar -xzf "$archive" -C node_modules/elanous --strip-components=1
+  exit $?
+fi
+exit 0
+`);
+    chmodSync(bunPath, 0o755);
+
+    const wrapper = join(home, 'run-bundled-cache.ps1');
+    const quote = (value: string) => "'" + value.replace(/'/g, "''") + "'";
+    writeFileSync(wrapper, [
+      '& ' + quote(installer) + ' -Source ' + quote(source) + ' -Prefix ' + quote(join(home, 'prefix')) + ' -NoModifyPath',
+      'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
+      'Write-Output "AFTER_CACHE=$env:BUN_INSTALL_CACHE_DIR"',
+      'Write-Output "AFTER_REG=$env:BUN_CONFIG_REGISTRY"',
+    ].join('\n'));
+
+    const hit = spawnSync(shell!, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', wrapper], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        PATH: `${binDir}:${process.env.PATH ?? ''}`,
+        ELANOUS_POWERSHELL_PROFILE: join(home, 'profile.ps1'),
+        ELANOUS_INSTALL_NO_USER_PATH: '1',
+        ELANOUS_INSTALL_LANG: 'en',
+        BUN_INSTALL_CACHE_DIR: '/custom/cache',
+        BUN_CONFIG_REGISTRY: 'https://mirror.example.test/',
+      },
+    });
+    expect(hit.status, hit.stderr).toBe(0);
+    expect(hit.stdout).toContain('Unpacking bundled dependencies (no network needed)');
+    expect(hit.stdout).toContain('Installed dependencies from the bundled cache');
+    expect(hit.stdout).toContain('AFTER_CACHE=/custom/cache');
+    expect(hit.stdout).toContain('AFTER_REG=https://mirror.example.test/');
+    const hitCalls = readFileSync(traceLog, 'utf8').trim().split('\n');
+    expect(hitCalls).toHaveLength(1);
+    expect(hitCalls[0]).toContain('--offline');
+    expect(hitCalls[0]).toContain('REG=https://registry.npmjs.org/');
+    expect(hitCalls[0]).not.toContain('CACHE=/custom/cache');
+
+    writeFileSync(traceLog, '');
+    const fallback = spawnSync(shell!, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', wrapper], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        PATH: `${binDir}:${process.env.PATH ?? ''}`,
+        ELANOUS_POWERSHELL_PROFILE: join(home, 'profile.ps1'),
+        ELANOUS_INSTALL_NO_USER_PATH: '1',
+        ELANOUS_INSTALL_LANG: 'en',
+        ELANOUS_TEST_FAIL_OFFLINE: '1',
+        BUN_INSTALL_CACHE_DIR: '/custom/cache',
+        BUN_CONFIG_REGISTRY: 'https://mirror.example.test/',
+      },
+    });
+    expect(fallback.status, fallback.stderr).toBe(0);
+    expect(fallback.stdout).toContain('AFTER_CACHE=/custom/cache');
+    expect(fallback.stdout).toContain('AFTER_REG=https://mirror.example.test/');
+    const fallbackCalls = readFileSync(traceLog, 'utf8').trim().split('\n');
+    expect(fallbackCalls).toHaveLength(2);
+    expect(fallbackCalls[0]).toContain('--offline');
+    expect(fallbackCalls[0]).toContain('REG=https://registry.npmjs.org/');
+    expect(fallbackCalls[1]).not.toContain('--offline');
+    expect(fallbackCalls[1]).toContain('REG=https://mirror.example.test/');
   });
 
   // Bare English Windows Server 2025 (2026-09-25): PowerShell 5.1 reads a BOM-less script in the ANSI code page — the
@@ -194,7 +305,7 @@ describe('scripts/install.ps1', () => {
     expect(source).toContain("$checksumUrl = $releaseDirectory + 'SHA256SUMS'");
     expect(source).toContain('Get-FileHash -LiteralPath $installTarball -Algorithm SHA256');
     expect(source).toContain('if ($expected -ieq $actual) {');
-    expect(source).toContain('Invoke-Quiet { tar -xzOf $installTarball package/package.json }');
+    expect(source).toContain('$packageManifestResult = Read-PackageManifest $installTarball');
     expect(source).toContain("$releaseVerified = ($packageManifest.name -eq 'elanous' -and $manifestVersion");
     expect(source).toContain('if ($releaseVerified)');
     expect(source).toContain('$metadataSource = $packageUrl');

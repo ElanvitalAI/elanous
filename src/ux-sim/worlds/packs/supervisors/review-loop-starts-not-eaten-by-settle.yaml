@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REVIEW-LOOP-STARTS-NOT-EATEN-BY-SETTLE
+    module: src/ux-sim/sim-world/supervisors/review-loop-starts-not-eaten-by-settle.ts

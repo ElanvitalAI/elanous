@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: M5-UNION-UMBRELLA-0424
+    module: src/ux-sim/sim-world/elan-organ/M5-UNION-UMBRELLA-0424.ts

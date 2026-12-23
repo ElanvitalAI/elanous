@@ -67,6 +67,22 @@ describe('live card reads', () => {
       expect([...liveLoopCardSenders(root)]).not.toContain('THIRD');
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
+
+  test('a single-card stat error keeps healthy cards and does not cache a partial snapshot', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cql-broken-card-'));
+    const dir = join(root, 'graphs/loop-agents');
+    fs.mkdirSync(dir, { recursive: true });
+    const card = join(dir, 'healthy.yaml');
+    const broken = join(dir, 'broken.yaml');
+    try {
+      fs.writeFileSync(card, 'address: HEALTHY\n');
+      fs.symlinkSync(join(dir, 'missing-target.yaml'), broken);
+      expect([...liveLoopCardSenders(root)]).toContain('HEALTHY');
+      fs.unlinkSync(broken);
+      fs.writeFileSync(broken, 'address: RECOVERED\n');
+      expect([...liveLoopCardSenders(root)]).toEqual(expect.arrayContaining(['HEALTHY', 'RECOVERED']));
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
 });
 
 describe('queue rank', () => {

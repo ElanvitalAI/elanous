@@ -16,7 +16,7 @@ afterEach(() => {
 function fixture(): SpaceJournal {
   return {
     version: 1,
-    workspaces: [{ id: 'w', name: 'JUDGE', rootCwd: '/', purpose: '', host: '', coordinatorSeat: 'JUD' }],
+    workspaces: [{ id: 'w', name: 'JUDGE-SPACE', rootCwd: '/', purpose: '', host: '', coordinatorSeat: 'JUD' }],
     tabs: ['JUD', 'JUD-B'].map(seat => ({ id: `t-${seat}`, workspaceId: 'w', label: seat, focusPaneId: `p-${seat}` })),
     panes: ['JUD', 'JUD-B'].map(seat => ({ id: `p-${seat}`, tabId: `t-${seat}`, kind: 'pty' as const, title: seat,
       cwd: `/seats/${seat}`, command: ['sh'], state: 'idle' as const, restore: 'none' as const,
@@ -65,11 +65,12 @@ test('corrupt journal refuses contextual alias without breaking legacy direct OP
 test('workspace and unprefixed coordinator names remain independent literal addresses', () => {
   const store = setup(fixture());
   try {
-    for (const to of ['JUDGE', 'COORDINATOR', 'JUD-COORD']) {
+    for (const to of ['JUDGE-SPACE', 'COORDINATOR', 'JUD-COORD']) {
       const m = store.post({ from: 'JUD-B', to, body: 'legacy' });
       expect(m.to).toBe(to);
       expect(store.listByRecipient(to).map(x => x.id)).toEqual([m.id]);
     }
+    expect(store.post({ from: 'JUD-B', to: 'JUDGE', body: 'alias' }).to).toBe('REVIEW-LOOP');
     expect(store.listByRecipient('JUD')).toHaveLength(0);
   } finally { store.close(); }
 });

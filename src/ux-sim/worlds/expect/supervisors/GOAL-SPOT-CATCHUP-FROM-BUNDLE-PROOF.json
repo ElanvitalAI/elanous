@@ -1,0 +1,1 @@
+{"schema": 1, "entries": {"supervisors/GOAL-SPOT-CATCHUP-FROM-BUNDLE-PROOF": {"expect": "green", "greenSince": "2026-12-23", "reason": "A new worker takes HQ's version as one pack; a wrong, cut, expired, foreign or missing pack ends in the old build with its reason"}}}

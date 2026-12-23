@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUARDIAN-KNOB-FREEZE-TTL-PASS": {
+      "expect": "green",
+      "greenSince": "GUARDIAN-KNOB-FREEZE-TTL-PASS",
+      "reason": "Guardian retries expired freezes and keeps recent or indefinite freezes in force."
+    }
+  }
+}

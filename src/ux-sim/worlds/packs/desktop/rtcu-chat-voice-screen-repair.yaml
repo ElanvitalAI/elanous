@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: RTCU-CHAT-VOICE-SCREEN-REPAIR
+    module: src/ux-sim/sim-world/desktop/rtcu-chat-voice-screen-repair.ts
+    packages: [apps/pwa]

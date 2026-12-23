@@ -21,7 +21,7 @@ desktop_first_run:
     # Progress bar marks: the first installer line matching each pattern moves the bar to that percent (lines measured
     # 12-03 on a clean macOS HOME: bun bootstrap ~10 s, package + dependencies ~15 s, 27 s in all).
     progress:
-      - { match: "installing bun|bun not found", percent: 10 }
+      - { match: "installing bun|bun not found|own Bun", percent: 10 }
       - { match: "bun was installed|bun [0-9.]+ found", percent: 35 }
       - { match: "dependenc|fetching", percent: 50 }
       - { match: "pwa\\.lean|extract", percent: 75 }

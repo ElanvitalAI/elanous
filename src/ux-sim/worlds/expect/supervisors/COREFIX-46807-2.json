@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-46807-2": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-46807",
+      "reason": "Native non-web ACP callers preserve MsgPost and their original seat sender while web ACP callers stay audience-gated."
+    }
+  }
+}

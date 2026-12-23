@@ -39,7 +39,8 @@ function fakeHost(script: FakeTurn[], prExists?: (ref: string) => boolean | null
       child.stdout = new EventEmitter();
       child.stderr = new EventEmitter();
       child.kill = () => { setTimeout(() => child.emit('close', null), 1); return true; };
-      if (turn.hold) held = child;
+      // A real process says it started. The driver's spawn waits for that word.
+      if (turn.hold) { held = child; setTimeout(() => child.emit('spawn'), 1); }
       else {
         setTimeout(() => {
           child.stdout.emit('data', Buffer.from(`${JSON.stringify({ sessionId: turn.sessionId ?? null, reply: turn.reply })}\n`));
@@ -56,7 +57,10 @@ function fakeHost(script: FakeTurn[], prExists?: (ref: string) => boolean | null
 
 async function runScene(script: FakeTurn[], budget?: string, prExists?: (ref: string) => boolean | null) {
   const fake = fakeHost(script, prExists);
-  const driver = createChildHarnessFleetDriver(fake.host, { continueSettings: SETTINGS });
+  const driver = createChildHarnessFleetDriver(fake.host, {
+    continueSettings: SETTINGS,
+    env: { ...process.env, ELANOUS_UNIVERSE_HEAD_SHA: undefined },
+  });
   const events: WorkerOwnEvent[] = [];
   const spawned = await driver.spawn({ goal: 'close the cell', owner: 'TC', ...(budget ? { budget } : {}), params: { repo: '/sim/repo' } }, POLICY, (e) => events.push(e));
   await driver.cleanup!(spawned.ref, POLICY);
@@ -89,8 +93,13 @@ test('① interim → tool cap → end line done: done after 3 turns in ONE sess
   expect(result).toEqual({ kind: 'result', ok: true, summary: 'tests pass\nCHILD_HARNESS_END done PR #42003 sha 0123456789abcdef0123456789abcdef01234567 receipt /sim/receipt.json' });
   const collected = await driver.collect(ref, POLICY, 'done');
   expect(collected.result?.ok).toBe(true);
-  // the worktree was added once and removed only after the last turn (cleanup reads the ended loop)
-  expect(fake.gitCalls.filter((c) => c.startsWith('worktree add')).length).toBe(1);
+  // 7bde638fe1e42f9c7363530ec82a33a0c79131de introduced a snapshot and no-checkout attempt before
+  // falling back when this fake host does not materialize a snapshot. The final worktree is still added once.
+  const adds = fake.gitCalls.filter((c) => c.startsWith('worktree add'));
+  expect(adds.length).toBe(3);
+  expect(adds.filter((c) => c.includes('/snapshot-')).length).toBe(1);
+  expect(adds.filter((c) => c.startsWith('worktree add --no-checkout ')).length).toBe(1);
+  expect(adds.filter((c) => !c.includes('/snapshot-') && !c.startsWith('worktree add --no-checkout ')).length).toBe(1);
 });
 
 test('② cap spent while interim ⇒ incomplete budget with reason, never ok with a partial reply', async () => {
@@ -115,7 +124,10 @@ test('③ budget-sized cap: wallClockMs 1.5 × per-turn wall ⇒ 1 continue', as
 
 test('④ stop mid-turn ⇒ no further turn · blocked «stopped: …»', async () => {
   const fake = fakeHost([{ reply: '', hold: true }]);
-  const driver = createChildHarnessFleetDriver(fake.host, { continueSettings: SETTINGS });
+  const driver = createChildHarnessFleetDriver(fake.host, {
+    continueSettings: SETTINGS,
+    env: { ...process.env, ELANOUS_UNIVERSE_HEAD_SHA: undefined },
+  });
   const events: WorkerOwnEvent[] = [];
   const spawned = await driver.spawn({ goal: 'long one', owner: 'TC', params: { repo: '/sim/repo' } }, POLICY, (e) => events.push(e));
   // the fake child has no pid — stop falls back to child.kill, which closes it with a signal (exit null)

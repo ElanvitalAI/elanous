@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ONE-PAGE-OF-RUNS": {
+      "expect": "green",
+      "reason": "Every run is one row; a part that cannot be read is named and the others stand.",
+      "greenSince": "2026-12-23 ONE-PAGE-OF-RUNS"
+    }
+  }
+}

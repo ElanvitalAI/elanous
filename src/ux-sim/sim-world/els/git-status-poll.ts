@@ -51,6 +51,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (at === 27_000) {
         writeFileSync(index, 'staged');
         ctx.recorder.event('git.index.changed', { at });
+        await new Promise<void>((resolve) => setTimeout(resolve, 200)); // the filesystem event is real time, the listings are not
       }
       const panes = listing();
       if (at === 27_000) cleanBeforeEdit.push(...panes.map((pane) => pane.git?.dirty === false));
@@ -58,7 +59,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await settle();
     }
     ctx.recorder.event('git.status.refreshes', { calls, cleanBeforeEdit, dirtyAfterRefresh });
-    const expected = [0, 30_000, 60_000];
+    const expected = [0, 30_000]; // event-driven since #43482: no change after the edit, no third probe
     const ok = calls.length === expected.length
       && calls.every((call, i) => call.at === expected[i] && call.root === root)
       && cleanBeforeEdit.length === 2 && cleanBeforeEdit.every(Boolean)

@@ -99,7 +99,7 @@ export function parseHeteroBodyContract(source: string): { contract: HeteroBodyC
   const members: UnionMemberBody[] = [];
   // A contract written before the members had rows lists the bodies that are on, in their order. It keeps that meaning.
   const listed = Array.isArray(doc.code_slice) ? doc.code_slice as unknown[] : null;
-  if (listed ? !listed.every(b => text(b) && Object.hasOwn(d, b)) : doc.code_slice !== undefined && !obj(doc.code_slice)) errors.push('code_slice: body → row, or a list of bodies that have a door');
+  if (listed ? !listed.length || !listed.every(b => text(b) && Object.hasOwn(d, b)) : !obj(doc.code_slice) || !Object.keys(doc.code_slice).length) errors.push('code_slice: body → row, or a list of bodies that have a door');
   else for (const [i, body] of (listed as string[] ?? []).entries()) members.push({ body, state: 'on', order: i + 1, launch: `eln fleet batch --kind ${body}`, needs: 'not said' });
   for (const [body, row] of Object.entries(obj(doc.code_slice) ? doc.code_slice : {})) {
     if (!obj(row) || !['on', 'registered'].includes(row.state as string) || !Number.isSafeInteger(row.order) || !text(row.launch) || !text(row.needs)

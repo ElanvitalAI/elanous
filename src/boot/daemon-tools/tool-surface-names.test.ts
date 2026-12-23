@@ -47,7 +47,7 @@ const CHAT_CORE = [
   // Parent's Firecrawl plugin is callable on both finance-off and finance-on surfaces.
   'firecrawl',
   // propose_schedule (chat Automation card) · author_weave (CANVAS-CHAT-TO-CANVAS chat Weave card) — core chat card tools.
-  'schedule_manage', 'propose_schedule', 'author_weave', 'session_manage', 'memory_recall', 'memory_save', 'fact_check', 'self_recall', 'context_now',
+  'schedule_manage', 'propose_schedule', 'watch_promise', 'author_weave', 'session_manage', 'memory_recall', 'memory_save', 'fact_check', 'self_recall', 'context_now',
   'autopilot_missions', 'ops_status', 'se_build', 'logs_query', 'mission_decide', 'coo_admin',
   // SYNC1 ① #23007 — owner-only read tools; names are listed, dispatch refuses without a server-verified owner (like release_change).
   'release_status', 'release_change', 'ops_seats', 'decisions_pending', 'proact_meter', 'elanous_skills_list', 'skill_exec',

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/PREAPPROVED-HOSTS-FAIL-CLOSED": {
+      "expect": "green",
+      "greenSince": "2026-12-22 PREAPPROVED-HOSTS-FAIL-CLOSED",
+      "reason": "Unreadable policy or corrupted ledger fails closed; policy edits reflect exactly; no hardcoded hosts"
+    }
+  }
+}

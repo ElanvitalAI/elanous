@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-52045-PROOF": {
+      "expect": "green",
+      "reason": "Shipping missions release slots and do not limit new missions; unknown reads remain pinned.",
+      "greenSince": "COREFIX-52045"
+    }
+  }
+}

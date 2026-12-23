@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WORKER-WATCH-RETENTION": {
+      "expect": "green",
+      "reason": "WORKER-WATCH-RETENTION: pruneWatch deletes only old finished worker_watch rows while keeping active workers, max seq, and all 7 historical readers identical.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

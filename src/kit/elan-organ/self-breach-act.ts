@@ -93,7 +93,7 @@ export function loadSelfBreachPolicy(path = SELF_BREACH_POLICY_PATH): SelfBreach
 /** The flow KPI read (value null = unmeasured). */
 export interface FlowRead { readonly kpi: string; readonly dir: 'at_least' | 'at_most'; readonly value: number | null; readonly target: number;
   /** why the value is null (QW-3): `upstream:<stage>` · `starved:<stages>` · `unmeasured` — the held row carries it */
-  readonly held?: string }
+  readonly held?: string; readonly front?: 'land' }
 export const breached = (f: FlowRead): boolean | null => (f.value === null ? null : f.dir === 'at_least' ? f.value < f.target : f.value > f.target);
 /** toward the target (or past it) since `before` */
 const improved = (f: FlowRead, before: number): boolean => f.value !== null && (breached(f) === false || (f.dir === 'at_least' ? f.value > before : f.value < before));
@@ -171,11 +171,9 @@ export function selfBreachTick(o: {
     return out;
   }
   const flow = o.flow && o.flow.kpi === rule.kpi ? o.flow : null;
-  // TM-LEVERS-SUPPRESS-WHEN-MAIN-RED: main itself is the front red. Its throughput is unmeasured because main refuses
-  // it, so the order pin and the stack rebind stay out, and the repair lane — the lever that turns main green — still
-  // pulls. Any other unmeasured reading (an earlier front, no reading) still holds every lever.
-  const mainRed = flow?.held === 'upstream:land';
-  if (!flow || (flow.value === null && !mainRed)) { // unmeasured (or another KPI) → never act blind · but say so (QW-3 held row)
+  // Only a measured TRAIN-MANAGER breach with land as the front can select the repair lane.
+  const mainRed = actor === 'TRAIN-MANAGER' && flow?.kpi === 'train_throughput' && flow.front === 'land' && breached(flow) === true;
+  if (!flow || flow.value === null) { // unmeasured (or another KPI) → never act blind · but say so (QW-3 held row)
     const every = pol.heldEveryMin ?? null;
     const lastHeld = rows.filter(r => r.result === 'held' && r.kpi === rule.kpi).at(-1);
     if (every !== null && (!lastHeld || nowMs - Date.parse(lastHeld.at) >= every * MIN_MS)) {
@@ -199,15 +197,17 @@ export function selfBreachTick(o: {
     const row: SelfRow = { at, actor, kpi: flow.kpi, result: ok ? 'verified' : 'unverified', lever: r.lever, value: flow.value, target: flow.target, why, ref: r.at + r.lever };
     append(p, row); rows.push(row); judged.add(row.ref!); out.verified.push({ lever: r.lever, ok, why });
   }
-  if (!mainRed && breached(flow) !== true) return out;
+  if (breached(flow) !== true) return out;
   // ② the levers in order
   let demand: ReturnType<typeof judgeDemand> | undefined;
   const auth = o.authority ?? loadSelfAuthority;
   const hour = rows.filter(r => nowMs - Date.parse(r.at) < HOUR_MS && Date.parse(r.at) <= nowMs);
   const skip = (lever: string, why: string) => { out.skipped.push({ lever, why }); };
-  if (mainRed) for (const name of ['land-order-pin', 'land-stack-rebind']) skip(name, 'main is the front red — suppressed (the repair lane is the only lever that moves main)');
+  if (mainRed) for (const l of rule.levers) {
+    if (l.lever !== 'land-repair-lane') skip(l.lever, 'main is the front red — suppressed (the repair lane is the only lever that moves main)');
+  }
   for (const l of rule.levers) {
-    if (mainRed && (l.lever === 'land-order-pin' || l.lever === 'land-stack-rebind')) continue;
+    if (mainRed && l.lever !== 'land-repair-lane') continue;
     const a = auth(AUTHORITY_ORGAN, l.authority);
     if (!a || organId(a.owner) !== organId(actor)) { skip(l.lever, `no authority (coordinator-authority ${AUTHORITY_ORGAN}.${l.authority} owner ${a?.owner ?? 'undeclared'})`); continue; }
     const fn = o.levers[l.lever];
@@ -300,7 +300,7 @@ export function liveFlowRead(agentId: string, address: string, stateRoot: string
     // JUDGE-SELF-BREACH-ALIAS (12-21 20:00 KST after #49258: the butler's row is back but «greens_per_hour unmeasured»): #49137 folded
     // JUDGE-BUTLER into REVIEW-LOOP, whose liaison row has no primary_kpi — the lever-table row's KPI stands in when the actor lists it.
     const row = map?.actors.get(organId(address));
-    const primary = row?.primaryKpi ?? (want && row?.kpis[want] ? want : undefined);
+    const primary = (want && row?.kpis[want] ? want : undefined) ?? row?.primaryKpi;
     if (!primary) return null;
     const compiled = lintAgentDir(join(cardsRoot(), agentId), { triggersDir: join(cardsRoot(), '..', 'triggers') }).compiled;
     const kpi = compiled?.kpis.find(k => k.name === primary); // #47378 r1 should: the primary by name, not by position
@@ -340,9 +340,16 @@ export function fromRxLever(lever: (rx: OwedRx, now: Date) => { ok: boolean; why
 }
 
 const judgePorts = (stateRoot: string) => (require('./self-levers-judge.js') as typeof import('./self-levers-judge.js')).liveJudgePorts(stateRoot);
+/** The outside readings of the review mix (accounts · quota) — absent = the live ones; a scene replaces them, never the decision. */
+export type SelfLeverOutside = Parameters<typeof import('./rx-levers-bodies.js').liveReviewSwapPorts>[1];
+const fromLiveRxLever = (leverId: string) => (stateRoot: string, actor: string, outside?: SelfLeverOutside): SelfLever | null => {
+  const live = require('./rx-levers-live.js') as typeof import('./rx-levers-live.js');
+  const l = live.liveLevers(actor, stateRoot, undefined, outside)[leverId];
+  return l ? fromRxLever(l) : null;
+};
 /** #47378 r1 m2: the live lever bodies, by LEVER id (no actor address literal) — an actor gets the levers its self-breach-levers.yaml
  *  row names that have a body here (absent = «not wired» · the door hands the tick on with that reason). */
-export const SELF_LEVER_BODIES: Readonly<Record<string, (stateRoot: string, actor: string) => SelfLever | null>> = {
+export const SELF_LEVER_BODIES: Readonly<Record<string, (stateRoot: string, actor: string, outside?: SelfLeverOutside) => SelfLever | null>> = {
   // TRAIN-MANAGER-ACT-BODY: the order pin (runtime lane pin) ⊕ the repair lane re-wake — a base≠main · draft · held PR is off both
   'land-order-pin': (stateRoot, actor) => {
     const t = require('./self-levers-train.js') as typeof import('./self-levers-train.js');
@@ -367,25 +374,48 @@ export const SELF_LEVER_BODIES: Readonly<Record<string, (stateRoot: string, acto
   'idle-hand-claim-for': (stateRoot) => (require('../stage-capacity/levers.js') as typeof import('../stage-capacity/levers.js')).liveIdleHandClaimFor(stateRoot),
   'assigner-relaunch': (stateRoot) => (require('../stage-capacity/levers.js') as typeof import('../stage-capacity/levers.js')).liveAssignerRelaunch(stateRoot),
   // REVIEW-THROUGHPUT-KPI (대표 12-18 13:5x): the oldest queued review asks re-fired with another reviewer (stage-capacity table subjects)
-  'review-queued-refire': (stateRoot) => (require('../stage-capacity/levers.js') as typeof import('../stage-capacity/levers.js')).liveReviewQueuedRefire(stateRoot),
+  'review-queued-refire': (stateRoot, _actor, outside) => (require('../stage-capacity/levers.js') as typeof import('../stage-capacity/levers.js')).liveReviewQueuedRefire(stateRoot, outside),
   // REVIEW-THROUGHPUT-KPI: the review loop's own reviewer swap (rx-levers body) on its own throughput breach
-  'reviewer-swap': (stateRoot, actor) => {
-    const live = require('./rx-levers-live.js') as typeof import('./rx-levers-live.js');
-    const l = live.liveLevers(actor, stateRoot)['reviewer-swap'];
-    return l ? fromRxLever(l) : null;
+  'reviewer-swap': fromLiveRxLever('reviewer-swap'),
+  'judge-evidence-rerequest': fromLiveRxLever('judge-evidence-rerequest'),
+  // BRD: the same roster refill used by the rights turn, followed by its predecessor re-judge.
+  'brd-roster-pull': (stateRoot) => {
+    const { releaseLedgerRoot, sameInstanceRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
+    const w = require('../../release-loop/working-version.js') as typeof import('../../release-loop/working-version.js');
+    const { rosterRefill } = require('../work-pull/refill.js') as typeof import('../work-pull/refill.js');
+    const { readRoster } = require('../work-pull/index.js') as typeof import('../work-pull/index.js');
+    const { listChecklist } = require('../../release-loop/checklist.js') as typeof import('../../release-loop/checklist.js');
+    const boards = () => {
+      const current = w.workingBoardVersion();
+      const next = w.nextScheduledVersion(current);
+      const after = next ? w.nextScheduledVersion(next) : null;
+      return { current, next, later: after ? [after] : [] };
+    };
+    return {
+      snapshot: () => {
+        if (!sameInstanceRoot(stateRoot, releaseLedgerRoot())) throw new Error('roster and release ledger differ');
+        const b = boards();
+        return { boards: b, roster: readRoster(stateRoot), checklists: [b.current, b.next, ...b.later].filter((v): v is string => !!v).map(v => ({ version: v, checklist: listChecklist(v) })) };
+      },
+      pull: ({ now }) => {
+        const refill = rosterRefill(stateRoot, boards());
+        if (!refill) return { ok: false, why: 'no eligible roster refill' };
+        if (refill.review) return { ok: false, why: refill.why };
+        const result = refill.apply(now);
+        return { ok: result.ok, why: result.line };
+      },
+    };
   },
-  'judge-evidence-rerequest': (stateRoot, actor) => {
-    const live = require('./rx-levers-live.js') as typeof import('./rx-levers-live.js');
-    const l = live.liveLevers(actor, stateRoot)['judge-evidence-rerequest'];
-    return l ? fromRxLever(l) : null;
-  },
+  'brd-ready-refill': fromLiveRxLever('brd-ready-refill'),
+  // GATE-DESK-ACT-BODY: the gate desk's own room-request lever (rx-levers body) on its pregate_waiting breach
+  'gate-room-request': fromLiveRxLever('gate-room-request'),
 };
-export function liveSelfLevers(address: string, stateRoot: string, policy: SelfBreachPolicy = loadSelfBreachPolicy()): Record<string, SelfLever> {
+export function liveSelfLevers(address: string, stateRoot: string, policy: SelfBreachPolicy = loadSelfBreachPolicy(), outside?: SelfLeverOutside): Record<string, SelfLever> {
   const out: Record<string, SelfLever> = {};
   const actor = selfBreachActor(address, policy);
   for (const l of policy.actors[actor]?.levers ?? []) {
     const make = SELF_LEVER_BODIES[l.lever];
-    const lever = make ? make(stateRoot, actor) : null;
+    const lever = make ? make(stateRoot, actor, outside) : null;
     if (lever) out[l.lever] = lever;
   }
   return out;
@@ -402,8 +432,11 @@ export function liveSelfBreachTick(stateRoot: string, agentId: string, now = new
     // HAND-UTILIZATION-KPI-DSP-RUNDOCTOR · REVIEW-THROUGHPUT-KPI: a KPI the stage-capacity table carries for this actor (own stage throughput ≥
     // the back-solved target · idle-with-work · dead reviewers) is read from the table first — the liaison primary KPI otherwise
     const staged = (require('../stage-capacity/live.js') as typeof import('../stage-capacity/live.js')).stageFlowRead(stateRoot, address, policy.actors[address]!.kpi, now);
-    return { result: selfBreachTick({ stateRoot, actor: address, now, flow: staged ?? liveFlowRead(agentId, address, stateRoot, now, policy.actors[address]!.kpi), levers: makeLevers(address, stateRoot, policy), policy,
-      otherPulls: rxLogPulls(stateRoot, address) }), why: null };
+    const { withFileLockSync } = require('../../storage/file-lock.js') as typeof import('../../storage/file-lock.js');
+    const log = selfBreachLogPath(stateRoot, address);
+    mkdirSync(dirname(log), { recursive: true });
+    return withFileLockSync(`${log}.lock`, () => ({ result: selfBreachTick({ stateRoot, actor: address, now, flow: staged ?? liveFlowRead(agentId, address, stateRoot, now, policy.actors[address]!.kpi), levers: makeLevers(address, stateRoot, policy), policy,
+      otherPulls: rxLogPulls(stateRoot, address) }), why: null }), { breakDeadHolder: true, staleMs: Infinity });
   } catch (e) { return { result: null, why: `self-breach door failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` }; }
 }
 

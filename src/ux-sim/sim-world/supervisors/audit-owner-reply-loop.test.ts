@@ -4,15 +4,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BUILTIN_MAIL_ADDRESSES_FILE, readMailAddressBook } from '../../../kit/mail-door/addresses.js';
 import { answerAuditOwnerInbox } from '../../../loop-agent/v3/audit-owner-inbox.js';
+import { organId } from '../../../loop-agent/organ-id.js';
 import { MsgStore } from '../../../msg/msg-store.js';
 import type { SimWorldScenarioContext } from '../types.js';
 import { simWorldScenarios } from './audit-owner-reply-loop.js';
 
-test('AUD-OWNER-REPLY-LOOP delivers audit mail directly to the audit execution owner', () => {
+test('AUD-OWNER-REPLY-LOOP: door mail for the demoted audit body goes to its owner loop (ALIAS-OWNER-WAKE 671b62ea95)', () => {
   const store = new MsgStore(':memory:', { addressBook: readMailAddressBook([BUILTIN_MAIL_ADDRESSES_FILE]) });
   try {
     const request = store.post({ from: 'SIM-REQUESTER', to: 'loop:supervisor-auditor', kind: 'request', body: 'Audit the synthetic worker.' });
-    expect(request.to).toBe('AUD');
+    expect(request.to).toBe(organId('JUDGE-BUTLER'));
   } finally {
     store.close();
   }

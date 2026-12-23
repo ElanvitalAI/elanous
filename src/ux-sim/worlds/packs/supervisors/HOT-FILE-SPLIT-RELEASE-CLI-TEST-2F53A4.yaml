@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOT-FILE-SPLIT-RELEASE-CLI-TEST-2F53A4
+    module: src/ux-sim/sim-world/supervisors/HOT-FILE-SPLIT-RELEASE-CLI-TEST-2F53A4.ts
+suites:
+  release-cli.test.ts: release run CLI
+  release-cli-checklist.test.ts: release checklist CLI
+  release-cli-publish.test.ts: release publish
+  release-cli-verify.test.ts: release verify
+  release-cli-yank.test.ts: release yank
+cliDir: ../../../cli
+version: 1.0.0

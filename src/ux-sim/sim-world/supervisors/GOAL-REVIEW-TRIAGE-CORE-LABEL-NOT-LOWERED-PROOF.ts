@@ -18,7 +18,7 @@
 import { classifyFinding, loadReviewTriagePolicy, triageFindings } from '../../../land-graph/review-finding-triage.js';
 import type { SimWorldScenario } from '../types.js';
 import { runTriageTick, type TriageSample } from './review-fail-auto-classify.js';
-import { EDGE_ONLY, fakeBrain } from './review-triage-default-not-edge.js';
+import { EDGE_ONLY } from './review-triage-default-not-edge.js';
 
 const OVER_STRICT = 'DELEGATION:CROWN-1205-1143-OVER-STRICT';
 /** The 12-17 must, shape kept (the reviewer's core label ⊕ a claim that contains the edge marker word «주석»). */
@@ -31,7 +31,7 @@ const PROOF_ASK = '장면을 추가하라. 시험은 실제 진입점을 검증�
 const LABELLED: TriageSample = { pr: 47446, expect: 'repair', findings: [MUST_47446] };
 
 export async function coreLabelCase() {
-  const r = await runTriageTick([LABELLED, EDGE_ONLY], { recheckLlm: fakeBrain('edge', 2) });
+  const r = await runTriageTick([LABELLED, EDGE_ONLY]);
   const gate = (pr: number) => { const a = r.admissionAfter.get(pr); return a ? (a.admit ? `admit:${a.via}` : a.cls) : null; };
   const policy = loadReviewTriagePolicy();
   const observed = {

@@ -23,6 +23,7 @@ import { describe, test, expect, beforeEach, mock, spyOn } from 'bun:test';
 import type { CoreTurnContext, CoreTurnResult, CoreTurnStopReason } from '../core-turn/types.js';
 import type { LLMMessage } from '../llm.js';
 import type { ContentBlock, SessionUpdate, StopReason } from '@agentclientprotocol/sdk';
+import { setUserConfigOverlay } from '../user-config.js';
 import * as realRunCoreTurn from '../core-turn/run-core-turn.js';
 
 // ── Mock state ──────────────────────────────────────────────────
@@ -141,6 +142,20 @@ describe('ElanousBuiltinTurnRunner — integration (mocked runCoreTurn)', () => 
     expect(result.stopReason).toBe('end_turn');
     expect(updates).toHaveLength(0);
     expect(mockState.callCount).toBe(1);
+  });
+
+  test('auto-route: a subscription brain keeps its own ref in the turn, a paid brain takes the routed model', async () => {
+    const turnModel = async (model: string): Promise<string | undefined> => {
+      setUserConfigOverlay(c => ({ ...c, llm: { ...c.llm, provider: 'openrouter', model, autoRoute: { enabled: true, applyNuance: false } } }) as typeof c);
+      await new ElanousBuiltinTurnRunner({ sessionId: 'sid-int-route', tools: [], dispatchTool: noopDispatch() }).prompt([{ type: 'text', text: 'Rename one variable' }], () => {});
+      return mockState.lastCtx?.modelOverride;
+    };
+    try {
+      expect(await turnModel('hq:agy')).toBe('hq:agy');
+      const paid = await turnModel('moonshotai/kimi-k3');
+      expect(paid).toBeString();
+      expect(paid).not.toMatch(/^hq:/);
+    } finally { setUserConfigOverlay(null); }
   });
 
   test('onText delta → agent_message_chunk SessionUpdate emit', async () => {

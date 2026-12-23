@@ -6,6 +6,7 @@ import { ChatMessageView } from './ChatMessage';
 import { ChatPendingDecision } from './ChatPendingDecision';
 import { DeviceConnectCard, useAuthRequired } from './DeviceConnectCard';
 import type { ChatMessage } from '@/lib/chat-runtime';
+import { useWords } from '@/lib/screen-words';
 import {
   createStickState, findScrollViewport, followBehavior, isScrollIntentKey, onUserScroll,
   shouldFollowOnGrowth, shouldShowJumpToBottom, USER_SCROLL_INTENT_EVENTS, type StickState,
@@ -29,6 +30,7 @@ const SCROLL_PERSIST_DEBOUNCE_MS = 250;
 const COMPOSER_CLEARANCE = 'pb-24';
 
 export function ChatHistory({ messages, pending, mobileSimple = false }: Props) {
+  const t = useWords();
   const endRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const persistKey = snapshotKey('chatScroll');
@@ -239,8 +241,8 @@ export function ChatHistory({ messages, pending, mobileSimple = false }: Props) 
       <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
         {/* The Elanous app icon — the same artwork the mobile app ships (DESKTOP-THEME-BRAND-POLISH). */}
         <img src="/app/icons/elanous-192.png" alt="" width={48} height={48} className="mb-2 h-12 w-12 rounded-xl" />
-        <p className="text-lg font-semibold tracking-tight text-foreground">What should we work on?</p>
-        <p className="text-xs">Type <code className="rounded bg-muted px-1.5 py-0.5 font-mono">:help</code> for the command list.</p>
+        <p className="text-lg font-semibold tracking-tight text-foreground">{t('What should we work on?')}</p>
+        <p className="text-xs">{t('Type')} <code className="rounded bg-muted px-1.5 py-0.5 font-mono">:help</code> {t('for the command list.')}</p>
         {!mobileSimple && <ChatPendingDecision />}
       </div>
     );

@@ -131,6 +131,17 @@ export function ownBase(git: GitRun, head: string, policy: ReceiptIdentityPolicy
   }
 }
 
+/** ownBase for a full sha that is present: head and main (read live) in one process, then their merge-base · null = ask ownBase. */
+function quickBase(git: GitRun, head: string, mainRef: string): { ok: true; head: string; mergeBase: string; main: string } | null {
+  try {
+    const r = git(['rev-parse', `${mainRef}^{commit}`, `${head}^{commit}`]);
+    const [main, h, ...rest] = r.stdout.trim().toLowerCase().split('\n');
+    if (r.status !== 0 || rest.length || h !== head || !SHA40.test(main ?? '')) return null;
+    const mb = git(['merge-base', main!, h]), mergeBase = mb.stdout.trim().toLowerCase();
+    return mb.status === 0 && SHA40.test(mergeBase) ? { ok: true, head: h, mergeBase, main: main! } : null;
+  } catch { return null; }
+}
+
 /** The identity of `head`'s PR-own diff (diff(merge-base(main, head), head)). Never throws. */
 export function ownIdentity(git: GitRun, head: string, policy: ReceiptIdentityPolicy): OwnIdentity {
   const b = ownBase(git, head, policy);
@@ -536,10 +547,10 @@ export function createReceiptIdentity(o: {
   const clock = o.now ?? Date.now;
   const byMain = new Map<string, OwnIdentity>();
   let mainRead: { ref: string; sha: string | null; at: number } | null = null;
-  const mainShaNow = (ref: string): string | null => {
+  const mainShaNow = (ref: string, live = false): string | null => {
     const ttl = o.mainRefTtlMs ?? 15_000;
     const t = clock();
-    if (mainRead && mainRead.ref === ref && ttl > 0 && t - mainRead.at < ttl) return mainRead.sha;
+    if (!live && mainRead && mainRead.ref === ref && ttl > 0 && t - mainRead.at < ttl) return mainRead.sha;
     const r = o.git(['rev-parse', '--verify', `${ref}^{commit}`]);
     const sha = r.stdout.trim().toLowerCase();
     mainRead = { ref, sha: r.status === 0 && SHA40.test(sha) ? sha : null, at: t };
@@ -573,10 +584,13 @@ export function createReceiptIdentity(o: {
       if (key && id.ok) { byMain.set(key, id); try { o.store?.set(key, id); } catch { /* the in-process memo still holds it */ } }
       return id;
     };
-    try { o.ensure?.(h); } catch { /* the read below reports the missing head */ }
+    // LAND-DECIDE-READS-ONCE: main moved, the head did not. Two git processes answer for a head that is here (it was five, ~100 ms each
+    // on the loaded HQ). Anything they do not answer takes the full path below, which names the cause.
+    const measured = mainSha ? quickBase(o.git, h, policy.mainRef) : null;
+    if (!measured) try { o.ensure?.(h); } catch { /* the read below reports the missing head */ }
     // The identity is cached on everything it is computed from: the head ⊕ its merge-base with main (re-read every call, one
     // git call — a moved main that moves the merge-base re-measures) ⊕ the whitespace knob.
-    let b = ownBase(o.git, h, policy);
+    let b = measured ?? ownBase(o.git, h, policy);
     // RECEIPT-IDENTITY-NO-MERGE-BASE: a cut shallow main is deepened once per process, then the merge-base is read again.
     // Only an actual fetch attempt spends the one try: an ineligible head (outside the window) never blocks a later eligible one.
     if (!b.ok && b.reason === NO_MERGE_BASE && !deepenTried) {
@@ -603,6 +617,8 @@ export function createReceiptIdentity(o: {
     return id;
   };
   const contentMemo = new Map<string, OwnContentVerdict>();
+  // what main changed since a review, by (head · main · the reviewed merge-base): three fixed commits, one answer. Unmeasured is not kept.
+  const impactMemo = new Map<string, NonNullable<ReturnType<typeof import('../land-overlap/index.js').mainOverlap>>>();
   const same = (oldHead: string, newHead: string): IdentityMatch => {
     if (oldHead.toLowerCase() === newHead.toLowerCase()) return { same: true, via: 'same-head', patchId: '' };
     let policy: ReceiptIdentityPolicy;
@@ -635,7 +651,10 @@ export function createReceiptIdentity(o: {
       if (kind === 'review-clear' && m.same) {
         const { mainOverlap } = require('../land-overlap/index.js') as typeof import('../land-overlap/index.js');
         const previous = of(oldHead);
-        const impact = previous.ok && mainOverlap(o.git, newHead, policy.mainRef, previous.mergeBase);
+        const main = mainShaNow(policy.mainRef, true);   // a clear verdict rests on this: main as it is now, not as it was up to 15 s ago
+        const ik = previous.ok && main ? `${newHead.toLowerCase()}\0${main}\0${previous.mergeBase}` : null;
+        const impact = (ik ? impactMemo.get(ik) : undefined) ?? (previous.ok && mainOverlap(o.git, newHead, main ?? policy.mainRef, previous.mergeBase));
+        if (ik && impact) impactMemo.set(ik, impact);
         if (!impact || impact.verdict !== 'disjoint') return { same: false, unmeasured: !impact, reason: 'Main impact requires review' };
       }
       // The old head cannot be measured here, but the receipt recorded its PR-own patch-id when it was written: judge on that.

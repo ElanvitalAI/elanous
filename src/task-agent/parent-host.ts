@@ -19,9 +19,10 @@ import { debug } from '../debug/log.js';
 import { loadGrokCliPolicy } from '../grok/cli-policy.js';
 import { resolveFreshGrokCredential } from '../grok/credential.js';
 import { memoryQuantityBytes } from '../task-orchestrator/surfaces/pod-lease.js';
+import { isUnderTestRunner } from '../oauth/store.js';
 import { parsePodPool } from '../task-orchestrator/surfaces/pod-pool.js';
 import { shellQuote } from './shell-quote.js';
-import type { ProviderAccessMirror } from '../oauth/provider-access-mirror.js';
+import { MIRROR_PROVIDERS, MIRROR_STORE_KEY, loadProviderAccessMirrorPolicy, type ProviderAccessMirror, type ProviderAccessMirrorPolicy } from '../oauth/provider-access-mirror.js';
 
 /** `taskAgent.parentHost` 설정 칸. */
 export interface ParentHostConfig {
@@ -346,7 +347,7 @@ export function preflightScript(target: ParentHostConfig): string {
     // Default auth retains its historical provider-profile count, including expired entries.
     // The CLI mirror is access-only; unusable/expired profiles do not count and duplicates do not count twice.
     // A missing remote Bun is reported as unknown rather than a misleading zero.
-    `codexCount=$(grep -Ec '^[[:space:]]*"openai-codex(:[^"]*)?"[[:space:]]*:[[:space:]]*\\{' ${configDir}/auth.json 2>/dev/null); codexAccountsDefault=\${codexCount:-0}; if command -v bun >/dev/null 2>&1; then codexProbe=$(bun -e 'const fs=require("node:fs");const read=(p)=>{try{return JSON.parse(fs.readFileSync(p,"utf8"))}catch{return {}}};const isCodex=(key)=>/^openai-codex(?::[^\"]+)?$/.test(key);const parent=read(process.argv[1]).providers||{};const mirror=read(process.argv[2]).providers||{};const activeMirror=Object.entries(mirror).filter(([key,p])=>isCodex(key)&&typeof p?.tokens?.accessToken==="string"&&p.tokens.accessToken.length>0&&!p.tokens.refreshToken&&!p.tokens.refresh_token&&typeof p.tokens.expiresAt==="number"&&Number.isFinite(p.tokens.expiresAt)&&p.tokens.expiresAt>Date.now());const additional=activeMirror.filter(([key])=>!Object.prototype.hasOwnProperty.call(parent,key)).length;process.stdout.write([activeMirror.length,additional].join("|"))' ${configDir}/auth.json ${codexCliMirrorDir}/auth.json 2>/dev/null); codexProbeStatus=measured; else codexProbe=''; codexProbeStatus=unknown; fi; case "$codexProbe" in *'|'*) codexAccountsMirror=\${codexProbe%%|*}; codexAccountsMirrorAdditional=\${codexProbe#*|};; *) codexProbeStatus=unknown; codexAccountsMirror=unknown; codexAccountsMirrorAdditional=0;; esac; codexAccounts=$((codexAccountsDefault + codexAccountsMirrorAdditional)); echo "codexAccountsDefault=\${codexAccountsDefault}"; echo "codexAccountsMirror=\${codexAccountsMirror}"; echo "codexAccountsMirrorAdditional=\${codexAccountsMirrorAdditional}"; echo "codexAccountsMirrorStatus=\${codexProbeStatus}"; echo "codexAccounts=\${codexAccounts}"`,
+    `codexCount=$(grep -Ec '^[[:space:]]*"openai-codex(:[^"]*)?"[[:space:]]*:[[:space:]]*\\{' ${configDir}/auth.json 2>/dev/null); codexAccountsDefault=\${codexCount:-0}; if command -v bun >/dev/null 2>&1; then codexProbe=$(bun -e 'const fs=require("node:fs");const read=(p)=>{try{return JSON.parse(fs.readFileSync(p,"utf8"))}catch{return {}}};const isCodex=(key)=>/^openai-codex(?::[^\"]+)?$/.test(key);const parent=read(process.argv[1]).providers||{};const mirror=read(process.argv[2]).providers||{};const activeMirror=Object.entries(mirror).filter(([key,p])=>isCodex(key)&&!p?.aliasOf&&typeof p?.tokens?.accessToken==="string"&&p.tokens.accessToken.length>0&&!p.tokens.refreshToken&&!p.tokens.refresh_token&&typeof p.tokens.expiresAt==="number"&&Number.isFinite(p.tokens.expiresAt)&&p.tokens.expiresAt>Date.now());const additional=activeMirror.filter(([key])=>!Object.prototype.hasOwnProperty.call(parent,key)).length;process.stdout.write([activeMirror.length,additional].join("|"))' ${configDir}/auth.json ${codexCliMirrorDir}/auth.json 2>/dev/null); codexProbeStatus=measured; else codexProbe=''; codexProbeStatus=unknown; fi; case "$codexProbe" in *'|'*) codexAccountsMirror=\${codexProbe%%|*}; codexAccountsMirrorAdditional=\${codexProbe#*|};; *) codexProbeStatus=unknown; codexAccountsMirror=unknown; codexAccountsMirrorAdditional=0;; esac; codexAccounts=$((codexAccountsDefault + codexAccountsMirrorAdditional)); echo "codexAccountsDefault=\${codexAccountsDefault}"; echo "codexAccountsMirror=\${codexAccountsMirror}"; echo "codexAccountsMirrorAdditional=\${codexAccountsMirrorAdditional}"; echo "codexAccountsMirrorStatus=\${codexProbeStatus}"; echo "codexAccounts=\${codexAccounts}"`,
     `{ grep -Eq '"key"[[:space:]]*:[[:space:]]*"[^"]+"' "$HOME/.grok/auth.json" 2>/dev/null || [ -n "\${XAI_API_KEY:-}\${GROK_API_KEY:-}\${GROK_CODE_XAI_API_KEY:-}" ]; } && echo grok=1`,
     // The remote host owns its device-auth session. Ignore the legacy HQ mirror entry; it can outlive and mask the host credential.
     // Read only expiry metadata, never credential values, and compare against the shared minimum lifetime.
@@ -606,6 +607,10 @@ export function resolveOwnerGrokAccessMirror(opts: {
  * access tokens to every spot that carried the hand role. The door is the same reader as the static-key lease; an unread ledger refuses.
  */
 function refuseSpotLogin(host: string): void {
+  // Isolation, the same rule as liveHostBan: a test-runner universe that declared no seat state of its own (no
+  // ELANOUS_SEAT_STATE) must not be judged by the operator host's real fleet ledger — on such a host fleet.json is often
+  // absent, which reads as «unreadable fleet» and refuses every fixture install with a spot error that belongs to no universe.
+  if (isUnderTestRunner(process.env) && !process.env.ELANOUS_SEAT_STATE) return;
   const { defaultSpotHost } = require('../secret/static-lease.js') as typeof import('../secret/static-lease.js');
   let spot = true;
   try { spot = defaultSpotHost(host.toLowerCase().replace(/^.*@/, '')); } catch { /* an unreadable fleet cannot clear a host */ }
@@ -685,8 +690,20 @@ export const REMOTE_MIRROR_LOCK_ACQUIRE = [
 ];
 export const REMOTE_MIRROR_LOCK_RELEASE = '}finally{const releaseGuard=guardLock();try{if(lockText(lock)===owner)fs.rmSync(lock,{force:true})}finally{releaseGuard();libc.close()}}';
 
+export const REMOTE_CODEX_CLI_MIRROR_DIR = '$HOME/.elanous/remote-parent-credentials/cli-mirror';
+
+/** Executed on the receiving host before any write. Account lookup is independent of HOME; an unreadable
+ * account or physical path fails closed. Only the mission-presence bit crosses the transport. */
+export const REMOTE_MISSION_MIRROR_GUARD = [
+  'if(process.argv[2]==="1"){',
+  'const physical=(p)=>{p=path.resolve(p);const rest=[];while(true){try{fs.lstatSync(p);break}catch(e){if(e.code!=="ENOENT")throw e;const parent=path.dirname(p);if(parent===p)throw e;rest.unshift(path.basename(p));p=parent}}return path.join(fs.realpathSync(p),...rest)};',
+  `let account;try{const exec=require("node:child_process").execFileSync;const row=process.platform==="darwin"?exec("/usr/bin/dscl",[".","-read",["","Users",os.userInfo().username].join("/"),"NFSHomeDirectory"],{encoding:"utf8",timeout:3000}):exec("getent",["passwd",String(process.getuid())],{encoding:"utf8",timeout:3000});const fields=row.trim().split(":");if(process.platform==="darwin"?!row.startsWith("NFSHomeDirectory:"):(fields.length!==7||fields[2]!==String(process.getuid())))throw new Error("account lookup invalid");account=process.platform==="darwin"?fields.slice(1).join(":").trim():fields[5];if(typeof account!=="string"||!path.isAbsolute(account))throw new Error("account home unavailable");if(physical(dir)===physical(path.join(account,${JSON.stringify(REMOTE_CODEX_CLI_MIRROR_DIR.slice('$HOME/'.length))})))throw new Error("mission cannot write host login copies; use a private HOME")}catch(e){console.error("mission mirror refused; use a private HOME");process.exit(12)}`,
+  '}',
+].join('');
+
 /** Replace the remote Codex account set with one HQ-owned, refresh-free snapshot. */
-export function installRemoteCodexAccessBatch(target: ParentHostConfig, mirrors: readonly { elanousAuth: string; codexAuth: string; account: string }[], ssh: SshRunner = defaultSshRunner): void {
+export function installRemoteCodexAccessBatch(target: ParentHostConfig, mirrors: readonly { elanousAuth: string; codexAuth: string; account: string }[], ssh: SshRunner = defaultSshRunner,
+  /** MIRROR-PUSH-CHOOSES: only these accounts are renewed; every other account on the host keeps its entry and its home */ opts: { readonly partial?: boolean } = {}): void {
   if (!mirrors.length) throw new Error('Codex access mirror batch is empty');
   refuseSpotLogin(target.host);
   const seen = new Set<string>();
@@ -710,36 +727,49 @@ export function installRemoteCodexAccessBatch(target: ParentHostConfig, mirrors:
   const code = [
     'const fs=require("node:fs"),path=require("node:path"),os=require("node:os");',
     'const items=JSON.parse(fs.readFileSync(0,"utf8"));const dir=process.argv[1],file=path.join(dir,"auth.json"),defaultHome=path.join(dir,"codex-default"),managed=path.join(dir,"codex-accounts");',
+    REMOTE_MISSION_MIRROR_GUARD,
+    `const partial=${opts.partial === true};`,
     'const read=(p)=>{try{return JSON.parse(fs.readFileSync(p,"utf8"))}catch{return {}}};',
-    'const write=(p,v)=>{fs.mkdirSync(path.dirname(p),{recursive:true,mode:0o700});const tmp=p+"."+process.pid+".tmp";try{fs.writeFileSync(tmp,JSON.stringify(v),{mode:0o600});fs.chmodSync(tmp,0o600);fs.renameSync(tmp,p)}catch(e){try{fs.unlinkSync(tmp)}catch{};throw e}};',
+    'const write=(p,v,mode=0o600)=>{fs.mkdirSync(path.dirname(p),{recursive:true,mode:0o700});const tmp=p+"."+process.pid+".tmp";try{fs.writeFileSync(tmp,JSON.stringify(v),{mode:0o600});fs.chmodSync(tmp,mode);fs.renameSync(tmp,p)}catch(e){try{fs.unlinkSync(tmp)}catch{};throw e}};',
     // A remote parent can launch concurrently with another parent. Serialize the
     // entire auth-store + named-home transition, including stale-home pruning.
     ...REMOTE_MIRROR_LOCK_ACQUIRE,
     // An explicit OAuth lease or its tombstone owns its store entry across snapshot pushes.
-    'const store=read(file);store.version=typeof store.version==="number"?store.version:items[0].version;store.providers={...(store.providers||{})};for(const key of Object.keys(store.providers)){if((key==="openai-codex"||key.startsWith("openai-codex:"))&&!Object.hasOwn(store.providers[key]||{},"lease"))delete store.providers[key]}',
+    'const store=read(file);store.version=typeof store.version==="number"?store.version:items[0].version;store.providers={...(store.providers||{})};const was=store.providers["openai-codex"]?.aliasOf;for(const key of Object.keys(store.providers)){if(partial&&!(key==="openai-codex"&&items.some(x=>x.account===store.providers[key]?.aliasOf)))continue;if((key==="openai-codex"||key.startsWith("openai-codex:"))&&!Object.hasOwn(store.providers[key]||{},"lease"))delete store.providers[key]}',
     'for(const item of items){const home=item.account==="default"?defaultHome:path.join(managed,item.account),key=item.account==="default"?"openai-codex":"openai-codex:"+item.account;if(Object.hasOwn(store.providers[key]||{},"lease"))continue;const current=read(path.join(home,"auth.json")),auth={...current,...item.codexAuth,auth_mode:"chatgpt",tokens:{...(item.codexAuth.tokens||{}),refresh_token:"",refreshToken:""}};write(path.join(home,"auth.json"),auth);store.providers[key]={...item.provider,source:"mirror",codexHome:home,tokens:{...(item.provider.tokens||{}),refreshToken:"",refresh_token:""}}}',
-    'if(!store.providers["openai-codex"]){const first=items[0],home=path.join(managed,first.account);write(path.join(defaultHome,"auth.json"),{...first.codexAuth,auth_mode:"chatgpt",tokens:{...(first.codexAuth.tokens||{}),refresh_token:"",refreshToken:""}});store.providers["openai-codex"]={...store.providers["openai-codex:"+first.account],codexHome:defaultHome}}',
-    'write(file,store);const keep=new Set(items.filter(x=>x.account!=="default").map(x=>x.account));try{for(const name of fs.readdirSync(managed)){if(!keep.has(name))fs.rmSync(path.join(managed,name),{recursive:true,force:true})}}catch(e){if(e.code!=="ENOENT")throw e}fs.rmSync(path.join(dir,"remote-codex-mirror.json"),{force:true});',
+    'if(!store.providers["openai-codex"]){const first=items.find(x=>x.account===was)||items[0],home=path.join(managed,first.account);write(path.join(defaultHome,"auth.json"),{...first.codexAuth,auth_mode:"chatgpt",tokens:{...(first.codexAuth.tokens||{}),refresh_token:"",refreshToken:""}});store.providers["openai-codex"]={...store.providers["openai-codex:"+first.account],codexHome:defaultHome,aliasOf:first.account}}',
+    `write(file,store${target.configDir === REMOTE_CODEX_CLI_MIRROR_DIR ? LIST_MODE : ''});`,
+    'const keep=new Set(items.filter(x=>x.account!=="default").map(x=>x.account));try{for(const name of partial?[]:fs.readdirSync(managed)){if(!keep.has(name))fs.rmSync(path.join(managed,name),{recursive:true,force:true})}}catch(e){if(e.code!=="ENOENT")throw e}fs.rmSync(path.join(dir,"remote-codex-mirror.json"),{force:true});',
     REMOTE_MIRROR_LOCK_RELEASE,
   ].join('');
-  const result = ssh(target.host, `umask 077; mkdir -p ${configDir} "$HOME/.codex" && bun -e ${shellQuote(code)} ${configDir}`, 20_000, JSON.stringify(accounts));
-  if (result.status !== 0) throw new Error(`remote Codex access mirror batch failed (ssh rc=${result.status ?? 'unknown'})`);
+  const result = ssh(target.host, `umask 077; bun -e ${shellQuote(code)} ${configDir} ${process.env.ELANOUS_MISSION_CONTEXT ? 1 : 0}`, 20_000, JSON.stringify(accounts));
+  if (result.status !== 0) throw new Error(`remote Codex access mirror batch failed; mission callers should use a private HOME (ssh rc=${result.status ?? 'unknown'})`);
 }
 
+/** The shared list of a server's logins is only ever replaced whole (temp file + rename), so a direct write is a mistake: a test that ran with
+ *  the real HOME put a made-up login there (12-23) and every job on that server lost its account. Read-only, that write fails instead
+ *  (set before the rename, so there is no moment when it can be written). */
+const LIST_MODE = ',0o400';
+
 /** Install the same refresh-free snapshot for direct CLI use, outside per-launch parent credentials. */
-export const REMOTE_CODEX_CLI_MIRROR_DIR = '$HOME/.elanous/remote-parent-credentials/cli-mirror';
 export function installRemoteCodexCliMirror(
   target: ParentHostConfig,
   mirrors: readonly { elanousAuth: string; codexAuth: string; account: string }[],
   ssh: SshRunner = defaultSshRunner,
+  opts: { readonly partial?: boolean } = {},
 ): void {
-  installRemoteCodexAccessBatch({ ...target, configDir: REMOTE_CODEX_CLI_MIRROR_DIR }, mirrors, ssh);
+  installRemoteCodexAccessBatch({ ...target, configDir: REMOTE_CODEX_CLI_MIRROR_DIR }, mirrors, ssh, opts);
 }
 
 /** Install Grok and Claude subscription access beside the Codex snapshot. The remote never receives refresh credentials. */
-export function installRemoteProviderAccessMirrors(target: ParentHostConfig, mirrors: readonly ProviderAccessMirror[], ssh: SshRunner = defaultSshRunner): void {
-  if (!mirrors.length) return;
+export function installRemoteProviderAccessMirrors(target: ParentHostConfig, mirrors: readonly ProviderAccessMirror[], ssh: SshRunner = defaultSshRunner,
+  policy: Pick<ProviderAccessMirrorPolicy, 'mirrorProviders'> = loadProviderAccessMirrorPolicy()): void {
+  const home = MIRROR_PROVIDERS.filter(p => !policy.mirrorProviders.includes(p));
+  if (!mirrors.length && !home.length) return;
   refuseSpotLogin(target.host);
+  // The one door every copy goes through: what the policy keeps home is refused here too, whoever built the list.
+  const kept = mirrors.filter(m => !policy.mirrorProviders.includes(m.provider)).map(m => m.provider);
+  if (kept.length) throw new Error(`${kept.join(', ')} login stays on the owner host (codex-mirror-grok-policy.yaml mirrorProviders)`);
   const now = Date.now();
   if (mirrors.some((m) => !['grok', 'claude'].includes(m.provider) || !m.access || !Number.isFinite(m.expiresAt) || m.expiresAt <= now + 120_000))
     throw new Error('provider access mirror contains an unusable credential');
@@ -747,14 +777,16 @@ export function installRemoteProviderAccessMirrors(target: ParentHostConfig, mir
   const code = [
     'const fs=require("node:fs"),path=require("node:path"),os=require("node:os");',
     'const items=JSON.parse(fs.readFileSync(0,"utf8")),dir=process.argv[1],file=path.join(dir,"auth.json");',
+    REMOTE_MISSION_MIRROR_GUARD,
     'const read=(p)=>{try{return JSON.parse(fs.readFileSync(p,"utf8"))}catch{return {}}};',
-    'const write=(p,v)=>{fs.mkdirSync(path.dirname(p),{recursive:true,mode:0o700});const t=p+"."+process.pid+".tmp";fs.writeFileSync(t,JSON.stringify(v),{mode:0o600});fs.chmodSync(t,0o600);fs.renameSync(t,p)};',
+    'const write=(p,v,mode=0o600)=>{fs.mkdirSync(path.dirname(p),{recursive:true,mode:0o700});const t=p+"."+process.pid+".tmp";fs.writeFileSync(t,JSON.stringify(v),{mode:0o600});fs.chmodSync(t,mode);fs.renameSync(t,p)};',
     ...REMOTE_MIRROR_LOCK_ACQUIRE,
-    `const store=read(file);if(typeof store.version!=="number")store.version=1;store.providers={...(store.providers||{})};for(const m of items){if(m.expiresAt<=Date.now()+120000)continue;const tokens={accessToken:m.access,refreshToken:"",refresh_token:"",expiresAt:m.expiresAt};if(m.provider==="grok"){store.providers.grok={source:"mirror",authMode:"subscription",tokens,lastRefresh:new Date().toISOString()};write(path.join(os.homedir(),".grok","auth.json"),{[${JSON.stringify(loadGrokCliPolicy().authKey)}]:{source:"mirror",key:m.access,expires_at:new Date(m.expiresAt).toISOString(),refresh_token:"",user_id:m.userId||undefined}})}else if(m.provider==="claude"){store.providers.anthropic={source:"mirror",authMode:"claudeai",tokens,lastRefresh:new Date().toISOString()};write(path.join(os.homedir(),".claude",".credentials.json"),{claudeAiOauth:{accessToken:m.access,refreshToken:"",expiresAt:m.expiresAt,scopes:m.scopes||[]}})}}write(file,store);`,
+    // An entry an older push left in the shared file goes with the next one. Only our own copy: `~/.claude` may be the host's login.
+    `const store=read(file);if(typeof store.version!=="number")store.version=1;store.providers={...(store.providers||{})};for(const k of ${JSON.stringify(home.map(p => MIRROR_STORE_KEY[p]))})if(store.providers[k]?.source==="mirror")delete store.providers[k];for(const m of items){if(m.expiresAt<=Date.now()+120000)continue;const tokens={accessToken:m.access,refreshToken:"",refresh_token:"",expiresAt:m.expiresAt};if(m.provider==="grok"){store.providers.grok={source:"mirror",authMode:"subscription",tokens,lastRefresh:new Date().toISOString()};write(path.join(os.homedir(),".grok","auth.json"),{[${JSON.stringify(loadGrokCliPolicy().authKey)}]:{source:"mirror",key:m.access,expires_at:new Date(m.expiresAt).toISOString(),refresh_token:"",user_id:m.userId||undefined}})}else if(m.provider==="claude"){store.providers.anthropic={source:"mirror",authMode:"claudeai",tokens,lastRefresh:new Date().toISOString()};write(path.join(os.homedir(),".claude",".credentials.json"),{claudeAiOauth:{accessToken:m.access,refreshToken:"",expiresAt:m.expiresAt,scopes:m.scopes||[]}})}}write(file,store${LIST_MODE});`,
     REMOTE_MIRROR_LOCK_RELEASE,
   ].join('');
-  const result = ssh(target.host, `umask 077; mkdir -p ${dir} && bun -e ${shellQuote(code)} ${dir}`, 20_000, JSON.stringify(mirrors));
-  if (result.status !== 0) throw new Error(`remote provider access mirror failed (ssh rc=${result.status ?? 'unknown'})`);
+  const result = ssh(target.host, `umask 077; bun -e ${shellQuote(code)} ${dir} ${process.env.ELANOUS_MISSION_CONTEXT ? 1 : 0}`, 20_000, JSON.stringify(mirrors));
+  if (result.status !== 0) throw new Error(`remote provider access mirror failed; mission callers should use a private HOME (ssh rc=${result.status ?? 'unknown'})`);
 }
 
 // ── 관측: 원격 런 원장 거울 ─────────────────────────────────────────────────────────────

@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-WAITS-OUT-GITHUB-GOES-ON-IN-PLACE": {
+      "expect": "green",
+      "reason": "One wait for the whole train; nobody goes back to the start.",
+      "greenSince": "2026-12-23 TRAIN-WAITS-OUT-GITHUB"
+    },
+    "land/TRAIN-WAITS-OUT-GITHUB-AT-THE-MERGE": {
+      "expect": "green",
+      "reason": "A pause before the merge keeps the check that was made.",
+      "greenSince": "2026-12-23 TRAIN-WAITS-OUT-GITHUB"
+    },
+    "land/TRAIN-WAITS-OUT-GITHUB-TOO-LONG": {
+      "expect": "green",
+      "reason": "A pause past the limit is the old way.",
+      "greenSince": "2026-12-23 TRAIN-WAITS-OUT-GITHUB"
+    },
+    "land/TRAIN-WAITS-OUT-GITHUB-JUST-TOO-LONG": {
+      "expect": "green",
+      "reason": "A pause that was too long when it was first seen stays too long.",
+      "greenSince": "2026-12-23 TRAIN-WAITS-OUT-GITHUB"
+    },
+    "land/TRAIN-WAITS-OUT-GITHUB-STILL-UNREADABLE": {
+      "expect": "green",
+      "reason": "No car lands without a read.",
+      "greenSince": "2026-12-23 TRAIN-WAITS-OUT-GITHUB"
+    },
+    "land/TRAIN-WAITS-OUT-GITHUB-RE-READS-SPENT-THEN-CLOSED": {
+      "expect": "green",
+      "reason": "The wait for GitHub does not need a re-read left.",
+      "greenSince": "2026-12-23 TRAIN-WAITS-OUT-GITHUB"
+    },
+    "land/TRAIN-WAITS-OUT-GITHUB-EACH-TRAIN-WAITS": {
+      "expect": "green",
+      "reason": "What one train waited is not taken from the next.",
+      "greenSince": "2026-12-23 TRAIN-WAITS-OUT-GITHUB"
+    },
+    "land/TRAIN-WAITS-OUT-GITHUB-STOPPED-WHILE-WAITING": {
+      "expect": "green",
+      "reason": "A stop is obeyed while it waits.",
+      "greenSince": "2026-12-23 TRAIN-WAITS-OUT-GITHUB"
+    }
+  }
+}

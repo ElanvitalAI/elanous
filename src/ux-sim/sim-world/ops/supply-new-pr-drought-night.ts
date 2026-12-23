@@ -13,7 +13,7 @@ export function seedNightSupply(root: string) {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
   }
-  write('fed-state/snapshots/latest.json', { at: ago(1), totals: { hands: { working: 8, idle: 2, holding: 0 } } });
+  write('fed-state/snapshots/latest.json', { at: ago(1), totals: { hands: { working: 8, idle: 2, holding: 0, noPane: 0 } } });
   write('fed-state/snapshots/situation.json', { at: ago(1), readyCells: 100 });
   write('land-graph/train.jsonl',
     ...Array.from({ length: 100 }, (_, i) => ({ at: ago(55), event: 'train.green-intake-skip', pr: 70 + i % 2, why: 'held' })),

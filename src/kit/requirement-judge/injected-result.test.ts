@@ -1,11 +1,108 @@
 // JUDGE-RULE-NO-INJECTED-RESULT — detector over scene source text (expectations are independent literals).
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { runTick, type ButlerPorts } from '../../judge-butler/body.js';
+import { fileMemory } from '../../judge-butler/memory.js';
+import type { CellIn, PrFacts } from '../../judge-butler/done-when.js';
 import { EMPTY_INJECTED_RESULT_POLICY, injectedResultHits, injectedResultWhy, loadInjectedResultPolicy } from './injected-result.js';
 import { assessSimEvidence, loadSimEvidencePolicy, simSceneIndex, type SimSummaryIn } from './sim-evidence.js';
+import { SceneHeadUnavailable } from './sim-evidence-scenes.js';
 
 const p = { kpiTokens: ['greens', 'greensLastHour'], maxHits: 2 }; // 출처: #45768 fixture supplies three hits and expects the first two.
+
+test('a later unavailable head is unmeasured, not absent', () => {
+  const a = 'a'.repeat(40), b = 'b'.repeat(40);
+  const result = assessSimEvidence({ cellId: 'C', criterion: '', e4Line: null,
+    prs: [{ pr: 7, head: a }, { pr: 8, head: b }], requiredScenes: ['judge/JUDGE-EVIDENCE-CMD-MISSING-GATE'] },
+    { summaries: [], index: simSceneIndex(), sourceAt: (head) => {
+      if (head === b) throw new SceneHeadUnavailable(head, 8, 'read failed');
+      return null;
+    } });
+  expect(result.need).toBe('missing');
+  if (result.need !== 'missing') throw new Error('expected missing');
+  expect(result.infra?.scenes).toEqual(['JUDGE-EVIDENCE-CMD-MISSING-GATE']);
+  expect(result.supplyScenes).toBeUndefined();
+}, 60_000);
+
+test('an absent scene does not suppress the runnable scene', () => {
+  const head = 'a'.repeat(40);
+  const missing = 'judge/JUDGE-EVIDENCE-CMD-MISSING-GATE';
+  const runnable = 'supervisors/SMART-RECEIPT-GAPS-E4';
+  const result = assessSimEvidence({ cellId: 'C', criterion: '', e4Line: null,
+    prs: [{ pr: 7, head }], requiredScenes: [missing, runnable] },
+    { summaries: [], index: simSceneIndex(), sourceAt: (_head, path) => path.includes('judge-evidence-cmd-missing-gate') ? null : 'export const value = 1;' });
+  expect(result.need).toBe('missing');
+  if (result.need !== 'missing') throw new Error('expected missing');
+  expect(result.supplyScenes).toEqual([missing]);
+  expect(result.runs?.scenes).toEqual([{ world: 'supervisors', scene: 'SMART-RECEIPT-GAPS-E4' }]);
+}, 60_000);
+
+test('butler runs the available scene while another awaits supply', async () => {
+  const head = 'a'.repeat(40);
+  const cell: CellIn & { status: string; evidence: string } = { id: 'MIXED-SCENES', title: 'MIXED-SCENES',
+    doneCriterion: 'JUDGE-EVIDENCE-CMD-MISSING-GATE SMART-RECEIPT-GAPS-E4 sim green', status: 'yellow', owner: 'TC', evidence: '#42529 merged',
+    updatedAt: '2026-12-04T00:00:00.000Z', updatedBy: 'TC' };
+  const fact = { pr: 42529, merged: true, landedHead: head, files: ['src/x.ts'], securityFindings: [],
+    receipt: { head, dir: '/r', focusedFiles: 1, focused: { pass: 3, fail: 0 }, grade: 'L2', focusedExit: 0 },
+    binding: { declared: [cell.id], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] } } as PrFacts;
+  const facts = new Map([[42529, fact]]);
+  const calls: string[] = [];
+  const ports = { memory: fileMemory(mkdtempSync(join(tmpdir(), 'mixed-scenes-'))), merged: new Set([42529]),
+    sign: () => { throw new Error('must not sign'); }, readCell: () => ({ ...cell }), freshFacts: () => facts,
+    simSourceAt: (_head: string, path: string) => path.includes('judge-evidence-cmd-missing-gate') ? null : 'export const value = 1;',
+    stageInputs: () => ({ evidenceBacklog: 0, cacheHitRatio: null, availableBodies: 1, busyBodies: 0, costLastHour: null }),
+    simSummaries: () => [], runSimScene: (world: string, scene: string) => { calls.push(`${world}/${scene}`); return { rc: 0, out: 'ok' }; },
+    expireHolds: () => [], answerHand: () => null, escalateHand: () => null, post: () => null } as unknown as ButlerPorts;
+  const result = await runTick({ now: new Date(Date.UTC(2026, 11, 4)), version: '0.4.6', build: 'e'.repeat(40),
+    cells: [cell], prFacts: facts, holds: [], blocks: [], hands: [] }, ports, { signOnly: cell.id });
+  expect(calls).toEqual(['supervisors/SMART-RECEIPT-GAPS-E4']);
+  expect(result.signed).toEqual([]);
+}, 60_000);
+
+test('same head read separately for each PR cannot hide an unavailable read', () => {
+  const head = 'a'.repeat(40);
+  const reads: number[] = [];
+  const result = assessSimEvidence({ cellId: 'C', criterion: '', e4Line: null,
+    prs: [{ pr: 7, head }, { pr: 8, head }], requiredScenes: ['judge/JUDGE-EVIDENCE-CMD-MISSING-GATE'] },
+    { summaries: [], index: simSceneIndex(), sourceAt: (_head, _path, pr) => {
+      reads.push(pr);
+      if (pr === 8) throw new SceneHeadUnavailable(head, pr, 'read failed');
+      return null;
+    } });
+  expect(reads).toEqual([7, 8]);
+  expect(result.need).toBe('missing');
+  if (result.need !== 'missing') throw new Error('expected missing');
+  expect(result.infra?.scenes).toEqual(['JUDGE-EVIDENCE-CMD-MISSING-GATE']);
+  expect(result.why).toContain('not measured');
+  expect(result.supplyScenes).toBeUndefined();
+}, 60_000);
+
+test('butler retries an infrastructure scene while another awaits supply', async () => {
+  const head = 'a'.repeat(40);
+  const cell: CellIn & { status: string; evidence: string } = { id: 'MIXED-INFRA', title: 'MIXED-INFRA',
+    doneCriterion: 'JUDGE-EVIDENCE-CMD-MISSING-GATE SMART-RECEIPT-GAPS-E4 sim green', status: 'yellow', owner: 'TC', evidence: '#42529 merged',
+    updatedAt: '2026-12-04T00:00:00.000Z', updatedBy: 'TC' };
+  const fact = { pr: 42529, merged: true, landedHead: head, files: ['src/x.ts'], securityFindings: [],
+    receipt: { head, dir: '/r', focusedFiles: 1, focused: { pass: 3, fail: 0 }, grade: 'L2', focusedExit: 0 },
+    binding: { declared: [cell.id], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] } } as PrFacts;
+  const facts = new Map([[42529, fact]]);
+  const calls: string[] = [];
+  const summaries = [{ runId: `42529-${head.slice(0, 12)}-s1-SMART-RECEIPT-GAPS-E4`, summary: { scenarios: [
+    { world: 'supervisors', scenario: 'SMART-RECEIPT-GAPS-E4', engine: 'legacy', seed: 1, expected: 'green', actual: 'infra-error', verdict: 'infra-error', diffFirstLine: null, observedReason: null, dir: 'd', wallMs: 1 },
+  ] } }] as SimSummaryIn[];
+  const ports = { memory: fileMemory(mkdtempSync(join(tmpdir(), 'mixed-infra-'))), merged: new Set([42529]),
+    sign: () => { throw new Error('must not sign'); }, readCell: () => ({ ...cell }), freshFacts: () => facts,
+    simSourceAt: (_head: string, path: string) => path.includes('judge-evidence-cmd-missing-gate') ? null : 'export const value = 1;',
+    stageInputs: () => ({ evidenceBacklog: 0, cacheHitRatio: null, availableBodies: 1, busyBodies: 0, costLastHour: null }),
+    simSummaries: () => summaries, runSimScene: (world: string, scene: string) => { calls.push(`${world}/${scene}`); return { rc: 0, out: 'ok' }; },
+    expireHolds: () => [], answerHand: () => null, escalateHand: () => null, post: () => null } as unknown as ButlerPorts;
+  const result = await runTick({ now: new Date(Date.UTC(2026, 11, 4)), version: '0.4.6', build: 'e'.repeat(40),
+    cells: [cell], prFacts: facts, holds: [], blocks: [], hands: [] }, ports, { signOnly: cell.id });
+  expect(calls).toEqual(['supervisors/SMART-RECEIPT-GAPS-E4']);
+  expect(result.signed).toEqual([]);
+}, 60_000);
 
 describe('injectedResultHits', () => {
   test('a re-assignment of a KPI token to a number inside a fake door is a hit', () => {
@@ -95,7 +192,7 @@ test('JUDGE-RULE-NO-INJECTED-RESULT r1: the gate reads the scene source at the r
   expect(refused.need === 'missing' && refused.why).toContain(`${COMPUTING.module}:2 assigns greens`);
   // a blob the reader cannot read is a refusal, never the checkout
   const unread = judge(COMPUTING, 'd'.repeat(40));
-  expect(unread.need === 'missing' && unread.why).toContain('is unreadable');
+  expect(unread.need === 'missing' && unread.why).toContain('is missing at all cited PR heads');
   // r2: no reader port is a refusal too — the checkout (which computes) is never read
   const noPort = assessSimEvidence(
     { cellId: 'C', criterion: '', e4Line: null, prs: [{ pr: 7, head: 'a'.repeat(40), scenes: [COMPUTING.scene] }], requiredScenes: [`${COMPUTING.world}/${COMPUTING.scene}`] },

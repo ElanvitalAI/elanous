@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: RTCU-SCREEN-AR-PERMISSION-ONBOARDING
-    module: src/ux-sim/sim-world/desktop/rtcu-screen-ar-permission-onboarding.ts

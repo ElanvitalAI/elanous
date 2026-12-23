@@ -12,7 +12,13 @@
 // 세 얼굴: 관측 = `train.queue-drop` (train ledger) ⊕ `train.green-intake-skip` why «dropped» with the drop's by ⊕ why · 판단 근거 = the
 //          drop file (PR ⊕ head) · 수복과 인계 = push a new head (eligible again) or put the line back by hand.
 import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { indexPregateReceiptDirs, pregateLaneDir, readPregateReceipt } from '../../kit/receipt/index.js';
+import { seatStateRoot } from '../../loop-agent/bodies/run-lifecycle-shared.js';
+import { gitAt } from '../../git-fs/smart-run.js';
+import { liveTrainRepo } from '../../kit/host-paths/live.js';
+import { loadReceiptIdentityPolicy } from '../../kit/receipt-identity/index.js';
+import { weakerTestsDiff } from '../review-hold.js';
 import { evictedHeadOf } from './stale-evict.js';
 
 export interface QueueDrop { readonly pr: number; readonly head: string; readonly by: string; readonly why: string; readonly at: string }
@@ -22,30 +28,82 @@ export function queueDropFile(queueFile: string): string { return `${queueFile}.
 
 const HEAD = /^[a-f0-9]{12,40}$/;
 
+interface ReleaseCache {
+  index?: { root: string; stamp: number | null; dirs: Map<number, string[]> };
+  verdicts: Map<string, { released: boolean; count: number }>;
+}
+const newReleaseCache = (): ReleaseCache => ({ verdicts: new Map() });
+
 /** JSONL text → pr → its last drop (a torn or malformed row is skipped). */
-export function parseQueueDrops(text: string): Map<number, QueueDrop> {
+export function parseQueueDrops(text: string, opts: { seatState?: string; repo?: string } = {}, cache: ReleaseCache = newReleaseCache()): Map<number, QueueDrop> {
+  const reds = new Map<number, QueueDrop[]>();
   const out = new Map<number, QueueDrop>();
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     try {
       const r = JSON.parse(line) as Record<string, unknown>;
       if (typeof r.pr !== 'number' || !Number.isSafeInteger(r.pr) || typeof r.head !== 'string' || !HEAD.test(r.head.toLowerCase())) continue;
-      out.set(r.pr, { pr: r.pr, head: r.head.toLowerCase(), by: String(r.by ?? ''), why: String(r.why ?? ''), at: String(r.at ?? '') });
+      const drop = { pr: r.pr, head: r.head.toLowerCase(), by: String(r.by ?? ''), why: String(r.why ?? ''), at: String(r.at ?? '') };
+      out.set(r.pr, drop);
+      if (/^individual-red(?:\b|$)/i.test(drop.why)) reds.set(drop.pr, [...(reds.get(drop.pr) ?? []), drop]);
     } catch { /* a torn line is skipped */ }
+  }
+  // One lane index per changed lane directory, shared by every PR and reused across reader calls.
+  const state = opts.seatState ?? seatStateRoot();
+  const root = pregateLaneDir('PREGATE-GREEN', state);
+  let stamp: number | null;
+  try { stamp = statSync(root).mtimeMs; } catch { stamp = null; }
+  if (!cache.index || cache.index.root !== root || cache.index.stamp !== stamp) {
+    try { cache.index = { root, stamp, dirs: indexPregateReceiptDirs(state, 'PREGATE-GREEN') }; }
+    catch { delete cache.index; } // unknown is not evidence of release
+  }
+  for (const [pr, drop] of out) {
+    if (!/^individual-red(?:\b|$)/i.test(drop.why)) continue;
+    const same = (h: string) => h.startsWith(drop.head) || drop.head.startsWith(h);
+    if ((reds.get(pr) ?? []).filter(r => same(r.head)).length !== 1) continue;
+    const at = Date.parse(drop.at);
+    if (!Number.isFinite(at)) continue;
+    const key = JSON.stringify([root, opts.repo ?? '', pr, drop.head, drop.at]);
+    const verdict = cache.verdicts.get(key);
+    if (verdict?.released) { out.delete(pr); continue; }
+    if (!cache.index) continue;
+    const dirs = cache.index.dirs.get(pr);
+    const count = dirs?.length ?? 0;
+    if (verdict && count <= verdict.count) { verdict.count = count; continue; }
+    let released = false;
+    for (const dir of dirs ?? []) {
+      try {
+        if (!basename(dir).startsWith(`${pr}-${drop.head.slice(0, 12)}-`)) continue;
+        const receipt = readPregateReceipt(dir, { expectedPr: pr });
+        if (!receipt || !same(receipt.head.toLowerCase()) || !basename(dir).startsWith(`${pr}-${receipt.head.slice(0, 12)}-`) ||
+            !['GATES_PASS_REVIEW_REQUIRED', 'LIGHT_PASS_NOT_FULL_GATE'].includes(receipt.status ?? '') ||
+            receipt.mtimeMs === undefined || receipt.mtimeMs <= at) continue;
+        const raw = JSON.parse(readFileSync(join(dir, 'receipt.json'), 'utf8'));
+        if (raw.failure || (Array.isArray(raw.steps) && raw.steps.some((step: { exit?: unknown }) => step.exit !== 0)) ||
+            raw.weakened === true || raw.fewerTests === true || raw.lessTests === true ||
+            raw.weakenedTests === true || raw.testWeakening === true) continue;
+        if (weakerTestsDiff(gitAt(opts.repo ?? liveTrainRepo()), receipt.head, loadReceiptIdentityPolicy().mainRef)) continue;
+        released = true;
+        out.delete(pr);
+        break;
+      } catch { /* one broken receipt must not hide another */ }
+    }
+    cache.verdicts.set(key, { released, count });
   }
   return out;
 }
 
-/** The intake's `dropped` port: the drop file read again only when its size ⊕ mtime changed · no file = no drops. A read error
+/** The intake's `dropped` port: cache ledger bytes by size ⊕ mtime, but recheck receipts each read · no file = no drops. A read error
  *  throws (the intake records `train.green-intake-drops-unreadable` and reads no drops this sweep — the old behaviour). */
-export function queueDropReader(file: string): () => ReadonlyMap<number, QueueDrop> {
-  let cache: { key: string; drops: Map<number, QueueDrop> } | null = null;
+export function queueDropReader(file: string, opts: { seatState?: string; repo?: string } = {}): () => ReadonlyMap<number, QueueDrop> {
+  let cache: { key: string; text: string } | null = null;
+  const releases = newReleaseCache();
   return () => {
     let key: string;
     try { const st = statSync(file); key = `${st.size}:${st.mtimeMs}`; }
     catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Map(); throw e; }
-    if (cache?.key !== key) cache = { key, drops: parseQueueDrops(readFileSync(file, 'utf8')) };
-    return cache.drops;
+    if (cache?.key !== key) cache = { key, text: readFileSync(file, 'utf8') };
+    return parseQueueDrops(cache.text, opts, releases);
   };
 }
 

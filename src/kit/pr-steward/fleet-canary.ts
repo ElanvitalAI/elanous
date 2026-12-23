@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { withOpsValues } from '../ops-values/reader.js';
 
-type Template = { kind: 'implement' | 'repair'; task: string };
+type Template = { kind: 'implement' | 'repair'; task: string; body?: 'subagent' };
 // FLEET-CANARY-ONE-PROBE: the bulk-open rule (bulk_open.required · bulk_open.gates.pN) is an operating value — YAML default with the
 // ops-value ledger overlay on top (`eln ops-value set fleet-canary.yaml#bulk_open.required …`). gates = goal indexes that decide.
 // FLEET-CANARY-OBSERVE-ONLY: required 0 = observe only (every probe still runs and mails its autopsy · bulk placement never
@@ -13,12 +13,12 @@ export function canaryPolicy(source?: string) {
   const goals: Template[] = p.goals.slice(0, 3);
   const gates = goals.map((_, i) => i).filter(i => p.bulk_open?.gates?.['p' + (i + 1)] === true);
   const required = p.bulk_open?.required, observeMin = p.observe_min, prWaitMin = p.pr_wait_min;
-  if (goals.map(g => g.kind).join() !== 'implement,repair,repair' || goals.some(g => !g.task?.trim()) ||
+  if (goals.map(g => g.kind).join() !== 'implement,repair,repair' || goals.some(g => !g.task?.trim() || (g.body !== undefined && (g.body !== 'subagent' || g.kind !== 'repair'))) ||
       !Number.isInteger(required) || required < 0 || required > gates.length ||
       !(typeof observeMin === 'number' && observeMin > 0) || !(typeof prWaitMin === 'number' && prWaitMin >= 0) || typeof p.file !== 'string' || !/^\.fleet-canary\/[a-z0-9-]+\.txt$/.test(p.file) ||
       typeof p.branch_prefix !== 'string' || !/^canary\/(?:[a-z0-9-]+\/)?$/.test(p.branch_prefix) ||
       p.pass.stage !== 'S10' || p.pass.reason !== 'ok') throw Error('Invalid fleet canary policy');
-  return { regressions: new Set<string>(p.regression_reasons), goals, gates, required: required as number, observeMin: observeMin as number, prWaitMin: prWaitMin as number, file: p.file as string, prefix: p.branch_prefix as string, pass: p.pass,
+  return { regressions: new Set<string>(p.regression_reasons), environment: new Set<string>(p.environment_reasons), goals, gates, required: required as number, observeMin: observeMin as number, prWaitMin: prWaitMin as number, file: p.file as string, prefix: p.branch_prefix as string, pass: p.pass,
     minSpot: Math.min(goals.length, Math.max(1, Math.trunc(p.min_spot) || 1)),
     trial: { goalsMax: Math.max(1, Math.trunc(p.trial?.goals_max) || 1), failMax: Math.max(1, Math.trunc(p.trial?.fail_max) || 1), files: (p.trial?.files ?? []) as string[],
       waitMin: Math.max(1, Number(p.trial?.wait_min) || 1), tell: (p.trial?.tell ?? []) as string[],

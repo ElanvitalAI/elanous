@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-BLOCKED-SAME-SESSION": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Work called a blocker goes back into the same session, and the mission ends on the pull request."
+    },
+    "supervisors/MISSION-BLOCKED-NO-SESSION": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A body without a session goes on in the same folder with the goal and its last words."
+    },
+    "supervisors/MISSION-BLOCKED-PROVEN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A decision the goal leaves to a person and a refused command end the mission; an invented sentence does not."
+    },
+    "supervisors/MISSION-BLOCKED-STUBBORN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A body that repeats the claim and changes nothing fails as unproven and the fleet retries it."
+    },
+    "supervisors/MISSION-BLOCKED-WORKING": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A body that works on between its claims is not cut by the count."
+    },
+    "supervisors/MISSION-BLOCKED-RELAY": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A relay mission gets the same answer inside its session and ships its work."
+    },
+    "supervisors/MISSION-BLOCKED-RELAY-STUBBORN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A relay brain that only repeats the claim ends the mission; no other brain starts the count again."
+    }
+  }
+}

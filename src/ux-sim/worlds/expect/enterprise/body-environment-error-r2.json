@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/BODY-ENVIRONMENT-ERROR-R2": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Environment errors excluded from yield/top_drops, refused launches open breaker, mission guard startup failure classified as environment, scenes run real nodePlace."
+    }
+  }
+}

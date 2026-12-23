@@ -358,6 +358,7 @@ test('no notes preserves the complete feed plan and makes no index request', asy
   const cacheControl = policy.cache_control.metadata;
   expect(plan).toEqual({
     pointer, stable: false, rollback: false, manifests: [{ version, path: ymlPath, zip }],
+    notesErrors: [expect.stringContaining(`${version} has no update text`)],
     uploads: [
       ...[zip, zip + '.blockmap'].flatMap(name =>
         [policy.releases_prefix + version + '/', policy.feed_prefix + folder].map(prefix => ({
@@ -418,7 +419,8 @@ test('staged notes merge live history, dedupe, cap and upload before pointer', a
 test('invalid staged PR reference skips both uploads with a receipt and identical release plan', () => {
   const { root } = fixture({ version });
   const repo = join(root, 'empty');
-  const before = planFeedPublish(root, policy, undefined, {}, 'elanous', undefined, repo);
+  const { notesErrors: none, ...before } = planFeedPublish(root, policy, undefined, {}, 'elanous', undefined, repo);
+  expect(none).toEqual(['0.4.21 has no update text (docs/desktop-notes/0.4.21.json): the update dialog of earlier releases stays without it']);
   const file = stageUserNotes(source, root);
   writeFileSync(file, JSON.stringify({ ...notes, items: [{ en: 'Fixed #48123', ko: '수정' }] }));
   const { notesErrors, ...after } = planFeedPublish(root, policy, undefined, {}, 'elanous', undefined, repo);

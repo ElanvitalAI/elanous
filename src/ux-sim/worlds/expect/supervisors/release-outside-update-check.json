@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELEASE-OUTSIDE-UPDATE-CHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Partial: packaging rejects a mismatched bundled CLI; outside publication checks remain."
+    }
+  }
+}

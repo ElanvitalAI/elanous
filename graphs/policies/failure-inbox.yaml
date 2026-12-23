@@ -12,10 +12,19 @@ helpers: 4
 # Reserve the majority of the train-manager run timeout for supervision and finish.
 sweep_budget_sec: 30
 sweep_max_rows: 20
+# SWEEP-OPENS-FEW-GOALS: how many repair goals the sweep opens for records older than failure_close_p50_min, in one sweep and in one hour; those
+# reported most often go first. A newer failure has no such limit. On 12-24 a sweep that had stood still for an hour had 984 old P0 records
+# in front of it; on a copy, the first 230 of them became 188 goals.
+sweep_goals_max: 3
+sweep_goals_per_hour: 20
+# Repair goals one conductor run takes from the queue (FAILURE-GOAL-QUEUE). Source: 12-22, 704 incidents were open over 4 h and a run
+# comes about every 5 minutes, so 100 clears that backlog in 8 runs; one goal is one small ledger row.
+goal_queue_max: 100
 failure_route_p50_min: 5
 failure_quick_min: 15
 failure_structural_min: 30
 failure_close_p50_min: 60
+failure_retro_days: 7
 failure_open_over_4h: 0
 # A failure seen this many times gets one STRUCTURAL P0 cell (promoteRepeatFailures).
 repeat_structural_min: 3
@@ -25,6 +34,12 @@ doors:
   retry-host: { match: 'gate host.*(down|lost|unavailable)', verdict: QUICK, ladder: quick-win }
   single-lane: { match: 'batch.*requeue', verdict: BOTH, ladder: medium }
   rollback: { match: 'train size.*regression', verdict: BOTH, ladder: quick-win }
+# Intake limits: tune through the ops-value ledger; source records remain retryable.
+intake_window_ms: 60000
+fold_window_ms: 3600000
+submitter_cap: 30
+kind_cap: 50
+batch_cap: 10
 # Field owner gets the first window. Each unresolved rung gets the same bounded window.
 escalation_after_min: 15
 escalation:
@@ -33,10 +48,15 @@ escalation:
   operations: OP
   irreversible: CEO
 # Handoffs are routing metadata, never additional failure kinds.
+# `fallback` = the body ladder after `to`: an attempt the body never acknowledged moves the next attempt to fallback level 1.
 handoffs:
-  cell-supply: { to: BRD, refs: [supply-refill] }
-  hand-assignment: { to: DSP, refs: [hand-assignment] }
-  resource-lease: { to: GUARDIAN, refs: [resource-lease] }
+  cell-supply: { to: BRD, fallback: [COS], refs: [supply-refill] }
+  hand-assignment: { to: DSP, fallback: [COS], refs: [hand-assignment] }
+  resource-lease: { to: GUARDIAN, fallback: [COS], refs: [resource-lease] }
+# Exact, complete messages only. Blank or malformed entries cannot suppress a report.
+benign_messages:
+  - { line: 'nothing to commit, working tree clean', reason: 'Git working tree is clean' }
+  - { line: 'Already up to date.', reason: 'Git has no incoming changes' }
 
 close:
   backfill_age_days: 14

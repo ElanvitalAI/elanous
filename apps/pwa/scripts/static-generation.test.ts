@@ -115,7 +115,12 @@ test('only the installed build tells Next to skip type checking', async () => {
     process.env[key] = '1';
     await runStaticBuild(appDir);
     expect(readFileSync(join(appDir, 'out/index.html'), 'utf8')).toBe('<html>false</html>');
+
+    process.env.ELANOUS_PWA_INSTALL_BUILD = '1';
+    await runStaticBuild(appDir);
+    expect(readFileSync(join(appDir, 'out/index.html'), 'utf8')).toBe('<html>true</html>');
   } finally {
+    delete process.env.ELANOUS_PWA_INSTALL_BUILD;
     if (previous === undefined) delete process.env[key];
     else process.env[key] = previous;
   }

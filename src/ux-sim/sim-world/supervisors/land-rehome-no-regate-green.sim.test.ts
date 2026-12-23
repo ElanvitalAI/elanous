@@ -22,6 +22,8 @@ import { strandedReceipts } from '../../../land-graph/receipt-rehome.js';
 
 const repo = resolve(import.meta.dir, '../../../..');
 const kinds = parseJobKinds(readFileSync(join(repo, 'graphs/policies/job-kinds.yaml'), 'utf8'));
+/** The share scenes read who gets a slot when 8 are free, so one pass may fill all 8 (job-kinds.yaml admission.new_per_tick has its own scenes). */
+const wide = { ...kinds, desk: { ...kinds.desk, admission: { ...kinds.desk.admission!, newPerTick: 8 } } }; // 출처: R-TST36 · room 8
 const MIN = 60_000; // 출처: R-TST36 · one minute in ms (scenario clock unit)
 const ASKED = Date.parse('2026-12-14T17:17:01.522Z'); // 출처: R-TST36 · pregate-light-72caf0a848052c71 submittedAt (#46485 supply ask)
 const GREEN_AT = Date.parse('2026-12-14T17:55:48Z'); // 출처: R-TST36 · PREGATE-GREEN/46485-0f8607a0155c-msb1 receipt.json mtime (02:55 KST)
@@ -32,7 +34,11 @@ const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 const newStore = (): DeskStore => { const d = mkdtempSync(join(tmpdir(), 'rehome-no-regate-')); dirs.push(d); return fileDeskStore(d, () => NOW); };
 const head = (n: number) => n.toString(16).padStart(40, 'a');
-const room = (free: number) => (lane: string) => (lane === 'pregate' ? [{ host: 'msb1', free }] : []);
+// DESK-PASS-UNCHANGED-JOB-REREAD (08fc72c): a pass starts at most admission.newPerTick jobs on ONE host — the room is spread over hosts of that size.
+const perHost = kinds.desk.admission?.newPerTick ?? Infinity;
+const room = (free: number) => (lane: string) => (lane === 'pregate'
+  ? Array.from({ length: Math.ceil(free / perHost) }, (_, i) => ({ host: `msb${i + 1}`, free: Math.min(perHost, free - i * perHost) }))
+  : []);
 const deps = (free: number, answered?: Parameters<typeof dispatchOnce>[2]['answered']) => ({ nowMs: NOW, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 4242, room: room(free), ...(answered ? { answered } : {}) }); // 출처: R-TST36 · 장면 리터럴 — any runner pid
 const greenAfterAsk: SameHeadReceipt = { dir: '/seat-state/RES/evidence/PREGATE-GREEN/46485-0f8607a0155c-msb1', mtimeMs: GREEN_AT, localRaw: true };
 
@@ -110,7 +116,7 @@ test('SHARE: 8 old supply asks ahead of 4 author asks · room 8 → the supply t
   const share = kinds.kinds.get('pregate-light')!.requesterShareMax!['land-graph-rehome']!;
   for (let i = 0; i < 8; i++) submit(store, kinds, { kind: 'pregate-light', by: 'land-graph-rehome', params: { pr: String(46000 + i), head: head(100 + i), why: 'receipt supply: no same-head receipt · decide budget parked' } }, ASKED + i * MIN); // 출처: R-TST36 · 12-15 03:2x 진행 12 중 rehome 8
   for (let i = 0; i < 4; i++) submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: String(46490 + i), head: head(200 + i) } }, ASKED + 30 * MIN + i * MIN); // 출처: R-TST36 · 장면 리터럴 — later author asks
-  const r = dispatchOnce(store, kinds, deps(8)); // 출처: R-TST36 · 장면 리터럴 — 8 free pregate slots
+  const r = dispatchOnce(store, wide, deps(8)); // 출처: R-TST36 · 장면 리터럴 — 8 free pregate slots
   const by = (who: string) => r.launched.filter((l) => store.read(l.key)!.by === who).length;
   expect(by('land-graph-rehome')).toBe(Math.floor(8 * share));
   expect(by('OP')).toBe(4);
@@ -121,7 +127,7 @@ test('SHARE (r1 · work-conserving): supply 8 ⊕ author 1 · room 8 → the aut
   const store = newStore();
   for (let i = 0; i < 8; i++) submit(store, kinds, { kind: 'pregate-light', by: 'land-graph-rehome', params: { pr: String(46000 + i), head: head(800 + i) } }, ASKED + i * MIN); // 출처: R-TST36 · 밤 목자 r1 장면 supply 8
   const author = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '46490', head: head(900) } }, ASKED + 30 * MIN).job; // 출처: R-TST36 · r1 장면 author 1
-  const r = dispatchOnce(store, kinds, deps(8)); // 출처: R-TST36 · r1 장면 room 8
+  const r = dispatchOnce(store, wide, deps(8)); // 출처: R-TST36 · r1 장면 room 8
   expect(r.launched.length).toBe(8); // 출처: R-TST36 · room 8 — no slot idles
   expect(r.launched.some((l) => l.key === author.key)).toBe(true);
   expect(r.yielded).toEqual({ 'pregate-light:land-graph-rehome': 1 }); // 출처: R-TST36 · 9 asks − 8 slots = the one supply ask still waiting
@@ -130,7 +136,7 @@ test('SHARE (r1 · work-conserving): supply 8 ⊕ author 1 · room 8 → the aut
 test('SHARE (work-conserving): the supply alone in the queue takes every slot', () => {
   const store = newStore();
   for (let i = 0; i < 6; i++) submit(store, kinds, { kind: 'pregate-light', by: 'land-graph-rehome', params: { pr: String(46000 + i), head: head(300 + i), why: 'receipt supply: no same-head receipt' } }, ASKED + i * MIN); // 출처: R-TST36 · 장면 리터럴
-  const r = dispatchOnce(store, kinds, deps(6)); // 출처: R-TST36 · 장면 리터럴 — 6 free slots
+  const r = dispatchOnce(store, wide, deps(6)); // 출처: R-TST36 · 장면 리터럴 — 6 free slots
   expect([r.launched.length, r.yielded]).toEqual([6, undefined]);
 });
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-BD4828B3ACF1E576F60D-99": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-RECOVERY-BD4828B3ACF1E576F60D-99",
+      "reason": "main already fixed this in #50570 (FAIL-STRUCT-BD4828B3ACF1E576F60D-99): fleet-impl stage slots include running fleet goals so free hosts place waiting goals above target."
+    }
+  }
+}

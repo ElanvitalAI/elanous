@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-GAP-DSP-7AB148265DE4DD46-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "ELAN-GAP-DSP-7AB148265DE4DD46 (C1 · E1 · U1): dsp offers recover-stopped-hand for long-blocked board-owned assignment (HAND-100 54m) when unassign/release-unhealthy-lease have no target, stops naming reclaim-stalled-assignment, reclaims & reassigns the cell, and pins E1 on empty-table recurrence."
+    }
+  }
+}

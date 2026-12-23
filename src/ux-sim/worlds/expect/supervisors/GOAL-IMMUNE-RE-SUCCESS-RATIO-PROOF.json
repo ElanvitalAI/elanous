@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-RE-SUCCESS-RATIO-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Repeated RED receipts fold to earliest RED per PR and yield 2/3 recovered through eln fed kpi JSON and row output."
+    },
+    "supervisors/GOAL-IMMUNE-RE-SUCCESS-RATIO-PROOF-STALE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Premature and future GREENs and unsettled REDs are excluded while carried-over doctor:open-red rows preserve breached cohorts."
+    },
+    "supervisors/GOAL-IMMUNE-RE-SUCCESS-RATIO-PROOF-EMPTY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Missing evidence lanes, empty settled cohorts, and corrupt run-doctor state fail closed as unmeasured until live evidence arrives."
+    }
+  }
+}

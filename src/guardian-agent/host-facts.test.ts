@@ -1,16 +1,14 @@
 // 임대관 host facts → WORLD-REGISTRY → kit/resource-facts routing (CEO 10:5x «machines must be routed by the ledger»).
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { getElanousConfigDir } from '../elanous-config-dir.js';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { factsChanged, hostFacts, hostFactsEvents, writeHostFacts, type HostProbe } from './hosts.js';
 import { readResourceLedger } from '../resource-ledger/resource-ledger.js';
 import { foldWorld } from '../resource-ledger/world-registry.js';
-import { resetResourceFactsCache, resolveFacts } from '../kit/resource-facts/facts.js';
+import { resolveFacts } from '../kit/resource-facts/facts.js';
 import { hostsFor, pulseProbeHosts, sanitizeHosts } from '../kit/resource-facts/route.js';
 import type { HostHealth } from '../kit/resource-facts/types.js';
-import { filterPlacementCandidates } from '../guardian/placement-shadow.js';
 
 const up = (host: string, load1: number, ncpu: number): HostProbe => ({ host, reachable: true, load1, ncpu });
 const down = (host: string): HostProbe => ({ host, reachable: false, load1: null, ncpu: null, why: 'ssh: connect timed out' });
@@ -63,28 +61,6 @@ describe('임대관 host facts', () => {
     expect(writeHostFacts([up('minim5', 1, 16)], new Date(), join(blocker, 'events.jsonl'))).toBe(0);
   });
 
-  test('placement candidates exclude HQ for tsc, test, review and hand tabs', () => {
-    // CLOUD-HQ-FORMAL: no host is the HQ by default — declare it the way production does (federation.yaml hq.authorityLocation).
-    const fed = join(getElanousConfigDir(), 'federation.yaml');
-    mkdirSync(getElanousConfigDir(), { recursive: true });
-    writeFileSync(fed, 'version: 1\nhosts:\n  mshq: { ssh: mshq }\nhq:\n  authorityLocation: mshq\n');
-    const previousLedger = process.env.RESOURCE_FACTS_LEDGER;
-    const dir = mkdtempSync(join(tmpdir(), 'placement-host-facts-'));
-    process.env.RESOURCE_FACTS_LEDGER = join(dir, 'events.jsonl');
-    resetResourceFactsCache();
-    try {
-      // Supply both candidates in the isolated registry before checking the HQ exclusion.
-      expect(writeHostFacts([up('mshq', 1, 16), up('msb1', 1, 16)], new Date(), process.env.RESOURCE_FACTS_LEDGER)).toBe(2);
-      const facts = (host: string) => ({ host, load1Pct: 10, load15Pct: 10, memoryAvailablePct: 80, diskUsedPct: 20, tools: ['repo', 'bun', 'node_modules', 'codex'], ssh: true, maintenance: false, runningKinds: [], tabCount: 0, trainRows: 0, warmPoolPods: 0 });
-      for (const workKind of ['tsc', 'test', 'review', 'tab'] as const) expect(filterPlacementCandidates({ workKind, hosts: [facts('mshq'), facts('msb1')] }).map(c => c.host)).toEqual(['msb1']);
-    } finally {
-      if (previousLedger === undefined) delete process.env.RESOURCE_FACTS_LEDGER;
-      else process.env.RESOURCE_FACTS_LEDGER = previousLedger;
-      rmSync(dir, { recursive: true, force: true });
-      rmSync(fed, { force: true });
-      resetResourceFactsCache();
-    }
-  });
 });
 
 describe('VM-ROLES 12-02 · CLOUD-HQ-FORMAL: the pulse probes the facts\' capacity hosts and approved paid VMs', () => {

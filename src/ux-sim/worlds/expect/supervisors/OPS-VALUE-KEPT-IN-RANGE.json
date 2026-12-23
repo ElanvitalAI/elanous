@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPS-VALUE-KEPT-IN-RANGE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "An operating value outside the range of the running build is cut to its nearest limit and said in the log; a wrong shape falls to the default and money stays refused."
+    }
+  }
+}

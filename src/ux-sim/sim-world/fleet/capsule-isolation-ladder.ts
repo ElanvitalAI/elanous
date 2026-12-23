@@ -1,7 +1,7 @@
 // Real fleet batch entry; only provider/network transport is synthetic. Git worktrees remain real.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { AgentRegistry } from '../../../agent/registry.js';
 import { testFakeLlmProvider } from '../../fake-llm.js';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
@@ -9,7 +9,7 @@ import { getTestStateRoot, setTestStateRoot } from '../../../nexus/paths.js';
 import { createWorkerFleet } from '../../../worker/fleet.js';
 import { type BatchGoal, loadBatchBodyKinds, loadFleetBatchPolicy, runFleetBatch } from '../../../worker/fleet-batch.js';
 import { currentElanWorkdirFacts, resolveElanWorkdirContract, loadElanWorkdirPolicy } from '../../../worker/workdir-contract.js';
-import { createSubagentCapsuleFleetDriver } from '../../../worker/fleet-subagent-capsule.js';
+import { createSubagentCapsuleFleetDriver, type CapsuleAgentOptions } from '../../../worker/fleet-subagent-capsule.js';
 import { isolationCatalog, resolveCapsuleIsolation, type IsolationReader, type CapsuleWorkspace } from '../../../worker/capsule-isolation.js';
 import type { ChildHarnessHost } from '../../../worker/fleet-child-harness.js';
 import type { SimWorldScenario } from '../types.js';
@@ -40,7 +40,7 @@ export async function ladderScene(root: string, name: Case, mutate = false) {
   return { ok, counts, folders: folders.length, states: result.envelopes.map(e => e.state) };
 }
 
-export async function runLadderBatch(root: string, goals: readonly BatchGoal[], read: IsolationReader) {
+export async function runLadderBatch(root: string, goals: readonly BatchGoal[], read: IsolationReader, options?: CapsuleAgentOptions, registry = new AgentRegistry()) {
   const previous = getTestStateRoot(); setTestStateRoot(join(root, 'state'));
   const saved = process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE;
   process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE = 'Analysis complete.';
@@ -48,15 +48,21 @@ export async function runLadderBatch(root: string, goals: readonly BatchGoal[], 
   const folders: string[] = [], levels: string[] = []; const rows: (CapsuleWorkspace & { goal: string })[] = [];
   let snapshots = 0;
   const git: ChildHarnessHost['git'] = (cwd, args) => {
-    if (args[0] === 'worktree' && args[1] === 'add') folders.push(args.join(' '));
-    return execFileSync('git', ['-C', cwd, '-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid',
+    const result = execFileSync('git', ['-C', cwd, '-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid',
       '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    // The workspace ladder may create a shared snapshot or retry an unsupported CoW clone.
+    // Count only successfully registered capsule folders, not internal allocation attempts.
+    if (args[0] === 'worktree' && args[1] === 'add' && !basename(args.at(-2)!).startsWith('snapshot-')) {
+      const folder = args.at(-2)!;
+      if (!folders.includes(folder)) folders.push(folder);
+    }
+    return result;
   };
   git(repo, ['init', '-q', '-b', 'main']); writeFileSync(join(repo, 'note'), 'base');
   git(repo, ['add', '.']); git(repo, ['commit', '-qm', 'base']);
   git(repo, ['init', '-q', '--bare', join(root, 'remote.git')]);
   git(repo, ['remote', 'add', 'origin', join(root, 'remote.git')]); git(repo, ['push', '-qu', 'origin', 'main']);
-  const store = new WorkerRegistryStore(':memory:'); const registry = new AgentRegistry();
+  const store = new WorkerRegistryStore(':memory:');
   const host: ChildHarnessHost = { git, start() { throw new Error('L3 reached subagent'); }, rssBytes: () => null,
     openDraftPr: () => 'https://example.invalid/pull/1', prExists: () => true };
   try {
@@ -72,7 +78,7 @@ export async function runLadderBatch(root: string, goals: readonly BatchGoal[], 
           producedBy: { elan: 'sim', template: 'sim', role: 'writer' }, version: 1, facts: {},
         }));
       }
-      return { definition: { name: 'ladder-proof', tools: [], systemPrompt: 'Analyze.', omitInheritedContext: true },
+      return options?.(body) ?? { definition: { name: 'ladder-proof', tools: [], systemPrompt: 'Analyze.', omitInheritedContext: true },
         provider: testFakeLlmProvider, tools: [] };
     }, host, { rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null, spotCheckpointPolicy: null }, {
       read,

@@ -66,11 +66,13 @@ export const codexEnvPath = (home: string, env?: CodexSetupDeps['env']) => join(
 export const codexClassStatePath = (home: string, env?: CodexSetupDeps['env']) => join(codexHomeDir(home, env), '.eln-class-state.json');
 
 /** The config text with the class provider ⊕ profile in (idempotent: running it again replaces our section only). */
-export function codexConfigWithClass(existing: string, s: Pick<ClassLlmSetup, 'providerId' | 'profile' | 'apiBase' | 'envKey' | 'wireApi' | 'model'>): string {
-  const body = [
-    `[model_providers.${s.providerId}]`, `name = ${q('Class credit (via Elanous)')}`, `base_url = ${q(s.apiBase)}`, `env_key = ${q(s.envKey)}`, `wire_api = ${q(s.wireApi)}`,
-  ].join('\n');
-  const cleared = codexConfigWithoutClass(existing);
+export function codexConfigWithClass(
+  existing: string,
+  s: Pick<ClassLlmSetup, 'providerId' | 'profile' | 'apiBase' | 'envKey' | 'wireApi' | 'model'>,
+  written?: { lines?: readonly string[]; section?: readonly string[] },
+): string {
+  const body = sectionLines(s).join('\n');
+  const cleared = codexConfigWithoutClass(existing, written?.lines, written?.section);
   // a UTF-8 BOM (Notepad on Windows) stays the first bytes — a line put before it would make the file unreadable as TOML
   const bom = cleared.startsWith(BOM) ? BOM : '';
   // top-level keys live before the first table header — park the person's model / provider / (legacy) profile there, then ours first
@@ -83,14 +85,20 @@ export function codexConfigWithClass(existing: string, s: Pick<ClassLlmSetup, 'p
 
 /** The two lines the setup puts at the top. The state file keeps them, so the undo can tell them from the person's own. */
 const classLines = (s: Pick<ClassLlmSetup, 'providerId' | 'model'>) => [`model_provider = ${q(s.providerId)} ${PROFILE_TAG}`, `model = ${q(s.model)} ${PROFILE_TAG}`];
+/** The exact section lines the setup writes. The state file keeps them so undo/re-setup preserves student edits inside the section. */
+const sectionLines = (s: Pick<ClassLlmSetup, 'providerId' | 'apiBase' | 'envKey' | 'wireApi'>) => [
+  `[model_providers.${s.providerId}]`, `name = ${q('Class credit (via Elanous)')}`, `base_url = ${q(s.apiBase)}`, `env_key = ${q(s.envKey)}`, `wire_api = ${q(s.wireApi)}`,
+];
 const hasLine = (text: string, marker: string) => text.split('\n').some((l) => l.trimEnd() === marker);
-/** A line the setup writes inside its section. */
+/** A line the setup writes inside its section (fallback when no recorded section lines are available). */
 const OUR_SECTION_LINE = /^(?:\[model_providers\.[^\]]+\]|name = "Class credit \(via Elanous\)"|(?:base_url|env_key|wire_api) = ".*")$/;
 /** Someone's own key inside our provider table: it cannot stay live once the table is gone, so it stays as a comment. */
 const KEPT_TAG = '# kept from the class code section # ';
 
 /** Take our section out. Lines someone wrote inside it stay, and a missing end marker never takes the lines after it. */
-function withoutSection(text: string): string {
+function withoutSection(text: string, section?: readonly string[]): string {
+  const oursSet = section ? new Set(section) : null;
+  const isOurs = (line: string) => (oursSet ? oursSet.has(line) : OUR_SECTION_LINE.test(line));
   while (hasLine(text, START)) {
     const lines = text.split('\n');
     const start = lines.findIndex((l) => l.trimEnd() === START);
@@ -99,19 +107,82 @@ function withoutSection(text: string): string {
     const until = stop === -1 ? lines.length : stop;
     const body = lines.slice(start + 1, until);
     // our own section, untouched: the shared cutter also takes the blank line it added
-    if (closed && body.every((l) => OUR_SECTION_LINE.test(l.trimEnd())) && text.indexOf(END) > text.indexOf(START)) {
+    if (closed && body.every((l) => isOurs(l.trimEnd())) && text.indexOf(END) > text.indexOf(START)) {
       text = removeManagedBlock(text, markers).content;
       continue;
     }
     let inOurTable = true;
     const kept = body.flatMap((l) => {
-      const ours = OUR_SECTION_LINE.test(l.trimEnd());
+      const ours = isOurs(l.trimEnd());
       if (/^\s*\[/.test(l)) inOurTable = ours;
       if (!inOurTable || !l.trim() || /^\s*#/.test(l)) return [l];
       return ours ? [] : [`${KEPT_TAG}${l}`];
     });
     lines.splice(start, until - start + (closed ? 1 : 0), ...kept);
     text = lines.join('\n');
+  }
+  while (hasLine(text, END)) {
+    const lines = text.split('\n');
+    const end = lines.findIndex((l) => l.trimEnd() === END);
+    let start = -1;
+    const tableHeader = section?.[0];
+    for (let i = end - 1; i >= 0; i--) {
+      const trimmed = lines[i]!.trimEnd();
+      if (tableHeader ? trimmed === tableHeader : /^\s*\[model_providers\.[^\]]+\]\s*$/.test(trimmed) && isOurs(trimmed)) {
+        start = i;
+        break;
+      }
+    }
+    if (start === -1) {
+      start = end;
+      for (let i = end - 1; i >= 0; i--) {
+        const trimmed = lines[i]!.trimEnd();
+        if (isOurs(trimmed)) start = i;
+        else if (trimmed.trim() !== '') break;
+      }
+    }
+    const body = lines.slice(start, end);
+    let inOurTable = true;
+    const kept = body.flatMap((l) => {
+      const ours = isOurs(l.trimEnd());
+      if (/^\s*\[/.test(l)) inOurTable = ours;
+      if (!inOurTable || !l.trim() || /^\s*#/.test(l)) return [l];
+      return ours ? [] : [`${KEPT_TAG}${l}`];
+    });
+    if (kept.length === 0) {
+      const before = lines.slice(0, start).join('\n').replace(/\n+$/, '');
+      const after = lines.slice(end + 1).join('\n').replace(/^\n+/, '');
+      const sep = before.length > 0 && after.length > 0 ? '\n\n' : '';
+      const trail = before.length > 0 || after.length > 0 ? '\n' : '';
+      text = `${before}${sep}${after}`.replace(/\n+$/, '') + trail;
+    } else {
+      lines.splice(start, end - start + 1, ...kept);
+      text = lines.join('\n');
+    }
+  }
+  if (section && section.length > 0 && hasLine(text, section[0]!) && section.slice(1).some((l) => hasLine(text, l))) {
+    const lines = text.split('\n');
+    const start = lines.findIndex((l) => l.trimEnd() === section[0]!);
+    const stop = lines.findIndex((l, i) => i > start && /^\s*\[/.test(l));
+    const until = stop === -1 ? lines.length : stop;
+    const body = lines.slice(start, until);
+    let inOurTable = true;
+    const kept = body.flatMap((l) => {
+      const ours = isOurs(l.trimEnd());
+      if (/^\s*\[/.test(l)) inOurTable = ours;
+      if (!inOurTable || !l.trim() || /^\s*#/.test(l)) return [l];
+      return ours ? [] : [`${KEPT_TAG}${l}`];
+    });
+    if (kept.length === 0) {
+      const before = lines.slice(0, start).join('\n').replace(/\n+$/, '');
+      const after = lines.slice(until).join('\n').replace(/^\n+/, '');
+      const sep = before.length > 0 && after.length > 0 ? '\n\n' : '';
+      const trail = before.length > 0 || after.length > 0 ? '\n' : '';
+      text = `${before}${sep}${after}`.replace(/\n+$/, '') + trail;
+    } else {
+      lines.splice(start, until - start, ...kept);
+      text = lines.join('\n');
+    }
   }
   return text;
 }
@@ -121,12 +192,12 @@ function withoutSection(text: string): string {
  * The tag alone does not make a line ours: a file can hold an older tagged line that the person kept. `written` = the lines the
  * setup recorded; without a record, the first live tagged line of each name above the first table, and only next to our own marks.
  */
-export function codexConfigWithoutClass(existing: string, written?: readonly string[]): string {
+export function codexConfigWithoutClass(existing: string, written?: readonly string[], section?: readonly string[]): string {
   const bom = existing.startsWith(BOM) ? BOM : '';
   const text = existing.slice(bom.length);
-  const marked = hasLine(text, START) || text.split('\n').some((l) => l.startsWith(PREV_TAG));
+  const marked = hasLine(text, START) || hasLine(text, END) || text.split('\n').some((l) => l.startsWith(PREV_TAG));
   if (!marked && !written) return existing;
-  const lines = withoutSection(text).split('\n');
+  const lines = withoutSection(text, section).split('\n');
   const table = lines.findIndex((l) => /^\s*\[/.test(l));
   for (const [i, name] of ['model_provider', 'model'].entries()) {
     const at = lines.findIndex((l, n) => (written ? l.trimEnd() === written[i]
@@ -181,7 +252,7 @@ function fillAndSwap(tmp: string, path: string, text: string): void {
   }
 }
 
-interface ClassState { v: 1; /** the code (grant) whose benefit this setup is — only it may undo it */ owner?: string; config: { original: 'absent' | 'unknown' | string; written: string; /** the two top lines we wrote */ lines?: string[] } | null; env: { original: 'absent' | 'unknown' | { len: number; sha: string }; written: string; /** the key's name */ name?: string } | null }
+interface ClassState { v: 1; /** the code (grant) whose benefit this setup is — only it may undo it */ owner?: string; config: { original: 'absent' | 'unknown' | string; written: string; /** the two top lines we wrote */ lines?: string[]; /** the section lines we wrote */ section?: string[] } | null; env: { original: 'absent' | 'unknown' | { len: number; sha: string }; written: string; /** the key's name */ name?: string } | null }
 function readClassState(path: string): ClassState | null {
   try { const s = JSON.parse(readFileSync(path, 'utf8')) as ClassState; return s?.v === 1 ? s : null; } catch { return null; }
 }
@@ -234,7 +305,7 @@ async function applyInTurn(s: ClassLlmSetup, deps: CodexSetupDeps, owner?: strin
     configOriginal = existing === null ? 'absent' : sha(existing);
     if (existing !== null) copyFileSync(path, backup); else rmSync(backup, { force: true });
   }
-  const nextConfig = codexConfigWithClass(existing ?? '', s);
+  const nextConfig = codexConfigWithClass(existing ?? '', s, prior?.config ?? undefined);
   let envExisting: string | null;
   try { envExisting = readOrNull(envPath); } catch { return fail(`cannot read ${envPath}`); }
   const envOurs = envExisting !== null && hasLine(envExisting, ENV_START);
@@ -255,7 +326,7 @@ async function applyInTurn(s: ClassLlmSetup, deps: CodexSetupDeps, owner?: strin
   } catch (e) { return fail(`could not write ${s.envKey} to ${envPath}: ${String((e as Error)?.message ?? e).replaceAll(s.key, '[key]')}`); }
   try {
     writeAtomic(path, nextConfig);
-    writeAtomic(statePath, `${JSON.stringify({ v: 1, ...(owner ? { owner } : {}), config: { original: configOriginal, written: sha(nextConfig), lines: classLines(s) }, env: { original: envOriginal, written: sha(nextEnv), name: s.envKey } } satisfies ClassState)}\n`);
+    writeAtomic(statePath, `${JSON.stringify({ v: 1, ...(owner ? { owner } : {}), config: { original: configOriginal, written: sha(nextConfig), lines: classLines(s), section: sectionLines(s) }, env: { original: envOriginal, written: sha(nextEnv), name: s.envKey } } satisfies ClassState)}\n`);
   } catch (e) {
     // put back exactly what was there before this call (an earlier code's setup included) — not an undo by owner, which
     // would refuse while the state file still names the earlier code (Terra #44400 r2)
@@ -287,6 +358,15 @@ export function classKeyOnDevice(seat: { grant: string; llm?: { envKey: string }
 export function undoClassLlm(envKey: string, deps: CodexSetupDeps, owner?: string): Promise<{ configChanged: boolean; envCleared: boolean; notOwner?: boolean; code?: 'env-cleanup-failed' }> {
   return inTurn(codexConfigPath(deps.home, deps.env), () => undoInTurn(envKey, deps, owner));
 }
+function hasManagedConfigLines(cfg: string, state: ClassState | null): boolean {
+  const original = state?.config?.original;
+  if (original && original !== 'absent' && original !== 'unknown' && sha(cfg) === original) return false;
+  if (hasLine(cfg, START) || hasLine(cfg, END)) return true;
+  if (state?.config?.lines?.some((l) => hasLine(cfg, l))) return true;
+  if (state?.config?.section?.some((l) => hasLine(cfg, l))) return true;
+  return false;
+}
+
 async function undoInTurn(envKey: string, deps: CodexSetupDeps, owner?: string): ReturnType<typeof undoClassLlm> {
   const path = codexConfigPath(deps.home, deps.env);
   const envPath = codexEnvPath(deps.home, deps.env);
@@ -302,8 +382,12 @@ async function undoInTurn(envKey: string, deps: CodexSetupDeps, owner?: string):
   // It is its own file so the state JSON stays byte for byte what the setup wrote.
   const cfg = readOrNull(path);
   const now = cfg === null ? 'absent' : sha(cfg);
-  const live = cfg !== null && (now === state?.config?.written || hasLine(cfg, START));
-  if (live || !existsSync(restoredMark)) {
+  const live = cfg !== null && (now === state?.config?.written || hasManagedConfigLines(cfg, state));
+  const restored = (() => {
+    try { return readOrNull(restoredMark)?.trim() ?? null; }
+    catch { return null; }
+  })();
+  if (live || restored !== now) {
     const original = state?.config?.original;
     let next: string | null = cfg;
     let fromBackup = false;
@@ -311,7 +395,7 @@ async function undoInTurn(envKey: string, deps: CodexSetupDeps, owner?: string):
       const exact = now === state?.config?.written;
       if (exact && original === 'absent') next = null;
       else if (exact && existsSync(backup) && sha(readFileSync(backup, 'utf8')) === original) { next = readFileSync(backup, 'utf8'); fromBackup = true; }
-      else next = codexConfigWithoutClass(cfg, state?.config?.lines);
+      else next = codexConfigWithoutClass(cfg, state?.config?.lines, state?.config?.section);
     }
     if (next !== cfg) {
       writeAtomic(restoredMark, `${next === null ? 'absent' : sha(next)}\n`);
@@ -324,6 +408,12 @@ async function undoInTurn(envKey: string, deps: CodexSetupDeps, owner?: string):
   // restore state stays — including that the config step already finished — so the next undo retries only the key.
   try { clearManagedEnv(envPath, state, deps, envKey); }
   catch { return { configChanged, envCleared: false, code: 'env-cleanup-failed' }; }
+  let afterCfg: string | null;
+  try { afterCfg = readOrNull(path); }
+  catch { return { configChanged, envCleared: true }; }
+  if (afterCfg !== null && hasManagedConfigLines(afterCfg, state)) {
+    return { configChanged, envCleared: true };
+  }
   rmSync(statePath, { force: true });
   rmSync(restoredMark, { force: true });
   return { configChanged, envCleared: true };
@@ -393,7 +483,7 @@ function clearManagedEnv(envPath: string, state: ClassState | null, deps: CodexS
     try { ftruncateSync(file, Buffer.byteLength(env.slice(0, o.len))); } finally { closeSync(file); }
     return;
   }
-  const next = envWithoutClass(env, envKey);
+  const next = envWithoutClass(env, name);
   if (!next) rmSync(envPath, { force: true });
   // Taking the key out must not depend on a Windows access tool: when one hung, the key stayed in the file (12-22). The text left has no
   // class key, and the file goes back to the access of its folder, as before the setup.

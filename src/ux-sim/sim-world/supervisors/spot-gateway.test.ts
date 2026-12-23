@@ -64,7 +64,7 @@ test('gateway launch uses no tailnet or worker SSH, heartbeat owns readiness and
     ready = false;
     await nodeWatch(d);
     expect(loadFleet(root).workers[0]?.state).toBe('failed');
-    expect(calls).toEqual(['join', 'heartbeat', 'notice', 'cloud']);
+    expect(calls).toEqual(['join', 'heartbeat', 'list', 'notice', 'cloud']);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 15000);
 

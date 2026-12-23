@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BODY-HANDOVER-NOTE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 BODY-HANDOVER-NOTE",
+      "reason": "A cut body's plan and failed tries reach the next body as quoted text; a bad note costs only the note."
+    }
+  }
+}

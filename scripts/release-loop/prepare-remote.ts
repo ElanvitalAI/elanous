@@ -18,6 +18,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
+import { keptBunShellDir } from '../../src/kit/server-bun/index.js';
 
 export type Exec = (cmd: string, args: string[], input?: string) => { status: number | null; stdout: string; stderr: string };
 const sh: Exec = (cmd, args, input) => {
@@ -55,7 +56,10 @@ export function remotePrepareScript(o: { mirror: string; sha: string; version: s
     'set -o pipefail',
     '{',
     'git -C "$M" worktree add -q --detach "$D/src" "$S"',
-    'cd "$D/src" && bun install --frozen-lockfile >/dev/null',
+    // SERVER-BUN-PIN: this host may run a newer Bun than customers get. The package is made with the customers' one.
+    `cd "$D/src"; b=${keptBunShellDir('$(tr -d "[:space:]" < .bun-version)')}; [`
+      + ' ! -x "$b/bun" ] || export PATH="$b:$PATH"; echo "PREPARE_REMOTE_BUN=$(bun --version)"',
+    'bun install --frozen-lockfile >/dev/null',
     'bun bin/elanous.mjs release prepare --version "$V" --source "$S" --out "$D/prep"',
     'test -s "$D/prep/release.json"',
     '} 2>&1 | tee "$D/full.log"',

@@ -3,16 +3,29 @@
 // COEVO-CHAT-CARD-THREE-DOORS — the chat's computer-use result card: result line, blocked step, three doors and a correction.
 // A door click or a correction posts the card back to the daemon (POST OUTPUT_CARD_ACTION_PATH), which saves a draft only.
 import { outputCardLayerRow } from '../../../../../../src/rtcu/output-card-types';
+import { OutputCardDoorView, type OutputCardDoor, type OutputCardDoorDestination } from '@/components/views/OutputCardDoorView';
 import { RtcuReplayView } from '@/components/views/RtcuReplayView';
 import { viewTabKey } from '../../../../../../src/domains/view-contract';
 import { useRef, useState } from 'react';
 import { useOptionalDaemon } from '@/components/providers/DaemonProvider';
 import { OUTPUT_CARD_ACTION_PATH, outputCardActionBody, type OutputCard, type OutputCardEvent } from '@/lib/output-card';
 
+function doorDestination(runId: string, door: OutputCardDoor, response: unknown): OutputCardDoorDestination | null {
+  if (!response || typeof response !== 'object' || Array.isArray(response)) return null;
+  const rec = response as Record<string, unknown>;
+  const payload = rec.payload;
+  if (rec.kind !== door || !payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  return { runId, door, payload: payload as Record<string, unknown> };
+}
+
 export function OutputCardView({ card }: { card: OutputCard }) {
   const daemon = useOptionalDaemon();
   const replayButton = useRef<HTMLButtonElement>(null);
+  const doorButtons = useRef<Partial<Record<OutputCardDoor, HTMLButtonElement | null>>>({});
+  // Only the most recently selected destination may open or report an error.
+  const destinationSelection = useRef(0);
   const [replayKey, setReplayKey] = useState<string | null>(null);
+  const [openDoor, setOpenDoor] = useState<OutputCardDoorDestination | null>(null);
   const replayOpen = { view: 'rtcu-replay' as const, params: { ...card.ref } };
   const currentReplayKey = viewTabKey(replayOpen);
   const [saved, setSaved] = useState<readonly string[]>([]);
@@ -20,17 +33,26 @@ export function OutputCardView({ card }: { card: OutputCard }) {
   /** Counts edits to the box: a kept correction clears it only if nothing was typed while it was in flight. */
   const edits = useRef(0);
   const [error, setError] = useState<string | null>(null);
+  const [undoMessage, setUndoMessage] = useState<string | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
   /** A correction repairs a finished run; a failed or needs-human card shows its one human action instead. */
   const canCorrect = card.status === 'done' && !!daemon;
   /** True once the daemon kept it; a failure leaves the card (and a typed correction) as it was, to try again. */
   const send = async (event: OutputCardEvent, mark: string): Promise<boolean> => {
     if (!daemon) return false;
+    const selection = 'door' in event ? ++destinationSelection.current : null;
     setError(null);
     try {
-      await daemon.client.fetchJson<unknown>(OUTPUT_CARD_ACTION_PATH, { method: 'POST', body: outputCardActionBody(card, event) });
+      const result = await daemon.client.fetchJson<unknown>(OUTPUT_CARD_ACTION_PATH, { method: 'POST', body: outputCardActionBody(card, event) });
+      const dest = 'door' in event ? doorDestination(card.ref.run, event.door, result) : null;
+      if ('door' in event && !dest) throw new Error('Invalid door response');
       setSaved(prev => prev.includes(mark) ? prev : [...prev, mark]);
+      if (dest && selection === destinationSelection.current) {
+        setReplayKey(null);
+        setOpenDoor(dest);
+      }
       return true;
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); return false; }
+    } catch (e) { if (selection === null || selection === destinationSelection.current) setError(e instanceof Error ? e.message : String(e)); return false; }
   };
   return <section data-elanous-output-card data-run-id={card.ref.run} data-status={card.status}
     className="my-2 max-w-xl rounded-lg border border-border bg-card p-3 text-sm text-card-foreground">
@@ -42,12 +64,34 @@ export function OutputCardView({ card }: { card: OutputCard }) {
     </div>
     <div data-output-card-layers className="mt-1 text-xs text-muted-foreground">
       {outputCardLayerRow(card.evidence.layerCounts)}
+      {card.evidence.layerDetails?.map((line, index) => <div key={index}>{line}</div>)}
+      {card.evidence.screenWarning && <div role="alert">{card.evidence.screenWarning}</div>}
     </div>
-    <button ref={replayButton} type="button" data-output-card-replay onClick={() => setReplayKey(currentReplayKey)}
+    {card.evidence.surfaces && <div data-output-card-surfaces className="mt-1 text-xs text-muted-foreground">{`Took part: ${card.evidence.surfaces}`}</div>}
+    <button ref={replayButton} type="button" data-output-card-replay onClick={() => { destinationSelection.current++; setOpenDoor(null); setReplayKey(currentReplayKey); }}
       className="mt-2 inline-block text-xs underline">{card.replay.label}</button>
     {replayKey === currentReplayKey && <RtcuReplayView key={currentReplayKey} card={card} open={replayOpen} onClose={() => { setReplayKey(null); replayButton.current?.focus(); }} />}
+    {openDoor && openDoor.runId === card.ref.run && <OutputCardDoorView destination={openDoor} onClose={() => {
+      const closed = openDoor.door;
+      setOpenDoor(null);
+      doorButtons.current[closed]?.focus();
+    }} />}
+    {card.status === 'done' && <button type="button" disabled={!daemon || undoBusy} onClick={async () => {
+      if (!daemon) return;
+      setUndoBusy(true); setError(null); setUndoMessage(null);
+      try {
+        const result = await daemon.client.fetchJson<{ undone: string[]; leftAlone: { target: string; why: string }[] }>(OUTPUT_CARD_ACTION_PATH, {
+          method: 'POST', body: outputCardActionBody(card, { undo: true, runId: card.ref.run }),
+        });
+        if (!Array.isArray(result.undone) || !Array.isArray(result.leftAlone)) throw new Error('Invalid undo response');
+        setUndoMessage([`Restored: ${result.undone.length ? result.undone.join(', ') : 'nothing'}`,
+          ...result.leftAlone.map(item => `Left alone: ${item.target} — ${item.why}`)].join('. '));
+      } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+      finally { setUndoBusy(false); }
+    }} className="ml-2 text-xs underline">Undo</button>}
+    {undoMessage && <p role="status" className="mt-2">{undoMessage}</p>}
     <div className="mt-3 flex flex-wrap items-center gap-2">
-      {card.buttons.map(button => <button key={button.door} type="button" data-output-card-door={button.door}
+      {card.buttons.map(button => <button key={button.door} ref={el => { doorButtons.current[button.door] = el; }} type="button" data-output-card-door={button.door}
         disabled={button.disabled || !daemon} data-saved={saved.includes(button.door) ? 'true' : 'false'}
         onClick={() => send({ door: button.door, runId: button.runId }, button.door)}
         className="rounded-md border border-border px-2 py-1 text-xs">{saved.includes(button.door) ? '✓ ' : ''}{button.label}</button>)}

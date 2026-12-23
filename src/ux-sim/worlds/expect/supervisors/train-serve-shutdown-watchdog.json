@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-SERVE-SHUTDOWN-WATCHDOG": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "SIGTERM stops a train serve blocked in Git and preserves the queue."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-ONE-FLEET-ASK-BUSY-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-one-fleet-ask-busy-proof.ts

@@ -7,3 +7,5 @@ scenarios:
     module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-COMMON-RESOURCE-CHECK-PROOF.ts
   - id: FLEET-COMMON-RESOURCE-STALE
     module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-COMMON-RESOURCE-CHECK-PROOF.ts
+  - id: FLEET-COMMON-RESOURCE-FIRST-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-COMMON-RESOURCE-CHECK-PROOF.ts

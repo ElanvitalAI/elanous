@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { appendOnce } from '../../msg/append-once.js';
 import { MsgStore } from '../../msg/msg-store.js';
 import { loadIncidentPolicy, readIncidents } from '../incident/index.js';
+import { recordFailure } from '../failure-inbox/index.js';
 import { inspectIntake, intakeKpis, type IntakeReceipt } from './index.js';
 import { readIntake } from './live.js';
 
@@ -32,6 +33,21 @@ export function runCapacitySupervisor(root: string, action: string, now = Date.n
     let cards = 0;
     if (action === 'card') {
       for (const card of pending) {
+        // A missed deadline is work, not a question for OP (12-23): one repair goal for each owner and kind of incident, and a line to the
+        // owner. The inbox counts a repeat on the same goal. A goal it cannot take now leaves the card for the next pass.
+        const row = candidates.find(r => r.id === card.id);
+        if (card.reason === 'owner-sla' && row?.owner) {
+          const owner = row.owner, what = (row.incident_key ?? row.kind ?? 'incident').replace(/^pr-\d+-/u, 'pr-').split(':')[0]!;
+          let goal: string;
+          try {
+            goal = recordFailure(`${owner} does not close «${what}» in time`, { kind: 'loop', ref: `owner-sla:${owner}:${what}`, by: 'COS', source: card.id, evidence: card.body,
+              done: `The next «${what}» is closed by ${owner} before its deadline.` }, root, now);
+          } catch { continue; }
+          if (appendOnce(store, `cos-card:${card.reason}:${card.id}`, () => ({
+            from: 'COS', to: owner, kind: 'coord', intent: 'info', body: `${card.body}\nRepair goal: ${goal}`, refs: ['door-tier:inspector', `failure:${goal}`],
+          })).fresh) cards++;
+          continue;
+        }
         if (appendOnce(store, `cos-card:${card.reason}:${card.id}`, () => ({
           from: 'COS', to: 'OP', kind: 'request', intent: 'decision', needsAck: true, body: card.body,
           refs: ['door-tier:inspector'],

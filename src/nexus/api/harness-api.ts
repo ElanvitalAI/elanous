@@ -604,6 +604,19 @@ function isHarnessProgressCopy(data: string | null | undefined): boolean {
   }
 }
 
+/** A run that started again after its terminal event is live, so it can be stopped. */
+function runHasEnded(runId: string, deps: HarnessApiDeps): boolean {
+  try {
+    const store = deps.logStore ?? getDefaultLogStore();
+    const rows = store?.queryByDataKeys({ exactCategories: ['self-implement'], runIds: [runId] }) ?? [];
+    const last = (event: string) => Math.max(-1, ...rows.filter((row) => row.event === event && !isHarnessProgressCopy(row.data)).map((row) => row.ts_ms));
+    const ended = last('run-terminal');
+    return ended >= 0 && last('headless.spawn') <= ended;
+  } catch {
+    return false;
+  }
+}
+
 export function handleHarnessRunEventsGet(req: Request, _metaApi: HarnessMetaApi, deps: HarnessApiDeps = {}): Response {
   const runId = new URL(req.url).searchParams.get('runId')?.trim();
   if (!runId) return json({ error: RUN_EVENTS_USAGE }, 400);
@@ -632,12 +645,14 @@ export function handleHarnessRunScreenGet(req: Request, _metaApi: HarnessMetaApi
   const runId = url.searchParams.get('runId')?.trim() ?? '';
   if (!runId || /[\\/]|\.\./.test(runId)) return json({ error: 'usage: GET /v1/harness/run-screen?runId=<runId>[&lines=60]' }, 400);
   const lines = Math.min(200, Math.max(5, Number(url.searchParams.get('lines')) || 60));
+  const ended = runHasEnded(runId, deps);
   const q = (deps.queryRunScreenKey ?? ((id: string) => queryRunScreenKey(id, { logStorePath: logsDbPath() })))(runId);
   if (!q.screenKey) {
-    return json({ runId, screenKey: null, text: null, stoppable: false, reason: q.logStoreStatus === 'read' ? 'no-screen-key' : `log-store-${q.logStoreStatus}`, lastEvent: q.lastEvent });
+    return json({ runId, screenKey: null, text: null, stoppable: false, reason: ended ? 'run-ended' : q.logStoreStatus === 'read' ? 'no-screen-key' : `log-store-${q.logStoreStatus}`, ...(ended ? { ended: true } : {}), lastEvent: q.lastEvent });
   }
   const tail = (deps.readHarnessScreenTail ?? readHarnessScreenTail)(q.screenKey, lines);
-  const stoppable = (deps.listHarnessScreens ?? listHarnessScreens)().some((screen) => screen.spaceId === q.screenKey);
+  const stoppable = !ended && (deps.listHarnessScreens ?? listHarnessScreens)().some((screen) => screen.spaceId === q.screenKey);
+  if (ended) return json({ runId, screenKey: q.screenKey, text: tail ? redactSecretText(tail.text) : null, ...(tail ? { outcome: tail.outcome } : {}), stoppable, ended: true, reason: 'run-ended', lastEvent: q.lastEvent });
   if (!tail) return json({ runId, screenKey: q.screenKey, text: null, stoppable, reason: 'screen-missing', lastEvent: q.lastEvent });
   return json({ runId, screenKey: q.screenKey, text: redactSecretText(tail.text), outcome: tail.outcome, stoppable, lastEvent: q.lastEvent });
 }
@@ -649,6 +664,8 @@ export async function handleHarnessStopPost(req: Request, _metaApi: HarnessMetaA
   if (body === null || typeof body !== 'object' || Array.isArray(body)) return json({ error: STOP_USAGE }, 400);
   const spaceId = typeof (body as { spaceId?: unknown }).spaceId === 'string' ? (body as { spaceId: string }).spaceId.trim() : '';
   if (!spaceId) return json({ error: STOP_USAGE }, 400);
+  const runId = typeof (body as { runId?: unknown }).runId === 'string' ? (body as { runId: string }).runId.trim() : '';
+  if (runId && runHasEnded(runId, deps)) return json({ ended: true });
   const screens = (deps.listHarnessScreens ?? listHarnessScreens)();
   if (!screens.some((screen) => screen.spaceId === spaceId)) {
     return json({ error: 'harness screen not found', candidates: screens.map((screen) => screen.spaceId) }, 404);

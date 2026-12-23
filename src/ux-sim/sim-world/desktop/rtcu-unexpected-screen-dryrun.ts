@@ -51,6 +51,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             replayed = true;
             yield* device.run();
           },
+          async stop() { return true; },
           async fetch(files) {
             for (const file of files) writeFileSync(join(folder, file), file === 'timeline.json'
               ? JSON.stringify({ reason: 'recording-unavailable', steps }) : frame);

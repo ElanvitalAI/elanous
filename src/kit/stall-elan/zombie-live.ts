@@ -5,10 +5,14 @@ import { liveHandPoolScalePolicy } from '../hand-pool-scale/live.js';
 import { HAND_POOL_SOURCE, quarantinedSeats } from '../hand-pool-scale/index.js';
 import { workProgress } from './zombie.js';
 
-export function zombieObservations(now: number, unackedMin: number) {
+/** STALL-READS-ITS-ROWS: the ledger has 970,000 rows (12-24). The quarantine and pool rules look back a few hours, and the last sign of work needs
+ *  only `work` and `turn` rows: 7.6 s for the whole ledger as objects at every run-doctor tick, 1.7 s for these two reads, the same answers. */
+const recentFacts = (now: number, minutes: number) => readFacts({ since: new Date(now - minutes * 60_000), until: new Date(now + 1) }).facts;
+
+export function zombieObservations(now: number, unackedMin: number, seats: readonly string[]) {
   const policy = liveHandPoolScalePolicy();
-  const facts = readFacts({ until: new Date(now + 1) }).facts;
-  const progress = workProgress(facts);
+  const facts = recentFacts(now, Math.max(policy.quarantineH * 60, policy.incidentEveryMin));
+  const progress = workProgress(readFacts({ until: new Date(now + 1), only: { types: ['work', 'turn'] } }).facts);
   const pool = new Map<string, number>();
   for (const fact of facts) {
     if (fact.source !== HAND_POOL_SOURCE || fact.kind !== 'working-without-cell' || !fact.seat || !fact.result) continue;
@@ -20,13 +24,16 @@ export function zombieObservations(now: number, unackedMin: number) {
   try {
     const store = openMsgStoreReadOnly(defaultMsgStorePath());
     try {
+      // only the mail of the hands that are judged, by the recipient index (4.3 s for every address, 1.2 s for these)
+      const wanted = new Set(seats.map(s => s.toUpperCase()));
+      const recipients = (store.db.query('SELECT DISTINCT recipient FROM msg_messages').all() as { recipient: string }[]).map(r => r.recipient).filter(r => wanted.has(r.toUpperCase()));
       const rows = store.db.query(`
         SELECT m.recipient, min(m.created_at) AS at FROM msg_messages m
-        WHERE (m.kind IN ('assign', 'request', 'mail') OR (m.kind = 'coord' AND m.body LIKE '[% · pull]%')) AND julianday(m.created_at) <= julianday(?)
+        WHERE m.recipient IN (SELECT value FROM json_each(?)) AND (m.kind IN ('assign', 'request', 'mail') OR (m.kind = 'coord' AND m.body LIKE '[% · pull]%')) AND julianday(m.created_at) <= julianday(?)
           AND (m.expires_at IS NULL OR julianday(m.expires_at) > julianday(?))
           AND NOT EXISTS (SELECT 1 FROM msg_message_acks a WHERE a.message_id = m.id AND a.recipient = m.recipient)
         GROUP BY m.recipient
-      `).all(new Date(now - unackedMin * 60_000).toISOString(), new Date(now).toISOString()) as { recipient: string; at: string }[];
+      `).all(JSON.stringify(recipients), new Date(now - unackedMin * 60_000).toISOString(), new Date(now).toISOString()) as { recipient: string; at: string }[];
       for (const row of rows) mail.set(row.recipient.toUpperCase(), Date.parse(row.at));
     } finally { store.close(); }
   } catch { /* Unreadable mail is not evidence of a stall. */ }
@@ -41,7 +48,8 @@ export function quarantineZombie(seat: string, now: Date, stateRoot: string): bo
 }
 
 export function liveQuarantinedHands(now: number): ReadonlySet<string> {
-  return quarantinedSeats(readFacts({ until: new Date(now + 1) }).facts, now, liveHandPoolScalePolicy());
+  const policy = liveHandPoolScalePolicy();
+  return quarantinedSeats(recentFacts(now, policy.quarantineH * 60), now, policy);
 }
 
 

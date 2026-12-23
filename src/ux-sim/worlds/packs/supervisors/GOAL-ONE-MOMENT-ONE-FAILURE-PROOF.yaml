@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-ONE-MOMENT-ONE-FAILURE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-ONE-MOMENT-ONE-FAILURE-PROOF.ts }

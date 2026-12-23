@@ -6,6 +6,7 @@ import { acquireLockSync } from '../../storage/file-lock.js';
 import { writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
 import { loadPipelineCheckPolicy } from '../../kit/pipeline-check/index.js';
 import { liveMergedPrs, readLedger } from '../../kit/fleet-conductor/graph-nodes.js';
+import { opsNumber } from '../../kit/ops-values/reader.js';
 import { closeFailure, failures, submitFailure } from '../../kit/failure-inbox/index.js';
 import { inbox, type TestReport } from './known-tests.js';
 import { ratchetIncident } from './main-red-state.js';
@@ -49,7 +50,7 @@ export async function knownTestTick(root: string, now: Date, fixed?: (key: strin
     const save = () => writeJsonAtomic(path, { at: now.toISOString(), rows,
       known_failing_tests_on_main: rows.filter(r => !r.closed).length });
     save(); // persist identity before enqueue. A crash replays the same goal id.
-    const open = rows.filter(r => !r.closed);
+    const open = rows.filter(r => !r.closed), asks: Row[] = [];
     if (open.length) {
       const dir = loadPipelineCheckPolicy().sources.paths.conductor_dir!.replace('{stateRoot}', root);
       const tickets = new Map(failures(root).map(r => [r.goalId, r]));
@@ -67,16 +68,22 @@ export async function knownTestTick(root: string, now: Date, fixed?: (key: strin
           fixed?.(goal?.repairKey ?? repairKey(row.testId), row.pr);
           if (ticket) await closeFailure(ticket.id, 'PR merged #' + row.pr, root, +now);
           row.closed = now.toISOString();
-        } else if (!row.dispatched && !row.pr && !ticket) {
-          const submitted = await submitFailure(row.testId, { kind: 'test', ref: row.testId,
-            goalId: row.goalId, by: row.reporter }, root, +now);
-          row.goalId = submitted.goalId ?? row.goalId;
-          if (submitted.status !== 'new') row.dispatched = now.toISOString();
-        }
+        } else if (!row.dispatched && !row.pr && !ticket) asks.push(row);
       }
       save();
     }
     for (const file of files) unlinkSync(file);
+    // KNOWN-REDS-REACH-A-GOAL: each new goal takes seconds, and on 12-23 a tick with 796 of them ended before it reached the newest one or removed a
+    // report. The newest failures go first, only so many a tick, and each is saved: the next tick goes on from there.
+    asks.sort((a, b) => b.firstSeen.localeCompare(a.firstSeen));
+    for (const row of asks.slice(0, opsNumber('main-red.yaml#known_goals_per_tick', root))) {
+      const submitted = await submitFailure(row.testId, { kind: 'test', ref: row.testId,
+        goalId: row.goalId, by: row.reporter }, root, +now);
+      row.goalId = submitted.goalId ?? row.goalId;
+      // a goal that still waits for the conductor is stamped when it is in the ledger (above)
+      if (submitted.status !== 'new' && !submitted.queued) row.dispatched = now.toISOString();
+      save();
+    }
     return rows;
   } finally { release(); }
 }

@@ -40,6 +40,7 @@ export interface RemoteUniversePolicy {
   readonly patchMaxMb: number;
   readonly fetchTimeoutS: number;
   readonly installTimeoutS: number;
+  readonly pushTypecheckTimeoutS: number;
   readonly staleStateMin: number;
   readonly captureCacheS: number;
   readonly meshProbeTimeoutS: number;
@@ -66,7 +67,7 @@ export function parseRemoteUniversePolicy(doc: unknown, layout?: HostLayout): Re
     stateRootDir: resolveHostRef(doc.state_root_dir, 'remote-universe.yaml: state_root_dir', layout),
     cacheMaxEntries: pos(cache.max_entries, 'cache.max_entries'), cacheMaxMb: pos(cache.max_mb, 'cache.max_mb'),
     patchMaxMb: pos(patch.max_mb, 'patch.max_mb'),
-    fetchTimeoutS: pos(t.fetch_s, 'timeouts.fetch_s'), installTimeoutS: pos(t.install_s, 'timeouts.install_s'),
+    fetchTimeoutS: pos(t.fetch_s, 'timeouts.fetch_s'), installTimeoutS: pos(t.install_s, 'timeouts.install_s'), pushTypecheckTimeoutS: pos(t.push_typecheck_s, 'timeouts.push_typecheck_s'),
     staleStateMin: pos(doc.stale_state_min, 'stale_state_min'), captureCacheS: pos(doc.capture_cache_s, 'capture_cache_s'),
     meshProbeTimeoutS: pos(isObj(doc.mesh) ? doc.mesh.probe_timeout_s : undefined, 'mesh.probe_timeout_s'),
     ledgerMaxLines: pos(doc.ledger_max_lines, 'ledger_max_lines'),

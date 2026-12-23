@@ -32,22 +32,36 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       'child-harness': world.hosts[1], grok: world.hosts[1],
     };
     writeFileSync(join(root, 'devices.json'), JSON.stringify(devices));
+    const hostDevices = new Map<string, { arrived: { body: string; door: string; runId: string }[]; handle: BodyDoor }>();
+    for (const host of world.hosts as string[]) {
+      const arrived: { body: string; door: string; runId: string }[] = [];
+      hostDevices.set(host, {
+        arrived,
+        handle: async req => {
+          arrived.push({ body: req.body, door: req.door, runId: req.runId });
+          calls.push({ body: req.body, door: req.door, runId: req.runId, host });
+          if (req.body === 'codex') {
+            writeFileSync(join(req.workdir, 'result.ts'), 'export const value = 17;\n');
+            return { ended: 'ok', text: 'Implementation written' };
+          }
+          assert.ok(req.handoffIn, 'Every consumer receives the producer handoff');
+          assert.ok(readFileSync(req.handoffIn, 'utf8').includes('result.ts'));
+          assert.equal(readFileSync(join(req.workdir, 'result.ts'), 'utf8'), 'export const value = 17;\n');
+          if (req.body === 'child-harness') assert.equal(req.focusedTest, 'fixture.test.ts');
+          if (req.body === 'grok') {
+            assert.ok(req.goal.includes('"body":"claude-acp","verdict":"PASS"'));
+            assert.ok(req.goal.includes('"body":"child-harness","verdict":"PASS"'));
+          }
+          return { ended: 'ok', text: 'PASS' };
+        },
+      });
+    }
     const device: BodyDoor = async req => {
-      assert.ok(Object.hasOwn(devices, req.body), `Unexpected body ${req.body}`);
-      calls.push({ body: req.body, door: req.door, runId: req.runId, host: devices[req.body]! });
-      if (req.body === 'codex') {
-        writeFileSync(join(req.workdir, 'result.ts'), 'export const value = 17;\n');
-        return { ended: 'ok', text: 'Implementation written' };
-      }
-      assert.ok(req.handoffIn, 'Every consumer receives the producer handoff');
-      assert.ok(readFileSync(req.handoffIn, 'utf8').includes('result.ts'));
-      assert.equal(readFileSync(join(req.workdir, 'result.ts'), 'utf8'), 'export const value = 17;\n');
-      if (req.body === 'child-harness') assert.equal(req.focusedTest, 'fixture.test.ts');
-      if (req.body === 'grok') {
-        assert.ok(req.goal.includes('"body":"claude-acp","verdict":"PASS"'));
-        assert.ok(req.goal.includes('"body":"child-harness","verdict":"PASS"'));
-      }
-      return { ended: 'ok', text: 'PASS' };
+      const routing = JSON.parse(readFileSync(join(root, 'devices.json'), 'utf8')) as Record<string, string>;
+      const targetHost = routing[req.body];
+      const targetDevice = targetHost ? hostDevices.get(targetHost) : undefined;
+      assert.ok(targetDevice, `Unexpected body ${req.body} or missing host ${targetHost}`);
+      return targetDevice.handle(req);
     };
     const body = createBodyHandler({ installed: () => true,
       doors: { mission: device, acp: device, 'fleet-child-harness': device } });
@@ -65,6 +79,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ]);
     assert.equal(new Set(calls.map(c => c.body)).size, 5);
     assert.equal(new Set(calls.map(c => c.host)).size, 2);
+    const host0Arrived = hostDevices.get(world.hosts[0])!.arrived;
+    const host1Arrived = hostDevices.get(world.hosts[1])!.arrived;
+    assert.deepEqual(host0Arrived.map(c => c.body), ['codex', 'claude-acp']);
+    assert.deepEqual(host1Arrived.map(c => c.body), ['agy', 'child-harness', 'grok']);
+    assert.equal(host0Arrived.length + host1Arrived.length, 5);
     assert.deepEqual([...new Set(calls.map(c => c.runId))], [result.runId]);
     const rows = readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     assert.equal(rows.length, 1);

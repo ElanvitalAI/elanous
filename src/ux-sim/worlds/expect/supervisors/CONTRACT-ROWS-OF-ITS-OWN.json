@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CONTRACT-ROWS-OF-ITS-OWN": {
+      "expect": "green",
+      "reason": "Cells written by the failure inbox, the PR lead, the four-hour sweep, the mail door and the roster refill name their own edge and event.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

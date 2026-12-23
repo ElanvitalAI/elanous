@@ -23,7 +23,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const queue = [...w.cells.keys()].map(cell => ({ cell, since, lane: 'butler' }));
     const path = join(stateRoot, 'loop-agents/judge-butler');
     mkdirSync(path, { recursive: true });
-    const save = () => writeFileSync(join(path, 'last-tick.json'), JSON.stringify({ level: 'live', at: now, queue,
+    const deviceTopics = ['DEVICE-PHONE-1', 'DEVICE-PHONE-2'];
+    const save = () => writeFileSync(join(path, 'last-tick.json'), JSON.stringify({ level: 'live', at: now, queue, deviceTopics,
       fleetGoals: queue.map(({cell}, i) => ({ kind: 'sim-scene', params: { cell, world: 'supervisors',
         scene: 'SYNTHETIC', pr: String(43000+i), head: (43000+i).toString(16).padStart(40,'0') } })) }));
     save();
@@ -68,6 +69,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     room = { review: [], judge: [] };
     await tick();
     if (!failures(stateRoot).some(r => r.ref === 'judge' && r.evidence?.includes('reserve'))) return simWorldFailure('Missing capacity handoff');
+    await tick();
+    if (failures(stateRoot).some(r => r.line.startsWith('REVIEW fleet unavailable for device-'))) return simWorldFailure('Device evidence incorrectly entered the repair inbox');
+    if (JSON.stringify(JSON.parse(require('node:fs').readFileSync(join(path, 'last-tick.json'), 'utf8')).deviceTopics) !== JSON.stringify(deviceTopics)) return simWorldFailure('Device evidence was hidden');
     queue.length = 0; rows = []; save();
     if ((await tick()).includes('fleet-scale') || desk.list().length !== 2) return simWorldFailure('Did not scale in');
     return { ok: true };

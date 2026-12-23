@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: DESKTOP-FIXIT-DEV-JSON-EXPOSED
-    module: src/ux-sim/sim-world/desktop/desktop-fixit-dev-json-exposed.ts

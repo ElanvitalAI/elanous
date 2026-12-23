@@ -37,11 +37,38 @@ export const pythonFixLine = 'eln doctor --fix --yes';
 type Asset = { version: string; url: string; sha256: string };
 /** `warning` = a leftover the repair could not remove (WIN-DOCTOR-FIX-ROW-ISOLATION) — never changes `ok`. */
 type State = { ok: boolean; value: string; managed?: boolean; manual?: boolean; warning?: string };
+type FreezeText = { extra: string; unknown?: string; failed: string; list: string };
+type FreezePolicy = { log_prefix: string; en: FreezeText; ko: FreezeText };
+const FALLBACK_FREEZE_POLICY: FreezePolicy = {
+  log_prefix: 'venv-freeze-',
+  en: {
+    extra: 'extra packages {n} · list {path}',
+    unknown: 'extra packages unknown ({reason}) · list {path}',
+    failed: 'freeze failed · {reason}',
+    list: 'list {path}',
+  },
+  ko: {
+    extra: '추가 패키지 {n}개 · 목록 {path}',
+    unknown: '추가 패키지 미상 ({reason}) · 목록 {path}',
+    failed: 'freeze 실패 · {reason}',
+    list: '기록 {path}',
+  },
+};
+const PIP_OPTION_LINE = /^(?:-(?:i|f|c|r)|--(?:index-url|extra-index-url|find-links|trusted-host|no-index|no-binary|only-binary|prefer-binary|require-hashes|pre|constraint|requirement))(?:=|\s|$)/;
+
+function freezePackageName(line: string): { kind: 'pkg'; name: string } | { kind: 'option' } | { kind: 'unknown' } {
+  const direct = /^([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(line);
+  if (direct) return { kind: 'pkg', name: direct[1]! };
+  const editableEgg = /^(?:-e|--editable)(?:=|\s+).*[#&]egg=([A-Za-z0-9][A-Za-z0-9._-]*)/i.exec(line);
+  if (editableEgg) return { kind: 'pkg', name: editableEgg[1]! };
+  if (PIP_OPTION_LINE.test(line)) return { kind: 'option' };
+  return { kind: 'unknown' };
+}
 const STAGING_PREFIX = '.venv-staging-';
 // Windows Defender / the search indexer hold a fresh folder for a moment (EPERM · EBUSY): a few short retries, then give up and
 // name it in the warning. Node retries only EBUSY/EMFILE/ENFILE/ENOTEMPTY/EPERM; total wait ≤ (1+2+3)·100 ms.
 const CLEANUP_RETRY = { maxRetries: 3, retryDelay: 100 } as const; // 출처: #47716 arm64 실기 12-18 — staging rmSync EPERM 2회 재현
-function policy(read = (file: string) => readFileSync(file, 'utf8')): { uv: Asset; install_timeout_ms: number } {
+function policy(read = (file: string) => readFileSync(file, 'utf8')): { uv: Asset; install_timeout_ms: number; venv_freeze: FreezePolicy } {
   return parse(read(join(REPO_ROOT, 'graphs/policies/desktop-win-native-fallback.yaml'))).desktop_win_native_fallback;
 }
 
@@ -70,10 +97,93 @@ function expandUv(run: WindowsPythonRun, env: NodeJS.ProcessEnv, temp: string) {
   return undefined;
 }
 
+const langOf = (env: NodeJS.ProcessEnv) => /^ko/i.test(env.LC_ALL || env.LANG || Intl.DateTimeFormat().resolvedOptions().locale) ? 'ko' : 'en';
+const fill = (text: string, values: Record<string, string | number>) => text.replace(/\{(\w+)\}/g, (all, key: string) => key in values ? String(values[key]) : all);
+const pipName = (name: string) => name.trim().toLowerCase().replace(/[-_.]+/g, '-');
+
+/**
+ * WIN-MANAGED-VENV-FREEZE-BEFORE-REPLACE — record the old venv's `pip freeze` before the venv is replaced.
+ * Writes `<venv parent>/venv-freeze-<stamp>.txt` (a valid `pip install -r` file) and returns the one line for the person.
+ * Fail-open: a failed freeze or log write never throws; the line (and the log when it can be written) carries the reason.
+ */
+export function freezeVenvBeforeReplace(opts: {
+  venv: string; python: string; env: NodeJS.ProcessEnv; run?: WindowsPythonRun; now?: Date;
+  readPolicy?: (file: string) => string; requirements?: string;
+}): { line: string; log?: string; extra: string[]; ok: boolean } {
+  const { venv, python, env, run = runWindows, now = new Date() } = opts;
+  let conf: FreezePolicy = FALLBACK_FREEZE_POLICY;
+  let reason: string | undefined;
+  try {
+    const parsed = policy(opts.readPolicy)?.venv_freeze;
+    if (!parsed?.log_prefix || !parsed.en?.failed || !parsed.ko?.failed || !parsed.en?.extra || !parsed.ko?.extra || !parsed.en?.list || !parsed.ko?.list) {
+      throw new Error('missing venv_freeze policy');
+    }
+    conf = parsed;
+  } catch (error) {
+    reason = `policy: ${(error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').trim()}`;
+  }
+  const lang = langOf(env);
+  const text = conf[lang];
+  const path = venv.startsWith('/') ? posix : win32;
+  const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  const log = path.join(path.dirname(venv), `${conf.log_prefix}${stamp}.txt`);
+  const head = [`# ${venv}`, `# ${python} -m pip freeze`, `# ${now.toISOString()}`];
+  let lines: string[] = [];
+  if (!reason) {
+    try {
+      const result = run(python, ['-m', 'pip', 'freeze'], env);
+      if (!result) reason = `${python} not runnable`;
+      else if (result.code !== 0) reason = `pip freeze exit ${result.code}`;
+      else lines = result.stdout.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+    } catch (error) { reason = error instanceof Error ? error.message : String(error); }
+  }
+  let declared: Set<string> | undefined;
+  let unknownReason: string | undefined;
+  if (!reason) {
+    try {
+      declared = new Set(parseRequirements(readFileSync(opts.requirements ?? join(REPO_ROOT, 'requirements-python.txt'), 'utf8')).map(r => pipName(r.pip)));
+      // pip itself is installed by the repair (`uv pip install … pip`), so it is not the person's package.
+      declared.add('pip');
+    } catch (error) {
+      unknownReason = `requirements unreadable: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+  const extra: string[] = [];
+  let unparsed = 0;
+  if (!reason && declared) {
+    for (const line of lines) {
+      const parsed = freezePackageName(line);
+      if (parsed.kind === 'option') continue;
+      if (parsed.kind === 'unknown') { unparsed++; continue; }
+      if (!declared.has(pipName(parsed.name))) extra.push(parsed.name);
+    }
+    if (unparsed > 0) unknownReason = `${unparsed} unparsed freeze ${unparsed === 1 ? 'entry' : 'entries'}`;
+  }
+  const summaryComment = reason
+    ? `# ${fill(conf.en.failed, { reason })}`
+    : unknownReason
+      ? `# extra (unknown: ${unknownReason}): ${extra.join(' ')}`
+      : `# extra (${extra.length}): ${extra.join(' ')}`;
+  const body = reason ? [...head, summaryComment] : [...head, ...lines, summaryComment];
+  try {
+    writeFileSync(log, body.join('\n') + '\n', { flag: 'wx' });
+  } catch (error) {
+    const why = `log ${log}: ${error instanceof Error ? error.message : String(error)}`;
+    return { ok: false, extra, line: fill(text.failed, { reason: reason ? `${reason} · ${why}` : unknownReason ? `${unknownReason} · ${why}` : why }) };
+  }
+  const list = fill(text.list, { path: log });
+  if (reason) return { ok: false, extra, log, line: `${fill(text.failed, { reason })} · ${list}` };
+  if (unknownReason) {
+    const tmpl = text.unknown ?? FALLBACK_FREEZE_POLICY[lang].unknown!;
+    return { ok: false, extra: [], log, line: fill(tmpl, { reason: unknownReason, path: log }) };
+  }
+  return { ok: true, extra, log, line: fill(text.extra, { n: extra.length, path: log }) };
+}
+
 export function windowsPython(host: Host, readPolicy?: (file: string) => string) {
   const asset = policy(readPolicy).uv;
   const { home, env, exists, run = runWindows } = host;
-  const lang = /^ko/i.test(env.LC_ALL || env.LANG || Intl.DateTimeFormat().resolvedOptions().locale) ? 'ko' : 'en';
+  const lang = langOf(env);
   const msg = messages[lang];
   const pin = declaredPythonVersion();
   const venv = elanousVenvDir(env, home);
@@ -225,6 +335,9 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
       writeFileSync(marker(stage), pin, { flag: 'wx' });
       const replace = exists(venv);
       if (replace && !exists(marker(venv))) return manual;
+      // The old venv's packages are the person's to reinstall; record them before the folder goes away.
+      const frozen = replace ? freezeVenvBeforeReplace({ venv, python, env, run, readPolicy, requirements }).line : undefined;
+      const note = (state: State): State => frozen ? { ...state, value: `${state.value} · ${frozen}` } : state;
       if (replace) renameSync(venv, backup);
       let published = false;
       let result: State;
@@ -238,7 +351,7 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
       if (result.ok) {
         // The replaced environment is not swept later (a backup may be the person's way back) — say so instead of throwing.
         const kept = replace ? cleanup(backup) : undefined;
-        return kept ? { ...result, warning: msg.backupLeft(kept) } : result;
+        return note(kept ? { ...result, warning: msg.backupLeft(kept) } : result);
       }
       try {
         if (published && !replace) writeFileSync(marker(venv), incomplete);
@@ -251,9 +364,9 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
           catch { /* Marker survived or the folder is unwritable. Give the cleanup path either way. */ }
           return { ok: false, manual: true, value: `${step} · ${msg.cleanup(venv)}` };
         }
-        return { ok: false, manual: true, value: `${step} · ${msg.recover} — ${backup}` };
+        return note({ ok: false, manual: true, value: `${step} · ${msg.recover} — ${backup}` });
       }
-      return replace ? { ok: false, value: `${step} · ${msg.restored} — ${pythonFixLine}` } : result;
+      return replace ? note({ ok: false, value: `${step} · ${msg.restored} — ${pythonFixLine}` }) : result;
     } finally {
       // A locked staging folder must not hide the result above (12-18 arm64: the EPERM thrown here stopped every later doctor line).
       finishStage(stage, release, left);

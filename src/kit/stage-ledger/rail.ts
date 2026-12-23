@@ -151,12 +151,12 @@ export function openRequest(io: RailIo, input: RailRequestInput, now: Date = new
 }
 
 /** Close a request with its result (fail-soft — a missing result leaves the request «open» in the projection). */
-export function closeRequest(io: Pick<RailIo, 'stateRoot' | 'policy' | 'host'>, req: { id: string; kind: string; door: string; actor: string }, r: { rc: number | null; outcome?: RailOutcome; detail?: string | null; target?: string | null; patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly RailIsolatedHost[]; failedHosts?: readonly RailFailedHost[]; oldScreens?: readonly RailOldScreen[] }, now: Date = new Date()): boolean {
+export function closeRequest(io: Pick<RailIo, 'stateRoot' | 'policy' | 'host'>, req: { id: string; kind: string; door: string; actor: string }, r: { rc: number | null; outcome?: RailOutcome; detail?: string | null; target?: string | null; patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly RailIsolatedHost[]; failedHosts?: readonly RailFailedHost[]; installedHosts?: readonly string[]; oldScreens?: readonly RailOldScreen[] }, now: Date = new Date()): boolean {
   const outcome: RailOutcome = r.outcome ?? (r.rc === 0 ? 'ok' : 'failed');
   return appendStage(io.stateRoot, { stage: RAIL_STAGE, id: req.id, phase: 'result', at: now.toISOString(), actor: req.actor, reason: `rc=${r.rc ?? 'none'}`,
     path: pathOf(io.policy.paths, { kind: req.kind }), subject: io.host, outcome: outcome === 'up-to-date' ? 'same' : outcome === 'ok' ? 'done' : outcome === 'refused' ? 'refused' : 'lost',
     meta: { rc: r.rc, ...(clip(r.detail, 400) ? { detail: clip(r.detail, 400) } : {}), ...(clip(r.target, 64) ? { target: clip(r.target, 64) } : {}), ...(r.patchPaths?.length ? { patchPaths: r.patchPaths } : {}),
-      ...(r.isolatedHosts?.length ? { isolatedHosts: r.isolatedHosts } : {}), ...(r.failedHosts?.length ? { failedHosts: r.failedHosts } : {}), ...(r.oldScreens?.length ? { oldScreens: r.oldScreens } : {}) } });
+      ...(r.isolatedHosts?.length ? { isolatedHosts: r.isolatedHosts } : {}), ...(r.failedHosts?.length ? { failedHosts: r.failedHosts } : {}), ...(r.installedHosts?.length ? { installedHosts: r.installedHosts } : {}), ...(r.oldScreens?.length ? { oldScreens: r.oldScreens } : {}) } });
 }
 
 /** RAIL-INSTALL-FAIL-NO-REASON r1b: every host that failed in one rail request and why (one line) — kept whatever the verdict. */
@@ -174,7 +174,7 @@ export const hqInstalled = (e: { readonly outcome?: unknown; readonly rc?: unkno
 export interface RailIsolatedHost { readonly host: string; readonly detail: string; readonly pinnedSha: string; readonly installedSha: string | null; readonly transportRc?: number; readonly disposable?: true }
 
 /** request → work → result in one call. The work never runs when the request is refused. */
-export async function throughDoor<T>(io: RailIo, input: RailRequestInput, work: (id: string) => Promise<{ value: T; rc: number | null; detail?: string | null; target?: string | null; outcome?: RailOutcome; patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly RailIsolatedHost[]; failedHosts?: readonly RailFailedHost[] }>, now: () => Date = () => new Date()):
+export async function throughDoor<T>(io: RailIo, input: RailRequestInput, work: (id: string) => Promise<{ value: T; rc: number | null; detail?: string | null; target?: string | null; outcome?: RailOutcome; patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly RailIsolatedHost[]; failedHosts?: readonly RailFailedHost[]; installedHosts?: readonly string[] }>, now: () => Date = () => new Date()):
   Promise<{ refused: true; reason: string; id: string; incidentKey: string | null } | { refused: false; id: string; value: T }> {
   const req = openRequest(io, input, now());
   if (!req.ok) return { refused: true, reason: req.reason, id: req.id, incidentKey: req.incidentKey };
@@ -199,6 +199,8 @@ export interface RailEntry {
   readonly patchPaths?: readonly { host: string; patchPath: string }[];
   readonly isolatedHosts?: readonly RailIsolatedHost[];
   readonly failedHosts?: readonly RailFailedHost[];
+  /** The servers this rail put the build on. A row from before 12-23 17:00 does not say. */
+  readonly installedHosts?: readonly string[];
   readonly oldScreens?: readonly RailOldScreen[];
   /** FLEET-LEAD-INSTALLED-SHA (kind rail): what this rail did on its own host, whatever its rc — one failed remote host makes the rail rc 1/5. */
   readonly hq?: { readonly outcome: RailEntry['outcome']; readonly target: string | null };
@@ -241,6 +243,7 @@ export function projectRail(rows: readonly StageRow[], filter: { host?: string |
       ...(Array.isArray(m.patchPaths) ? { patchPaths: m.patchPaths.filter((p): p is { host: string; patchPath: string } => isObj(p) && typeof p.host === 'string' && typeof p.patchPath === 'string') } : {}),
       ...(Array.isArray(m.isolatedHosts) ? { isolatedHosts: m.isolatedHosts.filter((h): h is RailIsolatedHost => isObj(h) && typeof h.host === 'string' && typeof h.detail === 'string' && typeof h.pinnedSha === 'string') } : {}),
       ...(Array.isArray(m.failedHosts) ? { failedHosts: m.failedHosts.filter((h): h is RailFailedHost => isObj(h) && typeof h.host === 'string' && typeof h.detail === 'string') } : {}),
+      ...(Array.isArray(m.installedHosts) ? { installedHosts: m.installedHosts.filter((h): h is string => typeof h === 'string') } : {}),
       ...(Array.isArray(m.oldScreens) ? { oldScreens: m.oldScreens.filter((h): h is RailOldScreen => isObj(h) && typeof h.host === 'string') } : {}) };
   }).filter(e => !filter.host || e.host === filter.host).sort((a, b) => a.requestedAt.localeCompare(b.requestedAt));
   for (const [i, e] of entries.entries()) if (e.kind === 'rail') {

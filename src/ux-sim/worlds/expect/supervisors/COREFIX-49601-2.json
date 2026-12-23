@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49601-2": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Clearing a rejected voice draft resets voiceDraftRef so subsequent plain text submits via onSubmit on a hostless composer."
+    }
+  }
+}

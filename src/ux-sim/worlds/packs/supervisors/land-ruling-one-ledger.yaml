@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: LAND-RULING-ONE-LEDGER, module: src/ux-sim/sim-world/supervisors/LAND-RULING-ONE-LEDGER.ts }

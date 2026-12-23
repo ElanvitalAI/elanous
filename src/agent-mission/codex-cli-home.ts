@@ -4,11 +4,11 @@
 // Judgment: subscription capacity precedes L3 credit spending; policy overrides remain authoritative.
 // Recovery: choose another eligible verified account, or return an explicit refusal to the caller.
 import { CODEX_LEASE_REMOTE_DIR, codexMirrorHomes, mirrorHome, mirrorRefusal } from '../secret/codex-cli-mirror.js';
-import { accessSync, constants } from 'node:fs';
+import { accessSync, constants, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { LlmAccountDecision } from '../kit/resource-facts/llm-decide.js';
-import { codexAccountRefusal, liveCodexRefusalPorts, type CodexRefusalPorts } from '../kit/resource-facts/codex-account-refusal.js';
+import { codexAccountRefusal, codexFleetHost, liveCodexRefusalPorts, unnamedDefaultRefusalOf, type CodexRefusalPorts } from '../kit/resource-facts/codex-account-refusal.js';
 import { debug } from '../debug/log.js';
 
 export const CODEX_PROVIDER_ID = 'openai-codex';
@@ -64,11 +64,15 @@ export function codexCliHomePatch(c: CodexCliHomeChoice): Record<string, string>
 export interface LiveCodexHomePorts {
   readonly decision?: () => LlmAccountDecision;
   /** CODEX-PAID-REFUSE-UNREAD facts (default live): has this host read HQ's decision · may the account bill credits */
-  readonly refusal?: Pick<CodexRefusalPorts, 'hqUnread' | 'mayBill'>;
+  readonly refusal?: Pick<CodexRefusalPorts, 'hqUnread' | 'mayBill' | 'elsewhere'>;
   /** pack accounts of openai-codex in order, with their declared homes (~ allowed) */
   readonly accounts: () => ReadonlyArray<{ readonly account: string; readonly homes: readonly string[]; /** may bill paid credits (accounts.yaml credits) */ readonly credits?: boolean }>;
   readonly pace: () => Readonly<Record<string, { readonly pace: number | null }>>;
   readonly hasLogin: (home: string) => boolean;
+  /** shares codex logins with a fleet (absent = decided by the managed mirror alone) */
+  readonly fleet?: () => boolean;
+  /** this host owns the codex logins (absent = it does not) */
+  readonly owner?: () => boolean;
   readonly home: () => string;
 }
 
@@ -118,6 +122,8 @@ export const liveCodexHomePorts = (homeDir: string = homedir()): LiveCodexHomePo
   // readable, not just present: a home parked with mode 000 (a disabled login, seen 12-13) is no login
   hasLogin: (home) => { try { accessSync(join(home, 'auth.json'), constants.R_OK); return true; } catch { return false; } },
   home: () => homeDir,
+  fleet: codexFleetHost,
+  owner: () => (require('../oauth/codex-owner-mirror.js') as typeof import('../oauth/codex-owner-mirror.js')).isCodexTokenOwnerHost(),
 });
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -131,9 +137,16 @@ export function applyCodexCliHome(env: Record<string, string | undefined>, pinSo
   const ports = portsIn ?? liveCodexHomePorts(home?.trim() || homedir());
   if (ports.decision) {
     const decision = ports.decision();
-    if (!decision.revision) throw new Error('Codex launch refused: account policy unavailable');
+    // Without a readable pack nobody can say who pays, and the CLI would run on the login in ~/.codex: refuse.
+    // Only a run that was itself pointed at a pack file that does not exist (the test suite) keeps the legacy home pick.
+    const named = process.env.LLM_ACCOUNT_POLICY_PACK?.trim();
+    if (!decision.revision && (!named || existsSync(named))) throw new Error('Codex launch refused: account policy unavailable');
+    if (!decision.revision) {
+      try { debug.log('codex-cli-home', 'fallback', { why: 'the named pack file does not exist — legacy home pick' }); } catch { /* observation only */ }
+    } else {
     const rows = decision.accounts.filter(a => a.provider === CODEX_PROVIDER_ID);
-    const managed = codexMirrorHomes(ports.home(), rows.map(a => a.account));
+    // The owner host keeps the logins themselves; a mirror left there from a test push only grows old and would refuse every launch.
+    const managed = ports.owner?.() ? null : codexMirrorHomes(ports.home(), rows.map(a => a.account));
     const mirrors = managed?.homes ?? null;
     const local = mirrors === null ? codexHomeCandidates(ports) : [];
     const homes = mirrors ?? Object.fromEntries(local.map(c => [c.account, c.home]));
@@ -141,6 +154,11 @@ export function applyCodexCliHome(env: Record<string, string | undefined>, pinSo
     if (mirrors === null && account && pinnedHome && ports.hasLogin(pinnedHome)) homes[account] = pinnedHome;
     const refusals = new Map(rows.map(a => [a.account, refusalOf(ports, decision, a.account)] as const));
     const allowed = (a: typeof rows[number]) => a.routable && !refusals.get(a.account);
+    // CODEX-UNNAMED-NEVER-DEFAULT: a fleet host that knows another account never answers «default» to a launch that named none.
+    // «Knows» = declared: an account whose login file is missing or unreadable is unusable, not unknown.
+    const others = rows.map(a => a.account).filter(a => a !== 'default');
+    const unnamed = unnamedDefaultRefusalOf({ account: 'default', ...(account ? { name: account } : {}), fleet: mirrors !== null || (ports.fleet?.() ?? false), others });
+    if (unnamed) refusals.set('default', refusals.get('default') ?? unnamed);
     const eligible = rows.filter(a => allowed(a) && homes[a.account]);
     const order = decision.route[CODEX_PROVIDER_ID] ?? [];
     const ranked = eligible.sort((a, b) => Number(a.level === 'L3') - Number(b.level === 'L3') || order.indexOf(a.account) - order.indexOf(b.account));
@@ -160,6 +178,7 @@ export function applyCodexCliHome(env: Record<string, string | undefined>, pinSo
     Object.assign(env, codexCliHomePatch(choice));
     try { debug.log('codex-cli-home', 'pick', choice); } catch { /* observation only */ }
     return choice;
+    }
   }
   let choice: CodexCliHomeChoice;
   try {
@@ -207,7 +226,9 @@ export function applyMissionCodexHome(env: Record<string, string | undefined>, p
   }
   const paying = new Set(ports.accounts().filter(a => a.credits).map(a => a.account));
   const mirrorErrors: string[] = [];
+  const ownsLogins = ports.owner?.() ?? false; // as in applyCodexCliHome: the owner host runs on the logins themselves
   const free = codexHomeCandidates(ports).filter(c => !paying.has(c.account) && !refused(c.account)).map((c) => {
+    if (ownsLogins) return c;
     try { return { ...c, home: mirrorHome(host, c.account) ?? c.home }; }
     catch (e) { mirrorErrors.push(`${c.account}: ${String((e as Error).message)}`); return { ...c, home: null }; }
   });
@@ -219,6 +240,15 @@ export function applyMissionCodexHome(env: Record<string, string | undefined>, p
   Object.assign(env, codexCliHomePatch(picked));
   try { debug.log('codex-cli-home', 'pick', { account: picked.account, home: picked.home, source: picked.source, why: picked.why }); } catch { /* observation only */ }
   return picked;
+}
+
+/** Who may go on after `left` reached its line, by the rules a mission's own takeover uses (never an account that may bill credits). Starts nothing. */
+export function codexNextAccount(left: string, env: Readonly<Record<string, string | undefined>>, portsIn?: LiveCodexHomePorts): { readonly account: string | null; readonly why: string } {
+  try {
+    const ports = portsIn ?? liveCodexHomePorts(env.HOME?.trim() || undefined);
+    const c = applyMissionCodexHome({}, { HOME: env.HOME }, { doorChosen: true }, { ...ports, accounts: () => ports.accounts().filter(a => a.account !== left) });
+    return { account: c.account, why: c.why };
+  } catch (e) { return { account: null, why: String((e as Error)?.message ?? e) }; }
 }
 
 /**

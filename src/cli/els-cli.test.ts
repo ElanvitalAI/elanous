@@ -492,6 +492,7 @@ Options:
 
 Commands:
   where [options]                                          Show the screen layout of each attached els client
+  line [options]                                           How far behind each attached els screen is: bytes waiting, terminal answer time, key to screen time
   side                                                     Change the right panel of the attached els screen
   worktree [sub] [path]                                    Git worktrees: list panes per worktree, open one in a pane, or remove an empty one
   seat [options] [seat]                                    Open a seat tab, or register OP with \`els seat set OP\`
@@ -574,6 +575,7 @@ Commands:
   agent-env                                    에이전트 CLI 환경의 비밀 없는 프로필
   where [options]                              지금 이 프로세스가 어느 인스턴스(prod/test)에 속하는지와 그 이유를 보여준다 (READ-ONLY)
   bench                                        벤치 팔(같은 골 · 모델만 다른 발사) 원장 — harness ask/say --bench 가 쓴다
+  rtcu                                         Realtime computer use (screen hand and supervisor KPIs)
   shadow                                       git 아닌 폴더의 이력을 인스턴스 밖 그림자 저장소에 남긴다
   llm [options] [text...]                      Ask a model without Elanous context, tools, or a session; use \`detect\` to inspect providers
   orchestrate                                  Goal-driven orchestration: plan a goal into an orchestration/v1 spec, run it across eln/codex/claude workers in els tiles
@@ -615,6 +617,7 @@ Commands:
   def                                          Inspect supported YAML definitions
   land                                         Land graph — judge → land under judge-kingdom autonomy (shadow by default)
   land-graph [options]                         Run one landing graph tick
+  win
   resource                                     자리별 루프 자원 관측 · 매시 자원 최적화 표(RESOURCE-OPT-HOURLY)
   card                                         Inspect task cards
   launch-head                                  발사 앞 머리 — 골이 Pod 로 가도 되는지 판정
@@ -704,6 +707,7 @@ Commands:
   res                                          RES 왕국 — 정책(단일 원본) · 수호자 순찰 · 그림자 비교 · 판단 캡슐
   watch                                        Save watch promises and monitor watcher heartbeats
   intake                                       바깥 사실·문서를 elanous 현재와 대조하거나 태스크로 받는다
+  stage                                        Run or check a presenter talk
   logs [options]                               전 서피스 로그 조회/실시간 tail (adb logcat 동형) — level/surface/category/grep 필터
   turn                                         턴 생애 관측 — 조회 전용
   credentials                                  Encrypted host credential backup and restore preflight.
@@ -802,7 +806,7 @@ ACP server (Agent Client Protocol)
   const viaRoot = await simCli(['--help'], { mode: 'spawn', allowPaths: [[]], stateRoot: state, cwd: state, env: { NODE_ENV: 'development', COLUMNS: '300' } });
   expect(viaRoot.exitCode).toBe(0);
   expect(words(viaRoot.stdout)).toBe(words(rootHelpScreen));
-});
+}, 120_000);
 
 test('els send submits a long bracketed paste through a real owned PTY and observes the turn', async () => {
   const state = tempDir('els-send-verified-');

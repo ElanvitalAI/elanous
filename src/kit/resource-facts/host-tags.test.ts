@@ -181,6 +181,7 @@ describe('facts carry tags · state · registry health', () => {
       { ...gate, host: 'down', tags: [], registryHealth: 'down' as const },
       { ...gate, host: 'hq', tags: [], hq: true }, { ...gate, host: 'paid', tags: [], paid: true, paidApproved: false }];
     expect(ratchetGateHosts(rows, schema)).toEqual(['gate', 'tagged']);
+    expect(ratchetGateHosts([{ ...gate, tags: [], health: 'reserved' }], schema)).toEqual([]);
     expect(ratchetGateHosts(rows, schema, ['paid', 'tagged', 'gate', 'tagged'])).toEqual(['tagged', 'gate']);
   });
   test('ratchet permits only ready gate hosts and preserves explicit placement order', () => {

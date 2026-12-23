@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: LEVER-STOPS-AFTER-THREE, module: src/ux-sim/sim-world/supervisors/LEVER-STOPS-AFTER-THREE.ts }

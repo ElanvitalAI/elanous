@@ -50,6 +50,9 @@ export default function SpaceHomePage() {
   const [confirmedSpaces, setConfirmedSpaces] = useState<readonly SpaceEntry[]>([]);
   const [snapshot, setSnapshot] = useState<SpaceHomeSnapshot | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  useEffect(() => {
+    try { setSelectedId(window.localStorage.getItem('elanous.active-space')); } catch { /* storage is optional */ }
+  }, []);
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'offline'>('loading');
   const [activeViewTab, setActiveViewTab] = useState<'overview' | 'goal'>('overview');
   const [goalView, setGoalView] = useState<MemberGoalTabView | null>(null);
@@ -115,6 +118,13 @@ export default function SpaceHomePage() {
     ...confirmedSpaces.filter(org => !homeSpaces.some(space => space.id === org.id)),
   ];
   const activeSpace = selectActiveSpace(spaces, selectedId, snapshot?.defaultSpaceId);
+  useEffect(() => {
+    if (!snapshot || !activeSpace) return;
+    try {
+      if (activeSpace.kind === 'org') window.localStorage.setItem('elanous.active-space', activeSpace.id);
+      else window.localStorage.removeItem('elanous.active-space');
+    } catch { /* storage is optional */ }
+  }, [snapshot, activeSpace?.id]);
   const membershipOnly = activeSpace?.kind === 'org' && !homeSpaces.some(space => space.id === activeSpace.id);
   const storageMeter = computeStorageMeter(activeSpace?.storage);
   const trialBadge = activeSpace ? computeTrialBadge(activeSpace) : null;

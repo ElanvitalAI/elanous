@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49345-3": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Failures in masking or SQLite commit roll back Play and JSONL repair rows atomically."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-LONG-TURN": {
+      "expect": "green",
+      "greenSince": "RELAY-LONG-TURN",
+      "reason": "A synthetic long turn reaches the relay entry point, uses the policy timeout, and records success; a refused pinned review does not fall back."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELEASE-SIGNING-KEYCHAIN-FAIL-CLOSED-PROOF": {
+      "expect": "green",
+      "reason": "The real desktop build entrypoint prepares the synthetic signing keychain every visit and stops before builds if unlock or partition setup fails.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

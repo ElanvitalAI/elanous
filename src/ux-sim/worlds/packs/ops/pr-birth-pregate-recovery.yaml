@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PR-BIRTH-PREGATE-RECOVERY
+    module: src/ux-sim/sim-world/ops/pr-birth-pregate-recovery.ts

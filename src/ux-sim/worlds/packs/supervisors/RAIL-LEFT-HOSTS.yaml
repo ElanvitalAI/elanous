@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: RAIL-LEFT-HOSTS, module: src/ux-sim/sim-world/supervisors/RAIL-LEFT-HOSTS.ts }

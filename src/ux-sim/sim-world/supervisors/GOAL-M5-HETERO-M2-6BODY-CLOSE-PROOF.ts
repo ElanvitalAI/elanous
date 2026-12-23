@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { hostKey } from '../../../../scripts/body-parity.js';
+const machineId = (host: string) => createHash('md5').update(hostKey(host)).digest('hex');
 import { bodies, parity, verifyBody } from '../../../../scripts/body-parity.js';
 import { createBodyHandler, graphSubagentDoor, type BodyDoor } from '../../../graph-runner/body-handler.js';
 import { GrokProvider } from '../../../llm.js';
@@ -19,8 +22,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const handler = createBodyHandler({ installed: () => true, doors: { mission: door, acp: door, subagent, 'fleet-child-harness': door } });
     const runs = async (hostOf: (body: string) => string) => {
       const ids: string[] = [];
-      for (const body of bodies) ids.push((await verifyBody(ctx.universeRoot, body, { handler, host: hostOf(body) })).runId);
-      return parity(ctx.universeRoot, ids, { coordinator: COORD });
+      for (const body of bodies) ids.push((await verifyBody(ctx.universeRoot, body, { handler, host: hostOf(body), machineId: machineId(hostOf(body)) })).runId);
+      return parity(ctx.universeRoot, ids, { coordinator: COORD, machineId: machineId(COORD) });
     };
     const good = await runs(b => b === 'child-harness' ? 'box-a' : b === 'grok' ? 'Box-B.lan' : COORD);
     assert.equal(good.ok, true);

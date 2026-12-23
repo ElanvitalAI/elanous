@@ -1,0 +1,13 @@
+# DESKTOP-UI-SCALE (polish goal 12-08) — the desktop window's text and UI size (Settings → Display). The scale sets the
+# root font size (Tailwind sizes are rem, so text, spacing and controls grow together). A saved value outside [min, max]
+# is clamped; no saved value = `default`. Below `narrow_window_px` the effective scale is capped at `narrow_max` so a small
+# window keeps its layout. Read by apps/pwa/src/lib/ui-scale.ts.
+ui_scale:
+  default: 1.125
+  min: 0.85
+  max: 1.5
+  # The slider's step; default and narrow_max sit on the min + k·step grid (the parser checks it).
+  step: 0.025
+  narrow_window_px: 1024
+  narrow_max: 1.15
+  storage_key: elanous.desktop.uiScale.v1

@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PR-FIX-MAIL-REACHES-REPAIR-1
+    module: src/ux-sim/sim-world/supervisors/PR-FIX-MAIL-REACHES-REPAIR.ts
+  - id: PR-FIX-MAIL-REACHES-REPAIR-2
+    module: src/ux-sim/sim-world/supervisors/PR-FIX-MAIL-REACHES-REPAIR.ts

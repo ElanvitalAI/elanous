@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "memory/IMMUNE-MEMORY-PRUNE": {
+      "expect": "green",
+      "greenSince": "IMMUNE-MEMORY-PRUNE",
+      "reason": "Dormant immune treatment records are pruned from active recall, current records remain intact, and each pruning run emits a t-prune cleanup summary row."
+    }
+  }
+}

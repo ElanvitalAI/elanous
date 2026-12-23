@@ -1,6 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/ATELIER-D1-ELANOUS-STUDIO": { "expect": "green", "reason": "Nexus stdio proxies generate, open, place and assign a panel, then restore the original config.", "greenSince": "2026-12-16" }
-  }
-}

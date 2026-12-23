@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/DOCTOR-REVIEW-TICK-GAP-FALSE-BINDING": {
+      "expect": "green",
+      "greenSince": "DOCTOR-REVIEW-TICK-GAP-FALSE-BINDING",
+      "reason": "An empty review queue leaves pregate binding at 12–19 minutes. Waiting review work still triggers recovery."
+    }
+  }
+}

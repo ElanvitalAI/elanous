@@ -27,7 +27,8 @@ export type Counts = Record<Kind, Record<string, number>>;
 
 /** Where a fact's value legitimately lives (the defaults of the accessor kit · the model tier SSOT). */
 export const REGISTRY_FILES: Readonly<Record<Kind, ReadonlySet<string>>> = {
-  host: new Set(['src/kit/resource-facts/defaults.ts', 'graphs/policies/host-device-protect.yaml']),
+  // PREAPPROVED-HOSTS-FAIL-CLOSED: L5 pre-approved test hosts policy lives in graphs/policies/seat-assign.yaml.
+  host: new Set(['src/kit/resource-facts/defaults.ts', 'graphs/policies/host-device-protect.yaml', 'graphs/policies/seat-assign.yaml']),
   account: new Set(['src/kit/resource-facts/defaults.ts']),
   // LLM-CATALOG-ONE (CEO 12-03): graphs/policies/llm/catalog.yaml is the single source of model facts.
   model: new Set(['src/kit/resource-facts/defaults.ts', 'src/model-tier/llm-tier-map.ts', 'graphs/policies/llm/catalog.yaml']),

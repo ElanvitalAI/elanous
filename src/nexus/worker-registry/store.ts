@@ -8,6 +8,7 @@ import { Database } from 'bun:sqlite';
 import { mkdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isTailnetOrLoopback } from '../../els/hosts.js';
+import { opsNumber } from '../../kit/ops-values/reader.js';
 import { migrateWorkerRegistry } from './schema.js';
 import {
   BINDING_KINDS, isWorkerKind, isWorkerRole, isWorkerState,
@@ -146,9 +147,9 @@ export class WorkerRegistryStore {
     if (this.watchFileIdentity() !== this.fileIdentity) throw new Error('watch database replaced; resnapshot');
     if (this.db.inTransaction) throw new Error('watch unavailable during transaction');
     return this.db.transaction(() => {
-      if (seq && !this.db.query('SELECT 1 FROM worker_watch WHERE seq = ?').get(seq))
+      if (seq && !this.db.query('SELECT 1 FROM worker_watch_history WHERE seq = ?').get(seq))
         throw new Error('watch cursor expired; resnapshot');
-      const row = this.db.query('SELECT * FROM worker_watch WHERE seq > ? ORDER BY seq LIMIT 1').get(seq) as Record<string, unknown> | undefined;
+      const row = this.db.query('SELECT * FROM worker_watch_history WHERE seq > ? ORDER BY seq LIMIT 1').get(seq) as Record<string, unknown> | undefined;
       if (row && (!Number.isSafeInteger(Number(row.seq)) || Number(row.seq) !== seq + 1)) throw new Error('watch history gap; resnapshot');
       return row ? this.toWatchEvent(row) : undefined;
     })();
@@ -218,7 +219,8 @@ export class WorkerRegistryStore {
       this.recordWorkerPid(input.id, generation, pid);
     }
     const row = this.getWorker(input.id)!;
-    this.appendEventInTransaction({ workerId: input.id, type: 'registered', paneId: row.paneId, eventId: row.eventId });
+    const registered = this.appendEventInTransaction({ workerId: input.id, type: 'registered', paneId: row.paneId, eventId: row.eventId });
+    this.db.query('INSERT OR IGNORE INTO worker_watch_active_ranges (worker_id, start_seq) VALUES (?, ?)').run(input.id, registered.seq);
     return row;
   }
 
@@ -256,9 +258,9 @@ export class WorkerRegistryStore {
 
   /** Start of this generation's current state, excluding repeated same-state reports and heartbeats. */
   stateSince(id: string, state: WorkerState): string | null {
-    const row = this.db.query(`SELECT at FROM worker_watch
+    const row = this.db.query(`SELECT at FROM worker_watch_history
       WHERE worker_id = ? AND (type = 'registered' OR (type = 'state' AND to_state = ? AND from_state IS NOT to_state))
-        AND seq >= COALESCE((SELECT MAX(seq) FROM worker_watch WHERE worker_id = ? AND type = 'registered'), 0)
+        AND seq >= COALESCE((SELECT MAX(seq) FROM worker_watch_history WHERE worker_id = ? AND type = 'registered'), 0)
         AND EXISTS (SELECT 1 FROM workers WHERE id = ? AND actual_state = ?)
       ORDER BY seq DESC LIMIT 1`).get(id, state, id, id, state) as { at: string } | undefined;
     return row?.at ?? null;
@@ -274,17 +276,57 @@ export class WorkerRegistryStore {
     const before = this.getWorker(id);
     if (!before) return false;
     if (this.db.query('DELETE FROM workers WHERE id = ?').run(id).changes !== 1) throw new Error('worker changed');
-    this.appendEventInTransaction({ workerId: id, type: 'stopped',
+    const stopped = this.appendEventInTransaction({ workerId: id, type: 'stopped',
       fromState: before.actualState, toState: null, paneId: before.paneId, eventId: before.eventId });
+    this.db.query(`INSERT INTO worker_watch_finished_ranges (worker_id, start_seq, end_seq)
+      SELECT worker_id, start_seq, ? FROM worker_watch_active_ranges WHERE worker_id = ?`).run(stopped.seq, id);
+    this.db.query('DELETE FROM worker_watch_active_ranges WHERE worker_id = ?').run(id);
     return true;
   }
 
-  /** r2 ⑤ — 같은 id 재등록 시 새 generation 번호. watch 원장 기준이라 삭제 후에도 단조 증가. */
+  /** r2 ⑤ — generation count: live 'registered' watch rows + pruned registration count + 1. */
   private nextGeneration(id: string): number {
-    const row = this.db
+    const live = this.db
       .query(`SELECT COUNT(*) AS c FROM worker_watch WHERE worker_id = ? AND type = 'registered'`)
       .get(id) as { c: number };
-    return Number(row.c) + 1;
+    const pruned = this.db
+      .query(`SELECT count FROM worker_registration_counts WHERE worker_id = ?`)
+      .get(id) as { count: number } | undefined;
+    return Number(live.c) + Number(pruned?.count ?? 0) + 1;
+  }
+
+  /**
+   * Move old, proven finished-worker rows out of the live table, preserving replay in the archive.
+   * Legacy rows without a recorded completion range stay live: arbitrary appendEvent rows cannot prove completion.
+   * Keep MAX(seq) live and preserve pruned registration counts for generation numbering.
+   */
+  pruneWatch(opts?: { readonly retentionMs?: number; readonly stateRoot?: string }): number {
+    const retentionMs = opts?.retentionMs !== undefined
+      ? opts.retentionMs
+      : opsNumber('els-worker-ledger.yaml#watch_keep_hours', opts?.stateRoot) * 3_600_000;
+    if (!Number.isFinite(retentionMs) || retentionMs < 0) {
+      throw new Error(`bad watch retentionMs: ${retentionMs}`);
+    }
+    const cutoffIso = new Date(this.now().getTime() - retentionMs).toISOString();
+    return this.atomic(() => {
+      const maxRow = this.db.query('SELECT MAX(seq) AS m FROM worker_watch').get() as { m: number | null };
+      if (maxRow.m == null) return 0;
+      const maxSeq = Number(maxRow.m);
+      const where = `at < ? AND seq < ?
+        AND NOT EXISTS (SELECT 1 FROM workers w WHERE w.id = worker_watch.worker_id)
+        AND worker_id NOT LIKE 'host:%'
+        AND EXISTS (SELECT 1 FROM worker_watch_finished_ranges r WHERE r.worker_id = worker_watch.worker_id
+          AND worker_watch.seq BETWEEN r.start_seq AND r.end_seq)`;
+      this.db.query(`INSERT INTO worker_registration_counts (worker_id, count)
+        SELECT worker_id, COUNT(*) FROM worker_watch
+        WHERE type = 'registered' AND ${where}
+        GROUP BY worker_id
+        ON CONFLICT(worker_id) DO UPDATE SET count = worker_registration_counts.count + excluded.count`)
+        .run(cutoffIso, maxSeq);
+      this.db.query(`INSERT INTO worker_watch_archive (seq, worker_id, type, from_state, to_state, pane_id, event_id, detail, at)
+        SELECT seq, worker_id, type, from_state, to_state, pane_id, event_id, detail, at FROM worker_watch WHERE ${where}`).run(cutoffIso, maxSeq);
+      return this.db.query(`DELETE FROM worker_watch WHERE ${where}`).run(cutoffIso, maxSeq).changes;
+    });
   }
 
   /** r2 ③ — 완전 스냅샷: 비페이징 전체 투영 + revision 와이어.
@@ -310,14 +352,14 @@ export class WorkerRegistryStore {
   }
 
   /** 실제 상태 갱신 — els 보고 경로가 부른다. */
-  setActualState(id: string, state: WorkerState): WorkerRow | undefined {
-    return this.atomic(() => this.setActualStateInTransaction(id, state));
+  setActualState(id: string, state: WorkerState, expectedGeneration?: number): WorkerRow | undefined {
+    return this.atomic(() => this.setActualStateInTransaction(id, state, expectedGeneration));
   }
 
-  private setActualStateInTransaction(id: string, state: WorkerState): WorkerRow | undefined {
+  private setActualStateInTransaction(id: string, state: WorkerState, expectedGeneration?: number): WorkerRow | undefined {
     if (!isWorkerState(state)) throw new Error(`bad state: ${state}`);
     const before = this.getWorker(id);
-    if (!before) return undefined;
+    if (!before || (expectedGeneration !== undefined && before.generation !== expectedGeneration)) return undefined;
     const at = nowIso(this.now);
     if (this.db.query('UPDATE workers SET actual_state = ?, updated_at = ? WHERE id = ?')
       .run(state, at, id).changes !== 1) throw new Error('worker changed');
@@ -573,6 +615,19 @@ export class WorkerRegistryStore {
     return this.atomic(() => this.appendEventInTransaction(input));
   }
 
+  /** Append only while the caller still owns this generation, under the same write lock. */
+  appendEventForGeneration(input: {
+    workerId: string; generation: number; type: WorkerWatchEvent['type'];
+    fromState?: WorkerState | null; toState?: WorkerState | null;
+    paneId?: string | null; eventId?: string | null; detail?: string | null;
+  }): WorkerWatchEvent | null {
+    return this.atomic(() => {
+      const current = this.getWorker(input.workerId);
+      if (!current || current.generation !== input.generation) return null;
+      return this.appendEventInTransaction(input);
+    });
+  }
+
   private appendEventInTransaction(input: {
     workerId: string; type: WorkerWatchEvent['type'];
     fromState?: WorkerState | null; toState?: WorkerState | null;
@@ -600,24 +655,24 @@ export class WorkerRegistryStore {
 
   /** Mission output and tool events can advance while actual_state remains working. */
   lastActivity(id: string, since: string): string | null {
-    const hit = this.db.query(`SELECT at FROM worker_watch WHERE worker_id = ? AND at >= ?
+    const hit = this.db.query(`SELECT at FROM worker_watch_history WHERE worker_id = ? AND at >= ?
       AND type IN ('tool', 'output', 'result') ORDER BY seq DESC LIMIT 1`).get(id, since) as { at: string } | null;
     return hit?.at ?? null;
   }
 
   /** WORKER-UNIFY-STALL-DOOR-ONE — has this worker ever recorded a watch event of this type (indexed by worker_id). */
   hasEvent(workerId: string, type: WorkerWatchEvent['type']): boolean {
-    return Boolean(this.db.query('SELECT 1 FROM worker_watch WHERE worker_id = ? AND type = ? LIMIT 1').get(workerId, type));
+    return Boolean(this.db.query('SELECT 1 FROM worker_watch_history WHERE worker_id = ? AND type = ? LIMIT 1').get(workerId, type));
   }
 
   /** Recent capsule receipts, scoped before limiting; never scan another worker's logs. */
   capsuleEvents(workerId: string, limit: number): WorkerWatchEvent[] {
-    return (this.db.query('SELECT * FROM worker_watch WHERE worker_id = ? ORDER BY seq DESC LIMIT ?')
+    return (this.db.query('SELECT * FROM worker_watch_history WHERE worker_id = ? ORDER BY seq DESC LIMIT ?')
       .all(workerId, limit) as Record<string, unknown>[]).map((row) => this.toWatchEvent(row));
   }
 
   eventsSince(seq: number): WorkerWatchEvent[] {
-    return (this.db.query('SELECT * FROM worker_watch WHERE seq > ? ORDER BY seq').all(seq) as Record<string, unknown>[])
+    return (this.db.query('SELECT * FROM worker_watch_history WHERE seq > ? ORDER BY seq').all(seq) as Record<string, unknown>[])
       .map((row) => this.toWatchEvent(row));
   }
 

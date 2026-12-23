@@ -80,6 +80,9 @@ policies:
   subject_lost_ticks: 3
   window_h: 24
   settle_min: 60
+  fleet_card_wait_min: 10
+  fleet_ways_max: 4
+  fleet_note_chars: 600
   retry_max_age_h: 6
   loop_exception_min: 5
   rail_window_min: 20
@@ -136,3 +139,6 @@ policies:
   stuck_hands_open_max: 0
   heal_success_ratio_min: 0.9
   harvested_commit_ratio_min: 1
+  hand_relaunch_fresh_min: 30
+  migrate_min_interval_min: 60
+  turn_boundary_deadline_min: 15

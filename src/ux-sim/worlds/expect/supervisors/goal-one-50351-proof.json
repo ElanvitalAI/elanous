@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-50351-PROOF": {
+      "expect": "green",
+      "reason": "COREFIX-50351: an idle usable host is not excluded when a new queue starts, and is excluded only after sitting idle for a full council period while work waited.",
+      "greenSince": "2026-12-23 COREFIX-50351"
+    }
+  }
+}

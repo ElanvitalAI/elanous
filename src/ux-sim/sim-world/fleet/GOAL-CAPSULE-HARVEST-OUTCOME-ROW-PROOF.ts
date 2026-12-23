@@ -36,11 +36,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const green = (id: string) => `CHILD_RESULT ${id} pr=none test-green ${'a'.repeat(40)} 7 pass 0 fail`;
     const envelopes = [
       { id: 'PR', state: 'done', summary: 'CHILD_RESULT PR pr=321 head=abcdef1' },
-      { id: 'EVIDENCE', state: 'done', summary: green('EVIDENCE'), measurement: { driver: 'subagent', minutes: 3, rss_mb: 128 } },
+      { id: 'EVIDENCE', state: 'done', testedGreen: true, summary: green('EVIDENCE'), measurement: { driver: 'subagent', minutes: 3, rss_mb: 128 } },
       { id: 'GONE', state: 'failed', summary: 'no brain supplied for code', rssPeakMb: 64 },
       { id: 'TIMEOUT', state: 'timeout', summary: 'stopped: goal timeout: over 90 min' },
       { id: 'EMPTY', state: 'done', summary: '' },
-      { id: 'DENIED', state: 'done', summary: green('DENIED') },
+      { id: 'DENIED', state: 'done', testedGreen: true, summary: green('DENIED') },
       { id: 'ELSEWHERE', state: 'done', summary: 'Already completed by another writer' },
     ];
     w.d.ports.crossStatus = () => new Map([['ELSEWHERE', 'done']]);
@@ -54,7 +54,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     nodeHarvest(w.d);
     const mission = world({ ...ctx, universeRoot: join(ctx.universeRoot, 'mission') }, ['EVIDENCE']);
     mission.ledger.batches.batch!.executionPath = 'mission';
-    mission.d.ports.readMission = () => ({ status: 'done', summary: green('EVIDENCE') });
+    mission.d.ports.readMission = () => ({ status: 'done', testedGreen: true, summary: green('EVIDENCE') });
     mission.save();
     nodeHarvest(mission.d);
     const missionBatch = readLedger(mission.d).batches.batch!;

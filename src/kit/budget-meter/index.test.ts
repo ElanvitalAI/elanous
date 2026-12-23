@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { parse } from 'yaml';
 import {
   DEFAULT_FALLBACK_TIER,
   DEFAULT_NOTIFY_AT_PCT,
@@ -86,7 +87,12 @@ describe('kit/budget-meter (BUDGET-INTO-KIT-METER)', () => {
   });
 
   test('guardian alloc-budget sim-world suite stays 100% green under kit/budget-meter', async () => {
-    expect(simWorldScenarios).toHaveLength(7); // 출처: src/ux-sim/worlds/sim-world-alloc-budget.yaml
+    const pack = parse(readFileSync(join(import.meta.dir, '../../ux-sim/worlds/sim-world-alloc-budget.yaml'), 'utf8')) as {
+      scenarios: { id: string; module: string }[];
+    };
+    const registered = pack.scenarios.filter(row => row.module === 'src/ux-sim/sim-world/alloc-budget/scenarios.ts');
+    expect(registered.length).toBeGreaterThan(0); // Source: #40655 registers alloc-budget scenarios; an empty manifest would make the replay vacuous.
+    expect(simWorldScenarios.map(row => row.id).sort()).toEqual(registered.map(row => row.id).sort());
     for (const scenario of simWorldScenarios) {
       for (const engine of ['legacy', 'graph'] as const) {
         const universeRoot = mkdtempSync(join(tmpdir(), `budget-meter-${scenario.id}-`));
@@ -99,7 +105,7 @@ describe('kit/budget-meter (BUDGET-INTO-KIT-METER)', () => {
         expect(await scenario.run(ctx)).toEqual({ ok: true });
       }
     }
-  }, 30_000); // 출처: 내부 문서 `RFC-ONE-RUNTIME` (7 scenarios x 2 engines)
+  }, 30_000); // 출처: 내부 문서 `RFC-ONE-RUNTIME` (registered scenarios x both engines)
 
   test('source-copy ratchet: evaluateBudget(EvaluateBudgetOpts) implementation exists ONLY in src/kit/budget-meter/index.ts', () => {
     const srcRoot = join(import.meta.dir, '..', '..');

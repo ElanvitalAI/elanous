@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CONDUCTOR-HOST-PLACE-HOLD-WITH-EXPIRY": {
+      "expect": "green",
+      "greenSince": "CONDUCTOR-HOST-PLACE-HOLD-WITH-EXPIRY",
+      "reason": "An operator can hold conductor placement until an explicit expiry; placement explains the hold and resumes at expiry."
+    }
+  }
+}

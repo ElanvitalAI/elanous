@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BODY-WRAP-EVIDENCE-FOUND": {
+      "expect": "green",
+      "greenSince": "BODY-WRAP-EVIDENCE",
+      "reason": "An empty work item gets one evidence node in front, attaches files and records, and goes to implementation."
+    }
+  }
+}

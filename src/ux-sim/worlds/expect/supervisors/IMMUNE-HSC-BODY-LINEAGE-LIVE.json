@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/IMMUNE-HSC-BODY-LINEAGE-LIVE": {
+      "expect": "green",
+      "greenSince": "IMMUNE-HSC-BODY-LINEAGE-LIVE",
+      "reason": "Cytokine demand differentiates eligible bodies into immune lineage, treats chaos antigens via zero-LLM memory, demotes on two false positives, stops overtreat storms via Treg, escalates failures to OP, and resets bodies without residue."
+    }
+  }
+}

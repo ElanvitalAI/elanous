@@ -10,7 +10,7 @@ interface TurnLike { sessionId: string; userText: string; isAborted(): boolean; 
 
 const TEXT = {
   en: 'No AI is connected yet. In the Elanous app, choose File › Connect AI Subscription… (in a terminal: `eln ai`), then send your message again.',
-  ko: '연결된 AI 가 없습니다. Elanous 앱의 메뉴 File › Connect AI Subscription… 에서 AI 를 연결한 뒤 다시 보내 주세요. (터미널에서는 `eln ai`)',
+  ko: '연결된 AI 가 없습니다. Elanous 앱의 메뉴 파일 › AI 구독 연결… (File › Connect AI Subscription…) 에서 AI 를 연결한 뒤 다시 보내 주세요. (터미널에서는 `eln ai`)',
 } as const;
 
 export function withNoAiNotice<T extends TurnLike>(run: (turn: T) => Promise<void>, opts: { usable?: () => boolean; machineLocale?: () => string | undefined } = {}): (turn: T) => Promise<void> {

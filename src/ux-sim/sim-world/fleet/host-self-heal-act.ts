@@ -5,8 +5,8 @@ import { loadElanLedgerPolicy, rxPath } from '../../../kit/elan-ledger/index.js'
 import { recordWorldEvents, readResourceLedger } from '../../../resource-ledger/resource-ledger.js';
 import { routePath } from '../../../guardian-agent/live.js';
 import { existsSync, readFileSync, mkdirSync, rmdirSync } from 'node:fs';
-import { recordHostObservations, hostHealthTick, loadHostObservationPolicy, selfProbe, type HostHealthRow } from '../../../kit/host-liveness/observations.js';
-import { HEAL_DOORS, HEAL_ORGAN, delegateRxId, tcpAfterOf, healHistory, liveHostHealAct, loadHostHealPolicy, planHostHeal, runHostHeal, type HealInput, type HealPorts } from '../../../kit/host-liveness/host-heal-act.js';
+import { recordHostObservations, hostDownAging, hostHealthTick, loadHostObservationPolicy, selfProbe, type HostHealthRow } from '../../../kit/host-liveness/observations.js';
+import { HEAL_DOORS, HEAL_ORGAN, delegateRxId, tcpAfterOf, healHistory, liveHostHealAct, loadHostHealPolicy, planHostHeal, runHostHeal, runLiveHealBatch, type HealInput, type HealPorts } from '../../../kit/host-liveness/host-heal-act.js';
 import { actsPath, loadActDoors } from '../../../kit/elan-organ/act-doors.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
@@ -111,12 +111,44 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const log = selfBreachLogPath(stateRoot, 'GUARDIAN');
       const rows: CoverRow[] = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [];
       const route = existsSync(routePath(stateRoot)) ? JSON.parse(readFileSync(routePath(stateRoot), 'utf8')) : null;
+      ctx.recorder.step('a queued host recovers after the batch starts');
+      const batchRoot = join(ctx.universeRoot, 'batch');
+      const batchLedger = join(batchRoot, 'events.jsonl');
+      const failedObservation = (name: string) => ({ event: 'world-host-observation' as const, host: name, at: T0.toISOString(), by: 'GUARDIAN',
+        source: 'guardian:self-probe', signal: 'ssh' as const, ok: false, detail: `class=tailnet-tcp-blocked alt=lan-ok(${LAN})` });
+      const firstHost = 'sim-first', queuedHost = 'sim-queued';
+      const batchEvents = [failedObservation(firstHost), failedObservation(queuedHost)];
+      recordHostObservations(batchEvents, batchLedger);
+      const aging = (name: string, events = batchEvents) => hostDownAging([{ host: name, health: P.downHealth, hq: false, reason: null }], events, [], P, T0)[0]!;
+      const calls: string[] = [];
+      const batch = runLiveHealBatch({ stateRoot: batchRoot, ledgerPath: batchLedger, now: T0,
+        downAging: [aging(firstHost), aging(queuedHost)], probes: [], post: () => null }, (name) => {
+        calls.push(name);
+        recordHostObservations([{ ...failedObservation(queuedHost), ok: true, detail: '', at: new Date(T0.getTime() + 1000).toISOString() }], batchLedger);
+        return { status: 0, stdout: '', stderr: '' };
+      });
+      const noStaleRepair = batch[0]?.step === 'reup' && batch[1]?.step === null && calls.join(',') === firstHost;
+      const recoveryRoot = join(ctx.universeRoot, 'recovered');
+      const recoveryLedger = join(recoveryRoot, 'events.jsonl');
+      const success = { ...failedObservation(queuedHost), ok: true, detail: '', at: at(1).toISOString() };
+      recordHostObservations([success, failedObservation(queuedHost)], recoveryLedger);
+      const afterSuccess = runLiveHealBatch({ stateRoot: recoveryRoot, ledgerPath: recoveryLedger, now: at(1),
+        downAging: [aging(queuedHost)], probes: [], post: () => null }, () => { calls.push('unexpected'); return { status: 0, stdout: '', stderr: '' }; });
+      const successStopsAct = afterSuccess[0]?.step === null && calls.join(',') === firstHost;
+      const mailRoot = join(ctx.universeRoot, 'mail');
+      const mailLedger = join(mailRoot, 'events.jsonl');
+      recordHostObservations([{ ...failedObservation(firstHost), detail: 'class=timeout' }], mailLedger);
+      const messages: string[] = [];
+      const delegated = runLiveHealBatch({ stateRoot: mailRoot, ledgerPath: mailLedger, now: T0,
+        downAging: [aging(firstHost)], probes: [], post: (_key, _to, body) => { messages.push(body); return null; } });
+      const limitsInMail = H.cannot.length > 0 && delegated[0]?.ok === true && messages.length === 1 && messages[0]!.includes(H.cannot);
       ctx.recorder.step('판별 불가 → act 0');
       const before = w.calls.length;
       const zero = [input(T0, { evidence: null }), input(T0, { evidence: { class: 'auth', alt: `lan-ok(${LAN})`, at: at(-1).toISOString() } })]
         .map(i => planHostHeal(i, [], H, P.downHealth, T0).step);
       const pub = planHostHeal(input(T0, { evidence: { class: 'tailnet-tcp-blocked', alt: 'lan-ok(8.8.8.8)', at: at(-1).toISOString() } }), [], H, P.downHealth, T0);
       return verdict(ctx, {
+        noStaleRepair, successStopsAct, limitsInMail,
         ...recovered, ladder: ladder.join(',') === 'reup,delegate,',
         resDue: w.mail.length === 1 && w.mail[0]!.startsWith(`${H.delegateTo} host-a `),
         retried: failed[0]?.ok === false && retry[0]?.ok === true,

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-48072-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The world CLI writes the ledger and preserves seeded actors; a failed ledger read is not empty."
+    }
+  }
+}

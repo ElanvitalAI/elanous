@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GATE-DESK-ACT-BODY, module: src/ux-sim/sim-world/supervisors/GATE-DESK-ACT-BODY.ts }

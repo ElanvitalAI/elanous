@@ -154,7 +154,7 @@ export const subscriptionProbe: Probe = async (ctx) => {
 };
 
 /** Hosts the dashboard probes — the registry's pregate hosts (RESOURCE-FACTS-FROM-LEDGER · no fixed list). */
-export const dashboardHosts = (): string[] => hostsFor('pregate');
+export const dashboardHosts = (probe?: NonNullable<Parameters<typeof hostsFor>[1]>['probe']): string[] => hostsFor('pregate', { probe });
 export const hostsProbe: Probe = async (ctx) => {
   const one = async (host: string | null): Promise<string> => {
     const cmd = 'sysctl -n hw.ncpu; uptime';

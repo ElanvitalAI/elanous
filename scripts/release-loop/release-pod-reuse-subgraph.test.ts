@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
-import { runGraph } from '../../src/graph-runner/runner.js';
+import { decideGraphApproval, runGraph, type GraphRunOptions } from '../../src/graph-runner/runner.js';
 import { resolveGraphUnit } from '../../src/self-implement/graph-unit-resolver.js';
 
 type ReleaseGraph = {
@@ -114,8 +114,12 @@ edges:
         return { stdout: JSON.stringify({ outcome, version: '0.3.9', commit: cutSha,
           ...(context.nodeId === 'gate' ? { executionId: context.executionId } : {}) }), stderr: '', exitCode: 0 };
       };
-      const result = await runGraph(graphPath, { input: { version: '0.3.9', cutSha, candidatePath: item.candidatePath },
-        deps: { root, runBash } });
+      const deps = { root, runBash };
+      let result = await runGraph(graphPath, { input: { version: '0.3.9', cutSha, candidatePath: item.candidatePath }, deps });
+      // WIN-AUTO-UPDATE-CHAIN-1218 (#46899): the release graph ends with an owner approval for the signed Windows upload.
+      expect(result.pending?.nodeId).toBe('approve-win-signed-upload');
+      decideGraphApproval(result.graphId, result.runId, 'approved', 'OP', root);
+      result = await runGraph(graphPath, { resumeRunId: result.runId, deps });
       expect(result.status, JSON.stringify(result.nodes)).toBe('done');
       expect(result.path, item.candidatePath).toContain('pod-reuse-prep');
       expect(result.path, item.candidatePath).toContain('gate');
@@ -131,7 +135,7 @@ test('RELEASE-POD-PREP-INPUT-WIRE: actual release graph maps cutoff SHA and skip
   const root = mkdtempSync(join(tmpdir(), 'release-pod-prep-input-wire-'));
   try {
     let gateCalls = 0;
-    const result = await runGraph(releaseGraphPath, {
+    const options: GraphRunOptions = {
       input: { version: '0.3.9' },
       deps: { root, runBash: async (_command, options) => {
         const contextFile = options.env?.ELANOUS_GRAPH_CONTEXT;
@@ -153,7 +157,12 @@ test('RELEASE-POD-PREP-INPUT-WIRE: actual release graph maps cutoff SHA and skip
         return { stdout: JSON.stringify({ outcome, version: '0.3.9', commit: cutSha,
           ...(context.nodeId === 'gate' ? { executionId: context.executionId } : {}) }), stderr: '', exitCode: 0 };
       } },
-    });
+    };
+    let result = await runGraph(releaseGraphPath, options);
+    // WIN-AUTO-UPDATE-CHAIN-1218 (#46899): the release graph ends with an owner approval for the signed Windows upload.
+    expect(result.pending?.nodeId).toBe('approve-win-signed-upload');
+    decideGraphApproval(result.graphId, result.runId, 'approved', 'OP', root);
+    result = await runGraph(releaseGraphPath, { resumeRunId: result.runId, deps: options.deps });
     expect(result.status, JSON.stringify(result.nodes)).toBe('done');
     expect(result.path).toContain('pod-reuse-prep');
     expect(result.path).toContain('gate');

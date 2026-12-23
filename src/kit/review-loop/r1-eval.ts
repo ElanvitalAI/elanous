@@ -28,6 +28,8 @@ type EdgeDisposition = Exclude<Disposition, 'fix'>;
 export interface R1EvalPolicy {
   readonly enabled: boolean;
   readonly roundCap: number;
+  readonly splitFirstCores: number;
+  readonly splitFirstOverlap: number;
   readonly dispositions: Readonly<Record<string, Disposition>>;
   readonly defaultDisposition: EdgeDisposition;
   /** A finding no triage rule matched (rule `default`): `fix` = an r1 core (fail-safe) · otherwise its class's disposition. */
@@ -72,6 +74,9 @@ export function parseR1EvalPolicy(text: string): R1EvalPolicy {
   return {
     enabled: p.enabled as boolean,
     roundCap: nat(p, 'round_cap'),
+    splitFirstCores: nat(p, 'split_first_cores'),
+    splitFirstOverlap: typeof p.split_first_overlap === 'number' && p.split_first_overlap > 0 && p.split_first_overlap <= 1
+      ? p.split_first_overlap : fail('split_first_overlap must be a number in (0, 1]'),
     dispositions,
     defaultDisposition: edgeDisp(p.default_disposition, 'default_disposition'),
     unmatchedDisposition: disp(p.unmatched_disposition, 'unmatched_disposition'),
@@ -111,6 +116,10 @@ export interface R1Edge {
   /** reject disposition: the one reason line (the PR comment carries it). */
   readonly reason?: string;
 }
+export interface SplitCoreGroup {
+  readonly theme: string;
+  readonly items: readonly { readonly index: number; readonly text: string }[];
+}
 export interface R1Eval {
   readonly v: 1;
   readonly pr: number;
@@ -120,6 +129,8 @@ export interface R1Eval {
   readonly edges: readonly R1Edge[];
   /** The core work is above the policy split size (review-finding-triage.yaml split) — a suggestion, never a must. */
   readonly splitSuggested: boolean;
+  /** REVIEW-SPLIT-FIRST-WHEN-MANY: when r1 cores exceed `split_first_cores`, the cores grouped by shared meaning (advisory). */
+  readonly splitGroups?: readonly SplitCoreGroup[];
   readonly counts: Readonly<Record<string, number>>;
   readonly summary: string;
 }
@@ -172,7 +183,49 @@ export function evaluateRound1(i: R1EvalInput, t: ReviewTriagePolicy, p: R1EvalP
   const requirement = core.filter(c => c.requirementReview).length;
   if (requirement) counts.requirement = requirement;
   const summary = Object.entries(counts).filter(([, n]) => n > 0).map(([k, n]) => `${k} ${n}`).join(' · ') || 'no findings';
-  return { v: 1, pr: i.pr, head: i.head, at: i.at, core, edges, splitSuggested: must.verdict === 'split', counts, summary };
+  return {
+    v: 1, pr: i.pr, head: i.head, at: i.at, core, edges, splitSuggested: must.verdict === 'split',
+    ...(core.length > p.splitFirstCores ? { splitGroups: groupCoreFindings(core, p, t.contract.tokenMin) } : {}),
+    counts, summary,
+  };
+}
+
+const GENERIC_RULES = new Set(['default', 'reviewer-core-label', 'r1-core', 'carry-r1-core', 'carry-inherited-core', 'carry-over']);
+
+/** Group r1 core findings by shared meaning (same specific triage rule or claim word overlap ≥ `splitFirstOverlap`). */
+export function groupCoreFindings(cores: readonly R1Core[], p: Pick<R1EvalPolicy, 'splitFirstOverlap'>, tokenMin = 2): SplitCoreGroup[] {
+  const n = cores.length;
+  if (!n) return [];
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (x: number): number => (parent[x] === x ? x : (parent[x] = find(parent[x]!)));
+  const unite = (a: number, b: number) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[rb] = ra; };
+  const ruleKey = cores.map(c => (GENERIC_RULES.has(c.rule) ? '' : c.rule.split('.')[0] ?? ''));
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      if ((ruleKey[i] && ruleKey[i] === ruleKey[j]) || claimOverlap(cores[i]!.text, cores[j]!.text, tokenMin) >= p.splitFirstOverlap) unite(i, j);
+    }
+  }
+  const buckets = new Map<number, number[]>();
+  for (let i = 0; i < n; i++) {
+    const r = find(i);
+    const list = buckets.get(r) ?? [];
+    list.push(i);
+    buckets.set(r, list);
+  }
+  return [...buckets.values()].map((idxs) => {
+    const freq = new Map<string, number>();
+    const firstTokens: string[] = [];
+    for (const idx of idxs) {
+      const toks = contractTokens(findingClaim(cores[idx]!.text), tokenMin);
+      for (const tok of toks) {
+        freq.set(tok, (freq.get(tok) ?? 0) + 1);
+        if (idx === idxs[0]) firstTokens.push(tok);
+      }
+    }
+    const shared = [...freq.entries()].filter(([, c]) => c >= 2).sort((a, b) => b[1] - a[1]).map(([t]) => t).slice(0, 3);
+    const theme = (shared.length ? shared : firstTokens.slice(0, 3)).join(' · ') || '기타';
+    return { theme, items: idxs.map(idx => ({ index: idx + 1, text: cores[idx]!.text })) };
+  });
 }
 
 /** A saved `r1Eval` field → the evaluation, or null when malformed (the reader then recomputes from that row's findings). */
@@ -318,20 +371,25 @@ const p90 = (xs: readonly number[]): number | null => {
   return s[Math.min(s.length - 1, Math.ceil(0.9 * s.length) - 1)]!;
 };
 
-export interface LandStats { readonly preLandSecurityWaits: number; readonly edgeBlockedLands: number }
+export interface SecurityWaitRow { readonly pr: number; readonly policy_key: string | null }
+export interface LandStats { readonly preLandSecurityWaits: number; readonly securityWaitRows: readonly SecurityWaitRow[]; readonly edgeBlockedLands: number }
 
 /** Land ledger decisions in the window: a security-4 wait / refusal before landing (post-land rule = 0 expected) · a review-must-fix
  *  refusal of a PR whose latest gated round had no open r1 core (an edge blocked a landing). Distinct PR heads. */
 export function landStats(landRows: readonly Record<string, unknown>[], gatedOpen: ReadonlyMap<string, number>): LandStats {
-  const sec = new Set<string>(); const edge = new Set<string>();
+  const sec = new Map<number, SecurityWaitRow>(); const edge = new Set<string>();
   for (const r of landRows) {
     if (r.event !== 'decision' || (r.action !== 'wait' && r.action !== 'refuse')) continue;
     const key = `${String(r.pr)}@${String(r.head ?? '').slice(0, 12)}`;
     const why = String(r.why ?? '');
-    if (r.cls === 'security-finding' || (r.cls === 'review-required' && /security-4/.test(why))) sec.add(key);
+    if ((r.cls === 'security-finding' || (r.cls === 'review-required' && /security-4/.test(why))) && typeof r.pr === 'number') {
+      const policyKey = r.cls === 'review-required' && why.startsWith('security-4 ')
+        ? 'land-review-hold.yaml#require_review.security4_path_contact' : null;
+      sec.set(r.pr, { pr: r.pr, policy_key: policyKey });
+    }
     if (r.cls === 'review-must-fix' && gatedOpen.get(key) === 0) edge.add(key);
   }
-  return { preLandSecurityWaits: sec.size, edgeBlockedLands: edge.size };
+  return { preLandSecurityWaits: sec.size, securityWaitRows: [...sec.values()], edgeBlockedLands: edge.size };
 }
 
 /** The last `bytes` of a file as lines · `truncated` = the read started inside the file (older rows were not read). */
@@ -360,6 +418,7 @@ export interface R1Status {
   readonly edge_reject_ratio: number | null;
   readonly edges_all_accepted_info: boolean;
   readonly pre_land_security_waits: number | null;
+  readonly pre_land_security_wait_rows: readonly SecurityWaitRow[] | null;
   readonly edge_blocked_lands: number | null;
 }
 
@@ -391,7 +450,7 @@ export function r1Status(rows: readonly LedgerRow[], p: R1EvalPolicy, now: Date,
     over_target: cleared.filter(([, v]) => v.fails > p.metric.failRoundsP90Max).map(([pr]) => pr),
     r1_evaluations: evals.length, edges, edge_reject_ratio: ratio,
     edges_all_accepted_info: evals.length >= p.metric.edgeRejectInfoMinEvaluations && ratio === 0,
-    pre_land_security_waits: land ? land.preLandSecurityWaits : null, edge_blocked_lands: land ? land.edgeBlockedLands : null,
+    pre_land_security_waits: land ? land.preLandSecurityWaits : null, pre_land_security_wait_rows: land ? land.securityWaitRows : null, edge_blocked_lands: land ? land.edgeBlockedLands : null,
   };
 }
 
@@ -402,7 +461,7 @@ export function writeR1Status(root: string, p: R1EvalPolicy, now: Date): R1Statu
     const { lines, truncated } = tailLines(landPath, p.metric.landLedgerTailBytes);
     if (!lines.length) return null;
     const out: Record<string, unknown>[] = [];
-    for (const l of lines) { if (!l.trim()) continue; try { out.push(JSON.parse(l) as Record<string, unknown>); } catch { /* torn */ } }
+    for (const l of lines) { if (!l.trim()) continue; try { out.push(JSON.parse(l) as Record<string, unknown>); } catch { return null; } }
     // #46362 terra r1 #7: a tail that starts after the window start did not read the whole window — unmeasured (null), never a 0.
     const since = now.getTime() - p.metric.windowDays * 86_400_000;
     const first = out.find(r => typeof r.at === 'string' && Number.isFinite(Date.parse(r.at as string)));
@@ -424,10 +483,24 @@ const short = (s: string, n = 160) => s.replace(/\s+/g, ' ').slice(0, n);
 /** Nothing blocks this head any more: a new head would void the verdict / delegation and start another review (#46186 r9). */
 export const STOP_PUSH = '⛔ 이 head 에서 push 를 멈춘다 — 새 head 는 이 판정·위임(DELEGATION waiver)을 무효화해 리뷰를 다시 부른다(#46186 r9) · 엣지 장면·작은 구현은 착지 뒤 새 칸으로';
 
+/** REVIEW-SPLIT-FIRST-WHEN-MANY: when first-round cores exceed `splitFirstCores`, return the «나눠서 다시 내라» first-line advice
+ *  and meaning-based groups (advisory only, never blocks). null = within limit. */
+export function renderSplitFirstAdvice(e: Pick<R1Eval, 'core' | 'splitGroups'>, p: Pick<R1EvalPolicy, 'splitFirstCores' | 'splitFirstOverlap'>, tokenMin = 2): string | null {
+  if (e.core.length <= p.splitFirstCores) return null;
+  const groups = e.splitGroups?.length ? e.splitGroups : groupCoreFindings(e.core, p, tokenMin);
+  const lines = [`나눠서 다시 내라 — 첫 라운드 핵심 ${e.core.length}건(>${p.splitFirstCores}건 · 제안 · 막지 않음): 고치기 전에 뜻이 같은 묶음으로 PR 을 나누세요`];
+  groups.forEach((g, gi) => {
+    lines.push(`  묶음 ${gi + 1} (${g.theme} · ${g.items.length}건):`);
+    for (const it of g.items) lines.push(`    · C${it.index}. ${short(it.text)}`);
+  });
+  return lines.join('\n');
+}
+
 /** The r1 evaluation as the lines the hand reads (text mode) — what to fix here, what leaves the review rounds. */
 export function renderR1Eval(e: R1Eval, p: R1EvalPolicy): string {
   const by = (d: EdgeDisposition) => e.edges.filter(x => x.disposition === d);
-  const lines = [`━━ r1 평가 (한 번 · PR 고정) — ${e.summary} ━━`];
+  const splitFirst = renderSplitFirstAdvice(e, p);
+  const lines = [...(splitFirst ? [splitFirst] : []), `━━ r1 평가 (한 번 · PR 고정) — ${e.summary} ━━`];
   if (e.core.length) lines.push(`이 PR 에서 고칠 r1 코어 ${e.core.length} — 다음 라운드는 이 목록이 닫혔는지만 본다:`, ...e.core.map((c, k) => `  C${k + 1}. ${short(c.text)}${c.requirementReview ? ' ⚠ 요구사항 재검토(계약 변경 vs 시험 수정) — 수리 대신 결정: ' + p.requirementDoor : ''}`));
   else lines.push('r1 코어 0 — 리뷰 라운드 끝 · 착지 문(위임 판정 DELEGATION waiver)으로 간다', STOP_PUSH);
   if (by('scene').length) lines.push(`엣지 ${by('scene').length} — 리뷰 라운드 밖에서 장면으로 확인(합성 이벤트·시뮬 월드) · 빨강이면 그 엣지만 작은 구현:`, ...by('scene').map(x => `  · ${x.scene?.id} ← ${short(x.text, 120)}`));

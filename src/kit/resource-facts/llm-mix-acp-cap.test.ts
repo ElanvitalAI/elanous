@@ -25,7 +25,7 @@ test('shipped pack: claude cap = 80 (stop_at 0.80) · agy cap = 95 · a codex ac
   const { caps } = packPacingCaps();
   expect(caps.claude).toBe(80);
   expect(caps.agy).toBe(95);
-  expect(caps['openai-codex:team']).toBe(100);
+  expect(caps['openai-codex:team']).toBe(95);
 });
 
 test('claude 79 % is open · 80 % is at_cap (factor 0) · agy 94 % open · 95 % at_cap · an account row wins over the payer cap', () => {

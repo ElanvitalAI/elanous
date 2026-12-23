@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REVIEW-DELTA-NET-BASIS, module: src/ux-sim/sim-world/supervisors/review-delta-net-basis.ts }

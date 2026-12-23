@@ -7,6 +7,7 @@ import { remoteUrlShell, remoteUrlVia } from '../git-fs/origin-url.js';
 import { runGhCliWithResult, type GhCliResult } from '../git-fs/gh-cli.js';
 import { registeredSeats } from '../seat-address/seat-address.js';
 import { debug } from '../debug/log.js';
+import { ensureHqPrePushHook, hqPrePushHookScript } from './push-check.js';
 
 type HqSeatRole = 'OP' | 'MK' | 'TC' | 'UX';
 const ROLES: readonly string[] = ['OP', 'MK', 'TC', 'UX'];
@@ -298,6 +299,18 @@ remote_origin="$(${remoteUrlShell('"$repo"')})"
 if [ "$remote_origin" != ${quoteShell(origin)} ]; then
   echo "remote origin mismatch; refusing to reuse repository" >&2; exit 1
 fi
+hook="$repo/hooks/pre-push"
+mkdir -p "$repo/hooks"
+if [ -L "$hook" ]; then echo "cannot install HQ pre-push check: hook is a symlink" >&2; exit 1; fi
+if [ -e "$hook" ] && ! grep -Fq '# elanous-hq-pre-push-' "$hook"; then
+  echo "cannot install HQ pre-push check: unmanaged hook at $hook" >&2; exit 1
+fi
+hook_tmp="$(mktemp "$repo/hooks/.pre-push.XXXXXXXX")"
+trap 'rm -f "$hook_tmp"' EXIT
+printf '%s' ${quoteShell(hqPrePushHookScript())} > "$hook_tmp"
+chmod 755 "$hook_tmp"
+mv -f "$hook_tmp" "$hook"
+trap - EXIT
 git --git-dir="$repo" config --replace-all remote.origin.fetch ${quoteShell(MAIN_FETCH_REFSPEC)}
 refs="$(git --git-dir="$repo" for-each-ref --format='%(refname)' refs/remotes/origin)"
 while IFS= read -r ref; do
@@ -439,6 +452,7 @@ export function hqInit(options: { root?: string; home?: string } = {}): { root: 
       git(repo, 'remote', 'add', 'origin', source);
     }
     repository(root);
+    ensureHqPrePushHook(repo);
     if (!fresh) {
       // An existing mirror must be of the repository init is run for; never re-point or reuse another one.
       const mirrored = remoteUrlVia((argv) => { const r = runGitCommand(repo, argv, { encoding: 'utf8' }); return r.status === 0 ? r.stdout : null; });
@@ -490,6 +504,7 @@ export function hqSeat(value: string, options: { root?: string; refresh?: boolea
   const remoteRegistration = existsSync(ledgerPath(root)) ? readLedger(root).remoteSeats?.[role] : undefined;
   if (options.host || options.delete || remoteRegistration) return hqRemoteSeat(role, root, options);
   const repo = repository(root);
+  ensureHqPrePushHook(repo);
   readLedger(root);
   const path = join(root, 'seats', role);
   // A new seat starts from the current origin/main, not from whatever the mirror last fetched.
@@ -531,6 +546,7 @@ export function hqWork(action: 'new' | 'done', value: string, nameValue: string,
   const name = workName(nameValue);
   const root = resolve(options.root ?? hqRoot());
   const repo = repository(root);
+  ensureHqPrePushHook(repo);
   readLedger(root);
   const branch = `work/${role}-${name}`;
   const path = join(root, 'work', `${role}-${name}`);

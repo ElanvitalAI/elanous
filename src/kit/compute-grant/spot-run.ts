@@ -22,7 +22,14 @@ export async function receiveBundle(url: string, path: string, hash: string, sig
 }
 
 export async function runAssignment(job: Assignment, signal: AbortSignal, post: (body: object) => Promise<void>, hooks?: WorkerHooks,
-  get: BundleFetch = fetch) {
+  get: BundleFetch = fetch, officeLocal?: import('./office-member.js').OfficeLocal) {
+  if (job.kind === 'office-check') {
+    const { runLocalOfficeCheck } = await import('./office-member.js');
+    const reply = await runLocalOfficeCheck(job.steps.length === 1 ? job.steps[0] : null, signal, officeLocal);
+    signal.throwIfAborted();
+    return post({ receipt: { id: job.id, head: job.head,
+      steps: [{ rc: reply.ok ? 0 : 1, stdout: JSON.stringify(reply), stderr: '' }] } });
+  }
   if (job.kind === 'browser') {
     signal.throwIfAborted();
     const { runLocalBrowserStep } = await import('../../cli/browser-door.js');

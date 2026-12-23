@@ -1,8 +1,8 @@
-import type { Command } from 'commander';
+import { Option, type Command } from 'commander';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { getTestStateRoot, nexusRootDir, setTestStateRoot } from '../nexus/paths.js';
@@ -21,7 +21,7 @@ import { readSimWorldWatchEvents, renderSimWorldWatchEvent } from '../ux-sim/wor
 import { assertNetworkZeroSandboxAvailable } from '../ux-sim/network-sandbox.js';
 import { assertRealTargetGuards, assertScenarioTargetAllowed, resolveScenarioTarget, type ScenarioTarget, type ScenarioTargetDeclaration } from '../ux-sim/scenario-target.js';
 import { registerSimSuggestCommand } from './sim-suggest-cli.js';
-import { registerSimBusReplayCommands } from './sim-bus-replay-cli.js';
+import { registerSimBusReplayCommands, runBusRecord } from './sim-bus-replay-cli.js';
 import { isSimKitRunTarget, registerSimKitCommands, runSimKitCli, type SimKitRunCliOptions } from './simkit-cli.js';
 import { lintSimPackOwners } from '../ux-sim/sim-world/pack-loader.js';
 import { SIM_WORLD_PACK_ROOT, isReservedSimWorldId, runSimWorlds, simWorldReplayOptions } from '../ux-sim/sim-world/kernel.js';
@@ -35,6 +35,7 @@ type SimAppCliCommand = (args: string[], allowedStatus?: readonly number[]) => P
 type SimAppRuntime = {
   assertNetworkIsolation?: typeof assertNetworkZeroSandboxAvailable;
   executeCli?: SimAppCliCommand;
+  undoMeasure?: { repo?: string; start?: string; home?: string; stateRoot: string; ports: import('../kit/undo-records/measure.js').MeasurePorts; onHq?: boolean; evidenceOf?: (cell: string) => string | undefined; execute?: typeof import('../kit/host-exec/index.js').execOnHost };
 };
 /** Create an isolated child environment from runtime essentials, excluding host credentials and connection strings. */
 export function createUserSimulationEnvironment(
@@ -113,8 +114,53 @@ async function runReservedSimWorld(worldId: SimWorldReservedId, scenarioFile: st
   }
 }
 
+/** The evidence text of a cell on the board of the version the proposal names, else of the running one. */
+async function boardEvidence(version: unknown): Promise<(cell: string) => string | undefined> {
+  const { listChecklist } = await import('../release-loop/checklist.js');
+  const { boardVersion } = await import('../release-loop/board-version.js');
+  const items = new Map(listChecklist(typeof version === 'string' && version ? version : boardVersion()).items.map(item => [item.id, item.evidence]));
+  return cell => items.get(cell);
+}
+
 export function registerSimCommands(program: Command, simAppRuntime: SimAppRuntime = {}): void {
   const sim = program.command('sim').description('격리 시나리오를 실행하고 화면·로그 기대값을 대조한다');
+  sim.command('undo-measure')
+    .description('Measure undo proposals on an isolated checkout of main')
+    .requiredOption('--file <path>', 'proposal JSON file')
+    .option('--host <host>', 'pool host')
+    .option('--json', 'structured output')
+    .addOption(new Option('--worker-no-store').hideHelp())
+    .action(async (opts: { file: string; host?: string; json?: boolean; workerNoStore?: boolean }) => {
+      try {
+        const { onHq } = await import('../kit/heavy-offload/live.js');
+        if (!opts.host && (simAppRuntime.undoMeasure?.onHq ?? onHq())) throw new Error('a pool --host is required on headquarters');
+        const { measureOnHost, measureProposals, measuringCheckout, sceneRunner } = await import('../kit/undo-records/measure.js');
+        const parsed: unknown = JSON.parse(readFileSync(resolve(opts.file), 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || !('rows' in parsed) || !Array.isArray(parsed.rows)) throw new Error('proposal must contain rows');
+        for (const row of parsed.rows) {
+          if (!row || typeof row !== 'object' || !['cell', 'row', 'text', 'scene'].every(k => typeof row[k] === 'string' && row[k].trim()) || !Array.isArray(row.parts) || !row.parts.length) throw new Error('invalid proposal row');
+          for (const part of row.parts) {
+            if (!part || typeof part.text !== 'string' || !part.text.trim() || typeof part.patch !== 'string' || !part.patch.trim()) throw new Error('invalid proposal part');
+            if (part.number !== undefined && (!part.number || !['lt', 'lte', 'gt', 'gte', 'eq'].includes(part.number.op) || !Number.isFinite(part.number.value))) throw new Error('invalid number promise');
+          }
+        }
+        const { runtimeRoot } = await import('../instance/cli-bin.js');
+        const { parseReadinessPolicy, readinessPolicyPath } = await import('../kit/host-readiness/index.js');
+        const repo = simAppRuntime.undoMeasure?.repo ?? measuringCheckout(
+          simAppRuntime.undoMeasure?.start ?? (opts.workerNoStore ? runtimeRoot() : process.cwd()),
+          simAppRuntime.undoMeasure?.home ?? homedir(), parseReadinessPolicy(readFileSync(readinessPolicyPath(), 'utf8')).policy?.repoPaths ?? []);
+        const stateRoot = simAppRuntime.undoMeasure?.stateRoot ?? nexusRootDir();
+        const evidenceOf = opts.workerNoStore ? undefined : simAppRuntime.undoMeasure?.evidenceOf ?? await boardEvidence('version' in parsed ? parsed.version : undefined);
+        const results = opts.host
+          ? measureOnHost({ repo, stateRoot, rows: parsed.rows, host: opts.host, evidenceOf: evidenceOf ?? (() => undefined) }, simAppRuntime.undoMeasure?.execute)
+          : measureProposals({ repo, stateRoot, rows: parsed.rows, noStore: opts.workerNoStore, evidenceOf }, simAppRuntime.undoMeasure?.ports ?? { run: sceneRunner(join(repo, 'node_modules')) });
+        if (opts.json) console.log(JSON.stringify(results));
+        else for (const result of results) console.log(`${result.record.cell}\t${result.record.row}\t${result.record.part}\t${result.record.without === 'not measured' ? result.reason : `${result.record.without}\t${result.record.firstRedLine}`}`);
+      } catch (error) {
+        console.error(`sim undo-measure: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 2;
+      }
+    });
   sim.command('app <app>')
     .description('app.yaml 선언을 기존 가짜 장치 세계에서 실행하고 결과·영수증을 남긴다')
     .option('--scenario <name>', '실행할 선언 시나리오 이름')
@@ -468,7 +514,9 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
     });
   sim.command('record')
     .description('실가동 사건 흐름을 지정 시각창(--from)에서 비식별 녹음해 회귀 장면으로 저장한다 (비밀·개인정보 0 · fidelity 재사용)')
-    .requiredOption('--from <window>', '녹음 시작 시각창 (예: 30m, 2h, ISO 시각, 또는 start..end)')
+    .option('--from <window>', '녹음 시작 시각창 (예: 30m, 2h, ISO 시각, 또는 start..end) — --bus 가 없으면 필수')
+    .option('--bus <window>', '버스 시각창 <iso-from>..<iso-to> — 버스 장면 녹음(SIM-BUS-REPLAY)으로 간다')
+    .option('--scene-id <id>', '버스 장면 ID (--bus 와 함께)', 'BUS-RECORDED-SCENE')
     .option('--to <iso>', '녹음 종료 ISO 시각(생략 시 현재)')
     .option('--source <file>', '입력 JSONL 로그 파일(여러 번 지정 가능)', (val: string, prev: string[]) => [...prev, val], [] as string[])
     .option('--id <scene-id>', '저장할 장면 ID')
@@ -476,8 +524,13 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
     .option('--out <file>', '장면 JSON 저장 경로')
     .option('--replay', '녹음 직후 재생 검증까지 실행한다')
     .option('--json', '구조화 출력')
-    .action(async (opts: { from: string; to?: string; source: string[]; id?: string; title?: string; out?: string; replay?: boolean; json?: boolean }) => {
+    .action(async (opts: { from?: string; bus?: string; sceneId?: string; to?: string; source: string[]; id?: string; title?: string; out?: string; replay?: boolean; json?: boolean }) => {
+      if (opts.bus) {
+        runBusRecord({ bus: opts.bus, source: opts.source.at(-1), out: opts.out, sceneId: opts.sceneId, title: opts.title, json: opts.json });
+        return;
+      }
       try {
+        if (!opts.from) throw new Error("required option '--from <window>' not specified");
         const { recordIncidentScene, replayRecordedScene } = await import('../ux-sim/sim-world/record-replay.js');
         const stateRoot = getTestStateRoot() ?? join(process.env.HOME ?? '', '.elanous');
         const scene = recordIncidentScene(

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/MSG-COORD-REPLY-BLOCKED-NO-ACT-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Verified OP coordination replies stay informational while fresh orders still require an owned door."
+    }
+  }
+}

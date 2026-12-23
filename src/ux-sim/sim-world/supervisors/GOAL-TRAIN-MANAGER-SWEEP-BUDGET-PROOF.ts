@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { failures, sweepFailures, sweepPolicy, type Failure, type Helpers } from '../../../kit/failure-inbox/index.js';
+import { runFailureSweep } from '../../../kit/failure-inbox/sweep-worker.js';
 import { writeJsonAtomic, readJson } from '../../../kit/homeostasis/ledger.js';
 import { policiesDir } from '../../../kit/ops-values/reader.js';
 import { setOpsValue } from '../../../kit/ops-values/door.js';
@@ -19,6 +20,7 @@ const inbox = (root: string) => join(root, 'failure-inbox.jsonl');
 const row = (i: number): Failure => ({ id: 'synthetic-' + i, kind: 'other', line: 'Synthetic failure', count: 1,
   submitted: +now, routed: +now, status: 'routed', owner: 'RECOVERY', verdict: 'STRUCTURAL', cell: 'fixture-' + i });
 const seed = (root: string, rows: Failure[]) => { mkdirSync(root, { recursive: true }); writeFileSync(inbox(root), rows.map(r => JSON.stringify(r) + '\n').join('')); };
+// RUN-DOCTOR owns the inbox sweep now (LAND-LEAD-TICK-BOUNDED); the train manager's tick must finish without doing it.
 async function tick(root: string, helpers: Helpers | undefined, elapsed: () => number) {
   const card = loadCard('train-manager')!;
   const home = join(root, 'loop-agents', card.id);
@@ -52,11 +54,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       return simWorldFailure('run timeout; last-tick absent', 'tick must finish within its run timeout');
     }
     const home = join(root, 'loop-agents', 'train-manager');
-    const sweep = readJson<{ status: string; processed: number }>(join(root, 'failure-inbox-sweep.json'))!;
+    assert(!existsSync(join(root, 'failure-inbox-sweep.json')), 'the train manager must leave the sweep to its owner');
+    ms = 0;
+    const sweep = await sweepFailures(root, +now, { clock: () => { ms += 1000; return ms; } });
     assert.equal(sweep.status, 'partial');
     assert(sweep.processed > 0);
     assert(existsSync(join(home, 'last-tick.json')));
-    assert.equal(readJson<any>(join(home, 'train-supervision.json'))?.sweep.status, 'partial');
+    assert(ms < 700 * 1000, 'the sweep must stop at its budget');
     const first = Object.keys(readJson<any>(join(root, 'failure-inbox-sweep.json'))!.cursor);
     const second = await sweepFailures(root, +now);
     assert.equal(second.processed, sweepPolicy(root).maxRows);
@@ -64,8 +68,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     assert(cursor.length > first.length, 'cursor must resume beyond the previous slice');
     // Also exercise the production process boundary: the parent reaps before returning to finish.
     assert((await setOpsValue({ key: 'failure-inbox.yaml#sweep_budget_sec', value: 1, by: 'OP', why: 'Synthetic wall deadline' }, { stateRoot: root })).ok);
-    await tick(root, undefined, () => 0);
-    assert.equal(readJson<any>(join(home, 'train-supervision.json'))?.sweep.status, 'partial');
+    assert.equal((await runFailureSweep(root, +now)).status, 'partial');
     ctx.recorder.event('sweep', { open_rows: failures(root).length, tick_finished: true, last_tick_written: true, sweep: sweep.status });
     return { ok: true };
   } },
@@ -98,7 +101,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const root = join(ctx.universeRoot, String(closed));
       seed(root, closed ? [{ ...row(0), closed: +now, status: 'closed' }] : []);
       await tick(root, {}, () => 0);
-      assert.equal(readJson<any>(join(root, 'loop-agents/train-manager/train-supervision.json'))?.sweep.status, 'skipped');
+      assert.equal((await sweepFailures(root, +now)).status, 'skipped');
       assert(existsSync(join(root, 'loop-agents/train-manager/last-tick.json')));
     }
     ctx.recorder.event('sweep', { sweep: 'skipped', tick_finished: true });

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: UNDO-MEASURE-REFUSES-AN-OLD-MAIN, module: src/ux-sim/sim-world/supervisors/UNDO-MEASURE-REFUSES-AN-OLD-MAIN.ts }

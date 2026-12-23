@@ -56,6 +56,33 @@ describe('failedRunReason (pure)', () => {
       { nodeId: 'unlock-fail', ok: true, output: '{"outcome":"ok"}' },
     ], 'failed')).toBe('no-reason: node unlock-fail routed to failed (outcome ok) without a reason');
   });
+  test('GRAPH-RUN-REASON-SAYS-HOW-OFTEN: repeated same-identity failures of the same node include (<n> times in this run)', () => {
+    expect(failedRunReason([
+      { nodeId: 'push', ok: false, reason: 'exit 1: type error (pid 101 in /tmp/run-aaa11111)' },
+      { nodeId: 'repair', ok: true, output: '{"outcome":"ok"}' },
+      { nodeId: 'push', ok: false, reason: 'exit 1: type error (pid 202 in /tmp/run-bbb22222)' },
+      { nodeId: 'repair', ok: true, output: '{"outcome":"ok"}' },
+      { nodeId: 'push', ok: false, reason: 'exit 1: type error (pid 303 in /tmp/run-ccc33333)' },
+      { nodeId: 'failed', ok: true },
+    ], 'failed')).toBe('push: exit 1: type error (pid 303 in /tmp/run-ccc33333) (3 times in this run)');
+    // outcome-routed failures (ok: true with a failure outcome) are counted too, including when cleanup follows
+    expect(failedRunReason([
+      { nodeId: 'push', ok: true, output: '{"outcome":"fail","why":"type error 12ms"}' },
+      { nodeId: 'push', ok: true, output: '{"outcome":"fail","why":"type error 45ms"}' },
+      { nodeId: 'cleanup', ok: true, output: '{"outcome":"ok"}' },
+      { nodeId: 'failed', ok: true },
+    ], 'failed')).toBe('push: type error 45ms (2 times in this run)');
+    // different reason or different node is not counted; no-reason keeps no count
+    expect(failedRunReason([
+      { nodeId: 'other', ok: false, reason: 'type error' },
+      { nodeId: 'push', ok: false, reason: 'network error' },
+      { nodeId: 'push', ok: false, reason: 'type error' },
+    ], 'failed')).toBe('push: type error');
+    expect(failedRunReason([
+      { nodeId: 'push', ok: false },
+      { nodeId: 'push', ok: false },
+    ], 'failed')).toBe('no-reason: node push failed without a reason');
+  });
 });
 
 describe('runner: the run state carries the reason (the trigger registry error column reads it)', () => {

@@ -32,7 +32,7 @@ import type {
   SkillRouterConfig, LLMProviderName, LLMConfig, SkillSetName, UserConfig, SkillSource,
   DefaultSkillDirsOptions, SkillsConfig, ObsidianConfig, TelegramReportChannel, TelegramTestChannel, TelegramChannel,
   TelegramConfig, DiscordTestChannel, DiscordConfig, OnboardingConfig, BudgetGateMaxUsedPercent, NativeStructureToolConfig,
-  ToolsConfig, DebugConfig, LogsConfig, ShellConfig, ErrorReportsConfig, DashboardPromptBankConfig,
+  ToolsConfig, DebugConfig, ShellConfig, ErrorReportsConfig, DashboardPromptBankConfig,
   VwKnownName, VwEntryConfig, VwConfig, AcpConfig, PlanConfig, GoalsConfig,
   RegistryConfig, TasteConfig, OpenDesignConfig, DesignConfig, WebSearchConfig, SessionFabricConfig,
   ApnsUserConfig, NotificationsConfig, AsideConfig,
@@ -600,7 +600,6 @@ const TOOLS_DEFAULTS: ToolsConfig = {
 
 const DEBUG_DEFAULTS: DebugConfig = { file: true, level: 'trail', renderLogs: false };
 
-const LOGS_DEFAULTS: LogsConfig = { retention: { maxAgeDays: 7, maxDbMb: 500, minRetainHours: 24 } };
 
 const SHELL_DEFAULTS: ShellConfig = {
   allowDashboardPty: false,
@@ -1763,7 +1762,7 @@ export function parseGateRemoteConfig(raw: unknown): GateRemoteConfig | undefine
     const v = r[key];
     if (typeof v === 'number' && Number.isFinite(v) && v >= 0) out[key] = v;
   }
-  if (typeof r.hostCap === 'number' && Number.isSafeInteger(r.hostCap) && r.hostCap > 0 && r.hostCap <= 2) out.hostCap = r.hostCap;
+  if (typeof r.hostCap === 'number' && Number.isSafeInteger(r.hostCap) && r.hostCap > 0 && r.hostCap <= 8) out.hostCap = r.hostCap;
   if (r.hostCaps && typeof r.hostCaps === 'object' && !Array.isArray(r.hostCaps)) {
     const caps = Object.fromEntries(Object.entries(r.hostCaps).filter(([host, cap]) =>
       /^(?:[\w.-]+@)?[\w.-]+$/.test(host) && !host.startsWith('-') &&
@@ -2198,7 +2197,7 @@ function defaultConfig(): UserConfig {
     finance: { ...FINANCE_DEFAULTS },
     onboarding: { ...ONBOARDING_DEFAULTS },
     debug: { ...DEBUG_DEFAULTS },
-    logs: { retention: { ...LOGS_DEFAULTS.retention } },
+    logs: {},
     shell: { ...SHELL_DEFAULTS },
     chat: parseChatConfig(undefined),
     voice: { stt: {}, tts: {}, vad: {}, chat: {}, discord: {}, telegram: {}, pwa: {} },
@@ -2461,6 +2460,9 @@ export const RETIRED_CONFIG_KEYS: readonly RetiredConfigKey[] = [
   { path: 'sessionFabric.discord.reactions', reason: '늘 켬 — 옵션 졸업 (2026-09-26 설정 졸업 1-f)' },
   { path: 'nextFluent.enabled', reason: '늘 켬 — 옵션 졸업 (2026-09-26 설정 졸업 1-f)' },
   { path: 'tools.selfImplement.graphAuthoritative', reason: '2026-09-26 설정 졸업 — 그래프 권위는 항상 켬 · 지워도 된다' },
+  { path: 'logs.retention.maxAgeDays', reason: 'Log retention is defined by the log store defaults (CONFIG-TO-DEFAULTS)' },
+  { path: 'logs.retention.maxDbMb', reason: 'Log retention is defined by the log store defaults (CONFIG-TO-DEFAULTS)' },
+  { path: 'logs.retention.minRetainHours', reason: 'Log retention is defined by the log store defaults (CONFIG-TO-DEFAULTS)' },
   { path: 'harness.revertGuard.depth', reason: 'History depth is defined in graphs/policies/revert-guard.yaml' },
 ];
 
@@ -3237,16 +3239,6 @@ export function buildUserConfig(path: string = defaultPath()): UserConfig {
       renderLogs: dbg.renderLogs === true ? true : DEBUG_DEFAULTS.renderLogs,
     },
     logs: {
-      retention: (() => {
-        const r = ((logsRaw.retention ?? {}) as Record<string, unknown>);
-        const num = (v: unknown, d: number): number =>
-          typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : d;
-        return {
-          maxAgeDays: num(r.maxAgeDays, LOGS_DEFAULTS.retention.maxAgeDays),
-          maxDbMb: num(r.maxDbMb, LOGS_DEFAULTS.retention.maxDbMb),
-          minRetainHours: num(r.minRetainHours, LOGS_DEFAULTS.retention.minRetainHours),
-        };
-      })(),
       ...(typeof logsRaw.instanceName === 'string' && logsRaw.instanceName.trim().length > 0
         ? { instanceName: logsRaw.instanceName.trim() }
         : {}),

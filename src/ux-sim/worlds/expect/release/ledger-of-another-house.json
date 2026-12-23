@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/LEDGER-OF-ANOTHER-HOUSE": {
+      "expect": "green",
+      "reason": "A run with its own state folder reads the operating checklist ledger; every write is refused and names the file.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

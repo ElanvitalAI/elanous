@@ -71,7 +71,7 @@ export function hostRoute(host: FederatedHost): HostRouteKind {
   return host.route ?? 'ssh';
 }
 
-interface RemotePane { pid?: number; inputHolder?: string; ws: string; tab: string; pane: string; title: string; cwd: string; state: string; model?: string; workspace?: string; size?: { cols: number; rows: number }; seat?: string | null; spaceCoordinator?: boolean; activityState?: string; kind?: string; build?: unknown; role?: 'coordinator';
+interface RemotePane { viewerCount?: number; personKeyAt?: number; pid?: number; inputHolder?: string; ws: string; tab: string; pane: string; title: string; cwd: string; state: string; model?: string; workspace?: string; size?: { cols: number; rows: number }; seat?: string | null; spaceCoordinator?: boolean; activityState?: string; kind?: string; build?: unknown; role?: 'coordinator';
   /** ELS-TAB-STATE-BADGE: decided once at the origin server; absent when that server is older (state then reads as before). */
   badge?: string; badgeLabel?: string; stalled?: boolean; lastEventAtMs?: number;
   /** SEAT-STATE-ENUM: the origin server's status codes, validated. */
@@ -93,6 +93,8 @@ function remotePanes(body: unknown, hostName: string): RemotePane[] | undefined 
     if (!reparsed || reparsed.ws !== parts.ws || reparsed.tab !== parts.tab || reparsed.pane !== parts.pane) return undefined;
     rows.push({ ws: parts.ws, tab: parts.tab, pane: parts.pane,
       title: String(pane.title ?? ''), cwd: String(pane.cwd ?? ''), state: String(pane.state ?? ''), build: pane.build,
+      ...(typeof pane.viewerCount === 'number' && Number.isSafeInteger(pane.viewerCount) && pane.viewerCount >= 0 ? { viewerCount: pane.viewerCount } : {}),
+      ...(typeof pane.personKeyAt === 'number' && Number.isSafeInteger(pane.personKeyAt) && pane.personKeyAt >= 0 ? { personKeyAt: pane.personKeyAt } : {}),
       ...(typeof pane.pid === 'number' && Number.isSafeInteger(pane.pid) && pane.pid > 1 ? { pid: pane.pid } : {}),
       ...(typeof pane.inputHolder === 'string' ? { inputHolder: pane.inputHolder } : {}),
       ...(typeof pane.model === 'string' ? { model: pane.model } : {}),

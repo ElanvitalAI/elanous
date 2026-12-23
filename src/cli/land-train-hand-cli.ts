@@ -41,17 +41,16 @@ export function registerLandTrainHandCommands(train: Command): void {
     .action(async (o: { json?: boolean; hours: string }) => {
       try {
         const { livePaths } = await import('../land-graph/train/live.js');
-        const { compareHandSystem, formatCompare } = await import('../land-graph/train/hand-compare.js');
+        const { compareHandSystem, formatCompare, wholeDeskVerdict } = await import('../land-graph/train/hand-compare.js');
         const { readLedgerTail } = await import('./land-train-cli.js');
         const { liveDeskStore } = await import('../kit/gate-desk/live.js');
-        const { headCompareVerdict } = await import('../kit/gate-desk/cheap-check.js');
         const paths = livePaths();
         const since = new Date(Date.now() - Math.max(1, Number(o.hours) || 24) * 3_600_000).toISOString();
         const rows = readLedgerTail(paths.ledgerFile, 64 * 1024 * 1024).split('\n').flatMap(line => { // not-policy: read size
           try { const r = JSON.parse(line) as Record<string, unknown>; return typeof r.at === 'string' && r.at >= since ? [r] : []; } catch { return []; }
         });
         const store = liveDeskStore(paths.stateRoot);
-        const report = compareHandSystem(rows, (pr, head, main) => headCompareVerdict(store, pr, head, main));
+        const report = compareHandSystem(rows, (pr, head, main) => wholeDeskVerdict(store, pr, head, main));
         console.log(o.json ? JSON.stringify(report) : formatCompare(report));
       } catch (e) { console.error(`land train compare: ${String(e)}`); process.exitCode = 1; }
     });

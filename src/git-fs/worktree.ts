@@ -13,7 +13,7 @@ import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync, rmSync, rmdirSync, symlinkSync, lstatSync, unlinkSync, renameSync, readlinkSync, statSync, openSync, readSync, closeSync, type Dirent } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { gitCommand } from '../platform/git-command.js';
 import { findGitDir } from './locate.js';
 import { isTransientGitError, MAX_GIT_RETRY_ATTEMPTS, runGitWithRetry } from './retry.js';
@@ -333,7 +333,39 @@ function dependencyLockfile(root: string, relativePath: string): string {
   return join(rootPath, 'bun.lock');
 }
 
-function hasExternalDependencySymlink(directory: string): boolean {
+/** The one tree whose app has workspace packages of its own (apps/pwa/package.json `workspaces`). */
+const WEB_DEPENDENCY_PATH = 'apps/pwa/node_modules';
+
+/** Whether a manifest depends on a package in any way · unreadable = yes, so nothing is shared on a guess. */
+function manifestDeclares(manifestPath: string, name: string): boolean {
+  try {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+    return ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'].some(kind => name in ((manifest[kind] ?? {}) as object));
+  } catch { return true; }
+}
+
+/** The link an installer makes for a workspace package of the web app (`node_modules/@scope/name` → `../../src/…`). The copy keeps the
+ *  link as it is, so there it points at nothing and an import of that name fails at once instead of reading another checkout's source.
+ *  Shared only while nothing depends on the package, and only when no other package lies between the app and it. */
+function isUnusedWorkspaceLink(directory: string, path: string, resolvedLink: string): boolean {
+  const name = relative(directory, path).split(sep).join('/');
+  if (!/^(?:@[^/]+\/)?[^/@.][^/]*$/u.test(name)) return false;
+  try {
+    const home = realpathSync(dirname(directory));
+    if (!resolvedLink.startsWith(`${home}${sep}`) || relative(home, resolvedLink).split(sep).includes('node_modules')) return false;
+    for (let at = dirname(resolvedLink); at !== home; at = dirname(at)) if (existsSync(join(at, 'package.json'))) return false;
+    return (JSON.parse(readFileSync(join(resolvedLink, 'package.json'), 'utf8')) as { name?: unknown }).name === name
+      && !manifestDeclares(join(home, 'package.json'), name);
+  } catch { return false; }
+}
+
+/** Workspace links a shared copy kept (they point at nothing there) that this work folder's own manifest depends on. */
+function neededWorkspaceLinks(store: string, manifestPath: string): string[] {
+  const names = readdirSync(store).flatMap(name => name.startsWith('@') ? readdirSync(join(store, name)).map(child => `${name}/${child}`) : [name]);
+  return names.filter(name => lstatSync(join(store, name)).isSymbolicLink() && !existsSync(join(store, name)) && manifestDeclares(manifestPath, name));
+}
+
+function hasExternalDependencySymlink(directory: string, workspaceLinks: boolean): boolean {
   let root: string;
   try { root = realpathSync(directory); } catch { return false; }
   const pending = [directory];
@@ -349,7 +381,8 @@ function hasExternalDependencySymlink(directory: string): boolean {
           // the mutable source tree. A shared copy must not retain that alias.
           if (isAbsolute(readlinkSync(path))) return true;
           const resolvedLink = realpathSync(path);
-          if (resolvedLink !== root && !resolvedLink.startsWith(`${root}${sep}`)) return true;
+          if (resolvedLink !== root && !resolvedLink.startsWith(`${root}${sep}`) 
+            && !(workspaceLinks && isUnusedWorkspaceLink(directory, path, resolvedLink))) return true;
         } catch { return true; }
       } else if (entry.isDirectory()) pending.push(path);
     }
@@ -559,23 +592,32 @@ function ensureSharedDependencyStoreCopy(
   directSource: string,
   copyTree: (source: string, destination: string) => void,
   testHooks: WorktreeDependencyLinkDeps['testHooks'] = {},
+  workspaceLinks = false,
 ): 'ready' | 'unshareable' {
   return withWorktreeDependencyStoreLock(source, () => {
     const marker = `${source}.complete.json`, verified = `${source}.verified.json`;
     const manifest = join(dirname(directSource), 'package.json');
+    let verifiedReady = false, sealed = '', trusted = false;
     try {
       const expected = JSON.parse(readFileSync(marker, 'utf8')) as { digest?: unknown };
-      const stat = lstatSync(marker), sealed = `${stat.ino}:${stat.mtimeMs}:${expected.digest}`, trusted = storeVerifiedAt(verified, sealed);
-      if (lstatSync(source).isDirectory() && typeof expected.digest === 'string' && (trusted || digestDependencyTree(source) === expected.digest)
-        && missingManifestDependencies(source, manifest).length === 0) {
-        if (!trusted) writeFileSync(verified, JSON.stringify({ sealed, at: Date.now() }));
-        return 'ready';
-      }
+      const stat = lstatSync(marker);
+      sealed = `${stat.ino}:${stat.mtimeMs}:${expected.digest}`;
+      trusted = storeVerifiedAt(verified, sealed);
+      verifiedReady = lstatSync(source).isDirectory() && typeof expected.digest === 'string'
+        && (trusted || digestDependencyTree(source) === expected.digest)
+        && missingManifestDependencies(source, manifest).length === 0;
     } catch { /* a missing, malformed, or unreadable completion marker requires rebuilding */ }
+    if (verifiedReady) {
+      if (!trusted) {
+        try { writeFileSync(verified, JSON.stringify({ sealed, at: Date.now() })); }
+        catch { /* receipt write is best-effort; the store is already verified */ }
+      }
+      return 'ready';
+    }
     rmSync(verified, { force: true });
     removeDependencyTree(source);
     rmSync(marker, { force: true });
-    if (hasExternalDependencySymlink(directSource)) return 'unshareable';
+    if (hasExternalDependencySymlink(directSource, workspaceLinks)) return 'unshareable';
     // The store is keyed by the lockfile, but the source tree is whatever was last installed there: a checkout whose
     // lockfile moved on without a reinstall would seal a stale tree (read-only) under the new key, and every worktree's
     // build then fails writing into it. Share only a tree that carries every package its manifest declares.
@@ -792,8 +834,9 @@ export function linkWorktreeDependencies(
     }
     if (sharedStore && existsSync(directSource)) {
       try {
-        const storeStatus = ensureSharedDependencyStoreCopy(source, directSource, copyTree, deps.testHooks);
-        if (storeStatus === 'unshareable') {
+        const web = relativePath === WEB_DEPENDENCY_PATH;
+        const storeStatus = ensureSharedDependencyStoreCopy(source, directSource, copyTree, deps.testHooks, web);
+        if (storeStatus === 'unshareable' || (web && neededWorkspaceLinks(source, join(dirname(target), 'package.json')).length > 0)) {
           try { if (!detachManaged()) result.failed.push({ path: relativePath, reason: 'existing dependency symlink is not managed; preserving it' }); }
           catch (error) { result.failed.push({ path: relativePath, reason: String(error) }); }
           result.skippedUnshareableSource.push(relativePath);

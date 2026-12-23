@@ -1,0 +1,128 @@
+// kit/stage-capacity/causes — STAGE-TABLE-REAL-CAUSE: why the waiting work of a stage waits, counted from what the ledgers say now.
+//
+// S: 12-20~22 the table's «why» only repeated its numbers. 39 council meetings then named causes that the ledgers did not show.
+// C: a park row says «check queued» long after the check ended, so the row alone names the wrong owner.
+// A: follow each waiting item to the record that decides it: the check's job file and last placement, the review's verdict on that head.
+// Observe = the counts on the stage row · Judge = graphs/policies/stage-capacity.yaml wait_causes (reason → owner) · Recover = nothing here:
+// the row tells every reader who can take the reason away. A sentence no rule knows is «other», a missing record is «no-record», and a ledger
+// that was read only in part is named on the line. None of the three is ever turned into a reason.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { agentHome } from '../../loop-agent/memory.js';
+import { liveGhTargetDeps, resolveGhTarget } from '../../steward/space/sources.js';
+import { readOpenPrSnapshotFile } from '../gh-governor/open-pr-snapshot.js';
+import { readRefusalCache } from '../judge-refusal-cache/index.js';
+import { readReviewVerdictLive } from '../stage-ledger/review-live.js';
+import { snapshotTargetOf } from '../work-pull/autopark-live.js';
+import type { CauseCount, CauseCounts, StageCapacityPolicy } from './index.js';
+import { outputRepo } from './output.js';
+
+type Row = Record<string, unknown>;
+export interface Placement { readonly chosen: boolean; readonly skipped: readonly string[] }
+export interface Job { readonly status: string; readonly rc: number | null }
+export interface CauseIo {
+  readonly job: (key: string) => Job | null;
+  readonly placement: (key: string) => Placement | null;
+  /** the verdict of the last finished review of that head · null = none */
+  readonly review: (pr: number, head: string) => string | null;
+}
+
+const WAITS = new Set(['train.parked', 'train.park-renew']);
+const LEAVES = new Set(['train.unpark', 'train.unpark-drop', 'train.queue-drop', 'train.stale-evict', 'train.take', 'train.landed', 'individual.landed']);
+
+export interface Parked { readonly why: string; readonly head: string | null; readonly at: number }
+/** The open PRs as the shared list had them at `at` · a null head = open, head not known. */
+export interface OpenList { readonly at: number; readonly heads: ReadonlyMap<number, string | null> }
+
+/** The last park row of each PR that still waits. «shadow» = the hand line lands it, so the train does not wait for it. */
+export function parkedNow(rows: readonly Row[], landed: Iterable<number>, open: OpenList | null = null): Map<number, Parked> {
+  const waits = new Map<number, Parked>();
+  for (const r of rows) {
+    const prs = [r.pr, ...(Array.isArray(r.prs) ? r.prs : [])].filter((n): n is number => typeof n === 'number');
+    for (const pr of prs) if (WAITS.has(String(r.event))) waits.set(pr, { why: String(r.why ?? ''), head: typeof r.head === 'string' ? r.head : null, at: Date.parse(String(r.at ?? '')) }); else if (LEAVES.has(String(r.event))) waits.delete(pr);
+  }
+  for (const pr of landed) waits.delete(pr);
+  for (const [pr, w] of waits) if (w.why.startsWith('shadow:') || (open && open.at > w.at && !open.heads.has(pr))) waits.delete(pr);
+  return waits;
+}
+
+/** main was not read, and the open list is missing or older than a row that waits: a landed PR may still be counted. */
+export const mayHoldEnded = (waits: ReadonlyMap<number, Parked>, landed: unknown, open: OpenList | null): boolean =>
+  !landed && [...waits.values()].some(w => !open || !(open.at > w.at));
+
+export function checkCause(key: string, io: CauseIo): string {
+  const job = io.job(key);
+  if (!job) return 'no-record';
+  if (job.status === 'done') return job.rc === 0 ? 'not-reboarded' : job.rc === null ? 'check-lost' : 'check-red';
+  if (job.status === 'failed' || job.status === 'cancelled') return 'check-lost';
+  if (job.status === 'running') return 'check-running';
+  if (job.status !== 'queued') return 'no-record';
+  const last = io.placement(key);
+  return last && !last.chosen ? 'no-server' : 'check-queued';
+}
+
+const PARK: readonly (readonly [RegExp, string])[] = [
+  [/held: |hold by |release-cut/i, 'held'], [/review pending/i, 'review-pending'], [/review fail/i, 'review-failed'], [/conflict/i, 'conflict'],
+  [/guardian capacity|no eligible|no capable/i, 'no-server'], [/merge lock/i, 'merge-lock'],
+  [/no answer in|infrastructure|unmeasured|timeout|LAND_CHECK|could not fetch/i, 'check-lost'], [/-red\b|classify-red|win-real/i, 'check-red'],
+];
+/** `now` = the PR's head today: a row about an older head says nothing about this one. */
+export function parkCause(pr: number, w: Pick<Parked, 'why' | 'head'>, now: string | null, io: CauseIo): string {
+  if (now && w.head && now !== w.head) return 'new-head';
+  const key = /cheap-check-[0-9a-f]{16}/.exec(w.why)?.[0];
+  if (key) return checkCause(key, io);
+  const id = PARK.find(([re]) => re.test(w.why))?.[1] ?? 'other';
+  if (id !== 'review-failed') return id;
+  // the sentence is as old as the row: the review ledger says what that head's last review found (or the older head the sentence names)
+  const named = /review fail by \S+ on ([0-9a-f]{12,40})/.exec(w.why)?.[1];
+  const head = w.head ?? named ?? now;
+  if (now && head && !now.startsWith(head)) return 'new-head';
+  const verdict = (head ? io.review(pr, head) : null) ?? (named ? io.review(pr, named) : null);
+  return !verdict ? 'no-record' : verdict === 'fail' ? 'review-failed' : 'review-passed';
+}
+
+export function judgeCause(why: string, io: CauseIo): string {
+  if (why.includes('scene-red')) return 'proof-red';
+  if (!why.includes('Complete review_core')) return /^시뮬 영수 미충족|^Complete |^합성 통과|시뮬\/합성 사건 꼴/.test(why) ? 'no-proof' : 'other';
+  if (why.includes('장면 부재')) return 'no-proof';
+  // one head without a review holds the cell
+  const verdicts = [...why.matchAll(/#(\d+)@([0-9a-f]{7,40})/g)].map(m => io.review(Number(m[1]), m[2]!));
+  return verdicts.some(v => v?.toLowerCase() === 'fail') ? 'review-failed'
+    : verdicts.some(v => v !== null && !['pass', 'warn'].includes(v.toLowerCase())) ? 'review-unclear'
+      : !verdicts.length || verdicts.includes(null) ? 'review-pending' : 'review-unclear';
+}
+
+function count(ids: readonly string[], servers: readonly Placement[] = []): CauseCount[] {
+  const tally = (xs: readonly string[]) => [...xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1]);
+  // the newest refusal shows the fleet as it is now
+  const detail = tally(servers.at(-1)?.skipped ?? []).slice(0, 3).map(([w, n]) => `${w} ${n}`).join(' · ');
+  return tally(ids).map(([id, n]) => ({ id, n, ...(id === 'no-server' && detail ? { detail } : {}) }));
+}
+
+export function gatherCauses(root: string, nowMs: number, p: StageCapacityPolicy, seen: { pregate: readonly string[]; pregateWhole: boolean; landed: Iterable<number> | null; tailSince: (path: string, bytes: number, since: number, keep?: (line: string) => boolean) => { rows: Row[]; covers: boolean } | null }): CauseCounts {
+  const since = nowMs - p.rates.windowH * 3_600_000; // not-policy: unit conversion
+  const inside = (r: Row) => { const at = Date.parse(String(r.at ?? '')); return at >= since && at <= nowMs; };
+  // a queued job is placed again on every dispatch, so the short tail holds the newest answer for each one that still waits
+  const placements = new Map<string, Placement>();
+  for (const r of seen.tailSince(join(root, 'gate-desk', 'events.jsonl'), Math.min(p.sources.deskTailBytes, 8_000_000), nowMs, l => l.includes('"ev":"placement"'))?.rows ?? []) // not-policy: about 40 minutes of dispatches
+    if (typeof r.key === 'string' && inside(r)) { placements.delete(r.key); placements.set(r.key, { chosen: !!r.chosen, skipped: Object.values((r.skipped ?? {}) as Record<string, unknown>).map(String) }); }
+  const io: CauseIo = {
+    placement: key => placements.get(key) ?? null,
+    job: key => {
+      try { const j = JSON.parse(readFileSync(join(root, 'gate-desk', 'jobs', `${key}.json`), 'utf8')) as { status?: string; result?: { rc?: unknown } }; return { status: String(j.status), rc: typeof j.result?.rc === 'number' ? j.result.rc : null }; }
+      catch { return null; }
+    },
+    review: (pr, head) => readReviewVerdictLive(root, pr, head),
+  };
+  const refused = [...placements.values()].filter(x => !x.chosen);
+  const train = seen.tailSince(join(root, 'land-graph', 'train.jsonl'), p.sources.trainTailBytes, since);
+  const list = readOpenPrSnapshotFile(root, snapshotTargetOf(resolveGhTarget(outputRepo(), liveGhTargetDeps())));
+  const open: OpenList | null = list && nowMs - list.fetchedAt <= p.sources.maxSnapshotAgeMin * 60_000 // not-policy: unit conversion
+    ? { at: list.fetchedAt, heads: new Map([...list.prs.map(x => [x.number, x.headRefOid] as const), ...(list.skipped ?? []).map(x => [x.number, null] as const)]) } : null;
+  const waits = parkedNow(train?.rows.filter(inside) ?? [], seen.landed ?? [], open);
+  const parked = count([...waits].map(([pr, w]) => parkCause(pr, w, open?.heads.get(pr) ?? null, io)), refused);
+  const gaps = [...(train && !train.covers ? ['열차 원장 일부만 읽음'] : []), ...(mayHoldEnded(waits, seen.landed, open) ? ['끝난 PR 이 섞였을 수 있음'] : [])];
+  const land = { counts: parked, ...(gaps.length ? { gap: gaps.join(', ') } : {}) };
+  const judge = [...readRefusalCache(agentHome(root, 'judge-butler')).values()].filter(r => inside({ at: r.at })).map(r => judgeCause(r.why, io));
+  return { pregate: { counts: count(seen.pregate.map(k => checkCause(k, io)), refused), ...(seen.pregateWhole ? {} : { gap: '검사 원장 일부만 읽음' }) }, judge: { counts: count(judge) }, train: land, land };
+}

@@ -132,7 +132,7 @@ export async function convergeSeatModelForSession(sessionId: string, deps: SeatM
     store = openStore(deps);
     let desired = store?.getDesired(seat);
     if (seat !== 'OP' && !desired?.model) return { kind: 'none' };
-    const directive = (require('../seat/model-by-difficulty.js') as typeof import('../seat/model-by-difficulty.js')).readSeatModelDirective(instanceRootOf(deps), seat);
+    const directive = (require('../seat/model-by-difficulty.js') as typeof import('../seat/model-by-difficulty.js')).applicableSeatModelDirective(instanceRootOf(deps), seat);
     let reasoningLevel: ReasoningLevel | undefined;
     if (seat === 'OP' && launchHolds.get(sessionId) !== (desired ? revKey(desired) : 'none')
         && (!directive || (desired && Date.parse(directive.at) <= Date.parse(desired.updatedAt)))) {

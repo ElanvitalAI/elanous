@@ -21,6 +21,16 @@
       "greenSince": "2026-12-22",
       "reason": "Edge: only a launcher-made OP/ branch is named."
     },
+    "supervisors/MISSION-PUSH-SCOPE-CARRIED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The switch was on at HQ from 14:15 and no mission on aws3, aws8 or aws9 had the text: nothing carried it there."
+    },
+    "supervisors/MISSION-PUSH-SCOPE-CARRIED-CODEX-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Edge: the owner's approval was about codex missions, so the new way opens for no other agent."
+    },
     "supervisors/MISSION-PUSH-SCOPE-COUNT": {
       "expect": "green",
       "greenSince": "2026-12-22",

@@ -22,7 +22,12 @@ export function staleOwners(ctx: WorkNextContext, root: string, version: string,
   marks: Record<string, string>, asking: ReadonlySet<string>): OwnerRelease[] {
   const roles = liveSeatRoles();
   const { policy } = ctx.pull;
-  if (handsUnknown(census) || roles.error || ctx.pull.error) return [];
+  if (handsUnknown(census)) {
+    // An unreadable hand pool breaks the policy's continuous absence window.
+    for (const key of Object.keys(marks)) if (key.startsWith(prefix)) delete marks[key];
+    return [];
+  }
+  if (roles.error || ctx.pull.error) return [];
   const grace = (policy.absentOwnerGraceMin ?? policy.writerLeaseMin) * 60_000;
   const cutoff = ctx.now - grace;
   const present = new Set([...asking, ...census.unobserved.map(u => u.seat)].map(canonSeat));

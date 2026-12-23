@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GEN3D-VIEWER-FILE-URL-REPAIR": {
+      "expect": "green",
+      "reason": "The shipped practice generator and helper load GLBs in a real browser.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

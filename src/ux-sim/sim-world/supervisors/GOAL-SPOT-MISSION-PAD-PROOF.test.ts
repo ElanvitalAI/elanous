@@ -6,8 +6,9 @@ import { join } from 'node:path';
 import { CODEX_LEASE_REMOTE_DIR, padMirrorProbe } from '../../../secret/codex-cli-mirror.js';
 import { acceptSpotSignal, spotDrain } from '../../../worker/spot-park.js';
 import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath } from '../../../worker/spot-checkpoint.js';
-import { missionParkScript, nodeCheckpoint, nodeExecution, nodeHarvest, nodePlace,
+import { nodeCheckpoint, nodeExecution, nodeHarvest, nodePlace,
   readCheckpointState, readLedger } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { missionParkScript } from '../../../kit/fleet-conductor/mission-copy-script.js';
 import { missionFact } from './GOAL-FLEET-COMMON-RESOURCE-CHECK-V2-PROOF.js';
 import { fleetResourceRoom, gatePlacement } from '../../../kit/gate-desk/placement.js';
 import { healMeasurements } from '../../../kit/host-readiness/capability.js';
@@ -51,7 +52,7 @@ test('GOAL-SPOT-MISSION-PAD-PROOF · busy local, spot before fixed, interruption
       drain, goingAway: h => drain(h)?.signal === 'interrupt',
       parkMission: (_host, _batch, id) => {
         writeFileSync(join(w.spot, 'dirty'), id);
-        execFileSync('sh', ['-c', missionParkScript(id, checkpoint.capsule.refPrefix)], { cwd: w.spot });
+        execFileSync('sh', ['-c', missionParkScript(id, checkpoint, true)], { cwd: w.spot });
         return true;
       },
       cancelMission: (_h, batch) => { cancelled.push(batch); return true; },

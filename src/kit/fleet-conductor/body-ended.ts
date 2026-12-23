@@ -13,19 +13,20 @@ import { appendTriggerEvent, triggerEventLedgerPath } from '../../loops/trigger-
 export const BODY_ENDED_TOPIC = 'fleet.body-ended';
 export interface PlacedBody { readonly id: string; readonly host: string; readonly state: string; readonly missionId?: string | null; readonly executionPath?: string; readonly gateway?: unknown; readonly adopted?: { readonly endedAt?: string } }
 
-/** One shell read per host: prints the id of every listed batch that left its end mark. A mission whose number HQ does not know yet is
+/** One shell read per host: prints the id of every listed batch that left its end mark, and how many seconds old the mark is by that host's
+ *  own clock (a launch that died without one has no age). A mission whose number HQ does not know yet is
  *  named by its receipt; with no receipt either, a launch whose process is gone has ended (the rule readMission applies). */
 export function endedScript(rows: readonly PlacedBody[], workOf: (id: string) => string): string {
   return rows.map(b => {
-    const w = workOf(b.id);
+    const w = workOf(b.id), old = (file: string) => `$(( $(date +%s) - $(date -r ${file} +%s) ))`;
     // A supervisor's mission the conductor took over has no execution path in its row, only its number.
-    if (b.executionPath !== 'mission' && !b.missionId && !b.adopted) return `if [ -f ${w}/batch.rc ]; then echo ${b.id}; fi`;
+    if (b.executionPath !== 'mission' && !b.missionId && !b.adopted) return `if [ -f ${w}/batch.rc ]; then echo ${b.id} ${old(`${w}/batch.rc`)}; fi`;
     return `m='${b.missionId ?? ''}'; e=; [ -n "$m" ] || m=$(sed -n 's/.*"missionId": *"\\([0-9a-fA-F-]*\\)".*/\\1/p' ${w}/receipt.json 2>/dev/null | head -n 1)
-if [ -e ${w}/failed ]; then e=1
-elif [ -n "$m" ]; then grep -Eq '"status": *"(done|completed|cancelled|failed)"' "$HOME/.elanous/agent-missions/$m.json" 2>/dev/null && e=1
-elif [ -s ${w}/launch.pid ]; then p=$(cat ${w}/launch.pid); case "$p" in *[!0-9]*|'') ;; *) kill -0 "$p" 2>/dev/null || [ -s ${w}/receipt.json ] || e=1 ;; esac
+if [ -e ${w}/failed ]; then e=${old(`${w}/failed`)}
+elif [ -n "$m" ]; then grep -Eq '"status": *"(done|completed|cancelled|failed)"' "$HOME/.elanous/agent-missions/$m.json" 2>/dev/null && e=${old('"$HOME/.elanous/agent-missions/$m.json"')}
+elif [ -s ${w}/launch.pid ]; then p=$(cat ${w}/launch.pid); case "$p" in *[!0-9]*|'') ;; *) kill -0 "$p" 2>/dev/null || [ -s ${w}/receipt.json ] || e=' ' ;; esac
 fi
-[ -z "$e" ] || echo ${b.id}`;
+[ -z "$e" ] || echo ${b.id} $e`;
   }).join('\n');
 }
 

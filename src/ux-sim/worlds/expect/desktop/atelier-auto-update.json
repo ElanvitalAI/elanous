@@ -1,6 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/ATELIER-AUTO-UPDATE": { "expect": "green", "reason": "Signed upgrade, refusal receipts, retry and independent Windows feeds.", "greenSince": "2026-12-16" }
-  }
-}

@@ -9,3 +9,13 @@ scenarios:
     module: src/ux-sim/sim-world/gate-host/desk-collect-finished.ts
   - id: DESK-COLLECT-FINISHED-CLAIMED
     module: src/ux-sim/sim-world/gate-host/desk-collect-finished.ts
+  - id: DESK-ASKS-RUNNING-ONCE
+    module: src/ux-sim/sim-world/gate-host/desk-collect-finished.ts
+  - id: DESK-STARTS-IN-GROUPS
+    module: src/ux-sim/sim-world/gate-host/desk-collect-finished.ts
+  - id: DESK-PLACES-EVERY-PASS
+    module: src/ux-sim/sim-world/gate-host/desk-collect-finished.ts
+  - id: DESK-REFILLS-AFTER-COLLECT
+    module: src/ux-sim/sim-world/gate-host/desk-collect-finished.ts
+  - id: DESK-LANE-CAP-FROM-LEDGER
+    module: src/ux-sim/sim-world/gate-host/desk-collect-finished.ts

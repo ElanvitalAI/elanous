@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-FINDING-LATER-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-23 JUDGE-FINDING-LATER-REPAIR",
+      "reason": "A core finding that was open when its cell landed closes only when a later landed and reviewed repair is named, and a scene passes on main and turns red after the fix lines of that finding alone are undone. Security findings, unrelated changes and whole-change undo close nothing."
+    }
+  }
+}

@@ -34,7 +34,9 @@ export function decideJudgeStage(inputs: JudgeStageInputs, at: string, previousF
     cacheHitRatio: inputs.cacheHitRatio === null || !Number.isFinite(inputs.cacheHitRatio) ? null : Math.min(1, Math.max(0, inputs.cacheHitRatio)) };
   const demand = i.waitingCells + i.evidenceBacklog;
   const k = Math.max(1, Math.min(policy('k_max'), Math.ceil(demand / policy('cells_per_shard'))));
-  const work = i.evidenceBacklog + Math.ceil(i.waitingCells * (1 - (i.cacheHitRatio ?? 0)));
+  // A cached PR fact saves a fact read, not the scene run a waiting cell still needs: with every fact cached, waiting cells asked for
+  // no body at all (12-23: 52 waiting, ratio 1, 0 bodies). Bodies follow the whole queue.
+  const work = demand;
   const wanted = Math.min(policy('body_max'), Math.ceil(work / policy('work_per_body')));
   const capacity = i.availableBodies + i.busyBodies;
   const bodyLimit = Math.min(capacity, wanted);

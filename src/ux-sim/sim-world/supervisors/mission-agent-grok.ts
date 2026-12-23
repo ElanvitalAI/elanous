@@ -12,6 +12,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { createMissionOutStore, createProcessAgentRunner, GROK_MISSION_ARGS, runMissionOutWorker } from '../../../agent-mission/mission-out.js';
+import { missionBodyReady, nextMissionBody } from '../../../agent-mission/mission-body.js';
 import { simWorldFailure, type SimWorldScenario, type SimWorldScenarioOutcome } from '../types.js';
 
 interface Launch { command: string; args: readonly string[]; env: NodeJS.ProcessEnv; stdin: string }
@@ -66,10 +67,52 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (launch.env.HOME !== home) return fail('the child keeps the host HOME (the login lives there)', launch.env.HOME);
       if (result.code !== 0) return fail('a clean grok run exits 0', result.code);
 
-      // 3. the worker finishes it through the same store contract as codex/claude
-      const job = store.create({ agent: 'grok', prompt: 'say hi', cwd: root, outputPath: join(root, 'job.tmp'), targetOutputPath: join(root, 'job.md') });
+      // 3. usage cap exclusion (E1) + within-cap selection & worker completion (U1)
+      const binDir = join(root, 'bin');
+      mkdirSync(binDir, { recursive: true });
+      writeFileSync(join(binDir, 'grok'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const readyEnv = { ...baseEnv, PATH: `${binDir}:${baseEnv.PATH}` };
+      const statusDir = join(root, 'status');
+      mkdirSync(statusDir, { recursive: true });
+      const writeUsage = (grokUsed: number) => writeFileSync(join(statusDir, 'llm-usage.json'), JSON.stringify({
+        ts: Date.now(),
+        accounts: [
+          { provider: 'grok', account: 'default', usedPercent: grokUsed, status: 'ok' },
+          { provider: 'agy', account: 'default', usedPercent: 10, status: 'ok' },
+        ],
+      }));
+      const prevStateDir = process.env.ELANOUS_STATE_DIR;
+      process.env.ELANOUS_STATE_DIR = root;
+      let pickedAgent: 'grok' | 'claude' | 'codex' | 'agy' | 'subagent' | 'acp-hq-relay' = 'grok';
+      try {
+        const chain = [
+          { id: 'mission-grok', provider: 'grok', model: 'grok', signin: null, accounts: ['default'], billing: 'subscription' as const },
+          { id: 'mission-agy', provider: 'agy', model: 'gemini', signin: null, accounts: ['default'], billing: 'subscription' as const },
+        ];
+        const checkReady = async (b: { agent: string }) => b.agent === 'grok' ? missionBodyReady(root, { agent: 'grok' }, readyEnv) : { ok: true as const };
+        writeUsage(95);
+        const overCap = await nextMissionBody(root, [], { env: readyEnv, chain, ready: checkReady });
+        if (!overCap.ok || overCap.body.agent !== 'agy') {
+          return fail('grok over usage cap must be excluded from mission selection', overCap);
+        }
+        const grokOnlyOverCap = await nextMissionBody(root, [], { env: readyEnv, chain: [chain[0]!], ready: checkReady });
+        if (grokOnlyOverCap.ok) {
+          return fail('grok over usage cap must be refused when no other body exists', grokOnlyOverCap);
+        }
+        writeUsage(10);
+        const underCap = await nextMissionBody(root, [], { env: readyEnv, chain: [chain[0]!], ready: checkReady });
+        if (!underCap.ok || underCap.body.agent !== 'grok') {
+          return fail('grok within usage cap must be selected for mission execution', underCap);
+        }
+        pickedAgent = underCap.body.agent;
+      } finally {
+        if (prevStateDir === undefined) delete process.env.ELANOUS_STATE_DIR;
+        else process.env.ELANOUS_STATE_DIR = prevStateDir;
+      }
+
+      const job = store.create({ agent: pickedAgent, prompt: 'say hi', cwd: root, outputPath: join(root, 'job.tmp'), targetOutputPath: join(root, 'job.md') });
       const runner = createProcessAgentRunner(root, scriptedSpawn([], () => writeFileSync(job.outputPath, 'hi from grok')), baseEnv);
-      await runMissionOutWorker(root, job.missionId, runner, { bodyOrder: () => ['grok'] });
+      await runMissionOutWorker(root, job.missionId, runner, { bodyOrder: () => [pickedAgent] });
       const done = store.read(job.missionId);
       if (done?.status !== 'completed') return fail('the grok mission completes', done?.status);
       const finals = store.replies(job.missionId).filter(e => e.done);

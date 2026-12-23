@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/IMMUNE-STALE-CLAMP-HEAL": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Live guardian recovery prunes an expired stage clamp."
+    }
+  }
+}

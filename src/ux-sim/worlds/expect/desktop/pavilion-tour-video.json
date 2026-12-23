@@ -1,7 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/PAVILION-TOUR-VIDEO": { "expect": "green", "reason": "Higgsfield fixture saves one 12-second MP4 and the file is available for export.", "greenSince": "2026-12-14" },
-    "desktop/PAVILION-TOUR-VIDEO-EDGES": { "expect": "green", "reason": "PNG fallback, provider failure, seat refusal and duration clamp.", "greenSince": "2026-12-14" }
-  }
-}

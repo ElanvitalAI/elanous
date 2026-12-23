@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/MULTIOS-GUESTS-SIDE-BY-SIDE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The office entry runs owned guests within capacity and preserves partial results, stop and suspension."
+    }
+  }
+}

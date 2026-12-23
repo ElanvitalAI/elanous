@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SAME-RED-TEST-TWICE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A body that breaks a test it had repaired hands its saved work to another brain, and two brains with the same test become a repair item."
+    }
+  }
+}

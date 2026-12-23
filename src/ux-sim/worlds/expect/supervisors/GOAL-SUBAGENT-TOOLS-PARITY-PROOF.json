@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SUBAGENT-TOOLS-PARITY-PROOF": {
+      "expect": "green",
+      "reason": "Production subagent tool dispatch preserves workspace effects, service results and policy failures.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/SUBAGENT-TOOLS-PARITY-MCP-DENIED": {
+      "expect": "green",
+      "reason": "Production subagent tool dispatch preserves workspace effects, service results and policy failures.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/SUBAGENT-TOOLS-PARITY-BROWSER-ERROR": {
+      "expect": "green",
+      "reason": "Production subagent tool dispatch preserves workspace effects, service results and policy failures.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -42,6 +42,7 @@ test('an install that failed is still a failure, and markers come and go when th
   const seen: string[][] = [];
   const r = await rail(async host => { await Bun.sleep(50); seen.push([...installingHosts(root)].sort()); return host === 'far' ? { ok: false, detail: 'no disk' } : { ok: true }; });
   expect(r.row.failedHosts).toEqual([{ host: 'far', detail: 'no disk' }]);
+  expect([...r.row.installedHosts!].sort()).toEqual(['near', 'side']); // the canary runs on these only
   expect(seen[0]).toEqual(['far', 'hq', 'near', 'side']);
   expect([...installingHosts(root)]).toEqual([]);
 });

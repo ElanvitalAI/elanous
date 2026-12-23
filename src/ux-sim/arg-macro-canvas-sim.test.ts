@@ -119,6 +119,11 @@ test('ARG and macrophage follow the declared release canvas through append and s
     expect(source!.sequence).toBeLessThan(decision!.sequence);
 
     decideGraphApproval(scenario.canvas.graphId, scenario.canvas.runId, 'approved', 'sim-test', root);
+    const afterHeal = await runGraph(graphPath, { resumeRunId: scenario.canvas.runId,
+      input, eventBus: bus, deps: { root, runBash, releaseGraphEventAdapters: true }, quiet: true });
+    // WIN-AUTO-UPDATE-CHAIN-1218 (#46899): the release graph ends with an owner approval for the signed Windows upload.
+    expect(afterHeal.pending?.nodeId).toBe('approve-win-signed-upload');
+    decideGraphApproval(scenario.canvas.graphId, scenario.canvas.runId, 'approved', 'sim-test', root);
     const resumed = await runGraph(graphPath, { resumeRunId: scenario.canvas.runId,
       input, eventBus: bus, deps: { root, runBash, releaseGraphEventAdapters: true }, quiet: true });
     expect(resumed.runId).toBe(first.runId);

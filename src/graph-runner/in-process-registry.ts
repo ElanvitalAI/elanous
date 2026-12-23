@@ -211,6 +211,8 @@ export function defaultProductionInProcessHandlers(): InProcessHandlerRegistry {
     'ta-make': taMakeHandler,
     'classify-failure': classifyFailureHandler,
     'rail-canary': async ctx => (await import('../worker/rail-canary-nodes.js')).liveRailCanaryNode(ctx),
+    'spot-watch': async ctx => (await import('../res-graphs/spot-workers.js')).spotWatchStep('watch')(ctx),
+    'spot-watch-verify': async ctx => (await import('../res-graphs/spot-workers.js')).spotWatchStep('watch-verify')(ctx),
     // ELAN-ORGAN-AGGREGATE — graphs/units/aggregate.yaml (the organ captain's merge ⊕ consistency checks)
     'organ-aggregate': organAggregateHandler,
     // WEAVE-ORGAN-NODE — a weave node `call: organ:<id>@^1` (runner/organ-unit.ts · the live organ driver over boundary units)

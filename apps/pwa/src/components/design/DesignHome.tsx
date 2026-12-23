@@ -10,6 +10,7 @@
 // Stable ids: data-el="design.home" and design.home.* on every interactive part.
 // ⛔ Nothing here reads `window` during render (static export · hydration).
 
+import { randomId } from '@/lib/random-id';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useOptionalDaemon } from '@/components/providers/DaemonProvider';
@@ -18,6 +19,8 @@ import { pickFolderFromShell } from '@/lib/desktop-utilities';
 import { DESIGN_PROJECT_FOLDER_KEY, openDesignProjectFolder } from '@/lib/design/open-design-folder';
 import {
   createDesignBoard,
+  copyDesignProject,
+  createDesignBoardFromPrompt,
   designBoardHref,
   listDesignBoards,
   type DesignBoard,
@@ -27,6 +30,10 @@ import {
 } from '@/lib/design/design-boards-client';
 import { canvasHref } from '@/lib/design/board-flow-view';
 import { DesignThemeStart } from './DesignThemeStart';
+import { ComparisonGrid } from './DesignComparison';
+import { nextState, type OneLineState } from '@/lib/design/one-line-flow';
+import { runOneLine, type OneLineClient } from '@/lib/design/one-line-client';
+import { designRunCall, designRunEvent } from '@/lib/design/design-run-client';
 
 export type DesignHomeLang = 'ko' | 'en';
 
@@ -103,7 +110,7 @@ export const DESIGN_START_CARDS: readonly { readonly id: DesignStartCardId; read
   { id: 'canvas', emoji: '🎨', ko: '새 캔버스', en: 'New canvas', ready: true },
   { id: 'board', emoji: '🗺️', ko: '새 보드 (플로우)', en: 'New board (flow)', ready: true },
   { id: 'clone', emoji: '🌐', ko: '사이트 분석 가져오기', en: 'Import site analysis', ready: true },
-  { id: 'copy', emoji: '📋', ko: '기존 프로젝트 복사', en: 'Copy an existing project', ready: false },
+  { id: 'copy', emoji: '📋', ko: '기존 프로젝트 복사', en: 'Copy an existing project', ready: true },
   { id: 'figma', emoji: '🔄', ko: 'Figma 파일 열기', en: 'Open a Figma file', ready: false },
 ];
 
@@ -133,6 +140,7 @@ export function boardTitleFromPrompt(prompt: string): string {
 export type DesignHomeCreate =
   | { readonly state: 'idle' }
   | { readonly state: 'busy' }
+  | { readonly state: 'question'; readonly message: string }
   | { readonly state: 'done'; readonly id: string; readonly title: string; readonly href: string }
   | { readonly state: 'error'; readonly message: string };
 
@@ -143,13 +151,19 @@ export interface DesignHomeViewProps {
   readonly components?: readonly DesignComponentRow[];
   readonly reason: DesignBoardsListReason;
   readonly loading?: boolean;
+  readonly defaultSystemId?: string | null;
+  readonly accessError?: string;
   /** No daemon on this page: the prompt and the start cards are disabled (the reason line says why). */
   readonly offline?: boolean;
   readonly create?: DesignHomeCreate;
   /** Start in words → a new board titled by the line. */
   readonly onStart?: (prompt: string) => void;
+  readonly oneLine?: OneLineState;
+  readonly onMakeTwoVersions?: (prompt: string) => void;
+  readonly onChooseVersion?: (id: string) => void;
   /** A ready start card. */
   readonly onCard?: (id: DesignStartCardId) => void;
+  readonly onCopy?: (boardId: string) => void;
   /** «Start from a theme» block (the themes come from the daemon's 52 systems · see DesignThemeStart). */
   readonly themes?: ReactNode;
   readonly siteImport?: ReactNode;
@@ -166,7 +180,7 @@ export function needsProjectFolder(reason: DesignBoardsListReason): boolean {
 }
 
 /** Pure view — tests and the sim scene render it with real rows. */
-export function DesignHomeView({ lang = 'ko', boards, components = [], reason, loading = false, offline = false, create = { state: 'idle' }, onStart, onCard, themes, siteImport, onOpenFolder, openingFolder = false, openFolderError = null }: DesignHomeViewProps) {
+export function DesignHomeView({ lang = 'ko', boards, components = [], reason, defaultSystemId, accessError, loading = false, offline = false, create = { state: 'idle' }, onStart, oneLine = { at: 'idle' }, onMakeTwoVersions, onChooseVersion, onCard, onCopy, themes, siteImport, onOpenFolder, openingFolder = false, openFolderError = null }: DesignHomeViewProps) {
   const w = DESIGN_HOME_WORDS[lang];
   const [prompt, setPrompt] = useState('');
   // No project folder yet: starting would fail (there is nowhere to save) — the «폴더 열기» line below is the way in.
@@ -179,6 +193,8 @@ export function DesignHomeView({ lang = 'ko', boards, components = [], reason, l
     <div data-el="design.home" className="mx-auto max-w-5xl space-y-8 px-6 py-8">
       <section className="space-y-4">
         <h1 data-el="design.home.title" className="text-2xl font-semibold tracking-tight">{w.title}</h1>
+        {defaultSystemId && <p data-el="design.home.space-default">Space default design system: {defaultSystemId}</p>}
+        {accessError && <p role="alert" data-el="design.home.space-error">{accessError}</p>}
         <form
           data-el="design.home.prompt"
           className="flex items-center gap-2 rounded-xl border border-border bg-card px-4 py-2"
@@ -202,6 +218,26 @@ export function DesignHomeView({ lang = 'ko', boards, components = [], reason, l
             {w.send}
           </button>
         </form>
+        {create.state === 'question' && (
+          <p data-el="design.home.question" role="status" className="rounded-xl border border-border bg-card p-4 text-sm">{create.message}</p>
+        )}
+        <button type="button" data-el="design.home.make-two" className="rounded border px-4 py-2 text-sm disabled:opacity-50"
+          disabled={busy || loading || reason !== null || !prompt.trim() || !onMakeTwoVersions || oneLine.at === 'working' || oneLine.at === 'compare'}
+          onClick={() => onMakeTwoVersions?.(prompt.trim())}>Make two versions</button>
+        {(offline || reason === 'offline') ? <p>Connect to the app to make two versions.</p>
+          : needsProjectFolder(reason) ? <p>Open a project folder to make two versions.</p>
+          : reason === 'unreadable' ? <p>The project could not be read. Open it again.</p>
+          : !onMakeTwoVersions ? <p>Making two versions is not available yet.</p> : null}
+        {oneLine.at === 'working' && <p data-el="design.home.one-line.progress" role="status">{oneLine.step}</p>}
+        {oneLine.at === 'needs-human' && <div data-el="design.home.one-line.needs-human" role="alert"><p>{oneLine.what}</p><p>{oneLine.next}</p></div>}
+        {oneLine.at === 'compare' && <ComparisonGrid dataEl="design.home.one-line.compare">
+          {oneLine.options.map(option => <article key={option.id} className="rounded border p-3"><h3>{option.title}</h3><p>{option.preview}</p>
+            <button type="button" disabled={!onChooseVersion} onClick={() => onChooseVersion?.(option.id)}>Choose</button></article>)}
+        </ComparisonGrid>}
+        {oneLine.at === 'link' && <div data-el="design.home.one-line.link" className="rounded border p-3">
+          {/^(https?:\/\/|\/(?!\/))/i.test(oneLine.url) ? <a href={oneLine.url}>{oneLine.url}</a> : <span>{oneLine.url}</span>}
+          <p>Ends: {oneLine.endsAt}</p>
+        </div>}
         <ul data-el="design.home.start" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           {DESIGN_START_CARDS.map((card) => (
             <li key={card.id}>
@@ -276,6 +312,8 @@ export function DesignHomeView({ lang = 'ko', boards, components = [], reason, l
                     {board.device} · {board.frameCount} {w.frames} · {board.stepCount} {w.steps} · {localDay(board.updatedAt)}
                   </span>
                 </Link>
+                <Link href={`${designBoardHref(board.id)}#palette` as never} data-el={`design.home.palette.${board.id}`} className="text-sm underline">Theme and palette</Link>
+                <button type="button" data-el={`design.home.copy.${board.id}`} disabled={busy || !onCopy} onClick={() => onCopy?.(board.id)} className="mt-2 rounded-md border border-border px-3 py-1 text-sm">Copy project</button>
               </li>
             ))}
           </ul>
@@ -311,10 +349,10 @@ export function DesignHomeView({ lang = 'ko', boards, components = [], reason, l
 }
 
 /** The home's list state from the daemon — the one read the live container and the sim scene both use. */
-export async function loadDesignHomeState(client: Parameters<typeof listDesignBoards>[0] | null): Promise<{ boards: readonly DesignBoardRow[]; components: readonly DesignComponentRow[]; reason: DesignBoardsListReason }> {
+export async function loadDesignHomeState(client: Parameters<typeof listDesignBoards>[0] | null, homeOperationId?: string): Promise<{ boards: readonly DesignBoardRow[]; components: readonly DesignComponentRow[]; reason: DesignBoardsListReason; defaultSystemId?: string | null; accessError?: string }> {
   if (!client) return { boards: [], components: [], reason: 'offline' };
-  const got = await listDesignBoards(client);
-  return { boards: got.boards, components: got.components, reason: got.reason };
+  const got = await listDesignBoards(client, undefined, homeOperationId);
+  return { boards: got.boards, components: got.components, reason: got.reason, ...(got.defaultSystemId ? { defaultSystemId: got.defaultSystemId } : {}), ...(got.accessError ? { accessError: got.accessError } : {}) };
 }
 
 /** Live container: lists the project's boards and creates new ones through the daemon. */
@@ -324,22 +362,85 @@ export function DesignHome({ lang = 'ko' }: { readonly lang?: DesignHomeLang }) 
   const desktop = useIsDesktopApp();
   const [openingFolder, setOpeningFolder] = useState(false);
   const [openFolderError, setOpenFolderError] = useState<string | null>(null);
-  const [list, setList] = useState<{ boards: readonly DesignBoardRow[]; components: readonly DesignComponentRow[]; reason: DesignBoardsListReason; loading: boolean }>(
+  const [list, setList] = useState<{ boards: readonly DesignBoardRow[]; components: readonly DesignComponentRow[]; reason: DesignBoardsListReason; loading: boolean; defaultSystemId?: string | null; accessError?: string }>(
     { boards: [], components: [], reason: client ? null : 'offline', loading: !!client },
   );
   const [create, setCreate] = useState<DesignHomeCreate>({ state: 'idle' });
-  const asked = useRef(0);
-  const [showSiteImport, setShowSiteImport] = useState(false);
-  const w = DESIGN_HOME_WORDS[lang];
+  const [oneLine, setOneLine] = useState<OneLineState>({ at: 'idle' });
+  const oneLineBusy = useRef(false);
+  const oneLineAbort = useRef<AbortController | null>(null);
+  const storageKey = 'design.one-line.run';
+  const homeOperationId = useRef<string | null>(null);
 
+  const asked = useRef(0);
   const reload = useCallback(() => {
     if (!client) return;
     const ticket = ++asked.current;
-    void loadDesignHomeState(client).then((got) => {
-      if (ticket === asked.current) setList({ boards: got.boards, components: got.components, reason: got.reason, loading: false });
+    homeOperationId.current ??= randomId();
+    void loadDesignHomeState(client, homeOperationId.current).then((got) => {
+      if (ticket === asked.current) setList({ ...got, loading: false });
     });
   }, [client]);
   useEffect(reload, [reload]);
+
+  const runDesign = useCallback(async (say: string, resume?: string, choice?: string) => {
+    if (!client || oneLineBusy.current) return;
+    oneLineBusy.current = true;
+    const controller = new AbortController();
+    oneLineAbort.current = controller;
+    let pendingChoice = choice;
+    const api: OneLineClient = {
+      start: async text => {
+        const made = await createDesignBoard(client, { title: boardTitleFromPrompt(text) });
+        if (!made.ok) throw new Error(made.reason);
+        reload();
+        const run = await designRunCall(client, made.board.id, { action: 'one-line-start', ask: text }, controller.signal);
+        const runId = `${made.board.id}/${run.runId}`;
+        if (!controller.signal.aborted) {
+          try { sessionStorage.setItem(storageKey, runId); } catch { /* storage unavailable */ }
+        }
+        return { runId };
+      },
+      state: async key => {
+        const at = key.indexOf('/'), boardId = key.slice(0, at), runId = key.slice(at + 1);
+        const pick = pendingChoice === 'A' || pendingChoice === 'B' ? pendingChoice : undefined;
+        pendingChoice = undefined;
+        const run = await designRunCall(client, boardId, pick ? { action: 'one-line-pick', runId, choice: pick } : { action: 'one-line-state', runId }, controller.signal);
+        return designRunEvent(key, run, designBoardHref(boardId));
+      },
+    };
+    try {
+      // Two drafts by a model take minutes, not seconds: ten minutes, then one card that says what to do.
+      const result = await runOneLine(say, api, setOneLine, { signal: controller.signal, pollMs: 1000, giveUpMs: 600000, resume });
+      if (!controller.signal.aborted && (result.at === 'link' || result.at === 'needs-human')) {
+        try { sessionStorage.removeItem(storageKey); } catch { /* storage unavailable */ }
+      }
+    } finally { controller.abort(); if (oneLineAbort.current === controller) { oneLineAbort.current = null; oneLineBusy.current = false; } }
+  }, [client, reload]);
+
+  useEffect(() => {
+    if (!client) return;
+    let runId: string | null = null;
+    try { runId = sessionStorage.getItem(storageKey); } catch { /* storage unavailable */ }
+    if (runId) void runDesign('', runId);
+    return () => { oneLineAbort.current?.abort(); oneLineAbort.current = null; oneLineBusy.current = false; };
+  }, [client, runDesign]);
+
+  const chooseVersion = (id: string) => {
+    if (oneLine.at !== 'compare' || oneLineBusy.current || !oneLine.options.some(option => option.id === id)) return;
+    setOneLine(nextState(oneLine, { kind: 'choose', id }));
+    void runDesign('', oneLine.runId, id);
+  };
+  const [showSiteImport, setShowSiteImport] = useState(false);
+  const w = DESIGN_HOME_WORDS[lang];
+
+  const copy = async (boardId: string) => {
+    if (!client) return;
+    setCreate({ state: 'busy' });
+    const result = await copyDesignProject(client, boardId);
+    if (!result.ok) { setCreate({ state: 'error', message: result.reason }); return; }
+    window.location.assign(`/design?project=${encodeURIComponent(result.projectId)}`);
+  };
 
   const make = async (title: string, canvas = false) => {
     if (!client) return;
@@ -353,6 +454,24 @@ export function DesignHome({ lang = 'ko' }: { readonly lang?: DesignHomeLang }) 
     } else {
       const reason = DESIGN_HOME_WORDS[lang].reason[made.reason as keyof typeof DESIGN_HOME_WORDS.ko.reason];
       setCreate({ state: 'error', message: reason ?? made.errors?.join('; ') ?? made.reason });
+    }
+  };
+
+  const startPrompt = async (prompt: string) => {
+    if (!client) return;
+    setCreate({ state: 'busy' });
+    const result = await createDesignBoardFromPrompt(client, prompt);
+    if (!result.ok && result.reason === 'no-llm') {
+      await make(boardTitleFromPrompt(prompt));
+      return;
+    }
+    if (!result.ok) {
+      setCreate({ state: 'error', message: result.errors?.join('; ') ?? result.reason });
+    } else if ('question' in result) {
+      setCreate({ state: 'question', message: result.question });
+    } else {
+      setCreate({ state: 'done', id: result.board.id, title: result.board.title, href: designBoardHref(result.board.id) });
+      reload();
     }
   };
 
@@ -396,6 +515,8 @@ export function DesignHome({ lang = 'ko' }: { readonly lang?: DesignHomeLang }) 
 
   return (
     <DesignHomeView
+      defaultSystemId={list.defaultSystemId}
+      accessError={list.accessError}
       lang={lang}
       boards={list.boards}
       components={list.components}
@@ -403,9 +524,18 @@ export function DesignHome({ lang = 'ko' }: { readonly lang?: DesignHomeLang }) 
       loading={list.loading}
       offline={!client}
       create={create}
-      onStart={(prompt) => void make(boardTitleFromPrompt(prompt))}
+      onStart={(prompt) => void startPrompt(prompt)}
+      oneLine={oneLine}
+      onMakeTwoVersions={client ? (prompt) => void runDesign(prompt) : undefined}
+      onChooseVersion={chooseVersion}
       onCard={(id) => {
         if (id === 'clone') setShowSiteImport(true);
+        // The copy is of the open project: all its boards and its design system.
+        if (id === 'copy') {
+          const board = list.boards[0];
+          if (board) void copy(board.id);
+          else setCreate({ state: 'error', message: lang === 'ko' ? '복사할 보드가 없습니다. 보드를 먼저 만드세요.' : 'There is no board to copy yet. Make a board first.' });
+        }
         if (id === 'board') void make(lang === 'ko' ? '새 보드' : 'New board');
         if (id === 'canvas') void make(lang === 'ko' ? '새 캔버스' : 'New canvas', true);
       }}
@@ -432,6 +562,7 @@ export function DesignHome({ lang = 'ko' }: { readonly lang?: DesignHomeLang }) 
           </fieldset>
         </form>
       )}
+      onCopy={(id) => void copy(id)}
       themes={<DesignThemeStart />}
       {...(desktop && client ? { onOpenFolder: () => void openFolder() } : {})}
       openingFolder={openingFolder}

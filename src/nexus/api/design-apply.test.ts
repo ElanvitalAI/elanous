@@ -60,6 +60,34 @@ async function preview() {
   return card;
 }
 
+test('rereads an anchored radius through the real board API without writing', async () => {
+  const css = '.send { border-radius: 24px; }\n';
+  writeFileSync(join(project, 'mapped.css'), css);
+  const response = await post({ action: 'reread', dataEl: 'chat.send' });
+  expect(response.status).toBe(200);
+  const body = await response.json() as { board: { frames: Array<{ layers: Array<{ style: { radius: number } }> }> } };
+  expect(body.board.frames[0]!.layers[0]!.style.radius).toBe(24);
+  expect(readFileSync(join(project, 'mapped.css'), 'utf8')).toBe(css);
+  expect((await post({ action: 'reread', dataEl: 'chat.other' })).status).toBe(422);
+  expect((await post({ action: 'reread', dataEl: 'chat.linked' })).status).toBe(422);
+  writeFileSync(join(project, 'mapped.css'), '.send { border-radius: var(--radius); }\n');
+  expect((await post({ action: 'reread', dataEl: 'chat.send' })).status).toBe(422);
+});
+
+test('a reviewed CSS patch can be applied once and stale cards never write', async () => {
+  const card = await preview();
+  const response = await post({ action: 'apply', id: card.id });
+  expect(await response.json()).toEqual({ ok: true, status: 'applied' });
+  expect(readFileSync(join(project, 'mapped.css'), 'utf8')).toBe(after);
+  expect((await post({ action: 'apply', id: card.id })).status).toBe(409);
+  writeFileSync(join(project, 'mapped.css'), before);
+  const stale = await preview();
+  const external = '.send { background: green; }\n';
+  writeFileSync(join(project, 'mapped.css'), external);
+  expect((await post({ action: 'apply', id: stale.id })).status).toBe(409);
+  expect(readFileSync(join(project, 'mapped.css'), 'utf8')).toBe(external);
+});
+
 test('concurrent approvals publish one harness-loadable goal for the exact reviewed patch', async () => {
   const card = await preview();
   const decision = { action: 'approve', id: card.id };

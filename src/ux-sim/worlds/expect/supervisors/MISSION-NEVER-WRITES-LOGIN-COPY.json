@@ -1,0 +1,1 @@
+{ "schema": 1, "entries": { "supervisors/MISSION-NEVER-WRITES-LOGIN-COPY": { "expect": "green", "greenSince": "MISSION-NEVER-WRITES-LOGIN-COPY", "reason": "Mission installers preserve the host login list while isolated homes remain usable." } } }

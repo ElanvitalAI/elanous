@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-STALL-REACHES-RUN-DOCTOR": {
+      "expect": "green",
+      "reason": "Failed hand stall repairs alert RUN-DOCTOR (not COS/OP) once per hand per day, plus one extra mail when 24h restarts exceed restarts_per_day_max.",
+      "greenSince": "2026-12-23 HAND-STALL-REACHES-RUN-DOCTOR"
+    }
+  }
+}

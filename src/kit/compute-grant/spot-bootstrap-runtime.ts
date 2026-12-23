@@ -1,5 +1,6 @@
 import { spawnElanousSync } from '../../instance/spawn-elanous.js';
-import { mkdtempSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
+import { mkdtempSync, rmSync, statfsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { bootstrapPolicy, validateLeases, type RuntimeLease } from './spot-bootstrap.js';
 
@@ -14,24 +15,34 @@ export function activateSpotLeases(leases: RuntimeLease[], until: number) {
     for (const [key, value] of Object.entries(old)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
   };
   try {
-    writeFileSync(home + '/auth.json', JSON.stringify({ auth_mode: 'chatgpt', tokens: {
-      access_token: leases.find(l => l.scope === 'codex-mirror')!.token, refresh_token: '' } }), { mode: 0o600 });
     process.env.CODEX_HOME = home;
     process.env.GH_TOKEN = leases.find(l => l.scope === 'github-read')!.token;
     return close;
   } catch { close(); throw Error('Credential activation failed'); }
 }
-export function spotRuntimeReady() {
+export function spotRuntimeReady(run = executeRuntimeCommand) {
   const p = bootstrapPolicy();
-  const installed = spawnElanousSync(['--version'], { executable: 'eln', encoding: 'utf8', timeout: 10000 });
-  if (installed.status !== 0 || !String(installed.stdout).trim().split(/\s+/).includes(p.pins.eln)) throw Error('Runtime pin mismatch');
-  if (spawnElanousSync(['mission', 'run', '--help'], { executable: 'eln', stdio: 'ignore', timeout: 10000 }).status !== 0)
-    throw Error('Mission readiness failed');
+  const installed = run('eln', ['--version']);
+  if (installed.status !== 0 || !installed.stdout.trim().split(/\s+/).includes(p.pins.eln)) throw Error('Runtime pin mismatch');
+  if (run('eln', ['mission', 'run', '--help']).status !== 0) throw Error('Mission readiness failed');
   for (const [cmd, pin] of Object.entries({ bun: p.pins.bun, codex: p.pins.codex })) {
-    const result = spawnSync(cmd, ['--version'], { encoding: 'utf8', timeout: 10000 });
+    const result = run(cmd, ['--version']);
     if (result.status !== 0 || !result.stdout.trim().split(/\s+/).includes(pin)) throw Error('Runtime pin mismatch');
   }
-  for (const [cmd, ...args] of [['codex', 'login', 'status'], ['gh', 'auth', 'status']]) {
-    if (spawnSync(cmd!, args, { stdio: 'ignore', timeout: 10000 }).status !== 0) throw Error('Credential readiness failed');
+  if (run('gh', ['auth', 'status']).status !== 0) throw Error('Credential readiness failed');
+}
+
+function executeRuntimeCommand(cmd: string, args: string[]) {
+  const options = { encoding: 'utf8' as const, timeout: 10000 };
+  if (cmd === 'eln') {
+    const result = spawnElanousSync(args, { ...options, executable: cmd });
+    return { status: result.status, stdout: String(result.stdout ?? '') };
   }
+  if (cmd === 'gh') {
+    const result = runGhCliWithResult(args, { timeoutMs: options.timeout });
+    return { status: result.exitCode, stdout: '' };
+  }
+  const result = cmd === 'bun' ? spawnSync('bun', args, options)
+    : cmd === 'codex' ? spawnSync('codex', args, options) : null;
+  return { status: result?.status ?? null, stdout: String(result?.stdout ?? '') };
 }

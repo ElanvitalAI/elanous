@@ -15,6 +15,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = modes.map(mode => 
     const world = parse(readFileSync(join(import.meta.dir, 'capsule-spot-union.facts.yaml'), 'utf8')) as {
       hosts: string[]; captain: string; bodies: string[]; brain: string; base: string; branch: string; prUrl: string;
     };
+    if (mode === 'PROOF') world.hosts = world.hosts.slice(0, 2);
     let head = world.base, serial = 0, prs = 0, lands = 0, checks = 0, attempts = 0, faulted = false, fenced = false, clock = 0, lost = '';
     const deliveries = new Map<string, string>(), heads = new Set([world.base]);
     const calls: string[][] = [], hosts = new Set<string>(), brains: string[] = [];

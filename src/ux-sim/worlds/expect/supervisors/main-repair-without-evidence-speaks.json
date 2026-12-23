@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-REPAIR-WITHOUT-EVIDENCE-SPEAKS": {
+      "expect": "green",
+      "greenSince": "2026-12-23 MAIN-REPAIR-WITHOUT-EVIDENCE-SPEAKS",
+      "reason": "Manual main repairs carry named evidence or explain a missing test once."
+    }
+  }
+}

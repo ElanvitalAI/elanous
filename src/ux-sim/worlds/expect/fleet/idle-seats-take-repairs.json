@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/IDLE-SEATS-ONLY-REPAIRS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "With only repairs in the queue all six seats are filled at a share of two. The hosts are synthetic."
+    },
+    "fleet/IDLE-SEATS-MIXED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "With other work in the queue two repairs and four cells start. The hosts are synthetic."
+    },
+    "fleet/IDLE-SEATS-SHARE-COMES-BACK": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "After a lent tick three freed seats go to new cells. The hosts are synthetic."
+    },
+    "fleet/IDLE-SEATS-SILENT-HOST-LAST": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A host that gave no answer before the turn is asked and used after the five others. The answers are synthetic."
+    },
+    "fleet/IDLE-SEATS-ONE-CONNECTION": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The goal list arrives whole over one connection, and a host that is away is reported as not started. ssh is a stand-in and the body start is left out."
+    },
+    "fleet/IDLE-SEATS-LENDING-OFF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "With lend_max 0 the six seats take the share of two, with 1 they take three. The hosts are synthetic."
+    },
+    "fleet/IDLE-SEATS-ASKS-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The shipped placement node asks no room question twice between two starts and sees a seat that went away. The hosts are given."
+    },
+    "fleet/IDLE-SEATS-ONE-SEAT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A host whose machine has one seat gets one body, and the cap of the pass holds. The hosts are given."
+    },
+    "fleet/IDLE-SEATS-LEASE-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Six starts on two relay hosts renew two keys, and the next pass renews them again. Hosts, seats and the renewal are synthetic."
+    },
+    "fleet/IDLE-SEATS-CLOCK-AT-FIRST-START": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The shipped placement node with a slow first reading; the hosts and the launches are synthetic."
+    },
+    "fleet/IDLE-SEATS-SIGNED-IN-KEPT": {
+      "expect": "green",
+      "reason": "L2: a signed-in answer holds ten minutes across passes, a no is asked again.",
+      "greenSince": "2026-12-23 PIN-ASKED-ONCE"
+    }
+  }
+}

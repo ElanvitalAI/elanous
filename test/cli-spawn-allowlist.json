@@ -66,7 +66,7 @@
   "src/cli/pty-takeover-cli.test.ts": 1,
   "src/cli/pwa-verify.test.ts": 1,
   "src/cli/release-cli-duplicate-id.test.ts": 1,
-  "src/cli/release-cli.test.ts": 24,
+  "src/cli/release-cli.test.ts": 15,
   "src/cli/retro-cli.test.ts": 1,
   "src/cli/seat-cli.test.ts": 1,
   "src/cli/self-update.test.ts": 1,

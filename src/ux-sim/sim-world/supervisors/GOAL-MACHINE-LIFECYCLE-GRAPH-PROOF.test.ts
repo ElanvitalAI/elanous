@@ -6,13 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { machineLifecycle, type MachineDoors } from '../../../res-graphs/machine-lifecycle.js';
 import { consumeScale, freeName } from '../../../res-graphs/machine-scale.js';
-import { scene as scaleScene } from './GOAL-MACHINE-LIFECYCLE-SCALE-OUT-PROOF.js';
+import { justifyExpansion, scene as scaleScene } from './GOAL-MACHINE-LIFECYCLE-SCALE-OUT-PROOF.js';
 import { spotWorld } from '../fleet/guardian-spot-workers.js';
 import { runSpotNode, loadSpotPolicy } from '../../../res-graphs/spot-workers.js';
 import { setOpsValue } from '../../../kit/ops-values/door.js';
 import { resourceLedgerPath } from '../../../resource-ledger/resource-ledger.js';
 import { resourceFacts } from '../../../kit/resource-facts/facts.js';
 import { hostRowOf } from '../../../kit/host-source/index.js';
+import { machineSwitchesOn } from '../ops/machine-switches.js';
 import { scene as leakScene, ageClaim, claimLeakProof, staleClaimProof } from './GOAL-MACHINE-LIFECYCLE-CLAIM-LEAK-PROOF.js';
 function scene(paid = true, preemptible = false, ready = true) {
   const root = mkdtempSync(join(tmpdir(), 'machine-sim-'));
@@ -25,7 +26,7 @@ function scene(paid = true, preemptible = false, ready = true) {
     retire() { calls.push('retired'); }, async deleteDevice() { calls.push('deleted'); },
     async terminate() { calls.push('terminated'); }, async reuse() { calls.push('reuse'); }, escalate(step) { calls.push('fault ' + step); },
   };
-  const tick = (n: number, diskPercent = 96, outcome = 'ready') => machineLifecycle(root, h, { measuredAt: new Date(n).toISOString(), diskPercent, outcome }, doors);
+  const tick = async (n: number, diskPercent = 96, outcome = 'ready') => (await machineSwitchesOn(root), machineLifecycle(root, h, { measuredAt: new Date(n).toISOString(), diskPercent, outcome }, doors));
   return { calls, tick, root, doors };
 }
 test('failed provision releases the claim and escalates once per run', claimLeakProof);
@@ -110,7 +111,7 @@ test('scale-out from guardian facts', async () => {
 }, 30000);
 
 test('fixed launch uses the golden offer and publishes an approved on-demand VM in the world', async () => {
-  const stateRoot = mkdtempSync('/tmp/scale-live-');
+  const stateRoot = mkdtempSync(join(tmpdir(), 'scale-live-'));
   const ledgerPath = resourceLedgerPath(stateRoot);
   const w = spotWorld(stateRoot, { worldLedgerPath: ledgerPath,
     stageSlots: () => ({ stages: { test: { queueDepth: 4, lane: { roomAll: 0 } } } }) });
@@ -118,6 +119,8 @@ test('fixed launch uses the golden offer and publishes an approved on-demand VM 
     const d = w.deps();
     for (const key of ['max_fixed_gate', 'max_fixed_test_shard', 'cooldown_min', 'demand_threshold'])
       expect((await setOpsValue({ key: 'machine-lifecycle.yaml#' + key, value: 2, by: 'GUARDIAN', why: 'Synthetic limits' }, { stateRoot })).ok).toBe(true);
+    await machineSwitchesOn(stateRoot);
+    justifyExpansion(d, stateRoot, 'test');
     d.newWorkHold = () => null;
     d.machineScale = { stateRoot, world: () => ({ hosts: Object.keys(w.registry).map(host => ({
       host, roles: ['gate'], paid: true, paidApproved: true, hq: false, health: 'healthy', priority: 1,

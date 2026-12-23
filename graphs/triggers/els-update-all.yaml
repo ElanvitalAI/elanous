@@ -29,7 +29,10 @@ loop:
       predicate:
         kind: any
         of:
-          - { kind: json-field, path: '{stateRoot}/els/update-all/pending.json', field: pending, equals: 'yes' }
+          - kind: all
+            of:
+              - { kind: json-field, path: '{stateRoot}/els/update-all/pending.json', field: pending, equals: 'yes' }
+              - { kind: state-changed, parts: [{ file: '{stateRoot}/els/update-all/pending.json' }] }
           - kind: all
             of:
               - { kind: json-field, path: '{stateRoot}/els/update-all/wave.json', field: phase, equals: waiting }

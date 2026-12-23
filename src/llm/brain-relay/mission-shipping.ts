@@ -1,17 +1,10 @@
-import { parseTailnetPeers, type TailnetPeer } from '../../kit/resource-facts/availability.js';
 import { debug } from '../../debug/log.js';
-import { resourceFacts } from '../../kit/resource-facts/index.js';
 import { loadHqRelayMissionPolicy, safeShipRepo } from '../../agent-mission/hq-relay-mission.js';
 import { loadShipToHqPolicy } from '../../worker/capsule-ship-to-hq.js';
+import { collectFrom, type CollectDeps } from './collect-peer.js';
 import type { BrainRelayDeps } from './server.js';
 
 const refuse = (code: string, status: number, detail?: string) => ({ ok: false as const, code, status, ...(detail ? { detail } : {}) });
-
-async function readPeers(signal: AbortSignal): Promise<TailnetPeer[]> {
-  const ts = Bun.spawn(['tailscale', 'status', '--json'], { stdout: 'pipe', stderr: 'ignore', signal });
-  const [code, output] = await Promise.all([ts.exited, new Response(ts.stdout).text()]);
-  return code === 0 ? parseTailnetPeers(output) : [];
-}
 
 /** A shipment step's failure as the relay may say it: one line, credentials in a URL masked, ≤ 240 chars. */
 export function shipmentDetail(text: string): string {
@@ -35,12 +28,8 @@ async function launchShipment(input: Record<string, unknown>, signal: AbortSigna
   return answer as { head: string; url: string };
 }
 
-/** The relay lease can submit a mission ref only for the authenticated, active non-HQ fleet peer's checkout. */
-export function makeMissionShipper(deps: {
-  peers?: typeof readPeers;
-  hosts?: () => readonly Pick<ReturnType<typeof resourceFacts>['hosts'][number], 'host' | 'state' | 'hq'>[];
-  launch?: typeof launchShipment;
-} = {}): NonNullable<BrainRelayDeps['shipMission']> {
+/** The relay lease can submit a mission ref only for the authenticated non-HQ fleet peer's own checkout, whatever its health. */
+export function makeMissionShipper(deps: CollectDeps & { launch?: typeof launchShipment } = {}): NonNullable<BrainRelayDeps['shipMission']> {
   const active = new Set<string>();
   return async (peer, body, signal) => {
     const { host, goalId, branch, expectedHead, title, body: summary, repo } = body;
@@ -55,10 +44,11 @@ export function makeMissionShipper(deps: {
     active.add(peer);
     try {
       const gate = AbortSignal.any([signal, AbortSignal.timeout(policy.shipMs)]);
-      const peers = await (deps.peers ?? readPeers)(gate);
-      if (!peers.some(p => p.hostName === host && p.ips.includes(peer))) return refuse('shipment-peer-mismatch', 403);
-      const hosts = deps.hosts?.() ?? resourceFacts().hosts;
-      if (!hosts.some(h => h.host === host && h.state === 'active' && h.hq !== true)) return refuse('shipment-peer-mismatch', 403);
+      const peerOk = await collectFrom(peer, host, deps, gate);
+      if (!peerOk.ok) {
+        debug.log('brain.relay', 'shipment-refused', { host, goalId, code: peerOk.code, detail: peerOk.detail }, { level: 'warn' });
+        return refuse(`shipment-${peerOk.code}`, peerOk.status, peerOk.detail);
+      }
       gate.throwIfAborted();
       const receipt = await (deps.launch ?? launchShipment)({ host, goalId, branch, expectedHead, title, body: summary, ...(repo !== undefined ? { repo } : {}) }, gate);
       if ('detail' in receipt) return refuse('shipment-worker-failed', 502, receipt.detail);

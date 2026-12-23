@@ -1,7 +1,7 @@
 // Standalone Bun hook copied to the capsule host. Git supplies the proposed object ids on stdin.
 // No background worker. The ledger survives agent restarts and the pending feedback is cleared only by green.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { devNull } from 'node:os';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -12,7 +12,8 @@ if (process.argv.length > 3 && existsSync(file('previous'))) {
   const prior = spawnSync(file('previous'), process.argv.slice(2), { input: updates, stdio: ['pipe', 'inherit', 'inherit'] });
   if (prior.status !== 0) process.exit(1);
 }
-const { fileCap, extraFiles, errors, repairs, ratchetGuides, repairRemote, repoUrl, fetchTimeoutS } = JSON.parse(readFileSync(file('settings.json'), 'utf8'));
+const { fileCap, extraFiles, errors, repairs, ratchetGuides, repairRemote, repoUrl, fetchTimeoutS, installTimeoutS, pushTypecheckTimeoutS, gitLocationEnvKeys } = JSON.parse(readFileSync(file('settings.json'), 'utf8'));
+for (const key of gitLocationEnvKeys ?? []) delete process.env[key];
 const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8' }).trim();
 const ledger = existsSync(file('ledger-path')) ? readFileSync(file('ledger-path'), 'utf8') : file('events.jsonl');
 const feedback = file('feedback');
@@ -21,6 +22,13 @@ const heads = new Set(updates.trim().split('\n').flatMap(line => {
   const [, sha, ref] = line.split(' ');
   return ref?.startsWith('refs/heads/') && sha && !/^0+$/.test(sha) ? [sha] : [];
 }));
+
+// BACKUP-BRANCH-SKIPS-TYPECHECK: the hourly clean-up saves unfinished work before it removes a folder. Nobody merges that branch, and a
+// check that runs out of time loses the save. The name says it all: the host, the folder, and the first 8 digits of the pushed commit.
+// A commit that also goes to any other branch is checked.
+const refsOf = (head: string) => updates.trim().split('\n').map(line => line.split(' ')).filter(([, sha]) => sha === head).map(([, , ref]) => ref ?? '');
+const backup = new Set([...heads].filter(head => refsOf(head).every(ref =>
+  /^refs\/heads\/wt-backup\/[a-z0-9-]+\/[A-Za-z0-9._-]+-[0-9a-f]{8}$/.test(ref) && ref.endsWith('-' + head.slice(0, 8)))));
 
 function refuse(head: string, output: string, kind = 'pre-push-tsc-red', fixable = true): never {
   // A test run prints a line for every test. Only the failing ones say what to repair: a passing rule must not be named as the cause.
@@ -58,6 +66,7 @@ if (existsSync(file('security-result'))) for (const line of updates.trim().split
 
 // CODE members may publish only new branches or fast-forward updates, even with --force.
 if (existsSync(file('code-deliverable'))) for (const line of updates.trim().split('\n')) {
+  if (!line) continue;   // git asks the hook although the remote has the commit already: nothing is sent
   const [, head, ref, previous] = line.split(' ');
   if (!ref?.startsWith('refs/heads/') || !head || /^0+$/.test(head)) refuse(head ?? '', 'CODE cannot delete or publish non-branch refs', 'code-push-refused');
   if (previous && !/^0+$/.test(previous)) {
@@ -131,6 +140,26 @@ async function checkPublicExport(base: string, head: string): Promise<void> {
   if (diagnostics.length) throw new Error(diagnostics.join('\n'));
 }
 
+// MAIN-RED-IS-NOT-THE-GOALS (12-23: a rule that another landing had broken on main refused a finished goal, and the goal spent a repair on it).
+// The same tests run on the base, and the comparison every gate uses says which failures are main's. True = all of them are.
+async function redOnBase(base: string, args: string[], at: string, head: { log: string; junit: string | null }): Promise<boolean> {
+  const tree = join(at, 'tree'), files = args.slice(1);
+  try {
+    const { compareFailures }: typeof import('../kit/gate-desk/failure-compare.js') =
+      await import(pathToFileURL(join(process.cwd(), 'src/kit/gate-desk/failure-compare.ts')).href);
+    git('-c', 'core.hooksPath=' + devNull, 'worktree', 'add', '--quiet', '--detach', tree, base);
+    if (existsSync('node_modules')) symlinkSync(join(process.cwd(), 'node_modules'), join(tree, 'node_modules'));
+    const run = testRun(args, join(at, 'base.xml'), base, tree);
+    if (run.error || run.signal) return false;
+    const { all, preexisting } = compareFailures({ ...head, files }, { ...said(run, join(at, 'base.xml')), files }, true);
+    return all.length > 0 && preexisting.length === all.length;
+  } catch (error) { console.error('red-on-base: the base could not be measured: ' + String(error).split('\n')[0]); return false; }
+  finally { spawnSync('git', ['worktree', 'remove', '--force', tree]); }
+}
+const testRun = (args: string[], junit: string, base: string, cwd = process.cwd()) => spawnSync('bun', [...args, '--reporter=junit', '--reporter-outfile=' + junit], {
+  cwd, encoding: 'utf8', env: { ...process.env, ELANOUS_GATE_BASE_SHA: base }, ...(cwd === process.cwd() ? {} : { timeout: pushTypecheckTimeoutS * 1000 }) });
+const said = (run: { stdout: string; stderr: string }, junit: string) => ({ log: [run.stderr, run.stdout].join('\n'), junit: existsSync(junit) ? readFileSync(junit, 'utf8') : null });
+
 // An up-to-date retry can still be followed by PR creation.
 if (!updates.trim() && existsSync(file('repair-head'))) heads.add(git('rev-parse', 'HEAD'));
 for (const head of heads) {
@@ -140,13 +169,29 @@ for (const head of heads) {
       try {
         if (!/^[a-f0-9]{40}$/.test(target)) throw Error('invalid repair head');
         const main = existsSync(file('repair-base')) ? readFileSync(file('repair-base'), 'utf8').trim() : git('rev-parse', 'refs/remotes/origin/main');
-        git('merge-base', '--is-ancestor', main, head);
-        git('merge-base', '--is-ancestor', target, head);
+        const ancestry = (ancestor: string, label: string) => {
+          const result = spawnSync('git', ['merge-base', '--is-ancestor', ancestor, head], { encoding: 'utf8' });
+          if (result.status === 1) throw Error(`${label} is not an ancestor of the proposed head`);
+          if (result.status !== 0 || result.error) throw Error(`could not check ${label} ancestry (git status ${result.status ?? 'unknown'})`);
+        };
+        ancestry(main, 'pinned repair base');
+        ancestry(target, 'repair target');
         // Pin both ends, including non-HEAD refspecs. Preserve whitespace and newlines in paths.
         git('diff', '--stat', main + '...' + head);
-        const paths = (tip: string) => new Set(execFileSync('git',
-          ['diff', '--no-renames', '--name-only', '-z', main + '...' + tip], { encoding: 'utf8' }).split('\0').filter(Boolean));
-        const changed = paths(head), allowed = paths(target);
+        // Keep the original pin for the target, but exclude newer main commits already merged into the repair.
+        // An unavailable, unrelated or unmerged tracking ref must never replace the pinned comparison.
+        let comparison = main;
+        try {
+          const tracked = git('rev-parse', '--verify', 'refs/remotes/origin/main');
+          // The shared ref goes on while the body works, so what counts is how far the repair took main in, not where main is now
+          // (12-23: three repairs of 3 to 11 files were refused as 20 to 28 files, main's own).
+          const taken = git('merge-base', tracked, head);
+          git('merge-base', '--is-ancestor', main, taken);
+          comparison = taken;
+        } catch { /* retain the pin */ }
+        const paths = (base: string, tip: string) => new Set(execFileSync('git',
+          ['diff', '--no-renames', '--name-only', '-z', base + '...' + tip], { encoding: 'utf8' }).split('\0').filter(Boolean));
+        const changed = paths(comparison, head), allowed = paths(main, target);
         // The task asks for one proof scene, and one scene is always four files: pack, expect, scene and scene test, all of one world and
         // one name. The first new pack names them; one new file in each of the four places is the evidence. Anything else, also a file of
         // that name in another folder or a second one in the same place, counts as outside work.
@@ -157,8 +202,11 @@ for (const head of heads) {
         const evidence = new Set(!pack ? [] : [[`src/ux-sim/worlds/packs/${world}/`, '.yaml'], [`src/ux-sim/worlds/expect/${world}/`, '.json'],
           [`src/ux-sim/sim-world/${world}/`, '.ts'], [`src/ux-sim/sim-world/${world}/`, '.sim.test.ts', '.test.ts']]
           .map(([dir, ...ends]) => added.find(path => path.startsWith(dir!) && ends.some(end => path.slice(dir!.length).toLowerCase() === id + end))));
-        const extra = [...changed].filter(path => !allowed.has(path) && !evidence.has(path)).length;
-        if (changed.size > fileCap || extra > extraFiles) throw Error(`files ${changed.size}/${fileCap}, outside target ${extra}/${extraFiles}`);
+        const outside = [...changed].filter(path => !allowed.has(path) && !evidence.has(path));
+        // Name the outside files: a repair body that only sees counts guesses at the rename and burns its budget (FAIL-STRUCT-848375CF862547E30756-1920).
+        if (changed.size > fileCap || outside.length > extraFiles)
+          throw Error(`files ${changed.size}/${fileCap}, outside target ${outside.length}/${extraFiles}` +
+            (outside.length ? ': ' + outside.slice(0, 12).join(', ') + (outside.length > 12 ? `, …+${outside.length - 12} more` : '') : ''));
       } catch (error) {
         const message = `Repair diff refused for ${target} at ${head}: ${String(error).split('\n')[0]}`;
         writeFileSync(file(existsSync(file('mission')) ? 'mission/diff-refused' : 'diff-refused'), message);
@@ -179,6 +227,7 @@ for (const head of heads) {
       try { await checkPublicExport(base, head); }
       catch (error) { refuse(head, error instanceof Error ? error.message : String(error), 'pre-push-PUBLIC-EXPORT-red'); }
     }
+    if (backup.has(head)) continue;
     // The type check reads only this commit against this base, so a commit that passed once is not checked again for another branch.
     // The second push would otherwise wait for a compiler slot. A refused commit is not remembered.
     const verdict = `${base} ${head}`;
@@ -187,26 +236,51 @@ for (const head of heads) {
     const ratchets = 'scripts/ratchets/always-ratchets.test.ts';
     const isolation = 'scripts/ci-isolation-hardcode-gate.ts';
     if (existsSync(ratchets) || existsSync(isolation) || git('ls-tree', '--name-only', base, '--', ratchets, isolation)) {
+      const at = mkdtempSync(join(tmpdir(), 'push-base-'));
+      process.on('exit', () => rmSync(at, { recursive: true, force: true }));   // refuse() ends the process
       for (const args of [['test', ratchets, 'test/rules-contract.test.ts'], ['run', isolation]]) {
-        const checked = spawnSync('bun', args, {
-          encoding: 'utf8', env: { ...process.env, ELANOUS_GATE_BASE_SHA: base },
-        });
-        if (checked.status !== 0 || checked.error) refuse(head,
-          [args.join(' '), checked.stderr, checked.stdout, checked.error?.message, checked.signal].filter(Boolean).join('\n'),
-          'harvest-autopsy');
+        const junit = join(at, 'head.xml'), tests = args[0] === 'test';
+        const checked = tests ? testRun(args, junit, base) : spawnSync('bun', args, { encoding: 'utf8', env: { ...process.env, ELANOUS_GATE_BASE_SHA: base } });
+        if (checked.status === 0 && !checked.error) continue;
+        if (tests && !checked.error && !checked.signal && await redOnBase(base, args, at, said(checked, junit))) {
+          appendFileSync(file('red-on-base'), verdict + '\n');
+          console.error(`red-on-base: the push of ${head} goes on, the same tests fail on ${base}.`);
+          continue;
+        }
+        refuse(head, [args.join(' '), checked.stderr, checked.stdout, checked.error?.message, checked.signal].filter(Boolean).join('\n'), 'harvest-autopsy');
       }
+    }
+    // BODY-TYPES-ELSEWHERE: a subagent's commit is checked once, on a check host, so nothing is installed for a check that does not run
+    // here. Not measured is not a pass, so it is not remembered as one.
+    if (existsSync(file('types-elsewhere'))) { appendFileSync(file('typecheck-unmeasured'), verdict + '\n'); continue; }
+    // CAPSULE-PUSH-DEPS: the type check refuses a checkout without its types. A body that never needed them did nothing wrong.
+    const pwa = git('diff', '--name-only', base, head, '--', 'apps/pwa') ? ['apps/pwa'] : [];
+    for (const [dir, marker] of [['.', 'bun-types'], ...pwa.map(dir => [dir, 'next'])] as [string, string][]) {
+      if (!existsSync(join(dir, 'bun.lock')) || existsSync(join(dir, 'node_modules', marker))) continue;
+      const made = spawnSync('bun', ['install', '--frozen-lockfile'], { cwd: dir, encoding: 'utf8', timeout: installTimeoutS * 1000 });
+      if (made.status !== 0) refuse(head, `Installing the dependencies of ${dir} failed: ${made.stderr || made.error?.message || made.signal}`, 'push-deps-install-failed');
     }
     // CAPSULE-SHIP-TYPECHECK-ELSEWHERE: a host without type-check room hands its commit to HQ, and the pregate checks types on a gate
     // host. Only the parent's hand-over check may skip it: a body's own push never passes --ship. The skip is not remembered as a pass.
     if (process.argv.includes('--ship') && process.env.ELANOUS_CAPSULE_TYPECHECK === 'pregate') continue;
+    // Its own process group, so a check that is cut leaves no compiler or git behind (msb1 12-23: 14 of them held one core each for an hour).
     const run = spawnSync('bun', ['run', checker, '--local'], {
-      encoding: 'utf8', env: { ...process.env, TSC_BASE_REF: base },
-    });
+      encoding: 'utf8', env: { ...process.env, TSC_BASE_REF: base }, detached: true, timeout: pushTypecheckTimeoutS * 1000, killSignal: 'SIGKILL',
+    } as Parameters<typeof spawnSync>[2] & { encoding: 'utf8' });
+    if ((run.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') {
+      try { process.kill(-run.pid, 'SIGKILL'); } catch { /* the group is gone */ }
+      // Not measured is not a pass: it is not remembered, and the pregate and the check after landing measure this head.
+      appendFileSync(file('typecheck-unmeasured'), verdict + '\n');
+      console.error(`pre-push-tsc-unmeasured — no answer in ${pushTypecheckTimeoutS}s for ${head}; the push goes on, the pregate measures it.`);
+      continue;
+    }
     if (run.status !== 0 || run.error) refuse(head, [run.stderr, run.stdout, run.error?.message, run.signal].filter(Boolean).join('\n'));
     appendFileSync(file('typecheck-passed'), verdict + '\n');
   } catch (error) { refuse(head, String(error)); }
 }
-if (heads.size) {
-  appendFileSync(file('passed'), [...heads, ''].join('\n'));
+// A backup was not checked, so it is no pass, and an open refusal stays open.
+const checked = [...heads].filter(head => !backup.has(head));
+if (checked.length) {
+  appendFileSync(file('passed'), [...checked, ''].join('\n'));
   rmSync(feedback, { force: true });
 }

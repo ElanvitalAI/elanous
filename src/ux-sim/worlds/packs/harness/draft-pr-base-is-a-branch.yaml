@@ -1,0 +1,5 @@
+schema: 1
+world: harness
+scenarios:
+  - id: DRAFT-PR-BASE-IS-A-BRANCH
+    module: src/ux-sim/sim-world/harness/draft-pr-base-is-a-branch.ts

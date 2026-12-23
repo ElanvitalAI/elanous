@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { brain, livePorts, loadDoctor, observe } from './live.js';
 import { chooseWithin, decide, draft, symptomCount, type BrainVerdict, type Candidate, type Draft, type Facts, type NonBindingRed } from './index.js';
@@ -130,17 +130,6 @@ export async function runDoctorKit(action: string, inputs: Readonly<Record<strin
     outcome: 'ok',
     result: ongoing ? { ignite: false, candidates: [ongoing] } : ranked,
   };
-}
-
-/** The resident's manual tick uses the same declared graph as the trigger registry. */
-export async function runDoctorGraph(root: string): Promise<ReturnType<typeof cycle>> {
-  const { runGraph } = await import('../../graph-runner/runner.js');
-  const graph = resolve(import.meta.dir, '../../../graphs/triggers/bottleneck-doctor.yaml');
-  const result = await runGraph(graph, {
-    input: { vars: { stateRoot: root } }, deps: { root }, pinChildUniverse: true, quiet: true,
-  });
-  if (result.status !== 'done') throw new Error(`Bottleneck Doctor graph ${result.status}`);
-  return JSON.parse(readFileSync(join(doctorHome(root), 'last-tick.json'), 'utf8')) as ReturnType<typeof cycle>;
 }
 
 if (import.meta.main) {

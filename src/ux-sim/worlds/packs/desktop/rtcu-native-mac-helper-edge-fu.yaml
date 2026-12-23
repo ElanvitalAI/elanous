@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: RTCU-NATIVE-MAC-HELPER-EDGE-FU
-    module: src/ux-sim/sim-world/desktop/rtcu-native-mac-helper-edge-fu.ts

@@ -664,6 +664,7 @@ export class MsgStore {
       // RENAME keeps the old index attached to the renamed table → the new CREATE INDEX IF NOT EXISTS
       // would then skip. Drop it first so the fresh schema recreates it (idempotent on a rerun).
       this.db.exec('DROP INDEX IF EXISTS idx_msg_receipts_message');
+      this.db.exec('DROP INDEX IF EXISTS idx_msg_receipts_recipient');
       this.db.exec('ALTER TABLE msg_receipts RENAME TO msg_receipts_old');
       this.db.exec(MSG_RECEIPTS_SCHEMA);
       // Copy ids by hand: append order and every receipt row survive the rebuild exactly as they were.
@@ -2009,9 +2010,12 @@ export class MsgStore {
       const expiryFilter = hasMetadata ? "AND (m.expires_at IS NULL OR julianday(m.expires_at) > julianday('now'))" : '';
       const metadata = hasMetadata ? 'm.expires_at, m.priority, m.supersedes' : 'NULL AS expires_at, NULL AS priority, NULL AS supersedes';
       const provenance = hasProvenance ? 'm.provenance_json' : 'NULL AS provenance_json';
-      const params = [...(hasAcks ? [to] : []), after, to, to, ...(hasGroupMemberships ? [to] : []), limit];
+      // MAIL-READ-BY-RECIPIENT — the exact rule is the OR below, but SQLite cannot use an index for it and read every mail of
+      // every seat after the cursor (12-24, HQ: up to 0.8 s a read, on the daemon's event loop). This narrows to the addresses first.
+      const addresses = `AND m.recipient IN (SELECT ? UNION SELECT 'ALL'${hasGroupMemberships ? ' UNION SELECT address FROM msg_group_memberships WHERE seat = ?' : ''})`;
+      const params = [...(hasAcks ? [to] : []), after, to, ...(hasGroupMemberships ? [to] : []), to, to, ...(hasGroupMemberships ? [to] : []), limit];
       return (this.db.query(`SELECT m.id, m.sender, m.recipient, m.body, m.kind, ${hasReplyTo ? 'm.reply_to' : 'NULL AS reply_to'}, m.created_at, ${metadata}, ${provenance}, ${hasFromKind ? 'm.from_kind' : 'NULL AS from_kind'}, ${v2Select(this.db, true)} FROM msg_messages m ${acksJoin}
-        WHERE m.id > ? ${expiryFilter} ${ackFilter} AND (m.recipient = ? OR (m.recipient = 'ALL' AND m.sender <> ?)${groupClause}) ORDER BY m.id ASC LIMIT ?`)
+        WHERE m.id > ? ${addresses} ${expiryFilter} ${ackFilter} AND (m.recipient = ? OR (m.recipient = 'ALL' AND m.sender <> ?)${groupClause}) ORDER BY m.id ASC LIMIT ?`)
         .all(...params) as MessageRow[]).map(fromRow);
     });
   }

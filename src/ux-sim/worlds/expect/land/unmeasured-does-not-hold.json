@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/UNMEASURED-DOES-NOT-HOLD-NO-HOST": {
+      "expect": "green",
+      "reason": "12-23: no host for the check held whole trains 107 times a day; the cars land and the row names them.",
+      "greenSince": "2026-12-23 UNMEASURED-DOES-NOT-HOLD"
+    },
+    "land/UNMEASURED-DOES-NOT-HOLD-RED-GOES-BACK-ALONE": {
+      "expect": "green",
+      "reason": "A red sends its own PR back and no other.",
+      "greenSince": "2026-12-23 UNMEASURED-DOES-NOT-HOLD"
+    },
+    "land/UNMEASURED-DOES-NOT-HOLD-PRE-CHECK-TIMEOUT": {
+      "expect": "green",
+      "reason": "The check of a car far behind main timed out: it boards.",
+      "greenSince": "2026-12-23 UNMEASURED-DOES-NOT-HOLD"
+    },
+    "land/UNMEASURED-DOES-NOT-HOLD-STILL-RUNNING": {
+      "expect": "green",
+      "reason": "A check that still runs is waited for.",
+      "greenSince": "2026-12-23 UNMEASURED-DOES-NOT-HOLD"
+    },
+    "land/UNMEASURED-DOES-NOT-HOLD-STOPPED": {
+      "expect": "green",
+      "reason": "A stopped train lands nothing.",
+      "greenSince": "2026-12-23 UNMEASURED-DOES-NOT-HOLD"
+    },
+    "land/UNMEASURED-DOES-NOT-HOLD-SWITCHED-OFF": {
+      "expect": "green",
+      "reason": "With the switch off the old hold is back.",
+      "greenSince": "2026-12-23 UNMEASURED-DOES-NOT-HOLD"
+    },
+    "land/UNMEASURED-DOES-NOT-HOLD-MAIN-TYPES-RED": {
+      "expect": "green",
+      "reason": "A type error main already has holds no car.",
+      "greenSince": "2026-12-23 UNMEASURED-DOES-NOT-HOLD"
+    },
+    "land/UNMEASURED-DOES-NOT-HOLD-MAIN-TYPES-RED-AND-OWN": {
+      "expect": "green",
+      "reason": "With main red on types, a PR with a type error of its own goes back alone.",
+      "greenSince": "2026-12-23 UNMEASURED-DOES-NOT-HOLD"
+    },
+    "land/UNMEASURED-DOES-NOT-HOLD-MAIN-TEST-RED": {
+      "expect": "green",
+      "reason": "A failing test on main still holds the train.",
+      "greenSince": "2026-12-23 UNMEASURED-DOES-NOT-HOLD"
+    },
+    "land/UNMEASURED-DOES-NOT-HOLD-SECOND-HOST-GREEN": {
+      "expect": "green",
+      "reason": "A result from the second host is used.",
+      "greenSince": "2026-12-23 UNMEASURED-DOES-NOT-HOLD"
+    },
+    "land/UNMEASURED-DOES-NOT-HOLD-SECOND-HOST-RED": {
+      "expect": "green",
+      "reason": "A red from the second host is a red.",
+      "greenSince": "2026-12-23 UNMEASURED-DOES-NOT-HOLD"
+    },
+    "land/UNMEASURED-DOES-NOT-HOLD-RED-THEN-UNMEASURED": {
+      "expect": "green",
+      "reason": "A missing result after a red clears no car of that train.",
+      "greenSince": "2026-12-23 UNMEASURED-DOES-NOT-HOLD"
+    },
+    "land/UNMEASURED-DOES-NOT-HOLD-LEDGER-SWITCH": {
+      "expect": "green",
+      "reason": "The ledger value turns the rule off for the train that reads it.",
+      "greenSince": "2026-12-23 UNMEASURED-DOES-NOT-HOLD"
+    },
+    "land/UNMEASURED-DOES-NOT-HOLD-LAST-LOOK-RED": {
+      "expect": "green",
+      "reason": "The check after a new head asks a second host too.",
+      "greenSince": "2026-12-23 UNMEASURED-DOES-NOT-HOLD"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: M5-STAGE-P50-WEEKLY-TABLE
+    module: src/ux-sim/sim-world/ops/m5-stage-p50-weekly-table.ts

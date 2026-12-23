@@ -18,7 +18,8 @@ afterAll(() => { delete ACP_BACKENDS[STUB_ID]; });
 
 type DebugEvent = { category: string; event: string; data: Record<string, unknown> | undefined };
 
-const SECRET = 'test-secret-must-not-appear';
+// A shape the redaction knows. Before Bun 1.5 `toMatchObject` with `expect.any` overwrote the value it looked at, so any text passed here.
+const SECRET = ['sk', 'testsecretmustnotappear'].join('-');
 let logSpy: ReturnType<typeof spyOn> | undefined;
 
 function captureDebugEvents(): DebugEvent[] {

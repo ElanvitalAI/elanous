@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-ONE-49360-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-one-49360-proof.ts
+    packages: [apps/desktop]
+    tools: [chromium]

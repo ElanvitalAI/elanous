@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-BODY-BRAIN-RAN-ROW": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Harvest records only distinct brains named by child receipts."
+    }
+  }
+}

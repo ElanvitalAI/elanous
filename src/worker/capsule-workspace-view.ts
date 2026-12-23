@@ -14,9 +14,12 @@ export interface WorkspaceAdapter {
 const command = (name: string, args: string[], env = process.env) => execFileSync(name, args, { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 const policy = parse(readFileSync(join(policiesDir(), 'capsule-overlay.yaml'), 'utf8')) as Record<string, string[]>;
 export class CapsuleView implements WorkspaceView {
-  readonly lower: string; readonly upper: string; readonly root: string;
+  readonly lower: string; readonly upper: string; readonly root: string; readonly allowedPaths?: readonly string[];
   whiteouts = new Set<string>(); promoted?: string;
-  constructor(lower: string, upper: string) {
+  /** How long each step of making the folder took (ms). Absent = the body has not needed a folder yet: it is made at the first shell command. */
+  madeMs?: { scan: number; record: number; mount: number; open: number };
+  constructor(lower: string, upper: string, allowedPaths?: readonly string[]) {
+    this.allowedPaths = allowedPaths?.length ? allowedPaths : undefined;
     this.lower = realpathSync(lower); let ancestor = resolve(upper);
     while (!existsSync(ancestor)) ancestor = dirname(ancestor);
     this.upper = resolve(realpathSync(ancestor), relative(ancestor, resolve(upper))); this.root = dirname(this.upper);
@@ -26,13 +29,13 @@ export class CapsuleView implements WorkspaceView {
       if (saved.lower !== this.lower) throw Error('Snapshot identity changed');
       this.whiteouts = new Set((saved.whiteouts as string[]).map(p => this.key(p)));
       if (saved.promoted && saved.promoted !== join(this.root, 'tree')) throw Error('Promoted tree escaped workspace');
-      this.promoted = saved.promoted;
+      this.promoted = saved.promoted; this.madeMs = saved.madeMs;
     }
   }
   private save() {
     mkdirSync(this.root, { recursive: true });
     const file = join(this.root, 'view.json'), temp = file + '.tmp';
-    writeFileSync(temp, JSON.stringify({ lower: this.lower, whiteouts: [...this.whiteouts], promoted: this.promoted })); renameSync(temp, file);
+    writeFileSync(temp, JSON.stringify({ lower: this.lower, whiteouts: [...this.whiteouts], promoted: this.promoted, madeMs: this.madeMs })); renameSync(temp, file);
   }
   key(path: string): string {
     const key = isAbsolute(path) ? relative(this.promoted && path.startsWith(this.promoted + '/') ? this.promoted : this.lower, path) : path;
@@ -83,8 +86,12 @@ export class CapsuleView implements WorkspaceView {
   }
   list(): string[] { return this.promoted ? this.files(this.promoted) : [...new Set([...this.files(this.lower).filter(k => !this.hidden(k)), ...this.files(this.upper)])].sort(); }
   read(path: string) { return readFileSync(this.path(this.key(path))); }
+  private checkAllowed(key: string): void {
+    if (this.allowedPaths && !this.allowedPaths.some(p => new Bun.Glob(p).match(key))) this.refuse('outside-allowed-paths');
+  }
   write(path: string, bytes: string | Uint8Array, mode?: number) {
-    const key = this.key(path); if (!this.hidden(key)) this.safe(this.promoted ?? this.lower, key); // never write through a link
+    const key = this.key(path); this.checkAllowed(key);
+    if (!this.hidden(key)) this.safe(this.promoted ?? this.lower, key); // never write through a link
     const dest = this.safe(this.promoted ?? this.upper, key);
     let oldMode = 0o644; try { oldMode = lstatSync(this.path(key)).mode; } catch { /* new file */ }
     mkdirSync(dirname(dest), { recursive: true });
@@ -93,7 +100,7 @@ export class CapsuleView implements WorkspaceView {
     this.whiteouts.delete(key); this.save();
   }
   delete(path: string) {
-    const key = this.key(path); rmSync(this.safe(this.promoted ?? this.upper, key), { recursive: true, force: true });
+    const key = this.key(path); this.checkAllowed(key); rmSync(this.safe(this.promoted ?? this.upper, key), { recursive: true, force: true });
     this.whiteouts.add(key); this.save();
   }
   materialize(adapter: WorkspaceAdapter = platformAdapter, recordMount: (path: string, active?: boolean) => void = (_path, active = true) => { if (active) throw Error('Mount ledger required'); }): string {
@@ -109,7 +116,7 @@ export class CapsuleView implements WorkspaceView {
     debug.log('capsule-view', 'promoted', { upper: this.upper, target }); return target;
   }
   /** Temporary index lives outside the checkout; objects go into the repository's existing object store. */
-  commit(repo: string, base: string, message: string): string {
+  commitWithPatch(repo: string, base: string, message: string): { commit: string | null; patch: string } {
     mkdirSync(this.root, { recursive: true }); const index = join(this.root, `index-${randomUUID()}`);
     const env = { ...process.env, GIT_INDEX_FILE: index };
     const git = (args: string[]) => command('git', ['-C', repo, ...args], env).trim();
@@ -129,9 +136,16 @@ export class CapsuleView implements WorkspaceView {
         }
       }
       const tree = git(['write-tree']);
-      if (tree === git(['rev-parse', `${base}^{tree}`])) throw Error('The capsule changed no files');
-      return git(['-c', 'user.name=elanous-capsule', '-c', 'user.email=capsule@elanous.invalid', 'commit-tree', tree, '-p', base, '-m', message]);
+      if (tree === git(['rev-parse', `${base}^{tree}`])) return { commit: null, patch: '' };
+      const commit = git(['-c', 'user.name=elanous-capsule', '-c', 'user.email=capsule@elanous.invalid', 'commit-tree', tree, '-p', base, '-m', message]);
+      const patch = command('git', ['-C', repo, 'diff-tree', '-p', '--binary', base, commit], env);
+      return { commit, patch };
     } finally { rmSync(index, { force: true }); }
+  }
+  commit(repo: string, base: string, message: string): string {
+    const { commit } = this.commitWithPatch(repo, base, message);
+    if (!commit) throw Error('The capsule changed no files');
+    return commit;
   }
 }
 /** The snapshot's own link is relative to the snapshot, so it would dangle in a copy. */
@@ -141,28 +155,39 @@ export function linkDependencies(lower: string, target: string): void {
   symlinkSync(realpathSync(join(lower, 'node_modules')), join(target, 'node_modules'), 'dir');
 }
 export const platformAdapter: WorkspaceAdapter = { materialize: materializeWorkspace };
+/** A pooled snapshot is sealed and never changes, so its links are followed once for all the bodies on it, not by each (47,000 files). */
+function scanSnapshot(view: CapsuleView): void {
+  const pooled = existsSync(join(dirname(view.lower), 'READY')), done = join(dirname(view.lower), 'LINKS-CHECKED');
+  if (pooled && existsSync(done)) return;
+  view.files(view.lower);
+  if (pooled) try { writeFileSync(done, ''); } catch { /* the next body looks again */ }
+}
 export function materializeWorkspace(view: CapsuleView, target: string, recordMount: (path: string, active?: boolean) => void, candidates = policy[process.platform]) { if (!candidates) throw Error('Workspace platform adapter unavailable');
   // Validate before any recursive native operation; symlinks must never reach the copy/mount.
-  view.files(view.lower);
+  let from = Date.now(); const since = () => { const ms = Date.now() - from; from = Date.now(); return ms; };
+  scanSnapshot(view); const scan = since();
   for (const kind of candidates) {
-    mkdirSync(target, { recursive: true });
+    mkdirSync(target, { recursive: true }); let record = 0; since();
     try {
       if (kind === 'overlay' || kind === 'fuse-overlayfs') {
         const upper = join(view.root, 'mount-upper'), work = join(view.root, 'mount-work');
         mkdirSync(upper, { recursive: true }); mkdirSync(work, { recursive: true });
         if ([view.lower, upper, work].some(p => /[:,\n]/.test(p))) throw Error('Unsupported mount path');
         recordMount(target); // Durable BEFORE mount, including ambiguous command failure.
+        record = since();
         const options = `lowerdir=${view.lower},upperdir=${upper},workdir=${work}`;
         command(kind === 'overlay' ? 'mount' : kind, kind === 'overlay' ? ['-t', 'overlay', 'overlay', '-o', options, target] : ['-o', options, target]);
       } else if (kind === 'clonefile') command('cp', ['-cR', view.lower + '/.', target]);
       else if (kind === 'reflink') command('cp', ['-a', '--reflink=always', view.lower + '/.', target]);
       else if (kind === 'copy') command('cp', ['-a', view.lower + '/.', target]);
       else throw Error('Unknown workspace adapter');
+      const mount = since();
       // The snapshot is sealed read-only. A private copy becomes writable; an overlay only needs writable directories.
       if (kind !== 'overlay' && kind !== 'fuse-overlayfs') command('chmod', ['-R', 'u+w', target]);
       else command('find', [target, '-type', 'd', '-exec', 'chmod', 'u+w', '{}', '+']);
       linkDependencies(view.lower, target);
-      debug.log('capsule-view', 'adapter', { kind, target }); return;
+      view.madeMs = { scan, record, mount, open: since() };
+      debug.log('capsule-view', 'adapter', { kind, target, madeMs: view.madeMs }); return;
     } catch (error) {
       if (kind === 'overlay' || kind === 'fuse-overlayfs') {
         // A successful-but-interrupted mount cannot be traversed by fallback cleanup.
@@ -176,8 +201,8 @@ export function materializeWorkspace(view: CapsuleView, target: string, recordMo
   }
   throw Error('No safe workspace materialization capability');
 }
-export function overlayCatalog(view: CapsuleView, shell: (cwd: string, args: Record<string, unknown>) => Promise<unknown>, adapter?: WorkspaceAdapter, recordMount?: (path: string, active?: boolean) => void) {
-  return async (name: string, args: Record<string, unknown>): Promise<unknown> => {
+export function overlayCatalog(view: CapsuleView, shell: (cwd: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>, adapter?: WorkspaceAdapter, recordMount?: (path: string, active?: boolean) => void) {
+  return async (name: string, args: Record<string, unknown>, context?: { signal?: AbortSignal }): Promise<unknown> => {
     try {
       const path = String(args.file_path ?? '');
       if (name === 'Read') return view.read(path).toString('utf8');
@@ -200,7 +225,7 @@ export function overlayCatalog(view: CapsuleView, shell: (cwd: string, args: Rec
         const changed = new Set(view.files(view.upper));
         return [...new Set([...lines(view.upper, () => true), ...lines(view.lower, key => !changed.has(key) && !view.hidden(key))])].join('\n') || 'no matches';
       }
-      if (name === 'Bash') return await shell(view.materialize(adapter, recordMount), args);
+      if (name === 'Bash') return await shell(view.materialize(adapter, recordMount), args, context?.signal);
       return view.refuse(`tool:${name}`);
     } catch (error) { return { error: String(error) }; }
   };

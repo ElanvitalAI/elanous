@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: LAND-CHECK-SERVERS-FOLLOW-SHARE, module: src/ux-sim/sim-world/supervisors/LAND-CHECK-SERVERS-FOLLOW-SHARE.ts }

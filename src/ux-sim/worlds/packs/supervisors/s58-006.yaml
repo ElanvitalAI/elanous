@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: regate-failure-recovery, module: src/ux-sim/sim-world/supervisors/s58-006-scenes.ts }
+  - { id: corrupt-ledger-hold, module: src/ux-sim/sim-world/supervisors/s58-006-scenes.ts }
+  - { id: carrier-runtime-wiring, module: src/ux-sim/sim-world/supervisors/s58-006-scenes.ts }
+  - { id: old-dated-direct-push, module: src/ux-sim/sim-world/supervisors/s58-006-scenes.ts }
+  - { id: NETWORK-PREFLIGHT-CHECK-KO-WINHTTP, tools: [pwsh], module: src/ux-sim/sim-world/supervisors/s58-006-scenes.ts }
+  - { id: S58-006-SCENES, tools: [pwsh], module: src/ux-sim/sim-world/supervisors/s58-006-scenes.ts }

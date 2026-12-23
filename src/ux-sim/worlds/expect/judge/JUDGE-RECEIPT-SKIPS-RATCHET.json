@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-RECEIPT-SKIPS-RATCHET": {
+      "expect": "green",
+      "greenSince": "JUDGE-RECEIPT-SKIPS-RATCHET",
+      "reason": "A landed PR's receipt runs its own tests and lists the ratchet and the types as not measured; an open PR runs every step."
+    }
+  }
+}

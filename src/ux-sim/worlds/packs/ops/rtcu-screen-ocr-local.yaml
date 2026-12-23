@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: RTCU-SCREEN-OCR-LOCAL
+    module: src/ux-sim/sim-world/ops/rtcu-screen-ocr-local.ts

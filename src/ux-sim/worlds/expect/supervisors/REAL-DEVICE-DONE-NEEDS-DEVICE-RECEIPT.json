@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REAL-DEVICE-DONE-NEEDS-DEVICE-RECEIPT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A condition that asks for a device run is held until a device receipt exists for it, as many in a row as it says."
+    }
+  }
+}

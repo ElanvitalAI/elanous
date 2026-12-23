@@ -43,6 +43,7 @@ import { runShellCapsule, shellCapsulePolicy, type ShellCapsuleDeps } from '../.
 import { commandRequiresSecretIsolation, runInlineIsolatedSecretCommand, triageShellIsolation, type SecretLeaseVault } from '../../shell-runner/isolation-triage.js';
 import { prepareRunnerRunShell } from '../../shell-runner/prepare-runshell.js';
 import { resolve } from 'node:path';
+import { acquireGitLimiterForArgv, withGitLimiterForArgv } from '../../harness/git-limiter.js';
 import { scriptCommandPolicy, runShellScript } from './run-shell-script.js';
 import { dispatchSignedRecipe } from './run-shell-recipe-dispatch.js';
 import { defaultCheckScript } from './run-shell-default-checks.js';
@@ -949,14 +950,36 @@ export async function dispatchRunShell(
         sandboxed: gated.sandboxed, sandboxTool: gated.sandboxTool,
       };
     }
-    const runnerResult = await dispatchViaRunner({
-      command: prepared.command, cwd: resolve(effectiveCwd), timeoutMs, mode, description,
-      grant: prepared.grant, sandboxed: prepared.sandboxed, sandboxTool: prepared.sandboxTool,
-      ...(watch ? { watch } : {}), signal: opts.signal, ownerSessionId: opts.sessionId,
-      deps, rawInternal: opts.rawInternal === true,
-      ...(opts.onSpawn ? { onSpawn: opts.onSpawn } : {}),
-      ...(opts.onHandle ? { onHandle: opts.onHandle } : {}),
-    });
+    let runnerResult: RunShellDispatchResult;
+    try {
+      const releaseSlot = await acquireGitLimiterForArgv(prepared.command, { signal: opts.signal });
+      let slotTransferredToBg = false;
+      try {
+        runnerResult = await dispatchViaRunner({
+          command: prepared.command, cwd: resolve(effectiveCwd), timeoutMs, mode, description,
+          grant: prepared.grant, sandboxed: prepared.sandboxed, sandboxTool: prepared.sandboxTool,
+          ...(watch ? { watch } : {}), signal: opts.signal, ownerSessionId: opts.sessionId,
+          deps, rawInternal: opts.rawInternal === true,
+          ...(opts.onSpawn ? { onSpawn: opts.onSpawn } : {}),
+          ...(opts.onHandle ? { onHandle: opts.onHandle } : {}),
+          onBgHandle: (handle) => {
+            slotTransferredToBg = true;
+            void handle.result.then(() => releaseSlot(), () => releaseSlot());
+          },
+        });
+      } finally {
+        if (!slotTransferredToBg) releaseSlot();
+      }
+    } catch (error) {
+      if (opts.signal?.aborted && error instanceof Error && error.name === 'AbortError') {
+        return {
+          output: 'RunShell aborted while waiting for git concurrency slot',
+          exitCode: null, outcome: 'aborted', elapsedMs: 0, stdout: '', stderr: '',
+          truncated: false, approvalKey: 'git-limiter:aborted', sandboxed: false, sandboxTool: 'none',
+        };
+      }
+      throw error;
+    }
     const result = withSearchParity(runnerResult, searchPlan, effectiveCwd);
     logShellDispatch(`runner.${result.outcome}`, { cwd: effectiveCwd, cwdSource }, argsTrace);
     // RSEM-RAW-RECEIPT — 내부 script-step 재귀는 원문 반환(외측 단일 출구에서 1회 마스킹).
@@ -965,60 +988,75 @@ export async function dispatchRunShell(
   }
 
   let result: ShellResult;
-  if (requiresSecretRun) {
-    let shellResult: ShellResult | undefined;
-    const secretResult = await runInlineIsolatedSecretCommand({
-      command: spawnCommand,
-      scope: opts.secretScope ?? `runshell:${command[0] ?? 'cmd'}`,
-      parentEnv: process.env,
-      vault: opts.secretVault ?? { lease: () => ({ env: {}, revoke: () => {} }) },
-      env: {
-        ...(explicitEnv ?? {}),
-        ...(opts.scriptGitRead ? { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' } : {}),
-      },
-      sandbox,
-      network,
-      exec: async (_cmd, childEnv) => {
-        shellResult = await runShell({
-          command: spawnCommand,
-          cwd,
-          timeoutMs,
-          env: { ...childEnv },
-          approval,
-          sandbox,
-          network,
-          envPolicy: 'exact',
-          signal: opts.signal,
-          runShellSessionId: opts.sessionId,
-          ...(opts.onSpawn ? { onSpawn: opts.onSpawn } : {}),
-        }, opts.priorHumanApproval === true);
-        return {
-          exitCode: shellResult.exitCode ?? 1,
-          stdout: shellResult.stdout,
-          stderr: shellResult.stderr,
-        };
-      },
-    });
-    const base = shellResult!;
-    result = {
-      ...base,
-      stdout: secretResult.stdout,
-      stderr: secretResult.stderr,
-    };
-  } else {
-    result = await runShell({
-      command: spawnCommand,
-      cwd,
-      timeoutMs,
-      ...(opts.scriptGitRead ? { env: { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' } } : {}),
-      approval,
-      sandbox,
-      network,
-      envPolicy: 'allowlist',
-      signal: opts.signal,
-      runShellSessionId: opts.sessionId,
-      ...(opts.onSpawn ? { onSpawn: opts.onSpawn } : {}),
-    }, opts.priorHumanApproval === true);
+  const withSpawnSlot = <T>(fn: () => Promise<T>): Promise<T> =>
+    withGitLimiterForArgv(spawnCommand, fn, { signal: opts.signal });
+  try {
+    if (requiresSecretRun) {
+      let shellResult: ShellResult | undefined;
+      const secretResult = await runInlineIsolatedSecretCommand({
+        command: spawnCommand,
+        scope: opts.secretScope ?? `runshell:${command[0] ?? 'cmd'}`,
+        parentEnv: process.env,
+        vault: opts.secretVault ?? { lease: () => ({ env: {}, revoke: () => {} }) },
+        env: {
+          ...(explicitEnv ?? {}),
+          ...(opts.scriptGitRead ? { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' } : {}),
+        },
+        sandbox,
+        network,
+        exec: async (_cmd, childEnv) => {
+          shellResult = await runShell({
+            command: spawnCommand,
+            cwd,
+            timeoutMs,
+            env: { ...childEnv },
+            approval,
+            sandbox,
+            network,
+            envPolicy: 'exact',
+            signal: opts.signal,
+            runShellSessionId: opts.sessionId,
+            withSpawnSlot,
+            ...(opts.onSpawn ? { onSpawn: opts.onSpawn } : {}),
+          }, opts.priorHumanApproval === true);
+          return {
+            exitCode: shellResult.exitCode ?? 1,
+            stdout: shellResult.stdout,
+            stderr: shellResult.stderr,
+          };
+        },
+      });
+      const base = shellResult!;
+      result = {
+        ...base,
+        stdout: secretResult.stdout,
+        stderr: secretResult.stderr,
+      };
+    } else {
+      result = await runShell({
+        command: spawnCommand,
+        cwd,
+        timeoutMs,
+        ...(opts.scriptGitRead ? { env: { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' } } : {}),
+        approval,
+        sandbox,
+        network,
+        envPolicy: 'allowlist',
+        signal: opts.signal,
+        runShellSessionId: opts.sessionId,
+        withSpawnSlot,
+        ...(opts.onSpawn ? { onSpawn: opts.onSpawn } : {}),
+      }, opts.priorHumanApproval === true);
+    }
+  } catch (error) {
+    if (opts.signal?.aborted && error instanceof Error && error.name === 'AbortError') {
+      return {
+        output: 'RunShell aborted while waiting for git concurrency slot',
+        exitCode: null, outcome: 'aborted', elapsedMs: 0, stdout: '', stderr: '',
+        truncated: false, approvalKey: 'git-limiter:aborted', sandboxed: false, sandboxTool: 'none',
+      };
+    }
+    throw error;
   }
 
   logShellDispatch(`legacy.${result.outcome}`, { cwd: effectiveCwd, cwdSource }, argsTrace);
@@ -1149,6 +1187,7 @@ async function dispatchViaRunner(args: {
   ownerSessionId?: string;
   onSpawn?: () => void;
   onHandle?: (handle: ShellHandle) => void;
+  onBgHandle?: (handle: ShellHandle) => void;
   rawInternal?: boolean;
   grant?: import('../../shell-primitive/spawn-gateway.js').RunShellGatewayGrant;
   sandboxed: boolean;
@@ -1174,6 +1213,7 @@ async function dispatchViaRunner(args: {
   try { args.onHandle?.(handle); } catch { /* observer must not prevent execution */ }
   try { args.onSpawn?.(); } catch { /* the capsule clock is advisory */ }
   if (args.mode === 'bg') {
+    try { args.onBgHandle?.(handle); } catch { /* slot transfer must not block execution */ }
     if (args.watch) {
       startShellLineWatch({
         handle,

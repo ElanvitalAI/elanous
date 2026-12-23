@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-COEVO-STORYBOARD-RECIPE-REQUEST-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "One storyboard requesting a missing capture recipe opens one board cell via shootRecipe and skips existing recipes."
+    },
+    "supervisors/GOAL-COEVO-STORYBOARD-RECIPE-REQUEST-PROOF-CONCURRENT-IDEMPOTENT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Concurrent and repeated requests for the same storyboard create exactly one board cell without duplicate errors."
+    },
+    "supervisors/GOAL-COEVO-STORYBOARD-RECIPE-REQUEST-PROOF-EMPTY-OVERSIZED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Non-capture boards open zero cells and oversized actions/reasons clamp to policy bounds."
+    }
+  }
+}

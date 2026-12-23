@@ -38,11 +38,15 @@ placement:
   # (3 codex accounts × 2 · codex weekly 1–5 %). Revert with the mix (terra 2).
   # REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED (OP 12-13 03:0x): grok is half the mix → an HQ grok lane 3 (the grok login is on the HQ · the door
   # resolves it) · terra keeps 6 (12 runs/h used ~14 % of it). Revert with the mix (grok lane 0).
-  acp_local_slots: { claude-acp: 2, terra: 6, gemini-acp: 2, grok: 3 }   # REVIEW-ROOM-ALL-REVIEWERS (12-10 08:1x: `--acp-backend agy` fell through to terra — no HQ lane for agy)
+  # REVIEW-NO-HARDCODED-REVIEWERS B3a (#47157 r1 should ②): every mix-weighted reviewer has an HQ lane — agy-claude (weight 20 · agy acp)
+  # had none, so its PRs fell through like gemini-acp did before 12-10 (the GUARD scene now pins «weighted ⇒ slots > 0»).
+  acp_local_slots: { claude-acp: 2, terra: 6, gemini-acp: 2, agy-claude: 2, grok: 3 }   # REVIEW-ROOM-ALL-REVIEWERS (12-10 08:1x: `--acp-backend agy` fell through to terra — no HQ lane for agy)
   remote_entry: '$HOME/.local/share/elanous/bin/elanous'   # the remote install (same install layout on every hand host)
   remote_config_dir: '$HOME/.elanous'                      # the remote operating universe (its own LLM sign-ins)
   # the remote checkout the review body diffs in = the host's HQ bare repo (resource-facts DEFAULT_HQ_REPO_SEGMENTS · not here)
-  loop_body_limit_sec: 390      # one deadline shared by both attempts, SSH waits and transfers
+  # One deadline shared by both attempts, SSH waits and transfers. A review that finds a second host gets half of it. Finished reviews
+  # take 172 s (median) and 1 in 8 over 300 s (12-23), so 390 cut off 27 good ones in a night. Stays under the loop's no_result_min (15).
+  loop_body_limit_sec: 780
   ssh_connect_timeout_sec: 5
   hosts_tried_max: 3            # one review tries at most this many hosts per round (load order) before it waits
   wait_poll_sec: 60             # every host refused / unreachable → re-read the hosts after this long

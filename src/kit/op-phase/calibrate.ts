@@ -288,8 +288,10 @@ export function calibrate(i: CalibrateInput): CalibrateOut {
     const previous = i.verdicts.filter(v => Date.parse(v.at) <= Date.parse(time) && typeof v.lands === 'number').at(-1);
     return previous?.lands ?? null;
   };
-  const suppressed = suppressedByRecentReject(i.rows, sig, { current: atReject(at), at: atReject }, i.now, policy);
-  if (suppressed) facts.push({ name: 'suppressed', value: `rejected-recently · ${sig}`, source: `${i.sources.ledger} ⊕ ${i.sources.verdicts} · calibration.rejected_resend_quiet_h` });
+  // No named bottleneck = no reason to move a knob: the row is kept, no card asks for a decision (12-23 BRD.evidence_cmd_share for «?»).
+  const noCause = bottleneck.stage === '?';
+  const suppressed = noCause || suppressedByRecentReject(i.rows, sig, { current: atReject(at), at: atReject }, i.now, policy);
+  if (suppressed) facts.push({ name: 'suppressed', value: noCause ? `no named bottleneck · ${bottleneck.from}` : `rejected-recently · ${sig}`, source: `${i.sources.ledger} ⊕ ${i.sources.verdicts} · calibration.rejected_resend_quiet_h` });
   const row: CalibrationRow = { v: 1, id: rowId('calibration', at), type: 'calibration', at, by: policy.calibrator, why, decision: suppressed ? 'suppressed' : 'recommended', phase: active.phase,
     facts, bottleneck, effect, plans: results, best: best?.name ?? null, diff, targets };
   return { row, table: renderCalibration(row) };

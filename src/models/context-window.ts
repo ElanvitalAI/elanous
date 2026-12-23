@@ -5,6 +5,7 @@ import { findGrokModel } from '../grok/models.js';
 import { loadCatalog } from '../intelligence-map/model-catalog.js';
 import { getCapabilitiesStore } from '../policy/model-capabilities.js';
 import { debug } from '../debug/log.js';
+import { relayWindowOf } from '../llm/brain-relay/policy.js';
 import { REMOTE_VENDOR_PROVIDERS, remoteContextWindow } from './remote-context-window.js';
 
 function exactCatalogContextWindow(modelId: string): number | null {
@@ -54,6 +55,9 @@ function remoteVendorBareId(modelId: string): string | null {
 
 export function resolveModelContextWindow(modelId: string | undefined): number | null {
   const original = modelId?.trim();
+  // `hq:<backend>` names a relay session, not a model: no catalog has it, and a part of the name (hq:grok) must not pick a window for it.
+  const relay = relayWindowOf(original);
+  if (relay) return relay.tokens;
   const normalized = original?.replace(/^(?:agy|claude):/i, '');
   if (!normalized) return null;
   const vendorBare = remoteVendorBareId(normalized);

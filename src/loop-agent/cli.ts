@@ -273,7 +273,7 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
       const by = byOf(o.by);
       if (!mayDecide(id, card, by)) throw new Error(`${by} 는 ${id} 의 L0·HQ 가 아니다`);
       if (sub === 'approve' || sub === 'reject') {
-        const l = decideLesson(mem, String(args[1] ?? ''), sub === 'approve', by, now);
+        const l = decideLesson(mem, String(args[1] ?? ''), sub === 'approve', by, now, { retainApproved: id === 'steward-mail' });
         if (!l) throw new Error(`${args[1]}: 후보 교훈 아님`);
         mem.appendCase({ at: now.toISOString(), kind: 'lesson', subject: l.id, why: `${l.status} by ${by}`, decidedBy: by, supervisedBy: supervisorOf(id, card) });
         console.log(`${l.id} → ${l.status}`); return;
@@ -467,6 +467,20 @@ export function registerAgentCommands(loop: Command): void {
         print(r, o.json, `${graph} ${r.level} · ${r.kpiLine} · 대상 ${r.subjects} · 행동 ${r.acted.length}/${r.planned}${r.failed.length ? ` · 실패 ${r.failed.join(',')}` : ''}${r.breach ? ` · breach ${r.breach}` : ''}${r.escalated ? ' · → owner' : ''}${r.error ? ` · error ${r.error}` : ''}`);
         if (r.error) process.exitCode = 1;
       } catch (e) { console.error(`loop body: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; } finally { await releaseBrains(); }
+    });
+  loop.command('scale-pass <agent>')
+    .description('Lease and run the waiting capsules of one agent (its tick starts this by itself when agent.yaml has scale_outside_tick: 1)')
+    .action(async (agent: string) => {
+      try {
+        const { liveStateRoot } = await import('./live.js');
+        const { agentHome } = await import('./memory.js');
+        const { runScalePass } = await import('./v3/scale-outside.js');
+        const { liveScaleDispatch, scaleLine } = await import('./v3/scale-dispatch.js');
+        const root = liveStateRoot();
+        const r = await runScalePass(agentHome(root, agent), async () => { const d = await liveScaleDispatch(agent, root); return { leased: d.leased, line: scaleLine(d.status) ?? 'scale status unknown' }; });
+        console.log(JSON.stringify(r));
+        if ('error' in r && r.error) process.exitCode = 1;
+      } catch (e) { console.error(`loop scale-pass: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; } finally { await releaseBrains(); }
     });
   loop.command('agent <id> [verb] [args...]')
     .description('LOOP-AGENT v2 (generic): `list` · `lint [<id>]` (v3 agent.yaml) · `gen [<id>]` (goal.yaml ← agent.yaml) · `room` (voices ⊕ ws:supervisors) · `journal <id> [--since 2h|ISO|today] | journal --all --today` (교정 일지 · rollup ⊕ KPI) · `<id> card|status|tick|voice|inbox [undo <run>]|retro [ls] [--since 6h]|memory [--grep q]|knowhow ls|show|add|lesson ls|approve|reject|add|level <l>|policy [key value]|overlay show|diff|rm <key>|proposal ls|measure|approve|edit|reply|ignore`')

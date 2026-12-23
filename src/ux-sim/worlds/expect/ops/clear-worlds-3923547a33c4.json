@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CLEAR-WORLDS-3923547A33C4": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Remote worlds timeouts are retried and reported as unknown, while a clean sweep is measured clear."
+    }
+  }
+}

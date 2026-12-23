@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-ROSTER-KNOWS-GUARDIAN-VMS-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-ROSTER-KNOWS-GUARDIAN-VMS-PROOF.ts }

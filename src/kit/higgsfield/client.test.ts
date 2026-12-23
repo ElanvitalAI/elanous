@@ -2,7 +2,6 @@ import { expect, test } from 'bun:test';
 import { readFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { HiggsfieldAuth } from './auth.js';
 import { HiggsfieldClient } from './client.js';
 
@@ -60,11 +59,8 @@ test('research includes a dated public source for each requested topic', () => {
 test('video result saves playable MP4 and rejects fake or truncated media without artifacts', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'higgsfield-video-'));
   try {
-    const rendered = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=64x64:rate=10',
-      '-t', '2', '-c:v', 'mpeg4', '-movflags', 'frag_keyframe+empty_moov', '-frag_duration', '500000',
-      '-f', 'mp4', 'pipe:1'], { maxBuffer: 1024 * 1024 });
-    expect(rendered.status).toBe(0);
-    let media = rendered.stdout;
+    const fixture = readFileSync(new URL('../../ux-sim/sim-world/desktop/fixtures/higgsfield.mp4', import.meta.url));
+    let media = fixture;
     const auth = new HiggsfieldAuth({ keyStore: { get: async () => 'fixture-key', set: async () => {} } });
     auth.session = async (fn: any) => fn({
       submit: async () => ({ status: 'completed', video: { url: 'https://fixture.invalid/video' } }),
@@ -75,7 +71,7 @@ test('video result saves playable MP4 and rejects fake or truncated media withou
     const result = await run();
     expect(result.ok).toBe(true);
     if (result.ok) expect(readFileSync(result.file)).toEqual(media);
-    media = rendered.stdout.subarray(0, Math.floor(rendered.stdout.length * 0.75));
+    media = fixture.subarray(0, Math.floor(fixture.length * 0.75));
     expect(await run()).toEqual({ ok: false, reason: 'invalid-result' });
     media = Buffer.from('000000106674797069736f6d00000000', 'hex');
     expect(await run()).toEqual({ ok: false, reason: 'invalid-result' });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-51732-PROOF": {
+      "expect": "green",
+      "greenSince": "COREFIX-51732",
+      "reason": "Undo removes the managed provider table and END mark even when config.toml has no START mark, and keeps state until managed lines are gone."
+    }
+  }
+}

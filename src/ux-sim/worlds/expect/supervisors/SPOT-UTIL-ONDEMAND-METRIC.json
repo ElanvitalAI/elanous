@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-UTIL-ONDEMAND-METRIC": {
+      "expect": "green",
+      "greenSince": "SPOT-UTIL-ONDEMAND-METRIC",
+      "reason": "Spot daily utilization, idle >30m count (excluding parking/termination-noticed spots), guardian idle retirement, unjustified always-on on-demand hours KPI with re-review, and settled directive-conformance rows."
+    }
+  }
+}

@@ -8,8 +8,8 @@ export interface WaitRule {
   readonly owner: string;
   /** a wait older than this is handed to the owner · absent = counted only */
   readonly target_min?: number;
-  /** any one matches · every field given must hold */
-  readonly match: readonly { readonly code?: string; readonly starts?: string; readonly ends?: string }[];
+  /** any one matches · every field given must hold · bare = the sentence ends right after `starts` ⊕ one word (a job key with no state) */
+  readonly match: readonly { readonly code?: string; readonly starts?: string; readonly ends?: string; readonly bare?: boolean }[];
 }
 export interface WaitPolicy { readonly rules: readonly WaitRule[]; readonly ended_by: readonly string[] }
 export interface WaitDoor {
@@ -33,7 +33,7 @@ export function parseWaits(raw: unknown): WaitPolicy {
 
 /** The wait this reason code ⊕ sentence stands for · null = a refusal (or anything else). */
 export function waitOf(code: string | null, text: string, p: WaitPolicy | undefined): WaitRule | null {
-  return p?.rules.find(r => r.match.some(m => (!m.code || m.code === code) && (!m.starts || text.startsWith(m.starts)) && (!m.ends || text.endsWith(m.ends)))) ?? null;
+  return p?.rules.find(r => r.match.some(m => (!m.code || m.code === code) && (!m.starts || text.startsWith(m.starts)) && (!m.ends || text.endsWith(m.ends)) && (!m.bare || !text.slice(m.starts?.length ?? 0).includes(' ')))) ?? null;
 }
 
 /** The waits standing now, one line per door, longest line first. A PR@head counts once per door. It stands while its newest row is a
@@ -46,7 +46,11 @@ export function waitDoors(rows: readonly Raw[], nowMs: number, windowMs: number,
     const at = Date.parse(str(r.at));
     if (!(at <= nowMs) || r.synthetic) continue;
     if (r.event === 'train.intake-skip' && Array.isArray(r.skipped)) {
-      for (const s of r.skipped as Raw[]) if (typeof s?.pr === 'number') items.push({ at, pr: s.pr, head: '', rule: waitOf(str(s.reason), str(s.why), p), ends: false });
+      for (const s of r.skipped as Raw[]) if (typeof s?.pr === 'number') {
+        const why = str(s.why);
+        const code = str(s.reason) || (why === 'draft' || why === 'held: draft' ? 'draft' : '');
+        items.push({ at, pr: s.pr, head: '', rule: waitOf(code, why, p), ends: false });
+      }
       continue;
     }
     if (typeof r.pr !== 'number') continue;

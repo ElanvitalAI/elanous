@@ -5,7 +5,7 @@ import { BASE_NORMAL, HEAD_B, HEAD_C, HEAD_D, HEAD_NORMAL, OPTS, REVIEW_FIXTURE_
 import { loadReviewMixPolicy } from '../../../kit/review-mix/index.js';
 import { livePrHeadRetrySpent } from '../../../kit/review-mix/live.js';
 import { fileReviewLedgerStore, loadReviewStagePolicy, recordReviewResult } from '../../../kit/stage-ledger/review.js';
-import { parseReviewResult } from '../../../agent-substrate/pr-reviewer.js';
+import { parseReviewResult, reviewPullRequest } from '../../../agent-substrate/pr-reviewer.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 const PR = 46088;
@@ -19,7 +19,8 @@ const reply = (rows: string[]) => ({ ...parseReviewResult(['VERDICT: PASS', 'REQ
   ...rows.map(row => `- ${row}`)].join('\n')), reviewed: true });
 
 export async function runDeltaMergeFixture(root: string, options: {
-  merge: boolean; overBudget: boolean; rows?: string[]; fullFailure?: string; explicitBaseline?: boolean; saveMergeOnly?: boolean;
+  merge: boolean; overBudget: boolean; rows?: string[]; fullFailure?: string; explicitBaseline?: boolean; saveMergeOnly?: boolean; busy?: boolean;
+  /** the reviewer's words to a prompt: the real reviewer reads them */ says?: (prompt: string) => string; deltaChars?: number; /** the content of a file read at the head */ file?: (path: string) => string; /** the first earlier finding */ first?: string; /** the files this PR adds */ newFiles?: readonly string[];
 }) {
   const previousRoot = process.env.ELANOUS_STATE_DIR;
   process.env.ELANOUS_STATE_DIR = root;
@@ -28,10 +29,10 @@ export async function runDeltaMergeFixture(root: string, options: {
     mkdirSync(results, { recursive: true });
     writeFileSync(join(results, `baseline-${PR}-${HEAD_NORMAL.slice(0, 12)}.json`), JSON.stringify({
       pr: String(PR), headCommit: HEAD_NORMAL, currentHeadCommit: HEAD_NORMAL, stale: false, reviewed: true,
-      verdict: options.saveMergeOnly ? 'pass' : 'fail', mustFix: options.saveMergeOnly ? [] : prior,
+      verdict: options.saveMergeOnly ? 'pass' : 'fail', mustFix: options.saveMergeOnly ? [] : options.first ? [options.first, ...prior.slice(1)] : prior,
       reviewInputChars: 3000, reviewDurationMs: 3000,
     }));
-    const authored = diff(options.overBudget ? 179_198 : 30);
+    const authored = diff(options.deltaChars ?? (options.overBudget ? 179_198 : 30));
     // Prior findings belong to this PR, even when its latest interdiff only changes x.ts.
     const full = diff(179_198) + ['one.ts', 'two.ts', 'three.ts', 'four.ts', 'five.ts']
       .map(file => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-old\n+new\n`).join('');
@@ -41,6 +42,10 @@ export async function runDeltaMergeFixture(root: string, options: {
         ? { reviewed: false, verdict: 'fail', mustFix: [], shouldFix: [], failureReason: options.fullFailure }
         : reply([]),
     ] });
+    if (options.says) {
+      h.deps.makeApiLlm = () => async prompt => options.says!(String(prompt));
+      h.deps.reviewPullRequest = (input, llm) => { h.reviewInputs.push(input); return reviewPullRequest(input, llm); };
+    }
     const parent = options.saveMergeOnly ? HEAD_NORMAL : HEAD_C;
     const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
     const gh = h.deps.gh;
@@ -51,18 +56,25 @@ export async function runDeltaMergeFixture(root: string, options: {
           ? ok(delta ? authored : full)
           : ok(JSON.stringify({ status: 'ahead', merge_base_commit: { sha: delta ? HEAD_NORMAL : BASE_NORMAL } }));
       }
+      if (options.file && args[0] === 'api' && args[1]?.includes('/contents/')) return ok(options.file(args[1].split('/contents/')[1]!.split('?')[0]!));
       const response = gh(args, timeout);
       return args[0] === 'pr' && args[1] === 'view' && response.status === 0
         ? ok(JSON.stringify({ ...JSON.parse(response.stdout), headRefOid: HEAD_B })) : response;
     };
+    let fetches = 0;
     h.deps.git = args => {
+      if (options.newFiles && args[0] === 'merge-base') return ok(BASE_NORMAL);
+      if (options.newFiles && args.includes('--diff-filter=A')) return ok(options.newFiles.map(path => `${path}\0`).join(''));
+      if (options.newFiles && args[0] === 'ls-tree' && args.includes('-l')) return ok(options.newFiles.map(path => `100644 blob ${HEAD_B} ${Buffer.byteLength(options.file?.(path) ?? '')}\t${path}\0`).join(''));
+      // A busy host: the first read of main is refused, and the remerge diff is cut off by its time limit.
+      if (options.busy && ((args[0] === 'fetch' && fetches++ === 0) || args.includes('--remerge-diff'))) return { status: 1, stdout: '', stderr: 'busy' };
       if (args[0] === 'ls-remote') return ok(`${HEAD_B}\trefs/heads/feature/review\n`);
       if (args[0] === 'rev-list' && args.includes('--merges')) return ok(options.merge ? HEAD_B : '');
       if (args[0] === 'rev-list' && args.includes('--parents')) return ok(`${HEAD_B} ${parent} ${HEAD_D}`);
       if (args[0] === 'rev-list' && args.includes('--first-parent')) return ok([HEAD_B, ...new Set([parent, HEAD_NORMAL])].join('\n'));
       if (args[0] === 'rev-parse' && args.includes('--verify')) {
         if (args.at(-1)?.endsWith('^{tree}')) return ok(BASE_NORMAL);
-        return ok(args.at(-1)?.startsWith('FETCH_HEAD') ? HEAD_D : args.at(-1)?.slice(0, 40));
+        return ok(args.at(-1)?.startsWith('refs/elanous/review-base/') ? HEAD_D : args.at(-1)?.slice(0, 40));
       }
       if (args[0] === 'merge-tree') return ok(BASE_NORMAL);
       if (args[0] === 'diff') return ok(args.at(-1) === `${HEAD_NORMAL}..${HEAD_C}` ? authored : '');
@@ -80,7 +92,7 @@ export async function runDeltaMergeFixture(root: string, options: {
     const canonical = join(results, `pr-${PR}-${HEAD_B.slice(0, 12)}.json`);
     return {
       saved: options.saveMergeOnly && existsSync(canonical) ? JSON.parse(readFileSync(canonical, 'utf8')) : undefined,
-      result: outcome.results[0], failed: outcome.failed,
+      result: outcome.results[0], failed: outcome.failed, inputs: h.reviewInputs,
       deltaCalls: h.reviewInputs.map(input => input.phaseIntent.includes('DELTA REVIEW')),
       fullDiffCalls: h.reviewInputs.map(input => input.prDiff === full),
       retryEvents: h.emitted.filter(row => row.event === 'review.delta-heal' && row.data.result === 'retrying').length,
@@ -162,13 +174,15 @@ async function edges(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
     { merge: false, overBudget: false, rows: fixed });
   if (normal.result?.reviewed !== true || normal.result.deltaOutcome !== 'reviewed' || normal.deltaCalls.join() !== 'true')
     return fail('ordinary delta should make one delta call', normal);
-  const reused = await runDeltaMergeFixture(join(ctx.universeRoot, `delta-reused-${ctx.seed}-${ctx.engine}`),
-    { merge: true, overBudget: false, saveMergeOnly: true });
-  const saved = reused.saved;
-  if (reused.failed !== 0 || reused.deltaCalls.length !== 0 || saved?.headCommit !== HEAD_B
-    || saved.currentHeadCommit !== HEAD_B || saved.stale !== false || saved.liveModelCalls !== 0
-    || saved.deltaOutcome !== 'reused' || saved.reusedFromHead !== HEAD_NORMAL)
-    return fail('merge-only delta must save the reused verdict at the current head', reused);
+  for (const busy of [false, true]) {
+    const reused = await runDeltaMergeFixture(join(ctx.universeRoot, `delta-reused-${busy}-${ctx.seed}-${ctx.engine}`),
+      { merge: true, overBudget: false, saveMergeOnly: true, busy });
+    const saved = reused.saved;
+    if (reused.failed !== 0 || reused.deltaCalls.length !== 0 || saved?.headCommit !== HEAD_B
+      || saved.currentHeadCommit !== HEAD_B || saved.stale !== false || saved.liveModelCalls !== 0
+      || saved.deltaOutcome !== 'reused' || saved.reusedFromHead !== HEAD_NORMAL)
+      return fail('merge-only delta must save the reused verdict at the current head', reused);
+  }
   return checkRetryBudget(join(ctx.universeRoot, `delta-after-budget-${ctx.seed}-${ctx.engine}`));
 }
 

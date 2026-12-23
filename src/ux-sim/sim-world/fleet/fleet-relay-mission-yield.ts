@@ -20,7 +20,8 @@ const relayPolicy: RelayPolicy = {
   }])),
 };
 
-export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' | 'recover' | 'blocked' | 'stuck' | 'prose' | 'dirty' | 'ship-retry' | 'ship-refused', finalText = 'Here is the change.') {
+export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' | 'recover' | 'blocked' | 'claim' | 'claim-only' | 'stuck' | 'prose' | 'dirty' | 'empty-end' | 'empty-answer' | 'ship-retry' | 'ship-refused', finalText = 'Here is the change.',
+  hqShip?: (body: Record<string, unknown>) => Promise<Response>) {
   const cwd = join(root, 'work');
   mkdirSync(cwd, { recursive: true });
   const env = { PATH: '/usr/bin:/bin', HOME: root, ELANOUS_LLM_MODEL: 'hq:first', ELANOUS_MISSION_RELAY_HOST: 'sim-spot' };
@@ -31,11 +32,13 @@ export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' 
   };
   git('init', '-q');
   git('-c', 'user.name=Sim', '-c', 'user.email=sim@example.invalid', 'commit', '-qm', 'base', '--allow-empty');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
 
   const store = createMissionOutStore(root);
   const output = join(root, 'result');
   const record = store.create({
-    agent: 'acp-hq-relay', cwd, prompt: 'Write a greeting.',
+    agent: 'acp-hq-relay', cwd, prompt: 'Write a greeting. The owner decides its words.',
+    ...(mode === 'empty-answer' ? { deliverable: 'document' as const } : {}),
     outputPath: join(root, 'internal'), targetOutputPath: output,
   });
   const facts: Record<string, unknown>[] = [];
@@ -51,6 +54,7 @@ export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' 
     const request = JSON.parse(String(init?.body));
     if (String(input).endsWith('/ship-mission')) {
       shipRepos.push(request.repo);
+      if (hqShip) return await hqShip(request);
       // RELAY-SHIP-STAGE-FAIL: HQ's worker step fails (the 12-21 fetch from the wrong repository) — once, or on every attempt
       if (mode === 'ship-refused' || (mode === 'ship-retry' && shipRepos.length === 1)) {
         return Response.json({ error: { code: 'shipment-worker-failed', detail: 'fetch: fatal: couldn\'t find remote ref' } }, { status: 502 });
@@ -67,7 +71,11 @@ export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' 
     const last = request.messages.at(-1);
     const nudged = last.role === 'user' && typeof last.content === 'string' && request.messages.length > 1;
     if (nudged) prompts.push(last.content);
-    if (mode === 'blocked') event = { type: 'text', delta: 'RESULT: CELL blocked=missing input' };
+    if (mode === 'blocked') event = { type: 'text', delta: 'RESULT: CELL blocked=decision: «The owner decides its words.»' };
+    if (mode === 'claim-only') event = { type: 'text', delta: 'RESULT: CELL blocked=dependencies:the scene runs longer than 150 seconds' };
+    // MISSION-BLOCKED-IS-A-CLAIM: a claim without evidence, then the work
+    if (mode === 'claim') event = seen.length === 1 ? { type: 'text', delta: 'RESULT: CELL blocked=dependencies:the scene runs longer than 150 seconds' }
+      : nudged ? { type: 'tool_call', id: 'commit', name: 'RunShell', args: { command: commit } } : { type: 'text', delta: finalText };
     if (mode === 'recover' || mode === 'stuck') {
       if (seen.length === 1) event = { type: 'tool_call', id: 'inspect', name: 'RunShell', args: { command: 'git status' } };
       else if (mode === 'recover' && nudged) event = { type: 'tool_call', id: 'commit', name: 'RunShell', args: { command: commit } };
@@ -85,6 +93,15 @@ export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' 
     if (mode === 'dirty' || mode === 'ship-retry' || mode === 'ship-refused') {
       event = seen.length === 1 ? { type: 'tool_call', id: 'write', name: 'WriteFile', args: { path: 'greeting.txt', content: 'Hello\n' } }
         : { type: 'text', delta: 'Wrote greeting.txt.' };
+    }
+    // RELAY-EMPTY-END-GOES-ON: 12-23 00:00 and 00:08 — a command ran 218 s here, and the turn that took its result came back with nothing in it.
+    if (mode === 'empty-answer') {
+      event = seen.length === 1 ? { type: 'tool_call', id: 'look', name: 'RunShell', args: { command: 'git status' } }
+        : { type: 'text', delta: nudged ? finalText : '' };
+    }
+    if (mode === 'empty-end') {
+      event = seen.length === 1 ? { type: 'tool_call', id: 'write', name: 'WriteFile', args: { path: 'greeting.txt', content: 'Hello\n' } }
+        : { type: 'text', delta: nudged ? 'Wrote greeting.txt.' : '' };
     }
     if (mode === 'ship' && backend === 'second') {
       event = seen.filter(id => id === backend).length === 1

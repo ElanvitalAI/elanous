@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LOOP-VIEW-KPI-SIGN
+    module: src/ux-sim/sim-world/supervisors/loop-view-kpi-sign.ts

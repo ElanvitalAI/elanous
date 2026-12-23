@@ -1,6 +1,7 @@
 import { bodyCostPolicy } from './body-cost.js';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { isTypeCheck } from '../platform/process-tree-probe.js';
 import type { BodyUsage } from './body-cost-recorder.js';
 let ticks: number | undefined;
 /** Lifecycle snapshots only. PSS includes descendants; reaped child CPU is counted in its parent's cutime/cstime. */
@@ -24,6 +25,32 @@ export function treeBodyUsage(pid: number): BodyUsage | null {
     visit(pid);
     return { gib: bytes / 1024 ** 3, cpuSeconds, scratchGib: null };
   } catch { return null; } // A vanished descendant makes this snapshot incomplete, never a measured zero.
+}
+/** Memory of every process working inside a folder: the commands a body of a shared process started. Null = not known here, or one of
+ *  those processes could not be read: a part of the sum would call a large body small. */
+export const folderUsageGib = (folder: string, proc = '/proc'): number | null => folderUsage(folder, proc)?.gib ?? null;
+
+/** The same, with the part type checks hold. */
+export function folderUsage(folder: string, proc = '/proc'): { gib: number; checkGib: number } | null {
+  if (proc === '/proc' && process.platform !== 'linux') return null;
+  const gone = (error: unknown) => ['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '');
+  let kib = 0, checkKib = 0;
+  try {
+    for (const id of readdirSync(proc)) if (/^\d+$/.test(id)) {
+      let cwd: string;
+      try { cwd = readlinkSync(`${proc}/${id}/cwd`); } catch { continue; } // gone, or another user's: not a command of this body
+      if (cwd !== folder && !cwd.startsWith(`${folder}/`)) continue;
+      try {
+        const held = /^Pss:\s+(\d+)\s+kB$/m.exec(readFileSync(`${proc}/${id}/smaps_rollup`, 'utf8'));
+        if (!held) return null;
+        kib += Number(held[1]);
+        let argv: string[] = [];
+        try { argv = readFileSync(`${proc}/${id}/cmdline`, 'utf8').split('\0'); } catch { /* its memory still counts for the body */ }
+        if (isTypeCheck(argv)) checkKib += Number(held[1]);
+      } catch (error) { if (!gone(error) || existsSync(`${proc}/${id}`)) return null; } // counted out only when it really ended between the two reads
+    }
+    return { gib: kib / 1024 ** 2, checkGib: checkKib / 1024 ** 2 };
+  } catch { return null; }
 }
 /** Caller supplies an exclusive body cgroup, so the kernel's lifetime peak and CPU cover exited descendants too. */
 export function cgroupBodyUsage(path: string): BodyUsage | null {

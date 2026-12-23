@@ -148,6 +148,9 @@ export interface FrameVerification {
   readonly outside: readonly string[];
   /** PNG captured from the browser during this verification run. */
   readonly screenshot?: string;
+  /** Board content measured by a three-screen check; used to mark old results. */
+  readonly checkedBoard?: string;
+  readonly old?: boolean;
 }
 
 function isVerification(value: unknown): value is FrameVerification {
@@ -160,6 +163,7 @@ function isVerification(value: unknown): value is FrameVerification {
 
 export interface DesignFrame {
   readonly verification?: FrameVerification;
+  readonly playtestPins?: readonly import('./playtest-pins.js').PlaytestPin[];
   readonly id: string;
   readonly title: string;
   readonly stepId: string | null;
@@ -403,8 +407,14 @@ export function validateDesignBoard(raw: unknown, opts: { readonly requireDefine
       }
 
       if (f.verification !== undefined && !isVerification(f.verification)) errors.push(`board.frames[${i}]: invalid verification`);
+      const validPins = Array.isArray(f.playtestPins) && f.playtestPins.every((pin: unknown) => isObj(pin)
+        && pin.frameId === f.id && (pin.layerId === null || isNonEmpty(pin.layerId))
+        && (pin.rule === 'dead-button' || pin.rule === 'small-target' || pin.rule === 'cut-text')
+        && isNonEmpty(pin.step) && isNonEmpty(pin.say) && isNonEmpty(pin.at));
+      if (f.playtestPins !== undefined && !validPins) errors.push(`board.frames[${i}]: invalid playtest pins`);
       const parsed: DesignFrame = {
         ...(isVerification(f.verification) ? { verification: f.verification } : {}),
+        ...(validPins ? { playtestPins: f.playtestPins as import('./playtest-pins.js').PlaytestPin[] } : {}),
         id: isNonEmpty(f.id) ? f.id : '',
         title: isNonEmpty(f.title) ? f.title : '',
         stepId: isNonEmpty(f.stepId) ? f.stepId : null,

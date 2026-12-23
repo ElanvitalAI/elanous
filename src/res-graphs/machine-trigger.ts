@@ -6,20 +6,25 @@ import type { SweepReport } from '../kit/host-readiness/live.js';
 import { resourceFacts, type HostFact } from '../kit/resource-facts/index.js';
 import { lifecycleHost, machinePlan, type MachineEvent } from './machine-lifecycle.js';
 import { recoverMachines } from './machine-recovery.js';
-import { observeMachine } from './machine-live.js';
-import { liveDeps, loadFleet, type SpotDeps } from './spot-workers.js';
+import { windDown, windDownHost } from './wind-down.js';
+import { observeMachine, windDownDoors } from './machine-live.js';
+import { drainCutShort, liveDeps, loadFleet, type SpotDeps } from './spot-workers.js';
 import { loadVmRosterPolicy } from './vm-roster.js';
 
+const ASKS = 'ask before deleting it';
 type Context = { input?: { stage?: string; vars?: { stateRoot?: string; seatState?: string } } };
 export async function machineTrigger(ctx: Context, dryRun: boolean, d: SpotDeps = liveDeps(ctx),
   hosts: () => readonly HostFact[] = () => resourceFacts({ ledgerPath: d.worldLedgerPath, fresh: true }).hosts,
-  observe = observeMachine, idleHost?: string) {
+  observe = observeMachine, idleHost?: string, doors = windDownDoors) {
   if (!dryRun && ctx.input?.stage !== 'live') throw Error('Expected live trigger');
   const root = ctx.input?.vars?.stateRoot ?? effectiveInstanceRoot();
   const plan: { host: string; reason: string; failures: number; action: string }[] = [], failed: string[] = [];
   const facts = new Map(hosts().map(h => [h.host, h]));
   const protectedHosts = loadVmRosterPolicy().protect;
   const pending = idleHost ? new Set<string>() : await recoverMachines(root, d, hosts, protectedHosts, dryRun, plan, failed);
+  let leaving: string | null = null;
+  try { if (!idleHost) leaving = await windDown(root, d, [...facts.values()], protectedHosts, doors(d), dryRun); }
+  catch { failed.push('wind-down'); leaving = windDownHost(root); }
   // Only the spot guard can authorize an idle retirement (floor, demand, leases and placement).
   const report: SweepReport | null = idleHost ? null : JSON.parse(readFileSync(join(root, 'host-readiness/last.json'), 'utf8'));
   const latest = new Map<string, MachineEvent>();
@@ -35,21 +40,29 @@ export async function machineTrigger(ctx: Context, dryRun: boolean, d: SpotDeps 
     try {
       const h = facts.get(host);
       const worker = fleet.get(host);
-      if (pending.has(host) || !h || !(h.paid || worker) || !h.paidApproved || h.hq || (h.state && h.state !== 'active') || protectedHosts.includes(host)) continue;
+      if (pending.has(host) || host === leaving || !h || !(h.paid || worker) || !h.paidApproved || h.hq || (h.state && h.state !== 'active') || protectedHosts.includes(host)) continue;
       const at = Date.parse(event.measuredAt);
       if (d.now.getTime() - at > d.policy.launchWhen.maxFactAgeMin * 60_000 || at < Date.parse(h.registryHealthAt ?? '')) continue;
       const next = machinePlan(root, lifecycleHost(h, worker), event);
       if (!next) continue;
-      const action = next.reason === 'recover' ? 'restore and recheck readiness' : next.reason === 'repair' ? 'repair in place'
-        : next.reason === 'keep' ? 'keep' : next.reason === 'idle' || next.reason === 'succeeded' ? 'drain and retire' : next.reason === 'disk' ? 'grow, and replace from the size threshold' : 'provision, enroll, verify, drain and retire';
+      const { buy, remove } = next.may, then = remove ? 'drain and retire' : 'ask before deleting the old one';
+      const action = drainCutShort(worker) ? 'a hand-over was cut short: back to work, or ask' : next.reason === 'recover' ? 'restore and recheck readiness' : next.reason === 'repair' ? 'repair in place'
+        : next.reason === 'keep' ? 'keep' : next.reason === 'idle' ? next.asks ? ASKS : 'drain and retire' : next.reason === 'succeeded' ? then
+          : next.reason === 'disk' ? buy ? 'grow, and replace from the size threshold' : h.preemptible ? 'out of disk: nothing bought or deleted' : 'grow only'
+            : buy ? 'provision, enroll, verify, ' + then : 'ask before buying a replacement';
       plan.push({ host, reason: next.reason, failures: next.failures, action });
       if (!dryRun) await observe(root, h, event, d);
     } catch { failed.push(host); }
   }
+  let scaleError: string | undefined;
   if (!idleHost && !dryRun) {
-    try { await consumeScale(d); } catch { failed.push('scale-out'); }
+    try { await consumeScale(d); } catch (error) {
+      failed.push('scale-out');
+      scaleError = error instanceof Error && error.message.startsWith('Scale-out refused:')
+        ? error.message : 'Scale-out failed';
+    }
   }
-  const result = { outcome: failed.length ? 'fail' : 'ok', dryRun, plan, failed };
+  const result = { outcome: failed.length ? 'fail' : 'ok', dryRun, plan, failed, ...(scaleError ? { scaleError } : {}) };
   if (!idleHost && !dryRun && !failed.length) {
     mkdirSync(join(root, 'machine-lifecycle'), { recursive: true });
     writeFileSync(join(root, 'machine-lifecycle/sweep-last.jsonl'), JSON.stringify(result) + '\n');
@@ -61,6 +74,7 @@ export async function retireIdle(host: string, stateRoot: string, seatState: str
   const ctx = { input: { stage: 'live', vars: { stateRoot, seatState } } };
   const result = await machineTrigger(ctx, false, liveDeps(ctx), undefined, observeMachine, host);
   if (result.outcome !== 'ok' || !result.plan.length) throw Error('Idle retirement held for ' + host);
+  return result.plan.some(p => p.action === ASKS) ? 'asked' as const : 'retired' as const;
 }
 
 if (import.meta.main) {

@@ -9,6 +9,7 @@ import { join, posix } from 'node:path';
 import { parse } from 'yaml';
 import { resourceFacts } from '../kit/resource-facts/index.js';
 import { SHA40 } from '../kit/smart-merge/delta.js';
+import { recordFailure } from '../kit/failure-inbox/index.js';
 import { acquireLock, landHome, readLedger, type PrInfo } from './land-graph.js';
 import { winPolicy, type winStore } from './win-real-machine.js';
 import { baseSnapshot, guest, prlRun, prlVmLock, withSnapshot, type CarrierSh, type PrlRun } from './win-scenario-prlctl-transport.js';
@@ -22,7 +23,19 @@ export { pickTarget, x64Sensitive, type WinTarget } from './win-receipt-runner-t
 type Scene = { ref: string; module: string };
 type Plan = { tests: string[]; scenes: Scene[] };
 type Git = (...args: string[]) => string;
-function plan(git: Git, pr: PrInfo, p: Policy): Plan | { reason: string } {
+/** The files named «<commit>:<path>», read by one process: a plan reads some hundred of them, and a run comes every minute. */
+export function readBlobs(names: readonly string[], batch: (input: string) => Buffer): string[] {
+  if (!names.length) return [];
+  const out = batch(names.join('\n') + '\n');
+  let at = 0;
+  return names.map(name => {
+    const end = out.indexOf('\n', at), size = / blob (\d+)$/.exec(out.toString('utf8', at, end))?.[1];
+    if (end < 0 || size === undefined) throw Error('unread:' + name);
+    at = end + 1 + Number(size) + 1;
+    return out.toString('utf8', end + 1, at - 1);
+  });
+}
+function plan(git: Git, blobs: (names: readonly string[]) => string[], pr: PrInfo, p: Policy): Plan | { reason: string } {
   const w = winPolicy();
   const matches = (patterns: string[], path: string) => patterns.some(s => new Glob(s).match(path));
   const changed = pr.files.filter(f => matches(w.windows_paths, f) && !matches(w.exclude, f));
@@ -49,10 +62,10 @@ function plan(git: Git, pr: PrInfo, p: Policy): Plan | { reason: string } {
     const needles = [...new Set([...modules.keys()].map(m => posix.basename(m)))];
     if (!needles.length) continue;
     const hits = git('grep', '-l', '-F', ...needles.flatMap(n => ['-e', n]), pr.head, '--', dir);
-    for (const hit of hits.split('\n').filter(Boolean)) {
-      const file = hit.slice(pr.head.length + 1);
-      if (!safe(file) || !file.endsWith('.ts') || file.endsWith('.test.ts')) continue;
-      const covered = scanner.scanImports(git('show', hit))
+    const named = hits.split('\n').map(hit => hit.slice(pr.head.length + 1)).filter(f => safe(f) && f.endsWith('.ts') && !f.endsWith('.test.ts'));
+    for (const [i, text] of blobs(named.map(f => pr.head + ':' + f)).entries()) {
+      const file = named[i]!;
+      const covered = scanner.scanImports(text)
         .filter(i => i.path.startsWith('.'))
         .map(i => modules.get(posix.join(posix.dirname(file), i.path).replace(/\.[jt]sx?$/, '')))
         .filter((f): f is string => !!f);
@@ -60,9 +73,8 @@ function plan(git: Git, pr: PrInfo, p: Policy): Plan | { reason: string } {
     }
     if (!imports.size) continue;
     const shards = git('grep', '-l', '-F', ...[...imports.keys()].flatMap(m => ['-e', m]), pr.head, '--', packs);
-    for (const shard of shards.split('\n').filter(Boolean)) {
-      if (!shard.endsWith('.yaml')) continue;
-      for (const s of parse(git('show', shard)).scenarios ?? []) {
+    for (const text of blobs(shards.split('\n').filter(s => s.endsWith('.yaml')))) {
+      for (const s of parse(text).scenarios ?? []) {
         const covered = imports.get(s.module);
         if (!covered || typeof s.id !== 'string' || !/^[\w-]+$/.test(s.id)) continue;
         const ref = world + '/' + s.id;
@@ -223,6 +235,31 @@ export function pendingWindows(root: string, pr?: number) {
   return pending;
 }
 
+function readRunnerJournal(journal: string) {
+  const previous = new Map<string, Row>();
+  if (existsSync(journal)) for (const line of readFileSync(journal, 'utf8').split('\n').filter(Boolean)) {
+    const row: Row = JSON.parse(line);
+    previous.set(row.pr + '/' + row.head, row);
+  }
+  return previous;
+}
+
+function isJournalSettledOrWaiting(last: Row | undefined, nowMs: number, p: Policy) {
+  return !!last && (Boolean(last.handoff) || last.reason === 'pass' || last.reason === 'fail' ||
+    nowMs - Date.parse(last.at) < p.backoff_sec * 1000);
+}
+
+function appendJournalRow(journal: string, previous: Map<string, Row>, pr: Pick<PrInfo, 'number' | 'head'>, atMs: number, outcome: Outcome, p: Policy) {
+  const key = pr.number + '/' + pr.head;
+  const attempt = (previous.get(key)?.attempt ?? 0) + 1;
+  const row: Row = { at: new Date(atMs).toISOString(), pr: pr.number, head: pr.head, attempt, ...outcome };
+  if (!row.summary && attempt >= p.max_attempts) row.handoff = p.handoff.ko;
+  // ps1-encoding: not-ps1 runner journal JSON lines
+  appendFileSync(journal, JSON.stringify(row) + '\n', { mode: 0o600 });
+  previous.set(key, row);
+  return row;
+}
+
 export async function runOnce(o: Input) {
   const now = o.now ?? Date.now;
   const unlock = acquireLock(o.root, now(), undefined, 'win-receipt.lock');
@@ -230,32 +267,23 @@ export async function runOnce(o: Input) {
   try {
     const p = runnerPolicy();
     const journal = runnerJournal(o.root);
-    const previous = new Map<string, Row>();
-    if (existsSync(journal)) for (const line of readFileSync(journal, 'utf8').split('\n').filter(Boolean)) {
-      const row: Row = JSON.parse(line);
-      previous.set(row.pr + '/' + row.head, row);
-    }
+    const previous = readRunnerJournal(journal);
     const pending = pendingWindows(o.root, o.pr);
     if (!winPolicy().enabled || !pending.size) return { reason: 'idle' };
     const open = new Map(o.open().map(pr => [pr.number, pr]));
     let waiting: { reason: string; pr: number; head: string } | undefined;
     for (const [n, item] of [...pending].sort((a, b) => Date.parse(a[1].since) - Date.parse(b[1].since))) {
       const pr = open.get(n);
-      if (!pr || pr.head !== item.head || pr.state !== 'OPEN' || pr.draft || pr.crossRepo || o.store.decide(pr) !== 'missing') continue;
+      if (!pr || pr.head !== item.head || pr.state !== 'OPEN' || pr.draft || pr.crossRepo || o.store.inspect(pr) !== 'missing') continue;
       const last = previous.get(n + '/' + item.head);
-      if (last && (last.handoff || last.reason === 'pass' || last.reason === 'fail' ||
-        now() - Date.parse(last.at) < p.backoff_sec * 1000)) continue;
-      const attempt = (last?.attempt ?? 0) + 1;
+      if (isJournalSettledOrWaiting(last, now(), p)) continue;
       const outcome = await execute(o, pr, p);
       // Waits spend no attempt, no backoff and never hand off: vm-busy = another run owns the VM (the next tick retries ·
       // nothing else can use it now) · x64-wait = no confirmed x86_64 host for an x64-sensitive PR (the next PR may still run).
+      if (outcome.reason === 'suppressed') continue;
       if (outcome.reason === 'vm-busy') return { reason: 'vm-busy', pr: n, head: pr.head };
       if (outcome.reason === 'x64-wait') { waiting = { reason: 'x64-wait', pr: n, head: pr.head }; continue; }
-      const row: Row = { at: new Date(now()).toISOString(), pr: n, head: pr.head, attempt, ...outcome };
-      if (!row.summary && attempt >= p.max_attempts) row.handoff = p.handoff.ko;
-      // ps1-encoding: not-ps1 runner journal JSON lines
-      appendFileSync(journal, JSON.stringify(row) + '\n', { mode: 0o600 });
-      return row;
+      return appendJournalRow(journal, previous, pr, now(), outcome, p);
     }
     return waiting ?? { reason: 'idle' };
   } finally { unlock(); }
@@ -295,7 +323,14 @@ type Endpoint = { exec(body: string, ms?: number): string; send(files: string[],
   preflight?: string };
 type Evidence = NonNullable<ReturnType<typeof parseEvidence>>;
 
+function isCarrierIncidentReason(reason: string) {
+  return reason !== 'pass' && reason !== 'fail' && reason !== 'already-recorded' && reason !== 'suppressed' &&
+    reason !== 'vm-busy' && reason !== 'x64-wait' && !reason.startsWith('uncovered:') && !reason.startsWith('over-cap:');
+}
+
 async function execute(o: Input, pr: PrInfo, p: Policy, recheck = false): Promise<Outcome> {
+  let hostTarget: { kind: 'ssh' | 'prl'; host: string } | undefined;
+  const runTarget = async (): Promise<Outcome> => {
   let reason = 'no-host';
   let local: string | undefined;
   const cleanups: (() => void)[] = [];
@@ -309,22 +344,24 @@ async function execute(o: Input, pr: PrInfo, p: Policy, recheck = false): Promis
   };
   try {
     reason = 'source';
-    const git: Git = (...args) => {
-      const r = spawnSync('git', args, { cwd: o.repo, encoding: 'utf8', timeout: remaining(), maxBuffer: p.git_buffer_bytes });
+    const ask = (args: string[], input?: string) => {
+      const r = spawnSync('git', args, { cwd: o.repo, input, timeout: remaining(), maxBuffer: p.git_buffer_bytes });
       if ((r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') reason = 'timeout';
       if (r.error || (r.status !== 0 && !(args[0] === 'grep' && r.status === 1))) throw Error(reason);
       return r.stdout;
     };
+    const git: Git = (...args) => ask(args).toString('utf8');
     if (recheck) {
       try { git('cat-file', '-e', pr.head + '^{commit}'); }
       catch { git('fetch', '--no-tags', 'origin', 'refs/pull/' + pr.number + '/head'); }
     }
-    const planned = plan(git, pr, p);
+    const planned = plan(git, names => readBlobs(names, input => ask(['cat-file', '--batch'], input)), pr, p);
     if ('reason' in planned) return { ...planned, handoff: p.handoff.ko };
     const work: Plan = planned;   // a plain Plan: the nested run() closure does not keep the narrowing
     if (!work.tests.length && !work.scenes.length) return { reason: 'no-tests' };
     const target = pickPrTarget(o.hosts?.() ?? resourceFacts({ fresh: true }).hosts, p, pr);
     if ('reason' in target) return { reason: target.reason };
+    hostTarget = target;
     const host = target.host;
     const remote: Remote = o.remote ?? ((cmd, args, timeout) => spawnSync(cmd, args, { encoding: 'utf8', timeout }));
     function call(cmd: 'ssh' | 'scp', args: string[], ms = remaining()) {
@@ -414,6 +451,7 @@ async function execute(o: Input, pr: PrInfo, p: Policy, recheck = false): Promis
     if (target.kind === 'ssh') {
       const exec = (body: string, ms?: number) => call('ssh', [host, 'pwsh', '-NoProfile', '-NonInteractive',
         '-EncodedCommand', Buffer.from("$ErrorActionPreference='Stop';" + body, 'utf16le').toString('base64')], ms);
+      if (!recheck && (o.store.reserve ?? o.store.decide)(pr) !== 'missing') return { reason: 'suppressed' };
       done = run({
         exec,
         send(files, dir) {
@@ -431,6 +469,7 @@ async function execute(o: Input, pr: PrInfo, p: Policy, recheck = false): Promis
       const lock = prlVmLock(target, { run: prl, sh, dir: p.prl.lock_dir, ttlSec: p.prl.lock_ttl_sec });
       if ('reason' in lock) return { reason: lock.reason };
       try {
+        if (!recheck && (o.store.reserve ?? o.store.decide)(pr) !== 'missing') return { reason: 'suppressed' };
         reason = 'prl-snapshot-list';
         const base = baseSnapshot(prl, target.vm, target.snapshot);
         if ('reason' in base) return { reason: base.reason, handoff: p.handoff.ko };
@@ -482,7 +521,7 @@ async function execute(o: Input, pr: PrInfo, p: Policy, recheck = false): Promis
     if ('outcome' in done) return done.outcome;
     const { evidence, pair } = done;
     reason = 'record';
-    if (!recheck && o.store.decide(pr) !== 'missing') return { reason: 'already-recorded' };
+    if (!recheck && o.store.inspect(pr) !== 'missing') return { reason: 'already-recorded' };
     const arch = target.arch === 'arm64' || target.arch === 'x86_64' ? target.arch : undefined;
     o.store.write({ pr: pr.number, head: pr.head, host, ...evidence, ...(arch ? { arch } : {}) });
     Object.assign(outcome, { reason: evidence.result, summary: evidence.summary, ...(arch ? { arch } : {}), ...(pair ? { pair } : {}),
@@ -493,18 +532,46 @@ async function execute(o: Input, pr: PrInfo, p: Policy, recheck = false): Promis
     if (local) rmSync(local, { recursive: true, force: true });
   }
   return outcome;
+  };
+  const out = await runTarget();
+  if (hostTarget && isCarrierIncidentReason(out.reason)) {
+    const label = hostTarget.kind === 'prl' ? 'Windows carrier' : 'Windows host';
+    recordFailure(`${label} failed (${out.reason})`, {
+      kind: 'host', ref: hostTarget.host, by: 'WIN-RECEIPT',
+      evidence: JSON.stringify({ pr: pr.number, head: pr.head, kind: hostTarget.kind, reason: out.reason, ...(out.restore ? { restore: out.restore } : {}) }),
+    }, o.root, (o.now ?? Date.now)());
+  }
+  return out;
 }
 
 /** The bundle retains the measured head after landing, outside the open-PR snapshot. */
 export async function measureWindows(o: Input, items: import('./machine-bundles.js').Item[]) {
   const results: Record<string, 'pass' | 'fail'> = {};
-  for (const item of items) {
-    const pr: PrInfo = { ...item, files: [...item.files], state: 'MERGED', draft: false, base: '', author: '' };
-    const prior = o.store.decide(pr);
-    const reason = prior === 'missing' ? (await execute(o, pr, runnerPolicy())).reason : prior.replace('receipt-', '');
-    if (reason === 'pass' || reason === 'fail') results[item.key] = reason;
-  }
-  return results;
+  const now = o.now ?? Date.now;
+  const unlock = acquireLock(o.root, now(), undefined, 'win-receipt.lock');
+  if (!unlock) throw Error('win-receipt.lock busy');
+  try {
+    const p = runnerPolicy();
+    const journal = runnerJournal(o.root);
+    const previous = readRunnerJournal(journal);
+    for (const item of items) {
+      const pr: PrInfo = { ...item, files: [...item.files], state: 'MERGED', draft: false, base: '', author: '' };
+      const prior = o.store.inspect(pr);
+      let reason: string;
+      if (prior === 'missing') {
+        const last = previous.get(pr.number + '/' + pr.head);
+        if (isJournalSettledOrWaiting(last, now(), p)) continue;
+        const outcome = await execute(o, pr, p);
+        // Waits spend no attempt, no backoff and never hand off.
+        if (outcome.reason === 'vm-busy') break;
+        if (outcome.reason === 'x64-wait') continue;
+        appendJournalRow(journal, previous, pr, now(), outcome, p);
+        reason = outcome.reason;
+      } else reason = prior.replace('receipt-', '');
+      if (reason === 'pass' || reason === 'fail') results[item.key] = reason;
+    }
+    return results;
+  } finally { unlock(); }
 }
 
 /** Explicit post-land entry: validate the whole request before measuring any PR. */

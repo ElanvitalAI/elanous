@@ -20,7 +20,7 @@ test('policy: required KPIs and the slow-probe line live in cos-capacity.yaml', 
   expect(Number.isFinite(policy.measure?.slow_probe_ms)).toBe(true);
 });
 
-test('E1 · real replay 12-11 02:30~04:30 KST — no tick says «clear» without its KPIs; lands come from the train ledger', async () => {
+test('E1 · real replay 12-11 02:30~04:30 KST — no tick says «clear» without its KPIs; replay recorded landings as main history', async () => {
   const night = JSON.parse(readFileSync(join(import.meta.dir, 'night-1211.fixture.json'), 'utf8')) as {
     train: Record<string, unknown>[]; ticks: { at: string; said: string; cause: string | null; metrics: Facts['metrics'] }[];
   };
@@ -36,8 +36,10 @@ test('E1 · real replay 12-11 02:30~04:30 KST — no tick says «clear» without
       const queue = Number(tick.metrics.land_queue_depth ?? 0);
       writeFileSync(join(root, 'land-graph', 'train', 'hq-lane.queue'), Array.from({ length: queue }, (_, i) => `${44000 + i}|p1 head=${'a'.repeat(12)}\n`).join(''));
       writeFileSync(snapshot, JSON.stringify({ at: tick.at, stages: { land: { queueDepth: queue } } }));
-      // no throughput row in this root (as on the HQ: stale since 14:54Z) — observe falls back to the train ledger
-      const observed = await observe(root, at, config, { idle: async () => null, env: {} });
+      // Replay the recorded PRs as squash subjects, independent of the stale throughput row.
+      const gitLog = () => ({ status: 0, stdout: night.train.filter(r => r.event === 'train.landed')
+        .map((r, i) => `${r.at}\0${String(i + 1).padStart(40, '0')}\0land (#${r.pr})\0\0`).join('') });
+      const observed = await observe(root, at, config, { gitLog, idle: async () => null, jobKindZeroSuccess: async () => [], env: {} });
       const own = ['lands_per_hour', 'landed_per_hour', 'train_stall_min', 'land_queue_depth', 'cars_per_landing_train', 'green_receipts_per_hour', 'land_per_green_ratio'];
       // the other sources (situation · review · hosts · judge) are the doctor's own recorded readings for that tick
       const facts: Facts = { ...observed, metrics: { ...tick.metrics, ...Object.fromEntries(own.map(key => [key, observed.metrics[key] ?? null])) } };
@@ -49,7 +51,7 @@ test('E1 · real replay 12-11 02:30~04:30 KST — no tick says «clear» without
     }
     // the old doctor said «clear · cause null» on 7 of tonight's ticks (lands/greens null)
     expect(rows.filter(r => r.said === 'clear').length).toBe(7);
-    // now: lands are read on every tick (train ledger) and no tick says «clear»
+    // now: lands are read on every tick (main history) and no tick says «clear»
     expect(rows.every(r => typeof r.lands === 'number')).toBe(true);
     expect(rows.some(r => r.outcome === 'clear')).toBe(false);
     // the formerly «clear» ticks name the land stage (lands < target) to TRAIN-MANAGER
@@ -100,7 +102,7 @@ test('E4 · a source that throws is a named failed probe (fallback null), and a 
     mkdirSync(join(root, 'land-graph', 'train', 'hq-lane.queue'), { recursive: true }); // unreadable queue file (EISDIR)
     let t = 0;
     const f = await observe(root, Date.parse('2026-12-11T00:00:00Z'), config, {
-      env: {}, clock: () => (t += 1),
+      gitLog: () => ({ status: 1, stdout: '' }), env: {}, clock: () => (t += 1),
       idle: () => new Promise((_, reject) => setTimeout(() => reject(new Error('federation timeout')), 0)),
     });
     expect(f.probes?.idle).toMatchObject({ ok: false });

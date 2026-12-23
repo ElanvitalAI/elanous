@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-47507-3": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-47507",
+      "reason": "Editable #egg= entries are counted as extra packages and unparseable freeze lines report an unknown count instead of an exact number."
+    }
+  }
+}

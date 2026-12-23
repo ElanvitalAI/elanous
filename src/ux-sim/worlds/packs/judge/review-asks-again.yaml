@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-ASKS-AGAIN-WITH-WHOLE-FILES
+    module: src/ux-sim/sim-world/judge/review-asks-again.ts

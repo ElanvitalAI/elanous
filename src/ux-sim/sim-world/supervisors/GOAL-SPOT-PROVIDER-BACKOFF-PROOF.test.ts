@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { emptyFleet, failureHolds, loadSpotPolicy, offerArg, saveFleet, type SpotWorker } from '../../../res-graphs/spot-workers.js';
+import { emptyFleet, failureHolds, loadFleet, loadSpotPolicy, offerArg, prepId, saveFleet, type SpotWorker } from '../../../res-graphs/spot-workers.js';
 import { spotWorld } from '../fleet/guardian-spot-workers.js';
 import { firstWork } from './GOAL-SPOT-FIRST-WORK-PROOF.js';
 
@@ -60,6 +60,55 @@ test('one try after the stop; a repeat stops it again, and a worker that got rea
   expect(at([...run('gcp', providerStop.failures, backoff + 1), { ...live, state: 'ready', readyAt: before(1), launchedAt: before(4) }])).toBeUndefined();
 });
 
+test('ONE-FAILURE-ONE-POOL: one failure of a kind that works closes its own pool; the next machine of that kind starts in the same tick', async () => {
+  const first = policy.offers.find(o => o.provider === 'aws' && o.market === 'spot'), kind = `aws/${first!.imageFamily}`;
+  const { failureAt: _, endedAt: __, ...up } = failed('aws', 9, 0, 'onboarded');
+  const good = { ...up, imageFamily: first!.imageFamily, state: 'ready', launchedAt: before(90), readyAt: before(80) } as SpotWorker;
+  const broken = (i: number, min: number) => ({ ...failed('aws', i, min, noLogin(`user${i}`), first!.id), type: first!.type, zone: first!.zone, imageFamily: first!.imageFamily, prepId: prepId() }) as SpotWorker;
+  const at = (workers: SpotWorker[], min = 0) => [...failureHolds({ workers }, policy, new Date(+NOW + min * 60_000)).keys()];
+  expect(at([good, broken(1, 1)])).toEqual([`aws/spot/${first!.type}/${first!.zone}`]);
+  expect(at([good, broken(1, 1)], backoff)).toEqual([]);
+  const refused = (why: string) => at([good, { ...broken(1, 1), why }]);
+  for (const why of ['launch failed: Could not connect to the endpoint URL', 'launch failed: ssh: connect timed out']) expect(refused(why)).toEqual([`aws/spot/${first!.type}/${first!.zone}`]);
+  for (const why of ['launch failed: UnauthorizedOperation', 'launch failed: quota exceeded']) expect(refused(why)).toEqual([kind]);   // the next pool would be refused too
+  expect(at([broken(1, 1)])).toEqual([kind]);                              // nothing of this kind ever got ready: the kind waits
+  const again = [good, ...Array.from({ length: 5 }, (_, i) => broken(i + 1, 1 + (4 - i) * 5))];
+  expect(at(again)).toEqual([kind]);                                      // for one reason again and again: the kind stops
+  expect(at(again, 2 * providerStop.holdH * 60)).toEqual([]);              // and never longer than twice the wait, however many failed
+  await world([good, broken(1, 1)], async w => {
+    await w.walk('guardian-spot-workers');
+    const offers = w.events().filter(e => e.kind === 'launch').map(e => String(e.offer));
+    expect(offers.length).toBeGreaterThan(0);
+    expect(offers).not.toContain(first!.id);
+    expect(w.incidents).toEqual([]);
+  }, undefined, 100);
+});
+
+test('a start the cloud account refused is not asked again there, and the same tick goes on to another cloud', async () => {
+  const seen = async (status: number, words = 'quota: MaxSpotInstanceCountExceeded') => {
+    const out: string[] = [];
+    await world([], async w => {
+      const d = w.deps();
+      d.policy = { ...d.policy, spot: { ...d.policy.spot, first: null } };   // AWS has to be asked first to be refused first
+      const spot: typeof d.spot = (step, host, offer) => {
+        const provider = String(offer?.provider);
+        if (step === 'launch') out.push(provider);
+        if (step === 'price' && provider === 'gcp') return { status: 0, stdout: '{"usd":0.3}\n', stderr: '' };
+        return step === 'launch' && provider === 'aws' ? { status, stdout: '', stderr: words } : d.spot(step, host, offer);
+      };
+      await w.walk('guardian-spot-workers', { ...d, spot, spotAsync: async (step, host, offer) => spot(step, host, offer) });
+    });
+    return out;
+  };
+  const refused = await seen(6);
+  expect(refused[0]).toBe('aws');
+  expect(refused.at(-1)).toBe('gcp');
+  expect(new Set(refused).size).toBeGreaterThan(1);
+  expect(refused.lastIndexOf('aws')).toBeLessThan(refused.indexOf('gcp'));
+  expect(await seen(6, 'words nobody foresaw')).toEqual(refused);   // what counts is that it refused, not how it said so
+  expect(new Set(await seen(1))).toEqual(new Set(['aws']));   // it may have left a machine behind: nothing more in this tick
+});
+
 test('out of stock holds that machine type in that zone; the next one is tried in the same tick and later', async () => {
   const [first, second] = policy.offers.filter(o => o.provider === 'aws' && o.market === 'spot');
   const pool = (o: typeof first) => `aws/spot/${o!.type}/${o!.zone}`;
@@ -87,6 +136,33 @@ test('no first work stays our own failure after the retirement writes its own re
   expect([...failureHolds({ workers: [w] }, policy, NOW).keys()]).toEqual(['*']);
 });
 
+test('the kind that fails twice for one reason stops, and the other kind on that cloud goes on although it got ready in between', async () => {
+  const images = [...new Set(policy.offers.filter(o => o.provider === 'aws' && o.market === 'spot').map(o => o.imageFamily))], x86 = 'made-up-x86', arm = images[0]!;
+  const marker = (i: number, min: number, prep = 'made-up-prep') => ({ ...failed('aws', i, min, 'onboard sanitize exit 1: source_tree_fresh: unmanaged-or-worktree'), imageFamily: x86, prepId: prep }) as SpotWorker;
+  const { failureAt: _, endedAt: __, ...up } = failed('aws', 9, 0, 'onboarded');
+  const ready = { ...up, imageFamily: arm, state: 'ready', launchedAt: before(40), readyAt: before(30) } as SpotWorker;
+  const kind = `aws/${x86}`, rows = [marker(1, 60), ready, marker(2, 25)], at = (workers: SpotWorker[], now = NOW, prep = 'made-up-prep') => failureHolds({ workers }, policy, now, prep);
+  expect([...at(rows)]).toEqual([[kind, expect.stringMatching(/^stopped: 2 failures in a row .*unmanaged-or-worktree$/)]]);
+  // Another build that changes how a machine is prepared: one try, not two. A build that does not change it opens nothing.
+  expect(at(rows, NOW, 'repaired').size).toBe(0);
+  const trial = { ...marker(3, 0, 'repaired'), state: 'joining', failureAt: undefined, endedAt: undefined, launchedAt: before(1) } as SpotWorker;
+  expect(at([...rows, trial], NOW, 'repaired').get(kind)).toBe('one try at a time after a failure');
+  // It did not help: the wait without a repair is twice as long now.
+  const again = [...rows, marker(3, 0, 'repaired')], after = (h: number) => new Date(+NOW + h * 3_600_000);
+  expect(at(again, after(providerStop.holdH), 'repaired').get(kind)).toStartWith('stopped: 3 failures');
+  expect(at(again, after(2 * providerStop.holdH), 'repaired').get(kind)).toBeUndefined();
+  await world(rows.map(w => ({ ...w, prepId: prepId() })), async w => {
+    const d = w.deps(), offers = d.policy.offers.filter(o => o.provider === 'aws' && o.market === 'spot');
+    await w.walk('guardian-spot-workers', { ...d, policy: { ...d.policy, offers: [{ ...offers[0]!, id: 'aws-x86', imageFamily: x86, maxHourlyUsd: offers[0]!.maxHourlyUsd }, ...offers] } });
+    expect(w.incidents).toHaveLength(1);
+    expect(w.incidents[0]).toStartWith(`${kind} spots stopped: `);
+    expect(launched(w)).toEqual(['aws']);
+    expect(w.events().filter(e => e.kind === 'launch').map(e => e.offer)).not.toContain('aws-x86');
+    const row = loadFleet(d.root).workers.at(-1)!;
+    expect(row).toMatchObject({ imageFamily: arm, prepId: prepId() });
+  });
+});
+
 test('after a failure one machine is tried at a time there, also inside one tick that wants more', async () => {
   const aws = policy.offers.filter(o => o.provider === 'aws' && o.market === 'spot');
   const old = run('aws', providerStop.failures, providerStop.holdH * 60 + 1), hold = (workers: SpotWorker[]) => failureHolds({ workers }, policy, NOW).get('aws');
@@ -103,17 +179,18 @@ test('after a failure one machine is tried at a time there, also inside one tick
     }, undefined, 100);
     return n;
   };
-  const first = await wide([]);
-  expect(first).toBeGreaterThan(1); expect(first).toBeLessThanOrEqual(providerStop.failures);
-  expect(await wide(old)).toBe(1);
+  const first = await wide([]), kinds = new Set(aws.map(o => o.imageFamily)).size;
+  expect(first).toBeGreaterThan(1); expect(first).toBeLessThanOrEqual(providerStop.firstTries * kinds);
+  expect(await wide(old)).toBe(kinds); // one of each kind
 });
 
-test('a real return for no first work holds every cloud, although the retirement wrote its own reason', async () => {
+test('a real return for no first work holds no cloud while work waits: the placement is at fault', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'spot-first-work-')); dirs.push(dir);
   const got = await firstWork(join(dir, 'never'), 'never');
   expect(got.retiredAt).toBe(got.first.ttlMin);
-  expect(got.holds).toEqual([['*', `failed launch backoff (${backoff}분) · no first work`]]);
-  expect(got.relaunched).toBe(false);
+  expect(got.holds).toEqual([]);
+  expect(got.relaunched).toBe(true);
+  expect(got.repairs).toHaveLength(1);
 });
 
 test('after no first work no cloud gets a machine for the whole wait, and one does when it is over', async () => {
@@ -146,7 +223,7 @@ test('three launches refused by the cloud, each for another offer with another r
       if (i < offers.length - 1) w.tick(backoff);
     }
     expect(w.incidents).toHaveLength(1);
-    expect(w.incidents[0]).toMatch(/^aws spots stopped: .*RunInstances/s);
+    expect(w.incidents[0]).toMatch(/^aws\/\S+ spots stopped: .*RunInstances/s);
   });
 });
 
@@ -160,11 +237,11 @@ test('two offers for one machine type in one zone share the out of stock wait', 
   }, { [first!.id]: 'nostock', [twin.id]: 'nostock' });
 });
 
-test('a provider with no history gets no more first tries at once than the failures that stop it', () => {
+test('a kind with no history gets no more first tries at once than the policy says', () => {
   const first = (n: number) => Array.from({ length: n }, (_, i) => ({ ...failed('gcp', i, 0, ''), state: 'launching', failureAt: undefined, endedAt: undefined }) as SpotWorker);
   const hold = (n: number) => failureHolds({ workers: first(n) }, policy, NOW).get('gcp');
-  expect(hold(providerStop.failures - 1)).toBeUndefined();
-  expect(hold(providerStop.failures)).toBe(`${providerStop.failures} first tries running`);
+  expect(hold(providerStop.firstTries - 1)).toBeUndefined();
+  expect(hold(providerStop.firstTries)).toBe(`${providerStop.firstTries} first tries running`);
 });
 
 // Reasons as the fleet ledger holds them (12-12 and 12-22).

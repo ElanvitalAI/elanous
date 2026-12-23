@@ -2239,8 +2239,10 @@ function linuxOsSandbox(testRoot: string, cwd: string): SimSandboxCommand | null
   const probeOptions = { cwd, encoding: 'utf8' as const, env: process.env, timeout: 10_000 };
   const unshare = executableOnPath('unshare');
   if (unshare) {
-    const probe = childProcess.spawnSync(unshare, ['-rn', process.execPath, '-e', 'process.exit(0)'], probeOptions);
-    if (!probe.error && probe.status === 0) return { command: unshare, args: ['-rn', process.execPath], isolation: 'os' };
+    // A new Linux network namespace starts with `lo` DOWN; bring it up so 127.0.0.1 loopback bridges work (matching darwinNetworkZeroProfile localhost:*).
+    const loopUp = '(ip link set lo up || /sbin/ip link set lo up) 2>/dev/null || true; exec "$0" "$@"';
+    const probe = childProcess.spawnSync(unshare, ['-rn', '/bin/sh', '-c', loopUp, process.execPath, '-e', 'process.exit(0)'], probeOptions);
+    if (!probe.error && probe.status === 0) return { command: unshare, args: ['-rn', '/bin/sh', '-c', loopUp, process.execPath], isolation: 'os' };
   }
 
   const bwrap = executableOnPath('bwrap');

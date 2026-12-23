@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { cancel, fileDeskStore, parseJobKinds, submit } from '../kit/gate-desk/index.js';
 import { rehomeDesk } from './land-desk.js';
 import { readLedger, tickLand, type LandDeps } from './land-graph.js';
-import { hostUnavailable, rehomeOne, strandedReceipts, type ReceiptRehome } from './receipt-rehome.js';
+import { hostUnavailable, rehomeCurrent, rehomeOne, strandedReceipts, type ReceiptRehome } from './receipt-rehome.js';
 
 const LEDGER = [
   { host: 'office-a', health: 'unhealthy' as const, note: 'Connection closed' },
@@ -101,12 +101,21 @@ describe('tickLand · LAND-RECEIPT-REHOME', () => {
     expect(store.read(job.key)?.cancellation).toEqual({ by: 'OP', why: 'replacing the head' });
   });
 
-  test('a stale snapshot head is rejected against current PR facts', async () => {
+  test('a head that is not the current one is refused before the desk sees it', async () => {
     const { store, deps } = world({ hostOf: { 41001: 'office-a' }, cap: 4 });
-    const tick = await tickLand({ ...deps, prNow: async () => prOf(41001, HEAD_B) });
-    expect(store.list().map(j => ({ head: j.params.head, status: j.status }))).toEqual([]);
-    expect(tick.rehome?.requested).toBe(0);
-    expect(tick.decisions[0]?.why).toContain('rehome-skip:stale-head');
+    expect(await rehomeCurrent(deps.rehome!, 41001, HEAD_A, 0, async () => HEAD_B)).toMatchObject({ action: 'skipped', why: 'rehome-skip:stale-head' });
+    expect(await rehomeCurrent(deps.rehome!, 41001, HEAD_A, 0, async () => null)).toMatchObject({ action: 'skipped', why: 'rehome-skip:head-unavailable' });
+    expect(store.list()).toEqual([]);
+  });
+
+  // LAND-PRNOW-LISTED (#50435): the tick asks for the listed head and does not read the PR again for it. A head that moves after the
+  // list is cancelled by the desk (PREGATE-STALE-HEAD-AUTOCANCEL).
+  test('the tick re-gates the listed head without a second PR read', async () => {
+    const { store, deps } = world({ hostOf: { 41001: 'office-a' }, cap: 4 });
+    let reads = 0;
+    const tick = await tickLand({ ...deps, prNow: async () => { reads++; return prOf(41001, HEAD_B); } });
+    expect(store.list().map(j => ({ head: j.params.head, status: j.status }))).toEqual([{ head: HEAD_A, status: 'queued' }]);
+    expect([tick.rehome?.requested, reads]).toEqual([1, 0]);
   });
 
   test('receipts only on an unavailable host → ONE pregate-light job · the second tick submits no duplicate', async () => {

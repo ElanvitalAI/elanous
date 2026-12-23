@@ -176,7 +176,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const stoppedBrain = makeHqRelayProvider('claude', {
       url: () => RELAY_URL, token: () => TOKEN, capsuleBase: () => 'minim5-ta',
       fetch: (async () => { throw new TypeError('fetch failed: connection refused'); }) as unknown as typeof fetch,
-      fallback: async () => ({ provider: ownBrain, model: OWN_MODEL }), downForMs: 1,
+      fallback: async () => ({ provider: ownBrain, model: OWN_MODEL }), downForMs: 1, restartWaitMs: 0,
     });
     const fb = await relayTryLoop(stoppedBrain as never, GOAL, REMOTE.cwd, runnerOn(REMOTE), 6, 'relay-live-stopped-claude');
     must('fallback-goal', fb.answer === `fallback saw: ${REMOTE.out}` && fb.provider === `openrouter ${OWN_MODEL}`

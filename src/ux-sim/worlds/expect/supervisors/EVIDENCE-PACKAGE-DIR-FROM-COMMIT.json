@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/EVIDENCE-PACKAGE-DIR-FROM-COMMIT": {
+      "expect": "green",
+      "greenSince": "2026-12-23 EVIDENCE-PACKAGE-DIR-FROM-COMMIT",
+      "reason": "An installed headquarters reads package folders from the commit the test host runs. A passing app test leaves evidence and a command that spans packages runs once per package."
+    }
+  }
+}

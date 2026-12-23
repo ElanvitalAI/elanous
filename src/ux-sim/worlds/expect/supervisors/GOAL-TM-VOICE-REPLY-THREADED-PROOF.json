@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TM-VOICE-REPLY-THREADED-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "A bundled train-manager answer threads a reply onto every request it answers. The reply debt for those requests drops to zero and nothing is owed back."
+    }
+  }
+}

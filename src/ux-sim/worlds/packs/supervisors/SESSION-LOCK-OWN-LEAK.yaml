@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SESSION-LOCK-OWN-LEAK
+    module: src/ux-sim/sim-world/supervisors/SESSION-LOCK-OWN-LEAK.ts

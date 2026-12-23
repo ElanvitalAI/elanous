@@ -1,16 +1,26 @@
 // kit/landing-audit/live — one audit on a state root: read the two ledgers' tail ⊕ the previous audit rows ⊕ receiver liveness,
-// run every act and succession row through the installed `eln` (src/instance/spawn-elanous.ts), record each rc on the same row,
+// run every act and succession row through the `eln` commands in one child process (acts-run.ts), record each rc on the same row,
 // append one audit row to <state>/elan/organs/op/landing-audit.jsonl and print `{outcome, result}` (graph cmd node contract).
 // Live by default (no shadow mode). `--plan` prints the audit without running acts (a person reading it, never the trigger).
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { noticeExpiries, type ExpiryMail } from '../ops-values/expiry-notice.js';
 import { dirname, join } from 'node:path';
+import { liveLandRepo } from '../../land-graph/land-repo.js';
 import { cardAssignments, cardKey, healOwnerlessCards } from '../immune/card-ownerless.js';
 import { pipelineBoard } from '../stage-capacity/live.js';
 import { loadLiaisonMap } from '../liaison/index.js';
 import { readTailRows } from '../pipeline-check/probes.js';
+import { noteRepairWake } from '../smart-merge/repair-lane.js';
+import { readOpenPrSnapshotFile } from '../gh-governor/open-pr-snapshot.js';
+import { liveIncidentIo, msgStoreMail } from '../incident/live.js';
+import { raise, resolve, type IncidentIo } from '../incident/index.js';
+import { readRepairRows } from '../smart-merge/repair-lane.js';
+import { doorKey, heldBack, NO_ANSWER, openAsks, readAnswers, settleActs, STOPPED, type Door } from './doors.js';
+import { NOT_REACHED, oneProcessRunner, type ActsRunner } from './acts-run.js';
 import { waitDoors } from './waits.js';
-import { actedPrsSince, auditLanding, candidateRows, loadAuditPolicy, refusalRows, WINDOW_MS, type AuditPolicy, type AuditRow, type ObservedReceiver } from './index.js';
+import { toldWithoutRepair } from './told.js';
+import { actedPrsSince, actResultOf, auditLanding, candidateRows, consecutiveDoorFailures, loadAuditPolicy, refusalRows, WINDOW_MS, type AuditPolicy, type AuditRow, type ObservedReceiver, type RepairResult } from './index.js';
 
 export const auditPath = (stateRoot: string): string => join(stateRoot, 'elan', 'organs', 'op', 'landing-audit.jsonl');
 
@@ -23,24 +33,34 @@ export function readAudits(stateRoot: string): AuditRow[] {
 const MIN = 60_000; // not-policy: unit conversion
 const atMs = (v: unknown): number => (typeof v === 'number' ? v : Date.parse(String(v ?? '')));
 
-/** COS through its intake ledger (<state>/cos/intake.jsonl · src/kit/cos-capacity) ⊕ its capacity heartbeat (<state>/cos/inspection.json ·
- *  graphs/ops/cos-capacity.yaml, every minute): the intake only grows when an incident routes to OP, so a quiet hour is not a dead COS —
- *  up = an intake row or a heartbeat inside the window · prescription = a row it routed to a named owner inside the window.
+/** COS liveness through steward-mail's tick time (<state>/loop-agents/steward-mail/last-tick.json `at` / mtime) ⊕ its capacity
+ *  heartbeat (<state>/cos/inspection.json · graphs/ops/cos-capacity.yaml), never the last line of cos/intake.jsonl;
+ *  prescription still comes from routed intake rows in <state>/cos/intake.jsonl inside the window.
  *  OP through its ceo ticks (<state>/elan/organs/op/ceo-ticks.jsonl) — no file yet = «not-landed» (the member is not built), never «unobserved». */
 export function observeLedgerReceivers(stateRoot: string, nowMs: number, windowMin: number, tailBytes: number): Record<string, ObservedReceiver> {
   const out: Record<string, ObservedReceiver> = {};
   const from = nowMs - windowMin * MIN;
   const cos = join(stateRoot, 'cos', 'intake.jsonl');
-  if (!existsSync(cos)) out.COS = { state: 'not-landed', ledger: 'cos/intake.jsonl', ageMin: null, prescription: false };
-  else {
-    const rows = readTailRows(cos, tailBytes) as Record<string, unknown>[];
-    const lastAt = Math.max(-Infinity, ...rows.map(r => atMs(r.decidedAt ?? r.at)).filter(Number.isFinite));
-    const beat = join(stateRoot, 'cos', 'inspection.json');
-    const beatAt = existsSync(beat) ? statSync(beat).mtimeMs : -Infinity;
-    const newest = Math.max(lastAt, beatAt);
-    const ageMin = Number.isFinite(newest) ? Math.max(0, (nowMs - newest) / MIN) : null;
-    const prescription = rows.some(r => { const t = atMs(r.decidedAt ?? r.at); return t >= from && t <= nowMs && typeof r.owner === 'string' && !!r.owner; });
-    out.COS = { state: ageMin !== null && ageMin <= windowMin ? 'up' : 'down', ledger: 'cos/intake.jsonl', ageMin: ageMin === null ? null : Math.round(ageMin), prescription };
+  const tick = join(stateRoot, 'loop-agents', 'steward-mail', 'last-tick.json');
+  const beat = join(stateRoot, 'cos', 'inspection.json');
+  const tickAt = (() => {
+    if (!existsSync(tick)) return -Infinity;
+    try {
+      const parsed = JSON.parse(readFileSync(tick, 'utf8')) as { at?: unknown };
+      const t = atMs(parsed?.at);
+      if (Number.isFinite(t)) return t;
+    } catch { /* fall back to mtime */ }
+    return statSync(tick).mtimeMs;
+  })();
+  const beatAt = existsSync(beat) ? statSync(beat).mtimeMs : -Infinity;
+  const livenessAt = Number.isFinite(tickAt) ? tickAt : beatAt;
+  const rows = existsSync(cos) ? (readTailRows(cos, tailBytes) as Record<string, unknown>[]) : [];
+  const prescription = rows.some(r => { const t = atMs(r.decidedAt ?? r.at); return t >= from && t <= nowMs && typeof r.owner === 'string' && !!r.owner; });
+  if (!Number.isFinite(livenessAt)) {
+    out.COS = { state: 'not-landed', ledger: 'cos/intake.jsonl', ageMin: null, prescription };
+  } else {
+    const ageMin = Math.max(0, (nowMs - livenessAt) / MIN);
+    out.COS = { state: ageMin <= windowMin ? 'up' : 'down', ledger: 'cos/intake.jsonl', ageMin: Math.round(ageMin), prescription };
   }
   const op = join(dirname(auditPath(stateRoot)), 'ceo-ticks.jsonl');
   if (!existsSync(op)) out.OP = { state: 'not-landed', ledger: 'elan/organs/op/ceo-ticks.jsonl', ageMin: null };
@@ -51,23 +71,54 @@ export function observeLedgerReceivers(stateRoot: string, nowMs: number, windowM
   return out;
 }
 
-/** {branch} of an act = the remote branch whose tip is the act's head — one `git ls-remote --heads origin` per audit (a git ref list,
- *  never the GitHub API) · the ledgers carry no branch name. null = unknown (the act is skipped «branch-unknown», never run without it). */
-export function remoteBranchOf(repoDir: string, timeoutMs: number): (head: string) => string | null {
-  let byTip: Map<string, string> | null = null;
-  return head => {
-    if (!byTip) {
-      byTip = new Map();
-      try {
-        const out = execFileSync('git', ['ls-remote', '--heads', 'origin'], { cwd: repoDir, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] }); // not-policy: ~30k heads ≈ 3 MB
-        for (const l of out.split('\n')) {
-          const [sha, ref] = l.split('\t');
-          if (sha && ref?.startsWith('refs/heads/') && !byTip.has(sha)) byTip.set(sha, ref.slice('refs/heads/'.length));
-        }
-      } catch { /* unreachable remote = every branch unknown → skipped and recorded */ }
+/** {branch} of an act = the branch of ITS PR, at the audited head — one `git ls-remote` per audit (never the GitHub API) for every branch and
+ *  the acts' pull refs. The PR is found by its own pull ref, never by «some branch with this tip»: two branches can share a tip. `nameOf` =
+ *  the PR's branch name (the landing tick's open-PR list) · without a name one branch at the tip is the PR's, several are not guessed.
+ *  12-22: the audit asked its own code folder, a package folder without a remote in an installed copy, so every PR was «no branch». */
+export function prBranchAt(repoDir: string, prs: readonly number[], timeoutMs: number, nameOf: (pr: number) => string | null): (pr: number, head: string) => { branch: string } | { why: string } {
+  const tips = new Map<string, string>(); const heads = new Map<string, string[]>(); let unread: string | null = null;
+  if (prs.length) try {
+    const out = execFileSync('git', ['ls-remote', 'origin', 'refs/heads/*', ...new Set(prs.map(pr => `refs/pull/${pr}/head`))], { cwd: repoDir, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'pipe'] }); // not-policy: ~30k heads ≈ 3 MB
+    for (const l of out.split('\n')) {
+      const [sha, ref] = l.split('\t');
+      if (!sha || !ref) continue;
+      tips.set(ref, sha);
+      if (ref.startsWith('refs/heads/')) heads.set(sha, [...heads.get(sha) ?? [], ref.slice('refs/heads/'.length)]);
     }
-    return head ? byTip.get(head) ?? null : null;
+  } catch (e) { unread = `branch-unread: ${repoDir} · ${String((e as { stderr?: string }).stderr || (e as Error).message).trim().split('\n')[0]}`.slice(0, 240); }
+  return (pr, head) => {
+    if (unread) return { why: unread };       // unreadable says nothing about the branch
+    const short = head.slice(0, 12); const name = nameOf(pr); const named = name ? tips.get(`refs/heads/${name}`) : undefined;
+    const now = named ?? tips.get(`refs/pull/${pr}/head`);   // GitHub moves the pull ref a moment after the branch
+    if (!now) return { why: `branch-unknown: #${pr} has no pull ref` };
+    if (now !== head) return { why: `head-moved: #${pr} is now at ${now.slice(0, 12)}, not ${short}` };
+    if (name) return named ? { branch: name } : { why: `branch-unknown: ${name} of #${pr} is gone` };
+    const at = heads.get(head) ?? [];
+    return at.length === 1 ? { branch: at[0]! } : { why: at.length ? `branch-ambiguous: ${at.length} branches at ${short} and no name for #${pr}` : `branch-unknown: no remote branch at ${short}` };
   };
+}
+
+function wakeRepairLane(stateRoot: string, pr: number | null, head: string | null, at: string): { rc: number | null; out: string } {
+  if (pr === null || !head) return { rc: null, out: 'head-unknown: no head to wake repair-lane' };
+  try {
+    const written = noteRepairWake(stateRoot, { pr, head, at });
+    return { rc: 0, out: written ? 'repair-wake.json: queued' : 'repair-wake.json: already queued' };
+  } catch (e) {
+    return { rc: 1, out: `repair-wake.json failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` };
+  }
+}
+
+const LOOK_BACK = 24 * 60 * MIN; // not-policy: a repair request older than a day is another head's story
+/** What the repair lane did with the PRs earlier audits asked for · a request too young for an answer stays open for the next audit. */
+function repairResults(stateRoot: string, prev: readonly AuditRow[], nowMs: number, waitMs: number): RepairResult[] {
+  const asks = openAsks(prev, nowMs - LOOK_BACK);
+  if (!asks.length) return [];
+  const rows = readRepairRows(stateRoot).filter(r => !r.synthetic);
+  return asks.flatMap(a => {
+    const row = rows.filter(r => r.pr === a.pr && r.head === a.head && Date.parse(r.at) >= Date.parse(a.at)).at(-1);
+    if (!row && nowMs - Date.parse(a.at) < waitMs) return [];
+    return [{ pr: a.pr, head: a.head, asked_at: a.at, result: row?.result ?? NO_ANSWER, why: (row?.why ?? 'the lane wrote no row on this head').split('\n')[0]!.slice(0, 200) }];
+  });
 }
 
 export type ActRunner = (argv: readonly string[], timeoutMs: number) => { rc: number | null; out: string };
@@ -82,8 +133,38 @@ export async function installedRunner(): Promise<ActRunner> {
 
 export interface RunAuditOptions {
   readonly stateRoot: string; readonly nowMs: number; readonly run: ActRunner | null; readonly policy?: AuditPolicy;
-  /** head → its remote branch (default: remoteBranchOf on this checkout) */
+  /** every act of the audit in one call (acts-run.ts) · absent = `run`, one at a time */
+  readonly runAll?: (budgetMs: number) => ActsRunner;
+  /** head → its remote branch (default: prBranchAt on `repoDir`) */
   readonly branchOf?: (head: string) => string | null;
+  /** the repository `git ls-remote` runs in (default: the land doors' repository, never this code's own folder) */
+  readonly repoDir?: string;
+  /** where a stopped door is raised (default: the live incident ledger) */
+  readonly incidents?: IncidentIo | null;
+  /** the request to the owner of an operating value that is about to go back to less (default: the live mail store) */
+  readonly expiryMail?: ExpiryMail;
+}
+
+/** One line an hour of the operating values that end or ended. It never stops the audit. */
+function opsExpiry(o: RunAuditOptions): Pick<AuditRow, 'ops_expiry'> {
+  try {
+    const { lines } = noticeExpiries(o.stateRoot, new Date(o.nowMs), o.expiryMail ?? ((key, to, body, deadlineAt) =>
+      msgStoreMail('LANDING-AUDIT')(key, to, body, { actionRequired: true, deadlineAt }) !== null));
+    return lines.length ? { ops_expiry: lines } : {};
+  } catch (error) { return { ops_expiry: { error: String(error).slice(0, 300) } }; }
+}
+
+const auditRepo = (o: RunAuditOptions) => { const r = o.repoDir ? { root: o.repoDir, slug: null } : liveLandRepo(); return { slug: r.slug, root: r.root ?? join(import.meta.dir, '../../..') }; };
+const openPrs = (o: RunAuditOptions) => { const r = auditRepo(o); return readOpenPrSnapshotFile(o.stateRoot, { slug: r.slug, cwd: r.root })?.prs ?? null; };
+
+function liveBranches(o: RunAuditOptions, prs: readonly number[], timeoutMs: number): ReturnType<typeof prBranchAt> {
+  const { root } = auditRepo(o);
+  let names: Map<number, string> | null = null;
+  const nameOf = (pr: number): string | null => {
+    names ??= new Map((openPrs(o) ?? []).flatMap(p => (p.headRefName && !p.isCrossRepository ? [[p.number, p.headRefName] as const] : [])));
+    return names.get(pr) ?? null;
+  };
+  return prBranchAt(root, prs, timeoutMs, nameOf);
 }
 
 export function runAudit(o: RunAuditOptions): AuditRow | { reason: string } {
@@ -102,8 +183,11 @@ export function runAudit(o: RunAuditOptions): AuditRow | { reason: string } {
   const map = loadLiaisonMap();
   const prev = readAudits(o.stateRoot);
   const lastAt = prev.length ? Date.parse(prev[prev.length - 1]!.at) : NaN;
-  const audit = { pipeline, ...auditLanding({
-    rows, excluded, waits: waitDoors([...trainRows, ...ledgerRows], o.nowMs, WINDOW_MS(policy), policy.waits), prev, nowMs: o.nowMs, policy,
+  const results = repairResults(o.stateRoot, prev, o.nowMs, WINDOW_MS(policy) / 2);
+  const open = policy.told ? openPrs(o) : null;
+  const told = policy.told ? { told: toldWithoutRepair(o.stateRoot, o.nowMs, policy.told, open && new Set(open.map(p => p.number))) } : {};
+  const audit = { pipeline, ...told, ...auditLanding({
+    rows, excluded, results, waits: waitDoors([...trainRows, ...ledgerRows], o.nowMs, WINDOW_MS(policy), policy.waits), prev, nowMs: o.nowMs, policy,
     observed: observeLedgerReceivers(o.stateRoot, o.nowMs, policy.window_min, policy.tail_bytes),
     ...(Number.isFinite(lastAt) ? { actedPrs: actedPrsSince(trainRows, ledgerRows, lastAt) } : {}),
     upOf: a => map?.actors.get(a)?.up ?? null,
@@ -114,23 +198,61 @@ export function runAudit(o: RunAuditOptions): AuditRow | { reason: string } {
       return existsSync(p) ? (o.nowMs - statSync(p).mtimeMs) / 60_000 : null; // not-policy: unit conversion
     },
   }) };
-  // {branch}: resolved per act · unknown = skipped and recorded (rc null · «branch-unknown»), never run without it
-  const branchOf = o.branchOf ?? remoteBranchOf(join(import.meta.dir, '../../..'), policy.act_timeout_ms);
+  // {branch}: resolved per act · unknown = skipped and recorded (rc null · why), never run without it
+  // a door that failed the last audits for one cause is not knocked on again, but for its probe — doors.ts
+  const before = prev.at(-1)?.doors ?? [];
+  const answered = readAnswers(before, results, o.nowMs, policy.door_stop);
   const skipped = new Set<object>();
-  for (const a of audit.acts) {
-    if (!a.argv.includes('{branch}')) continue;
-    const branch = a.head ? branchOf(a.head) : null;
-    if (branch) (a as { argv: readonly string[] }).argv = a.argv.map(x => (x === '{branch}' ? branch : x));
-    else { a.rc = null; a.out = `branch-unknown: no remote branch at ${(a.head ?? '').slice(0, 12) || 'no head'}`; skipped.add(a); }
+  for (const [a, d] of heldBack(answered, audit.acts, o.nowMs, policy.door_stop)) { a.rc = null; a.out = `${STOPPED}: ${d.cause} ×${d.times}`; skipped.add(a); }
+  const wanted = audit.acts.filter(a => !skipped.has(a) && a.argv.includes('{branch}'));
+  const find = o.branchOf ? null : liveBranches(o, wanted.flatMap(a => (a.pr === null ? [] : [a.pr])), policy.act_timeout_ms);
+  for (const a of wanted) {
+    const given = a.head ? o.branchOf?.(a.head) : null;
+    const at = given ? { branch: given } : find && a.pr !== null && a.head ? find(a.pr, a.head) : { why: `branch-unknown: no remote branch at ${(a.head ?? '').slice(0, 12) || 'no head'}` };
+    if ('branch' in at) (a as { argv: readonly string[] }).argv = a.argv.map(x => (x === '{branch}' ? at.branch : x));
+    else { a.rc = null; a.out = at.why; skipped.add(a); }
   }
   if (o.run) {
-    for (const a of audit.acts) { if (skipped.has(a)) continue; const r = o.run(a.argv, policy.act_timeout_ms); a.rc = r.rc; a.out = r.out; }
-    for (const x of audit.succession) x.rc = o.run(x.argv, policy.act_timeout_ms).rc;
+    for (const a of audit.acts) {
+      if (!skipped.has(a) && a.act === 'repair-one') {
+        const r = wakeRepairLane(o.stateRoot, a.pr, a.head, audit.at);
+        a.rc = r.rc; a.out = r.out;
+      }
+    }
+    const one = o.run; const tried = audit.acts.filter(a => !skipped.has(a) && a.act !== 'repair-one');
+    const all: ActsRunner = o.runAll?.(policy.acts_budget_ms) ?? ((argvs, ms) => argvs.map(argv => one(argv, ms)));
+    const got = all([...audit.succession, ...tried].map(a => a.argv), policy.act_timeout_ms); // who takes over comes first: there are at most a few
+    for (const [i, x] of audit.succession.entries()) x.rc = got[i]?.rc;
+    for (const [i, a] of tried.entries()) { const r = got[audit.succession.length + i]; if (r) Object.assign(a, r); else a.out = NOT_REACHED; }
+    for (const a of audit.acts) a.result = actResultOf(a.rc);
+    const repeated = consecutiveDoorFailures(prev, audit.acts, policy.door_fail_escalate_after ?? 0);
+    if (repeated.length) {
+      const lines = repeated.map(d => `문 ${d.act} ${d.count}번 연속 처방 못 함${d.lastOut ? ` (${d.lastOut})` : ''} — 사람 확인 필요`);
+      const notices = [...(audit.notices ?? [])];
+      for (const why of lines) notices.push({ to: policy.escalate_to, why });
+      (audit as { notices?: readonly { readonly to: string; readonly why: string }[] }).notices = notices;
+      if (!audit.escalate) (audit as { escalate: { readonly to: string; readonly why: string } | null }).escalate = { to: policy.escalate_to, why: lines.join(' · ') };
+    }
+    const doors = settleActs(answered, audit.acts, o.nowMs, policy.door_stop);
     const p = auditPath(o.stateRoot);
     mkdirSync(dirname(p), { recursive: true });
-    appendFileSync(p, JSON.stringify(audit) + '\n');
+    appendFileSync(p, JSON.stringify({ ...audit, ...(results.length ? { results } : {}), ...(doors.length ? { doors } : {}), ...opsExpiry(o) }) + '\n');
+    raiseDoors(o, policy, before, doors);
   }
   return audit;
+}
+
+/** A door that failed its last audits again → one incident to its owner (the same key merges) · a door that is over → its incident closes. */
+function raiseDoors(o: RunAuditOptions, p: AuditPolicy, before: readonly Door[], doors: readonly Door[]): void {
+  const { after, probe_hours, owner, severity } = p.door_stop; const by = 'LANDING-AUDIT'; const now = new Date(o.nowMs);
+  const shut = doors.filter(d => d.times >= after && Date.parse(d.tried_at) === o.nowMs);
+  const over = before.filter(d => d.times >= after && !doors.some(x => doorKey(x) === doorKey(d)));
+  if (!shut.length && !over.length) return;
+  const io = o.incidents === undefined ? liveIncidentIo(o.stateRoot, msgStoreMail(by)) : o.incidents;
+  if (!io) return;
+  for (const d of shut) raise(io, { key: doorKey(d), owner, severity, by, actionRequired: true,
+    detail: `the landing audit's «${d.act}» failed ${d.times} audits in a row for one cause: ${d.cause}. ${d.all ? 'It is stopped' : 'It is stopped for these PRs'} but for one try per ${probe_hours} h. Waiting: ${d.prs.join(' ')}` }, now);
+  for (const d of over) resolve(io, doorKey(d), { by, why: `${d.act} no longer fails with ${d.cause}` }, now);
 }
 
 /** judge node: this run wrote an audit row no older than the act budget of one run. */
@@ -154,7 +276,7 @@ if (import.meta.main && process.argv[2] === 'verify') {
   const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
   const plan = process.argv.includes('--plan');
   try {
-    const result = runAudit({ stateRoot: effectiveInstanceRoot(), nowMs: Date.now(), run: plan ? null : await installedRunner() });
+    const result = runAudit({ stateRoot: effectiveInstanceRoot(), nowMs: Date.now(), run: plan ? null : await installedRunner(), runAll: oneProcessRunner });
     console.log(JSON.stringify({ outcome: 'reason' in result ? 'error' : 'ok', result }));
     if ('reason' in result) process.exitCode = 1;
   } catch (error) {

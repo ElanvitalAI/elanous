@@ -195,7 +195,7 @@ export function registerProviderCommands(program: Command): void {
         console.log(`리밋 도달   ${snap.rateLimitReached ?? '(provider 가 말하지 않음)'}`);
         if (snap.credits) console.log(`크레딧     balance=${snap.credits.balance} hasCredits=${snap.credits.hasCredits} unlimited=${snap.credits.unlimited}`);
         for (const w of snap.windows) {
-          const resets = w.resetsAt ? new Date(w.resetsAt).toLocaleString() : '(모름)';
+          const resets = w.resetsAt ? new Date(w.resetsAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '(모름)';
           console.log(`  ${w.kind.padEnd(7)} ${String(w.windowMinutes).padStart(6)}분  used=${String(w.used).padStart(3)}%  리셋=${resets}${w.model ? `  [${w.model}]` : ''}`);
         }
         if (snap.windows.length === 0) console.log('  (창 없음 — provider 가 아무 창도 주지 않았다)');

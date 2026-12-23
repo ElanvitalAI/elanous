@@ -43,6 +43,14 @@ const base = (over: Partial<ReviewHoldFacts> = {}): ReviewHoldFacts => ({
   pregateSecurity: { status: 'REVIEW_REQUIRED', candidates: 3 }, reviews: [], waivers: [], carries: NONE, ...over,
 });
 
+test('absence delegation rejects empty and reversed windows', () => {
+  const policy = readFileSync(LAND_REVIEW_HOLD_POLICY_FILE, 'utf8');
+  const withWindow = (granted: string, expires: string) => policy.replace(/(absence_delegation:\s*\n(?:[^\n]*\n)*?\s*granted_at:)\s*[^\n]+/, `$1 ${granted}`).replace(/(absence_delegation:\s*\n(?:[^\n]*\n)*?\s*expires_at:)\s*[^\n]+/, `$1 ${expires}`);
+  for (const [granted, expires] of [['2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z'], ['2026-12-13T00:00:00Z', '2026-12-12T00:00:00Z']]) {
+    expect(() => parseReviewHoldPolicy(withWindow(granted!, expires!))).toThrow('absence_delegation');
+  }
+});
+
 describe('review admission (12-05 incident scenes)', () => {
   // SEC4-REVIEW-PATH-ONLY (대표 12-07 21:5x): 12-07 21:5x #43881 «review pass … — blocks» · #43845 «review warn … — blocks» —
   // a classified (#43779) PASS/WARN with an unsettled core proof counted as FAIL. Knob off = it clears (proof → FU) · a FAIL stays.
@@ -59,7 +67,7 @@ describe('review admission (12-05 incident scenes)', () => {
     const shipped = { ...loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE), absenceDelegation: null };
     expect(shipped.proofBlocksClearVerdict).toBe(false);
     expect(reviewAdmission(base({ files: ['src/kit/sample/queue.ts'] }), shipped)).toMatchObject({ admit: true, via: 'not-required' });
-    expect(reviewAdmission(base({ files: ['src/pty/registry.ts'] }), shipped)).toMatchObject({ admit: false, cls: 'review-required' });
+    expect(reviewAdmission(base({ files: ['src/pty/registry.ts'] }), shipped)).toMatchObject({ admit: true, via: 'not-required' });
   });
 
   // SECURITY-REVIEW-POST-LAND-ALIGN (대표 12-09 14:5x «평소에는 체크만 · 일반 리뷰만»): replaces «post-land still blocks a known security
@@ -73,7 +81,7 @@ describe('review admission (12-05 incident scenes)', () => {
     const policy = { ...loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE), absenceDelegation: null };
     const pathContact = base({ postLand: true });
     expect(reviewAdmission(pathContact, policy)).toMatchObject({ admit: true, via: 'not-required' });
-    expect(reviewAdmission({ ...pathContact, postLand: false }, policy)).toMatchObject({ admit: false, cls: 'review-required' });
+    expect(reviewAdmission({ ...pathContact, postLand: false }, policy)).toMatchObject({ admit: true, via: 'not-required' });
     const noScan = { status: 'REVIEW_REQUIRED', candidates: 0, scanned: false } as const;
     expect(reviewAdmission(base({ postLand: true, pregateSecurity: noScan }), policy)).toMatchObject({ admit: true, via: 'not-required' });
     expect(reviewAdmission(base({ postLand: false, pregateSecurity: noScan }), policy)).toMatchObject({ admit: false, cls: 'review-required' });
@@ -360,7 +368,7 @@ describe('live readers', () => {
     const p = loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE);
     // SEC4-REVIEW-PATH-ONLY (대표 12-07): the heuristic receipt status no longer asks for a pre-land review
     expect(p.requireStatuses).toEqual([]);
-    expect(p.security4PathContact).toBe(true);
+    expect(p.security4PathContact).toBe(false);
     expect(p.failBlocksHead).toBe(true);
     expect(p.waiverActors).toEqual(['CROWN', 'OP']);
     expect(p.heldLabels).toContain('hold:review');

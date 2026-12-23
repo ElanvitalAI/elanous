@@ -39,6 +39,9 @@ providers:
   openai-codex:                      # unit: codex credits
     order: [team, third, default]
     credit_order: by_balance_desc
+    # A free reset ticket of an account is used without asking (CEO 12-23) once its week is this full, or this long before it expires.
+    # The owner host looks once per check_every_min (`eln usage status-cache`), one ticket per account and day at most.
+    reset_ticket: { use_at_percent: 90, use_before_expiry_hours: 6, check_every_min: 60 }
     # AUTHORING-PAYS-CREDITS (대표 12-01 07:5x «지금 codex 가 저작에 쓰이고 있어서 구독 소진율이 올라가고 있다 · 저작에 쓰이는 codex 는
     # credit 을 쓰는 것으로»). `uses.authoring: credits_first` on every account — an authoring call goes ONLY to an account whose
     # window is already full (L3 → the server bills credits), the expiring credits first, then the most credit left; authoring only
@@ -46,9 +49,11 @@ providers:
     # override) → uses.yaml author fallback (agy → claude), never a subscription window. Observe: `elanous logs --category
     # authoring-llm` (event pay · pay=credit|acp|subscription · account) · `eln usage` «오늘 저작».
     accounts:
-      team: { subscription_cap_percent: 100, credits: false, daily_credit_budget: 30000, credit_floor: 2000, uses: { authoring: credits_first } }
-      third: { subscription_cap_percent: 100, credits: false, daily_credit_budget: 30000, credit_floor: 2000, uses: { authoring: credits_first } }
-      default: { subscription_cap_percent: 100, credits: true, daily_credit_budget: 30000, credit_floor: 2000, uses: { authoring: credits_first } }
+      team: { subscription_cap_percent: 95, credits: false, daily_credit_budget: 30000, credit_floor: 2000, uses: { authoring: credits_first } }
+      third: { subscription_cap_percent: 95, credits: false, daily_credit_budget: 30000, credit_floor: 2000, uses: { authoring: credits_first } }
+      # DEFAULT-ACCOUNT-ON-OWNER-HOST (CEO 12-23 «use the first account as much as we can»): its login stays on the owner host (only_on),
+      # runs there may take it unnamed, and it stops at 85 % because a run still going at 100 % is billed to its credits without a word.
+      default: { subscription_cap_percent: 85, only_on: owner, credits: true, daily_credit_budget: 30000, credit_floor: 2000, uses: { authoring: credits_first } }
   grok:                              # weekly subscription window
     # The weekly window counts as full at this used % (CEO 11-11: grok fallback is not used at ≥ 70 %).
     weekly_cap_percent: 80   # 대표 12-01 23:2x «grok 은 80% 이상 못씁니다»
@@ -72,6 +77,9 @@ fallback: [codex-credits, openrouter]
 # A run that began on agy, Claude or Grok never goes on with a paid step, whatever this says (CEO 12-03): only the subscriptions in
 # uses.yaml `subscription_fallback.order` follow it. A Pod child follows its host's answer; without one it stops.
 fallback_credits: true
+# A notice (nothing is stopped) when all hosts together spent this many US dollars in one day on turns that moved from a subscription to a
+# paid brain by themselves; then one at each doubling. 0 = no notice. Ledger value: `eln ops-value set 'llm/accounts.yaml#auto_paid_alert_usd'`.
+auto_paid_alert_usd: 10
 levels:
   # A resource stays at least this long in a level before it may move again (no flapping around a watermark).
   dwell_min: 15
@@ -128,6 +136,12 @@ phases:
 overrides:
   # An override without `until` expires after this many hours (or at its `until_event`, e.g. reset:openai-codex:team).
   default_hours: 24
+  # HQ-POLICY-REACH — HQ sends its active overrides to every working host (each guardian fuel pass, and at once when one is set or
+  # cleared). A host trusts what it got for this many minutes; after that it keeps the bans, drops the rest and spends no paid credits.
+  # Longer than an HQ restart or a release, so a short HQ pause stops nothing.
+  reach_valid_min: 60
+  # A ban that has not arrived on some host for this many minutes is one notice (it blocks nothing by itself).
+  reach_alert_min: 5
 
 # The Claude account table (was claude-hands.yaml home_rule · accounts) — the ONE list: Claude hands (hands.yaml claude_code) and
 # Claude ACP reviews (uses.yaml review · claude_pool) both read it.

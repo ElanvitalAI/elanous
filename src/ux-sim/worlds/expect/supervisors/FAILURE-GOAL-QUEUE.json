@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/FAILURE-GOAL-QUEUE":{"expect":"green","greenSince":"2026-12-22","reason":"A write that meets the conductor lock waits, is counted, enters the ledger at the next harvest, and is asked for again when another repair keeps it out."}}}

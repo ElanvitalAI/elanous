@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GATE-HOSTS-EFFECTIVE-TAGS-PROOF": {
+      "expect": "green",
+      "greenSince": "GATE-HOSTS-EFFECTIVE-TAGS",
+      "reason": "Raw registry tags must preserve gate eligibility from roles. A reservation still blocks placement."
+    }
+  }
+}

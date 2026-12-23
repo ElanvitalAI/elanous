@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WEAVE-PLAY-AB-CORE": { "expect": "green", "reason": "Real Play A/B decisions and deterministic receipt", "greenSince": "2026-12-23" }
+  }
+}

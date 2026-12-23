@@ -50,6 +50,7 @@ host_gc:
 #    after the pass → the host's world row is reserved (out of hand placement and pregate) until it is back over
 #    hold.release_free_mb_at_least — released by the same pass, no hand.
 hand_wt_age:
+  listed_for_min: 60                    # a folder stands on the list this long before a pass deletes it; what no list named is never deleted
   mission_idle_hours: 2                 # terminal batch/cell checkouts, even outside pressure
   max_age_days: 2
   mtime_scan_depth: 3                    # how deep the «any file changed?» walk goes (the scratch cleaner's find -maxdepth 3)
@@ -72,6 +73,15 @@ hand_wt_age:
   hold:
     free_mb_below: 20480
     release_free_mb_at_least: 30720
+
+# OLD-TEST-FOLDERS-GO (src/kit/reap/test-folders.ts): folders finished tests left. Only names our own tests make, plus simkit/simkit-<time>-<pid>,
+# whose receipt stays. Any other name is somebody's work and is never looked at.
+test_folders:
+  roots: [/tmp, /var/tmp]
+  name_prefixes: [elanous-test-, elanous-deterministic-test-, lg-nonrepo-, elanous-install-, brain-route-cli-, brain-door-, code-brain-cache-]
+  idle_hours: 4
+  max_seconds: 1200
+  batch: 200                           # processes are read again before each batch is removed
 
 # Off-HQ registered checkouts. Paths are relative to the host's home.
 source_worktree_reap:

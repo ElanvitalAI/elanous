@@ -1,0 +1,13 @@
+# rail-install (src/kit/stage-ledger/rail-world-install.ts) — RAIL-INSTALL-BOX (OP 12-23).
+# S: the rail installs each server over ssh, one step at a time. C: on 12-23 08:53 one step on five GCP spots started ~480 git processes and
+#    held all 62 GB. HQ stopped waiting after 180 s; the step went on, and the only way to pass a server by was to name every other one.
+# A: a step has a limit on the server itself, and `leave_out` names servers to pass by, with an end time:
+#    eln ops-value set rail-install.yaml#leave_out 'spot-a spot-b' --until 2h --why '...'
+# Three faces: observe = «left out <host>» and «over the install limit: …» in the rail's output and its incident · judge = the numbers below ·
+#    heal = the step's processes are ended on the server; the rail keeps that server on the old build and comes back for it.
+version: 1
+leave_out: none             # Server names, spaces between. HQ is never left out.
+source_wait_seconds: 120    # A server whose copy of the source does not have the commit yet asks again for this long. The others do not wait.
+box:
+  max_processes: 160        # The web screen build starts one worker per core; the largest server has 32. The runaway had 481 + 367.
+  memory_percent: 50        # Of the server's memory. Checks and hands share the server with the install.

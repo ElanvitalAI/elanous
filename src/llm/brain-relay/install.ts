@@ -3,10 +3,12 @@
 // `brain-relay-resident` · on: self = HQ) senses «loaded ⊕ plist ⊕ the loaded job serves the HQ state (launchctl print)» (`resident --hq`) and runs `install --hq` when not — so whichever host holds HQ ends
 // up serving the relay, and a reboot brings it back. The plist pins the state dir of the process that installed it (the HQ state),
 // so the relay reads the same secret store (`brain-relay`) and writes its URL where the fleet conductor reads it.
-import { residentOps, type ResidentPorts } from './resident.js';
+import { claimSwap, residentOps, swapDir, swapping, type ResidentPorts } from './resident.js';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { startupBun } from '../../nexus/install/own-bun.js';
 
 export const BRAIN_RELAY_LABEL = 'com.elanous.brain-relay';
 
@@ -67,10 +69,12 @@ function defaultCliPath(): string {
 /** Write the plist and (re)load it. darwin only — another platform answers why (no silent no-op). */
 export function installRelayAgent(o: { stateDir: string; drain?: boolean; home?: string; execPath?: string; cliPath?: string }, p: InstallPorts = {}): { ok: boolean; detail: string; plistPath?: string } {
   if ((p.platform ?? process.platform) !== 'darwin') return { ok: false, detail: 'brain relay install: launchd (macOS) only — on Linux run `eln brain relay serve` under your service manager' };
-  const spec = relayAgentSpec({ home: o.home ?? homedir(), stateDir: o.stateDir, execPath: o.execPath ?? process.execPath, cliPath: o.cliPath ?? defaultCliPath() });
+  const spec = relayAgentSpec({ home: o.home ?? homedir(), stateDir: o.stateDir, execPath: o.execPath ?? startupBun(), cliPath: o.cliPath ?? defaultCliPath() });
   const ops = residentOps(o.stateDir, p);
   const lc = p.launchctl ?? ((args: string[]) => defaultLaunchctl(args, ops.policy.launchctl));
   const domain = `gui/${(p.uid ?? (() => process.getuid?.() ?? 0))()}`;
+  const dir = swapDir(o.home ?? homedir()), release = claimSwap(dir);
+  if (!release) { const other = swapping(dir); return { ok: false, detail: other ? `another swap is running (pid ${other})` : 'the swap could not be locked' }; }
   try {
     const oldPid = ops.probe()?.pid;
     if (o.drain && (oldPid || existsSync(join(o.stateDir, 'brain-relay', 'url')))) ops.drain(oldPid);
@@ -84,23 +88,55 @@ export function installRelayAgent(o: { stateDir: string; drain?: boolean; home?:
     const previous = (p.read ?? ((path) => { try { return readFileSync(path, 'utf8'); } catch { return null; } }))(spec.plistPath);
     write(spec.plistPath, renderRelayAgentPlist(spec));
     if (!p.write) mkdirSync(dirname(spec.logPath), { recursive: true });
-    const bootstrap = () => lc(['bootstrap', domain, spec.plistPath]);
-    let boot = bootstrap();
-    for (let i = 1; i < ops.policy.attempts && boot.status !== 0 &&
-      (boot.status === 5 || /EIO|input\/output error/i.test(boot.stderr)); i++) {
-      ops.sleep(ops.policy.poll);
-      boot = bootstrap();
-    }
-    if (boot.status === 0 && !ops.verify(oldPid)) return ops.fail('Relay bootstrap succeeded but the new build did not answer on its port');
+    const bootstrapWithRetry = () => {
+      let r = lc(['bootstrap', domain, spec.plistPath]);
+      for (const end = ops.now() + ops.policy.bootstrapWait; ops.now() < end && r.status !== 0 &&
+        (r.status === 5 || /EIO|input\/output error/i.test(r.stderr));) {
+        ops.sleep(ops.policy.poll); // Give launchd time to recover before retrying bootstrap.
+        r = lc(['bootstrap', domain, spec.plistPath]);
+      }
+      return r;
+    };
+    const boot = bootstrapWithRetry();
+    const rollback = (why: string) => {
+      if (previous === null) return ops.fail(`${why} (plist kept · the baseline retries)`);
+      if (boot.status === 0) lc(['bootout', `${domain}/${BRAIN_RELAY_LABEL}`]);
+      write(spec.plistPath, previous);
+      const back = bootstrapWithRetry();
+      if (back.status === 0) {
+        for (const end = ops.now() + ops.policy.verify; ;) {
+          const h = ops.probe();
+          if ((h && h.pid !== oldPid) || ops.now() >= end) break;
+          ops.sleep(ops.policy.poll); // Allow the restored relay time to start before probing again.
+        }
+        return ops.fail(`${why} (previous plist restored and restarted)`);
+      }
+      return ops.fail(`${why} (previous plist restored · restart failed: ${back.stderr.trim()} · the baseline retries)`);
+    };
+    if (boot.status === 0 && !ops.verify(oldPid)) return rollback('Relay bootstrap succeeded but the new build did not answer on its port');
     if (boot.status === 0) return { ok: true, detail: `installed ${spec.plistPath} · loaded in ${domain} · log ${spec.logPath}`, plistPath: spec.plistPath };
     // not loaded now: a plist stays on disk either way (the previous one restored, else the new one) so a reboot still starts the relay
     // (RunAtLoad) · the baseline senses «not loaded» (`eln brain relay resident`), not the file, so it installs again on its next pass
-    if (previous !== null) write(spec.plistPath, previous);
-    return ops.fail(`launchctl bootstrap failed (${previous !== null ? 'previous plist restored' : 'plist kept'} · the baseline retries): ${boot.stderr.trim()}`);
-  } catch (e) { return ops.fail(String(e)); }
+    return rollback(`launchctl bootstrap failed: ${boot.stderr.trim()}`);
+  } catch (e) { return ops.fail(String(e)); } finally { release(); }
+}
+
+/** Start the swap in a process of its own: the caller (the guardian's host baseline) has less time than a swap may take. That process
+ *  claims the swap itself, so of two started together one ends at once. */
+export function installInBackground(argv: readonly string[], home = homedir()): { ok: boolean; detail: string } {
+  const other = swapping(swapDir(home));
+  if (other) return { ok: true, detail: `a swap is already running (pid ${other})` };
+  const child = spawn(argv[0]!, argv.slice(1), { detached: true, stdio: 'ignore' });
+  child.on('error', () => {}); // the missing pid below says so
+  if (!child.pid) return { ok: false, detail: 'the swap process could not start' };
+  child.unref();
+  return { ok: true, detail: `swap started in the background (pid ${child.pid})` };
 }
 
 export function relayBaseline(p: InstallPorts, home: string, stateDir?: string) {
+  // The agent is not loaded for a few seconds of a swap; that is no reason to start another one.
+  const swap = stateDir ? swapping(swapDir(home)) : null;
+  if (swap) return { resident: true, detail: `a swap is running (pid ${swap})` };
   const job = relayAgentResident(p, home, stateDir);
   return job.resident && stateDir ? residentOps(stateDir, p).check() : job;
 }

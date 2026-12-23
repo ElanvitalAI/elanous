@@ -1,3 +1,4 @@
+import { validOfficeStep } from './office-member.js';
 import { workerPolicy } from './worker-local.js';
 import { isolatedLimit, risks, type Risk } from './spot-risk.js';
 import { randomBytes } from 'node:crypto';
@@ -17,7 +18,7 @@ export function pullPolicy({ heartbeat: beat, misses }: { heartbeat: number; mis
     poll: Math.max(100, read('poll_ms', 5000)), limit: read('max_polls', 256), bytes: read('max_body_bytes', 16 << 20) };
 }
 
-const kinds = ['pregate', 'fleet-goal', 'land-repair', 'review', 'test-shard', 'mission', 'judge', 'rail-canary', 'heal-recipe', 'browser'] as const;
+const kinds = ['pregate', 'fleet-goal', 'land-repair', 'review', 'test-shard', 'mission', 'judge', 'rail-canary', 'heal-recipe', 'browser', 'office-check'] as const;
 export type SpotKind = typeof kinds[number];
 export interface SpotJob {
   capsule?: 'subagent'; requirements?: string[]; risk?: Risk; id: string; kind: SpotKind; host: string; target?: string; ref: string; head: string; steps: unknown[];
@@ -47,12 +48,13 @@ export function spotJobs(db: Database, policy: ReturnType<typeof pullPolicy>, no
     if (job.risk !== undefined && !risks.includes(job.risk)) throw Error('Unknown spot risk');
     if (!/^[\w.-]+$/.test(job.id) || !kinds.includes(job.kind) || !job.host || !job.ref || !job.version ||
         !/^[a-f0-9]{40}$/.test(job.head) || !digest(job.policyHash) || !digest(job.sha256) ||
-        (!job.bundle_url.startsWith('https://') && !(job.bundle_url === '' && ['review', 'heal-recipe', 'browser'].includes(job.kind))) || !Array.isArray(job.steps) || !job.steps.length ||
+        (!job.bundle_url.startsWith('https://') && !(job.bundle_url === '' && ['review', 'heal-recipe', 'browser', 'office-check'].includes(job.kind))) || !Array.isArray(job.steps) || !job.steps.length ||
         !Number.isSafeInteger(job.budget) || job.budget <= 0 || !Number.isSafeInteger(job.deadline) || job.deadline <= now())
       throw Error('Invalid spot envelope');
+    if (job.kind === 'office-check' && (job.risk || (job.target !== undefined && job.target !== job.host) || job.steps.length !== 1 || !validOfficeStep(job.steps[0]))) throw Error('Invalid office check');
     const p = workerPolicy();
     if (job.requirements !== undefined && !Array.isArray(job.requirements)) throw Error('Invalid requirements');
-    const requirements = [...new Set([...(job.requirements ?? (job.kind === 'review' && !job.bundle_url ? ['review-relay'] : job.kind === 'browser' ? [] : p.default_requirements)),
+    const requirements = [...new Set([...(job.requirements ?? (job.kind === 'review' && !job.bundle_url ? ['review-relay'] : ['browser', 'office-check'].includes(job.kind) ? [] : p.default_requirements)),
       ...(p.required_capabilities[job.kind] ?? [])])];
     if (!requirements.length || requirements.length > p.max_capabilities || !requirements.every(c => typeof c === 'string' && c.length <= p.capability_chars && /^[\w:-]+$/.test(c))) throw Error('Invalid requirements');
     const json = JSON.stringify({ ...job, requirements });
@@ -63,14 +65,18 @@ export function spotJobs(db: Database, policy: ReturnType<typeof pullPolicy>, no
   }
   function lease(owner: Owner, requested: string[], reviewBackend?: string) {
     // Only the enrolled Windows device can take its own desktop actions. Never replay on lease loss.
-    const allowed = kinds.filter(k => owner.roles.includes(k) && requested.includes(k) &&
+    const officeReady = owner.pool === 'owned' && owner.host === owner.seat && owner.capabilities?.includes('os:windows') &&
+      requested.includes('office-check') && !!db.query<{ instance: string }, [string, number, number]>(`SELECT instance FROM expected_cells
+        WHERE instance=? AND expires>? AND heartbeat>? AND notice IS NULL
+        AND json_extract(launch,'$.kind')='device-ed25519' AND json_extract(launch,'$.pool')='owned'`).get(owner.seat, now(), now() - policy.ttl);
+    const allowed = kinds.filter(k => (k === 'office-check' ? officeReady : owner.roles.includes(k)) && requested.includes(k) &&
       (k !== 'browser' || (owner.browserReady && owner.pool === 'owned' && owner.host === owner.seat)));
     if (!allowed.length || owner.draining) return null;
     const at = now();
     const isolated = owner.pool === 'high-risk';
     const r = db.query<Row, (number|string)[]>(`UPDATE spot_jobs SET seat=?,lease=?,expires=min(deadline,?),event=NULL
       WHERE id=(SELECT id FROM spot_jobs WHERE result IS NULL AND deadline>? AND expires<=?
-      AND (kind != 'browser' OR (lease IS NULL AND host=?))
+      AND (kind NOT IN ('browser','office-check') OR (lease IS NULL AND host=?))
       AND (coalesce(json_extract(envelope,'$.capsule'),'') != 'subagent' OR ? > 0)
       AND kind IN (SELECT value FROM json_each(?))
       AND NOT EXISTS (SELECT 1 FROM json_each(coalesce(json_extract(envelope,'$.requirements'),'["posix"]')) r
@@ -170,7 +176,7 @@ export function spotRoutes(jobs: ReturnType<typeof spotJobs>, authenticate: (req
         const owner = authenticate(req);
         if (!owner || req.signal.aborted) return reply(null, 401);
         if (action === 'lease') {
-          const job = jobs.lease(owner, query.get('roles')?.split(',') ?? [...owner.roles], query.get('reviewBackend') ?? undefined);
+          const job = jobs.lease(owner, query.get('roles')?.split(',') ?? [...owner.roles, 'office-check'], query.get('reviewBackend') ?? undefined);
           if (job) return reply(job);
         } else {
           const r = jobs.owned(owner, query.get('id') ?? '', query.get('lease') ?? '');

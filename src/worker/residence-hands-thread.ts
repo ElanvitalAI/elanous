@@ -29,7 +29,7 @@ export function serveHands(options: Omit<ChildHarnessDriverOptions, 'runBody' | 
       const ended = new Promise<ChildHarnessContinueResult>((resolve, reject) => bodies.set(run, { body, resolve, reject }));
       const abort = () => say({ t: 'abort', run });
       body.signal.addEventListener('abort', abort, { once: true });
-      say({ t: 'body', run, body: { goal: body.goal, workdir: body.workdir, cwd: body.cwd, continues: body.continues, repair: body.repair }, asks: body.unfinished !== undefined });
+      say({ t: 'body', run, body: { goal: body.goal, ...(body.goalId ? { goalId: body.goalId } : {}), workdir: body.workdir, cwd: body.cwd, continues: body.continues, most: body.most, repair: body.repair }, asks: body.unfinished !== undefined });
       if (body.signal.aborted) abort();
       try { return await ended; } finally { bodies.delete(run); body.signal.removeEventListener('abort', abort); }
     } });

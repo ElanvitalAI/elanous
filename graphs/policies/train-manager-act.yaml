@@ -14,6 +14,9 @@ routes:
   code: { door: fail-repair, owner: RECOVERY }
   land: { door: fail-repair, owner: RECOVERY }
   unknown: { door: fail-repair, owner: RECOVERY }
+# A reason that names no PR (12-22 train.shard:unmeasured · 15 rows on 6 hosts) has no PR to repair: the train measures its own
+# held cars again on other servers. fail-host needs no PR and keeps its route.
+no_pr: { door: train-recheck, owner: LAND }
 codes:
   stale-head: { door: train-drop, owner: LAND }
   train.check:red: { door: bisect, owner: LAND }

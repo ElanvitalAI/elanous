@@ -1,3 +1,4 @@
+import { createSpotSubagentPort, type SpotSubagentRuntime } from './spot-subagent-live.js';
 import { deviceIdentity } from './worker-device.js';
 import { workerCapabilities } from './worker-local.js';
 import { browserCapabilities } from './browser-member.js';
@@ -19,12 +20,12 @@ class Refused extends Error {}
 export async function runSpotHeartbeat(base: string, nonceUrl: string,
   send: (url: string, init: RequestInit) => Promise<Response> = fetch,
   local: { heal?: ReturnType<typeof createSpotHeal>; sleep?: (ms: number) => Promise<unknown>;
-    now?: () => number; notice?: () => unknown; subagent?: SpotSubagentPort;
+    now?: () => number; notice?: () => unknown; subagent?: SpotSubagentPort; subagentRuntime?: SpotSubagentRuntime;
     subagents?: RemoteSubagentPlacement; deviceHost?: string; turnkey?: boolean; runtime?: { activate: typeof activateSpotLeases; ready: typeof spotRuntimeReady }; readyDeadline?: number } = {}) {
   const turnkey = local.turnkey ?? false;
   const runtime = local.runtime ?? { activate: activateSpotLeases, ready: spotRuntimeReady };
   let readyDeadline = local.readyDeadline;
-  if (!/^https:\/\/[a-z0-9.-]+$/.test(base) || nonceUrl !== base + '/v1/spot/nonce') throw Error('Invalid relay URL');
+  if (!/^https:\/\/[a-z0-9.-]+(?::\d{1,5})?$/.test(base) || nonceUrl !== base + '/v1/spot/nonce') throw Error('Invalid relay URL');
   const imds = 'http://169.254.169.254/latest/';
   const get = async (path: string, init: RequestInit) => {
     const r = await send(imds + path, { ...init, redirect: 'error', signal: AbortSignal.timeout(5000) });
@@ -78,7 +79,8 @@ export async function runSpotHeartbeat(base: string, nonceUrl: string,
   const heal = local.heal ?? createSpotHeal();
   const now = local.now ?? Date.now;
   let leaseRed = false;
-  const jobs = local.subagents ? remoteSubagentHost(base, seat.token, send, local.subagents) : pullLoop(base, seat.token, send, undefined, local.subagent);
+  const subagent = local.subagent ?? createSpotSubagentPort(local.subagentRuntime);
+  const jobs = local.subagents ? remoteSubagentHost(base, seat.token, send, local.subagents) : pullLoop(base, seat.token, send, undefined, subagent);
   try { while (!jobs.retired() && now() < Math.min(seat.expires, credentialExpiry)) {
     let notice;
     if (local.notice) notice = local.notice();
@@ -88,7 +90,7 @@ export async function runSpotHeartbeat(base: string, nonceUrl: string,
       // A going-away notice drains before the heartbeat (preemption fast path); otherwise the pull follows it.
       if (notice) await jobs.tick(notice, true);
       const count = heal.rows.length;
-      const result = await post(base + '/v1/spot/heartbeat', { ...beat, capabilities: workerCapabilities(), ...jobs.ticket(), subagent: subagentCapacity(health === 'GREEN' ? local.subagent : undefined, !!jobs.ticket(), !!notice), notice: notice ?? (health === 'retire' ? { reason: 'local-heal-exhausted' } : undefined), heal: heal.rows, load: loadavg()[0] / availableParallelism() }, seat.token);
+      const result = await post(base + '/v1/spot/heartbeat', { ...beat, capabilities: workerCapabilities(), ...jobs.ticket(), subagent: subagentCapacity(health === 'GREEN' ? subagent : undefined, !!jobs.ticket(), !!notice), notice: notice ?? (health === 'retire' ? { reason: 'local-heal-exhausted' } : undefined), heal: heal.rows, load: loadavg()[0] / availableParallelism() }, seat.token);
       heal.ack(count);
       if (leaseRed) { heal.lease('GREEN'); leaseRed = false; }
       seat.expires = result.expires;

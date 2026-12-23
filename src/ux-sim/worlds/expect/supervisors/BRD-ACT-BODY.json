@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BRD-ACT-BODY": {
+      "expect": "green",
+      "greenSince": "BRD-ACT-BODY",
+      "reason": "BRD pulls its next roster when its flow breaches and respects the settle window."
+    }
+  }
+}

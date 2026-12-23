@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WORKER-IMAGE-ONE-BY-HAND": {
+      "expect": "green",
+      "reason": "One machine is started by its offer id.",
+      "greenSince": "2026-12-23 WORKER-IMAGE-COMPLETE"
+    },
+    "fleet/WORKER-IMAGE-NO-FIXED": {
+      "expect": "green",
+      "reason": "No fixed server is bought by id.",
+      "greenSince": "2026-12-23 WORKER-IMAGE-COMPLETE"
+    },
+    "fleet/WORKER-IMAGE-NOT-BY-DEMAND": {
+      "expect": "green",
+      "reason": "An untried image is not used by demand.",
+      "greenSince": "2026-12-23 WORKER-IMAGE-COMPLETE"
+    },
+    "fleet/WORKER-IMAGE-WHAT-IS-IN-IT": {
+      "expect": "green",
+      "reason": "Pinned tools, one version, no login.",
+      "greenSince": "2026-12-23 WORKER-IMAGE-COMPLETE"
+    },
+    "fleet/WORKER-IMAGE-DISK-OF-ITS-OWN": {
+      "expect": "green",
+      "reason": "The new image starts with the smaller disk, the present one with its own.",
+      "greenSince": "2026-12-23 WORKER-IMAGE-COMPLETE"
+    }
+  }
+}

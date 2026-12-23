@@ -28,7 +28,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const reviewer = decideReviewer({ pr, policy, signals: null }).primary;
         const args = selfReviewArgsFor({ engine: policy.reviewers[reviewer].engine, model: reviewerModel(reviewer, policy) } as Parameters<typeof selfReviewArgsFor>[0]);
         const code = await dispatchReview(['self', 'review', String(pr), '--json', ...args],
-          { ELANOUS_REVIEW_FLEET_HOST: host, ELANOUS_REVIEW_LOOP_HEAD: head }, stateRoot, {
+          { NODE_ENV: 'test', ELANOUS_REVIEW_FLEET_HOST: host, ELANOUS_REVIEW_LOOP_HEAD: head }, stateRoot, {
             localHost: 'fixture-origin', hosts: () => ({ localCap: 1, hosts: [] }),
             ssh() { throw Error('Unexpected SSH'); }, sleep: async () => false,
             now: () => now.getTime(), callId: () => crypto.randomUUID(),

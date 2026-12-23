@@ -18,5 +18,10 @@ test('serializes a host without blocking another, and releases on failure', asyn
     unblock(); await first;
     await expect(withLocalCloudHostLock(root, 'fake-a', async () => { throw new Error('fake failure'); })).rejects.toThrow('fake failure');
     expect(await withLocalCloudHostLock(root, 'fake-a', async () => 8)).toBe(8);
+    await expect(withLocalCloudHostLock(root, 'fake-c', async lock => {
+      lock.retain();
+      throw new Error('uncertain stop');
+    })).rejects.toThrow('uncertain stop');
+    await expect(withLocalCloudHostLock(root, 'fake-c', async () => 9)).rejects.toThrow('already held');
   } finally { unblock?.(); await rm(root, { recursive: true, force: true }); }
 });

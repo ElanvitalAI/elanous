@@ -2,12 +2,16 @@
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { LLM_USAGE_REFRESH_MS, LLM_USAGE_STALE_MS, llmUsageCachePath, readLlmUsageSnapshot, type LlmUsageAccount } from '../../statusline/sources/llm-usage.js';
 import { reviewAccounts, accountHome, loadClaudeHandsPolicy, type ClaudeHandsPolicy } from '../claude-hands/index.js';
-import { claudeIdentity, matchesLogin, reviewLogins, readFuel, claudeFuelPath, liveClaudeAccounts, type ClaudeSignalDeps } from './claude-fuel.js';
+import { type claudeIdentity, rememberedIdentity, matchesLogin, reviewLogins, readFuel, claudeFuelPath, liveClaudeAccounts, type ClaudeSignalDeps } from './claude-fuel.js';
 import { liveGeminiBlocked } from './gemini-availability.js';
-import { weeklyProviderSuffix, adaptiveReviewPolicy, decideReviewer, loadReviewMixPolicy, REVIEWERS, pickClaudeAccount, reviewFailureStreaks, type CodexLevel, type ReviewDecision, type ReviewMixPolicy, type ReviewSignals, type Reviewer, type StickyReview } from './index.js';
+import { weeklyProviderSuffix, adaptiveReviewPolicy, decideReviewer, loadReviewMixPolicy, pickClaudeAccount, type CodexLevel, type ReviewDecision, type ReviewMixPolicy, type ReviewSignals, type Reviewer } from './index.js';
 
-import type { StageRow } from '../stage-ledger/index.js';
 import type { AdaptiveMix, PaceFact } from './supply.js';
+import { liveReviewFailureBlocks } from './live-failures.js';
+import { liveStickyReview } from './live-sticky.js';
+
+export { liveReviewFailureBlocks, liveReviewerRuns, prHeadRetrySpent, livePrHeadRetrySpent, matchesNonReviewerReason } from './live-failures.js';
+export { liveStickyReassignmentState, reconcileStickyReassignment, liveStickyReview, recordStickyReassignment, type ReassignmentState, type ReassignmentRemote } from './live-sticky.js';
 
 export { claudeFuelPath, claudeProbePath, homeLoggedIn, liveClaudeAccounts, probeClaudeFuel } from './claude-fuel.js';
 export { agyInstalled, geminiBlockPath, liveGeminiBlocked, recordReviewerFailure } from './gemini-availability.js';
@@ -64,306 +68,6 @@ export function livePaceFacts(now = Date.now(), quota = liveGrokQuotaIo()): read
     }) ?? null;
   } catch { return null; }
 }
-
-// Repeated placements read the same ledger. Keep the incident in this universe and count each block once.
-const reportedSupply = new Map<Reviewer, { root: string; last: number }>();
-function reportSupplyBlock(stateRoot: string, reviewer: Reviewer, cause: string, last: number, now: number): void {
-  const prior = reportedSupply.get(reviewer);
-  if (prior?.root === stateRoot && prior.last === last) return;
-  try {
-    const { loadIncidentPolicy, readIncidents, raise } = require('../incident/index.js') as typeof import('../incident/index.js');
-    const { policy } = loadIncidentPolicy();
-    if (!policy) return;
-    const io = { stateRoot, policy };
-    const key = `review-supply:${reviewer}`;
-    if (!readIncidents(io).some(i => i.key === key && Date.parse(i.detectedAt) >= last)) {
-      const result = raise(io, { key, owner: 'GUARDIAN', by: 'REVIEW-LOOP',
-        detail: `${reviewer} out of review mix · cause: ${cause}` }, new Date(now));
-      if (result.outcome === 'refused') return;
-    }
-    reportedSupply.set(reviewer, { root: stateRoot, last });
-  } catch { /* an incident ledger failure must never restore a blocked reviewer */ }
-}
-
-/** LAND-CAPACITY-AUTOSCALE ⑤: the review stage ledger's result rows (`stage-ledger/review.jsonl` · REVIEW-STAGE-ONE-LEDGER) → the
- *  reviewers out on a failure streak (policy blocked.failure_streak) · unreadable ledger / no rule → none (fail-open: the mix as is). */
-export function liveReviewFailureBlocks(stateRoot: string, policy: ReviewMixPolicy = loadReviewMixPolicy(), now = Date.now()): Partial<Record<Reviewer, string>> {
-  if (!policy.failureStreak) return {};
-  try {
-    const results = liveReviewerRuns(stateRoot, policy);
-    return results ? reviewFailureStreaks(results, policy.failureStreak, now, undefined,
-      (reviewer, cause, last) => reportSupplyBlock(stateRoot, reviewer, cause, last, now)) : {};
-  } catch { return {}; }
-}
-
-/** The review ledger's finished runs, one row per run, each marked as the reviewer's own failure or the PR's. Unreadable ledger → null. */
-export function liveReviewerRuns(stateRoot: string, policy: ReviewMixPolicy = loadReviewMixPolicy()): Parameters<typeof reviewFailureStreaks>[0] | null {
-  const { fileReviewLedgerStore } = require('../stage-ledger/review.js') as typeof import('../stage-ledger/review.js');
-  const read = fileReviewLedgerStore(stateRoot).read();
-  if (!read.ok) return null;
-  const seenRuns = new Set<string>();
-  // A missing verdict still spends the PR retry budget. Only repeated silent runs affect supply.
-  const exempt = policy.nonReviewerReasons?.filter(token => token !== 'no-verdict-line');
-  return read.rows.flatMap((r) => {
-    const row = r as unknown as { phase?: string; at?: string; reason?: unknown; meta?: { reviewer?: unknown; pr?: unknown; runId?: unknown; reviewed?: unknown; verdict?: unknown; failed?: unknown; overload?: unknown; refused?: unknown; failureReason?: unknown } };
-    if (row.phase !== 'result' || typeof row.meta?.reviewer !== 'string') return [];
-    const at = Date.parse(row.at ?? '');
-    // REVIEW-REFUSAL-NOT-REVIEWER: `refused` rows ⊕ rows written before it whose reason already names a refusal class
-    // REVIEW-DELTA-FAIL-BLAMES-REVIEWER: policy nonReviewerReasons (e.g. delta-assessment-incomplete/invalid) never blame the reviewer
-    const metaReason = typeof row.meta.failureReason === 'string' && row.meta.failureReason.trim() !== '' ? row.meta.failureReason : '';
-    const rowReason = typeof row.reason === 'string' && row.reason.trim() !== '' ? row.reason : '';
-    const reason = metaReason || rowReason;
-    if (typeof row.meta.runId === 'string' && row.meta.runId) {
-      const key = `${row.meta.reviewer}|${row.meta.runId}`;
-      if (seenRuns.has(key)) return [];
-      seenRuns.add(key);
-    }
-    const nonReviewer = matchesNonReviewerReason(reason, exempt);
-    const prSideMissing = !nonReviewer && matchesNonReviewerReason(reason, policy.nonReviewerReasons);
-    const refused = typeof row.meta.refused === 'string' || (reason !== '' && REFUSAL_REASON_RE.test(reason)) || nonReviewer;
-    return Number.isFinite(at) ? [{ reviewer: row.meta.reviewer, at, pr: Number(row.meta.pr), prSideMissing,
-      failed: row.meta.failed === true && row.meta.reviewed !== true && !row.meta.verdict,
-      overload: row.meta.overload === true, refused, reason }] : [];
-  });
-}
-
-/** REVIEW-DELTA-FAIL-BLAMES-REVIEWER ①: the PR-side half of the rule — a non-reviewer failure (policy non_reviewer_reasons) never
- *  blames the reviewer, so the PR itself carries the bound: rows = the review ledger's result rows · the same PR ⊕ head failed for
- *  a non-reviewer reason `pr_head_retry_max` times → spent (the reason line) · fewer / no rule → null · head `*` = any head of
- *  the PR (an upper bound: the cheap pre-check before the head is read). Pure (sims · tests). */
-export function prHeadRetrySpent(rows: ReadonlyArray<unknown>, pr: number, head: string, policy: Pick<ReviewMixPolicy, 'nonReviewerReasons' | 'nonReviewerReasonsAfterHeal' | 'prHeadRetryMax'>, extra: readonly string[] = []): string | null {
-  const max = policy.prHeadRetryMax;
-  if (!max || !policy.nonReviewerReasons?.length || !head) return null;
-  const h = head.toLowerCase();
-  // One run can be written by two writers (placement ⊕ the review loop's settle row): both carry the run's id (`runId` = slot
-  // token or placement call ⊕ reviewer) → counted once. A row with no id (written before it) is its own run. Never a time
-  // window: separate runs always count, however close (review r2–r4).
-  const runs = new Map<string, string>();
-  // Ledger append order keeps legacy pre-heal failures outside the budget even after the head heals.
-  const healed = new Set<string>();
-  const counts = (reason: string, resultHead: string) => {
-    if (reason.endsWith(' [full-review-once]')) healed.add(resultHead);
-    return matchesNonReviewerReason(reason, policy.nonReviewerReasons)
-      && (healed.has(resultHead) || !matchesNonReviewerReason(reason, policy.nonReviewerReasonsAfterHeal));
-  };
-  let anon = 0;
-  for (const r of rows) {
-    const row = r as { phase?: string; reason?: unknown; meta?: { pr?: unknown; head?: unknown; reviewed?: unknown; failureReason?: unknown; runId?: unknown } };
-    if (row.phase !== 'result' || Number(row.meta?.pr) !== pr || typeof row.meta?.head !== 'string' || (h !== '*' && row.meta.head.toLowerCase() !== h)) continue;
-    if (row.meta.reviewed === true) continue;
-    const reason = typeof row.meta.failureReason === 'string' && row.meta.failureReason.trim() ? row.meta.failureReason : typeof row.reason === 'string' ? row.reason : '';
-    const resultHead = row.meta.head.toLowerCase();
-    if (!counts(reason, resultHead)) continue;
-    const id = typeof row.meta.runId === 'string' && row.meta.runId ? `${resultHead}|${row.meta.runId}` : `anon-${anon++}`;
-    runs.set(id, reason.replace(/\s+/gu, ' ').trim());
-  }
-  const reasons = [...runs.values()];
-  for (const reason of extra) if (counts(reason, h)) reasons.push(reason.replace(/\s+/gu, ' ').trim());
-  if (reasons.length < max) return null;
-  return `pr-head-retry-spent: #${pr} @${h === '*' ? 'any head' : h.slice(0, 12)} failed ${reasons.length}× for PR-side reasons (max ${max} · ${[...new Set(reasons)].slice(-3).join(' | ').slice(0, 240)}) — push a new head`;
-}
-
-const REASSIGNED = 'reviewer-reassigned';
-const REASSIGNMENT_ATTEMPT = 'reviewer-reassignment-attempt';
-export type ReassignmentState = 'pending' | 'started' | 'refused' | 'abandoned';
-export interface ReassignmentRemote { readonly host: string; readonly outboxId: string }
-type ReassignmentReplay = 'pending' | 'started' | 'abandoned' | 'unreadable' | undefined;
-
-function replayState(attempts: Iterable<StageRow>, attemptId: string): ReassignmentReplay {
-  const rows = [...attempts];
-  if (rows.some(row => row.meta?.state === 'pending')) return 'pending';
-  if (rows.some(row => row.meta?.attemptId === attemptId && row.meta.state === 'started')) return 'started';
-  if (rows.some(row => row.meta?.attemptId === attemptId && row.meta.state === 'abandoned')) return 'abandoned';
-  return undefined;
-}
-
-function reassignmentAttempts(rows: readonly StageRow[], pr: number) {
-  const attempts = new Map<string, StageRow>();
-  for (const row of rows) {
-    if (row.phase === 'event' && Number(row.meta?.pr) === pr && typeof row.meta?.attemptId === 'string' &&
-        (row.meta.kind === REASSIGNED || row.meta.kind === REASSIGNMENT_ATTEMPT)) {
-      attempts.set(JSON.stringify([row.meta.attemptId, row.meta.reviewer]), row);
-    }
-  }
-  return attempts;
-}
-
-export function liveStickyReassignmentState(stateRoot: string, pr: number, attemptId: string): ReassignmentReplay {
-  const { fileReviewLedgerStore } = require('../stage-ledger/review.js') as typeof import('../stage-ledger/review.js');
-  const read = fileReviewLedgerStore(stateRoot).read();
-  if (!read.ok) return 'unreadable';
-  return replayState(reassignmentAttempts(read.rows, pr).values(), attemptId);
-}
-
-function reassignmentResult(rows: readonly StageRow[], pr: number, attemptId: unknown, reviewer: unknown): StageRow | undefined {
-  const runId = `${attemptId}#${reviewer}`;
-  for (let index = rows.length - 1; index >= 0; index--) {
-    const row = rows[index]!;
-    if (row.phase === 'result' && Number(row.meta?.pr) === pr &&
-        row.meta?.reviewer === reviewer && row.meta?.runId === runId) return row;
-  }
-  return undefined;
-}
-
-function replayReassignment(rows: readonly StageRow[], attempts: Map<string, StageRow>, pr: number, attemptId: string) {
-  const state = replayState(attempts.values(), attemptId);
-  if (state !== 'started') return state;
-  const started = [...attempts.values()].find(row => row.meta?.state === 'started' && row.meta.attemptId === attemptId);
-  return reassignmentResult(rows, pr, attemptId, started?.meta?.reviewer) ?? state;
-}
-
-/** An expired reservation gets one result check before a fresh attempt may reserve the PR. */
-export async function reconcileStickyReassignment(stateRoot: string, pr: number, attemptId: string, policy: ReviewMixPolicy,
-  now: Date, recover: (remote: ReassignmentRemote, run: { attemptId: string; reviewer: Reviewer }) => Promise<void>): Promise<ReassignmentReplay | StageRow> {
-  const { fileReviewLedgerStore } = require('../stage-ledger/review.js') as typeof import('../stage-ledger/review.js');
-  const store = fileReviewLedgerStore(stateRoot);
-  const read = store.read();
-  if (!read.ok) return 'unreadable';
-  const attempts = reassignmentAttempts(read.rows, pr);
-  const pending = [...attempts].find(([, row]) => row.meta?.state === 'pending');
-  if (!pending || !policy.stickyReassign) return replayReassignment(read.rows, attempts, pr, attemptId);
-  const [key, prior] = pending;
-  const { expiresAt, host, outboxId, reviewer, from, why, attemptId: pendingId } = prior.meta!;
-  // Rows written before the expiry was introduced use the reservation timestamp.
-  const expiry = typeof expiresAt === 'number' ? expiresAt : Date.parse(prior.at) + policy.stickyReassign.pendingExpiryMin * 60_000;
-  if (now.getTime() < expiry) return 'pending';
-  if (!reassignmentResult(read.rows, pr, pendingId, reviewer) && typeof host === 'string' && typeof outboxId === 'string' && typeof pendingId === 'string' &&
-      REVIEWERS.includes(reviewer as Reviewer)) {
-    await recover({ host, outboxId }, { attemptId: pendingId, reviewer: reviewer as Reviewer });
-  }
-
-  return store.withLock<ReassignmentReplay | StageRow>(() => {
-    const current = store.read();
-    if (!current.ok) return 'unreadable';
-    const latest = reassignmentAttempts(current.rows, pr);
-    const row = latest.get(key);
-    const result = reassignmentResult(current.rows, pr, pendingId, reviewer);
-    if (row?.id !== prior.id || row.meta?.state !== 'pending') {
-      return row?.meta?.state === 'started' ? result ?? 'started' : replayReassignment(current.rows, latest, pr, attemptId);
-    }
-    const state = result ? 'started' : 'abandoned';
-    if (!recordStickyReassignment(stateRoot, pr, policy, from as Reviewer, reviewer as Reviewer,
-      String(why), now, String(pendingId), state)) return 'unreadable';
-    if (result) return result;
-    if (pendingId === attemptId) return state;
-    latest.delete(key);
-    return replayReassignment(current.rows, latest, pr, attemptId);
-  }, () => 'unreadable');
-}
-
-function stickyReviewFromRows(rows: readonly StageRow[], pr: number, policy: ReviewMixPolicy, now: number): StickyReview | undefined {
-  if (!policy.stickyReassign) return undefined;
-  const { prFailureRuns: limit, prFailureCooldownMin } = policy.stickyReassign;
-  const cooldownMs = prFailureCooldownMin * 60_000;
-  let assigned: StageRow | undefined;
-  let result: StageRow | undefined;
-  let reassigned: StageRow | undefined;
-  const failures: Partial<Record<Reviewer, { count: number; last: number }>> = {};
-  const runs = new Set<string>();
-  for (const row of rows) {
-    if (Number(row.meta?.pr) !== pr) continue;
-    const reviewer = row.meta?.reviewer as Reviewer;
-    if (!REVIEWERS.includes(reviewer)) continue;
-    if (row.phase === 'event' && row.meta?.kind === REASSIGNED) reassigned = row;
-    if (row.phase === 'exec') assigned = row;
-    if (row.phase !== 'result') continue;
-    result = row;
-    const runId = row.meta?.runId;
-    if (typeof runId === 'string' && runId) {
-      const key = `${reviewer}|${row.subject}|${runId}`;
-      if (runs.has(key)) continue;
-      runs.add(key);
-    }
-    if (row.meta?.reviewed === true && row.meta.failed !== true) {
-      delete failures[reviewer];
-      continue;
-    }
-    const reason = typeof row.meta?.failureReason === 'string' ? row.meta.failureReason : row.reason;
-    if (row.meta?.failed !== true || typeof row.meta.refused === 'string' ||
-        REFUSAL_REASON_RE.test(reason) || matchesNonReviewerReason(reason, policy.nonReviewerReasons)) continue;
-    const at = Date.parse(row.at);
-    if (!Number.isFinite(at)) continue;
-    const previous = failures[reviewer];
-    const count = previous && at - previous.last < cooldownMs ? previous.count + 1 : 1;
-    failures[reviewer] = { count, last: Math.max(at, previous?.last ?? at) };
-  }
-  // A fresh request/assignment must not erase the prior pin before the replacement reaches a host.
-  const pin = reassigned ?? result ?? assigned;
-  if (!pin) return undefined;
-  const failing: Partial<Record<Reviewer, string>> = {};
-  for (const reviewer of REVIEWERS) {
-    const failure = failures[reviewer];
-    if (failure && failure.count >= limit && now - failure.last < cooldownMs) {
-      failing[reviewer] = `PR #${pr}: ${failure.count} consecutive reviewer failures (limit ${limit})`;
-    }
-  }
-  return { subject: pin.subject, reviewer: pin.meta!.reviewer as Reviewer, failing };
-}
-
-export function liveStickyReview(stateRoot: string, pr: number, policy: ReviewMixPolicy, now = Date.now()): StickyReview | undefined {
-  if (!policy.stickyReassign) return undefined;
-  const { fileReviewLedgerStore } = require('../stage-ledger/review.js') as typeof import('../stage-ledger/review.js');
-  const read = fileReviewLedgerStore(stateRoot).read();
-  return read.ok ? stickyReviewFromRows(read.rows, pr, policy, now) : undefined;
-}
-
-/** Reserve before dispatch. Only a confirmed start changes the sticky pin. */
-export function recordStickyReassignment(stateRoot: string, pr: number, policy: ReviewMixPolicy, from: Reviewer,
-  reviewer: Reviewer, why: string, now: Date, attemptId: string, state: ReassignmentState, remote?: ReassignmentRemote): boolean {
-  const { fileReviewLedgerStore } = require('../stage-ledger/review.js') as typeof import('../stage-ledger/review.js');
-  const { requestId } = require('../stage-ledger/index.js') as typeof import('../stage-ledger/index.js');
-  const store = fileReviewLedgerStore(stateRoot);
-  return store.withLock(() => {
-    const read = store.read();
-    if (!read.ok) return false;
-    const attempts = reassignmentAttempts(read.rows, pr);
-    const prior = attempts.get(JSON.stringify([attemptId, reviewer]));
-    if (state === 'pending') {
-      if (!policy.stickyReassign || prior?.meta?.state === 'started' || [...attempts.values()].some(row =>
-        row.meta?.state === 'pending' || (row.meta?.attemptId === attemptId && row.meta.state === 'abandoned'))) return false;
-    } else {
-      if (prior?.meta?.from !== from) return false;
-      if (prior?.meta?.state === state) return true;
-      if (prior?.meta?.state !== 'pending') return false;
-    }
-    const pin = state === 'pending' ? stickyReviewFromRows(read.rows, pr, policy, now.getTime()) : undefined;
-    const subject = state === 'pending' ? (pin?.reviewer === from ? pin.subject : undefined) : prior?.subject;
-    if (!subject) return false;
-    const kind = state === 'started' ? REASSIGNED : REASSIGNMENT_ATTEMPT;
-    return store.append({
-      stage: 'review', phase: 'event', id: requestId('review', now), at: now.toISOString(),
-      actor: 'SELF-REVIEW', path: 'self-review', subject,
-      reason: state === 'started' ? `${kind}: ${from}→${reviewer} · ${why}` : `${kind} ${state}: ${from}→${reviewer} · ${why}`,
-      meta: { kind, pr, from, reviewer, why, attemptId, state, ...remote,
-        ...(state === 'pending' ? { expiresAt: now.getTime() + policy.stickyReassign!.pendingExpiryMin * 60_000 } : {}) },
-    }).ok;
-  }, () => false);
-}
-
-/** The live reading of prHeadRetrySpent (the review stage ledger) · unreadable ledger → null (fail-open: the review runs). */
-export function livePrHeadRetrySpent(stateRoot: string, pr: number, head: string, policy: ReviewMixPolicy = loadReviewMixPolicy(), extra: readonly string[] = []): string | null {
-  if (!policy.prHeadRetryMax) return null;
-  try {
-    const { fileReviewLedgerStore } = require('../stage-ledger/review.js') as typeof import('../stage-ledger/review.js');
-    const read = fileReviewLedgerStore(stateRoot).read();
-    return read.ok ? prHeadRetrySpent(read.rows, pr, head, policy, extra) : null;
-  } catch { return null; }
-}
-
-const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-
-/** Policy-driven non-reviewer failure reason check: case-insensitive token boundary match (no accidental substring exemptions). */
-export function matchesNonReviewerReason(reason: string, nonReviewerReasons: readonly string[] | undefined): boolean {
-  if (!reason || !nonReviewerReasons?.length) return false;
-  return nonReviewerReasons.some((token) => {
-    const trimmed = token.trim();
-    if (!trimmed) return false;
-    return new RegExp(`(?:^|[^a-z0-9-])${escapeRegExp(trimmed)}(?:$|[^a-z0-9-])`, 'iu').test(reason);
-  });
-}
-
-/** The `self review` refusal classes (PR state, not reviewer health) as they appear in a pre-`refused` row's failureReason. */
-const REFUSAL_REASON_RE = /\b(waiver-needed|delta-base-invalid|delta-diff-over-budget|main-merge-unknown|main-merge-resolution-unknown|pr-head-retry-spent)\b/u;
 
 /** The lowest level across codex accounts (= is there any codex account with room); null = no decision available. */
 export function liveCodexLevel(): CodexLevel | null {
@@ -440,8 +144,9 @@ export function grokPlacementBlock(policy: Pick<ReviewMixPolicy, 'grokCapPercent
 }
 
 // Use the existing review pool only. The ledger stores sevenDayUsed as a fraction, just like fuel.
-function claudeWeekly(root: string, now: number, selected?: string, identify = claudeIdentity): number[] | null {
+function claudeWeekly(root: string, now: number, selected?: string, asked?: typeof claudeIdentity): number[] | null {
   const hands = loadClaudeHandsPolicy();
+  const identify = asked ?? rememberedIdentity(root, hands.fuel.sampleMaxAgeMin * 60_000);
   const accounts = reviewAccounts(hands).filter(a => !selected || a === selected);
   const fuel = readFuel(claudeFuelPath(root));
   let invalidLogin = false;

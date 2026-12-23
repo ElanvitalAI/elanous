@@ -1,0 +1,1 @@
+{"schema": 1, "entries": {"judge/REVIEW-OVERLAP-FROM-SENDER": {"expect": "green", "greenSince": "2026-12-23 REVIEW-OVERLAP-FROM-SENDER", "reason": "The sending host puts the open PRs that share a file into the review seed; the server reads them there and asks GitHub for no list."}}}

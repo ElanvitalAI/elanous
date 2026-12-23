@@ -22,7 +22,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const scene = 'src/ux-sim/sim-world/judge/review-route-engine-args.ts';
     put(scene, 'export const model = "old";');
     put('src/ux-sim/worlds/packs/judge/review-route-engine-args.yaml',
-      'schema: 1\nworld: judge\nscenarios:\n  - id: REVIEW-ROUTE-ENGINE-ARGS\n    module: ' + scene);
+      'schema: 1\nworld: judge\nscenarios:\n  - id: REVIEW-ROUTE-ENGINE-ARGS-JUDGE\n    module: ' + scene);
     put('scripts/ci-typecheck-changed.ts', 'process.exit(0);');
     put('bin/elanous.mjs', `
       if (process.argv.slice(2).join(' ') !== 'sim run judge/review-route-engine-args --json') process.exit(2);

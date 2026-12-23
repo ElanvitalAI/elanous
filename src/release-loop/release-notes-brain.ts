@@ -25,9 +25,10 @@ async function liveExecute(id: string, system: string, prompt: string, timeoutMs
 
 /** One summary turn. Throws with every skipped brain and its reason (which window is full, until when) when none can answer. */
 export async function releaseNotesTurn(prompt: string, timeoutMs: number, deps: NotesBrainDeps = {}): Promise<{ text: string; model: string; tried: string[] }> {
-  const { liveBrainDoor } = await import('../kit/brain-door/index.js');
+  const { BrainDoor, liveBrainDoor, liveDoorIo } = await import('../kit/brain-door/index.js');
   const { captainBrainTurn } = await import('../kit/elan-organ/captain-brain.js');
-  const door = deps.door ?? liveBrainDoor();
+  const liveReadRoot = process.env.ELANOUS_RELEASE_LIVE_READ_ROOT?.trim();
+  const door = deps.door ?? (liveReadRoot ? new BrainDoor(liveDoorIo(undefined, liveReadRoot)) : liveBrainDoor());
   const policy = door.policy();
   if (!policy.policy) throw new Error(`brain-door.yaml invalid: ${policy.errors.join(' · ')}`);
   const execute = deps.execute ?? liveExecute;

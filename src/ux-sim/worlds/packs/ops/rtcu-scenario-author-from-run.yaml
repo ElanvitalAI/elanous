@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: RTCU-SCENARIO-AUTHOR-FROM-RUN
+    module: src/ux-sim/sim-world/ops/rtcu-scenario-author-from-run.ts

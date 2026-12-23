@@ -10,7 +10,7 @@ import { stateDirSourceForChild } from '../../agent/identity-env.js';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../../instance/resolve.js';
 import { recordFact } from '../../fed-state/ledger.js';
 import {
-  formatReleaseClaim, loadHandReleasePolicy, releaseHand, releaseHeldBoards,
+  clearWriterWithLease, formatReleaseClaim, heldOnBoards, loadHandReleasePolicy, releaseHand, releaseHeldBoards, releaseWorkingVersion,
   type HandBlockRow, type HandMail, type HandReleaseDeps, type HandReleaseEvent, type HandReleasePolicy, type HandReleaseReport,
 } from './index.js';
 import { archiveWorktree, findWorktrees, removeLinkedWorktree, trustedHandDir } from './worktrees.js';
@@ -26,6 +26,21 @@ export const inTestUniverse = (): boolean => process.env.NODE_ENV === 'test';
 const TEST_REFUSAL = 'refused in a test run (NODE_ENV=test) — the live ritual never touches a real seat from a test';
 
 const firstSeat = (v: string | null | undefined): string => (v ?? '').trim().split(/[/:\s]/u)[0]!.toUpperCase();
+
+/** LAND-REPAIR-43630 — the live ritual's board wiring as one pure function: the boards it reads (called-for · the live
+ *  working version · every scheduled board) and the hand's other-WIP reader over them. An unreadable working version is
+ *  fail-closed (other WIP unknown → no session reset). `liveHandReleaseDeps` uses exactly this; tests inject the readers. */
+export function releaseBoardWiring(input: {
+  readonly calledFor: string; readonly liveWorking: () => string; readonly scheduled: () => readonly string[];
+  readonly isBoard: (v: string) => boolean; readonly canon: (seat: string) => string; readonly boards?: readonly string[];
+  readonly items: (version: string) => ReadonlyArray<{ id: string; status: string; owner?: string; writer?: { seat: string } }>;
+}): { readonly boards: readonly string[]; readonly working: string | undefined; readonly heldCells: (seat: string, except: string) => string[] } {
+  const working = releaseWorkingVersion(input.liveWorking);
+  const boards = input.boards ?? releaseHeldBoards(input.calledFor, working ?? '', input.scheduled(), input.isBoard);
+  const heldCells = (seat: string, except: string): string[] => heldOnBoards(boards, input.items,
+    (i) => [i.owner, i.writer?.seat].some((s) => !!firstSeat(s) && input.canon(firstSeat(s)) === input.canon(seat)), except, working !== undefined);
+  return { boards, working, heldCells };
+}
 
 /** The live deps (the board of the working version · the seat folder beside <seat-state> · the msg store · fed-state). */
 export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?: string; seatStateRoot?: string; boards?: readonly string[] } = {}): HandReleaseDeps {
@@ -46,12 +61,20 @@ export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?:
   const msg = req<typeof import('../../msg/msg-store.js')>('../../msg/msg-store.js');
   // HAND-RELEASE-MULTI-BOARD ① — every board the ritual reads: the one it was called for, the working board, every
   // scheduled board (releaseHeldBoards · liveCellBoard already walks the same boards for the version resolution).
-  const working = version;
   const walk = req<typeof import('../work-pull/board-walk-live.js')>('../work-pull/board-walk-live.js');
   const isBoardVersion = (v: string): boolean => req<typeof import('../../release-loop/current-board.js')>('../../release-loop/current-board.js').isBoardVersion(v);
   const cb = req<typeof import('../../steward/space/cell-block.js')>('../../steward/space/cell-block.js');
   const bq = req<typeof import('../work-pull/block-question.js')>('../work-pull/block-question.js');
-  const boards = opts.boards ?? releaseHeldBoards(version, working, walk.liveScheduledVersions(), isBoardVersion);
+  const canon = (s: string): string => { try { return msg.canonicalSeatId(s); } catch { return s.trim().toUpperCase(); } };
+  // LAND-REPAIR-43630 — the boards and the held-cells reader come from one pure wiring (releaseBoardWiring) the tests run as is.
+  const wiring = releaseBoardWiring({
+    calledFor: version,
+    liveWorking: () => req<typeof import('../../release-loop/working-version.js')>('../../release-loop/working-version.js').liveWorkingVersion().version,
+    scheduled: () => walk.liveScheduledVersions(), isBoard: isBoardVersion,
+    items: (v) => checklist.listChecklist(v).items as Array<{ id: string; status: string; owner?: string; writer?: { seat: string } }>,
+    canon, ...(opts.boards ? { boards: opts.boards } : {}),
+  });
+  const boards = wiring.boards;
   const versionOfClaim = (vs: readonly string[], cell: string): string | undefined => {
     for (const v of vs) {
       try { if ((checklist.listChecklist(v).items as Array<{ id: string }>).some((i) => i.id === cell)) return v; } catch { /* a board that cannot be read is skipped */ }
@@ -59,7 +82,6 @@ export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?:
     return undefined;
   };
   const cellBlockPath = (): string => cb.cellBlocksPath(effectiveInstanceRoot());
-  const canon = (s: string): string => { try { return msg.canonicalSeatId(s); } catch { return s.trim().toUpperCase(); } };
   return {
     now: () => new Date(),
     // HAND-RELEASE-MULTI-BOARD ① — the ritual was called for ONE board, but the hand's claim may sit on another: read
@@ -77,27 +99,19 @@ export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?:
     // the cell lives on first): setWriterIf/swapOwnerIf already read their own row again, so the target version is right.
     clearWriter: (c, actor) => {
       const claimVersion = versionOfClaim(boards, c.cell) ?? version;
-      const out = checklist.setWriterIf(claimVersion, c.cell, { expectedOwner: c.owner, expectedWriter: c.writer, to: null, actor, reason: 'hand-release: the hand returned the cell' }).outcome;
-      if (out === 'swapped' && c.writer) {
-        try {
-          const leaseMod = req<typeof import('../../nexus/cell-writer-lease.js')>('../../nexus/cell-writer-lease.js');
-          leaseMod.releaseLease(leaseMod.fileLeaseStore(join(effectiveInstanceRoot(), 'nexus', 'cell-writer-leases.jsonl')), { version: claimVersion, cell: c.cell, seat: c.writer, nowMs: Date.now() });
-        } catch { /* lease close never blocks board release */ }
-      }
-      return out;
+      return clearWriterWithLease(c, (writer) => {
+        const leaseMod = req<typeof import('../../nexus/cell-writer-lease.js')>('../../nexus/cell-writer-lease.js');
+        leaseMod.releaseLease(leaseMod.fileLeaseStore(join(effectiveInstanceRoot(), 'nexus', 'cell-writer-leases.jsonl')), { version: claimVersion, cell: c.cell, seat: writer, nowMs: Date.now() });
+      }, () => checklist.setWriterIf(claimVersion, c.cell, { expectedOwner: c.owner, expectedWriter: c.writer, to: null, actor, reason: 'hand-release: the hand returned the cell' }).outcome,
+      (writer) => {
+        const back = checklist.setWriterIf(claimVersion, c.cell, { expectedOwner: c.owner, expectedWriter: null, to: writer, actor, reason: 'hand-release: lease close failed — writer restored for retry' }).outcome;
+        if (back !== 'swapped') throw new Error(`restore ${back}`);
+      });
     },
     returnOwner: (c, to, actor) => checklist.swapOwnerIf(versionOfClaim(boards, c.cell) ?? version, c.cell, { expectedOwner: c.owner, to, actor, reason: 'hand-release: clear the returned hand owner' }).outcome,
     // HAND-RELEASE-MULTI-BOARD ① — every active board, not the one board: a hand holding a 0.4.5 cell while its 0.4.3
     // cell is released keeps the 0.4.5 cell's trees (othersHeld sees it, the worktree filter spares it).
-    heldCells: (seat, except) => {
-      const held = new Set<string>();
-      for (const v of boards) {
-        for (const i of checklist.listChecklist(v).items as Array<{ id: string; status: string; owner?: string; writer?: { seat: string } }>) {
-          if (i.id !== except && i.status === 'yellow' && [i.owner, i.writer?.seat].some((s) => !!firstSeat(s) && canon(firstSeat(s)) === canon(seat))) held.add(i.id);
-        }
-      }
-      return [...held];
-    },
+    heldCells: wiring.heldCells,
     canonSeat: canon,
     coordinatorOf: (seat, c) => {
       const owner = firstSeat(c?.owner);
@@ -221,7 +235,7 @@ export async function runWorkReleaseWithReport(cellId: string, opts: { seat?: st
       if (report.othersHeld?.length) console.log(`  still holding ${report.othersHeld.join(', ')} — only ${cellId} trees cleared`);
       console.log(formatReleaseClaim(report));
       for (const w of report.worktrees ?? []) console.log(`  ② ${w.removed ? 'removed' : 'KEPT'}${w.kept ? ` (${w.kept} — keep by hand)` : ''} ${w.path}${w.archived ? ` · kept on ${w.archived} (${w.sha?.slice(0, 12)})` : ''}${w.error ? ` · ${w.error}` : ''}`);
-      console.log(`  ③ reset ${report.reset?.how ?? '?'} ${report.reset?.requested ? 'requested' : 'NOT recorded'} · ④ stopped ${report.stopped?.length ?? 0}${report.stopFailed?.length ? ` · failed ${report.stopFailed.join(',')}` : ''}`);
+      console.log(`  ③ reset ${report.othersHeld?.length ? 'deferred while other WIP may be active' : `${report.reset?.how ?? '?'} ${report.reset?.requested ? 'requested' : 'NOT recorded'}`} · ④ stopped ${report.stopped?.length ?? 0}${report.stopFailed?.length ? ` · failed ${report.stopFailed.join(',')}` : ''}`);
       console.log(`  ⑤ secret files ${report.secretFiles?.length ? report.secretFiles.join(', ') : 'none'} · ⑥ mail forwarded ${report.mailForwarded?.length ?? 0}${report.coordinator ? ` · coordinator=${report.coordinator}` : ''}`);
       for (const e of report.errors) console.log(`  ! ${e}`);
     }

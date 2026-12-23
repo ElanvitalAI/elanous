@@ -1,5 +1,7 @@
 # One shared importer suffices. Raising this can only downgrade to touching (still solo and remeasure).
 type_roots_min: 1
+# Pairs of commits whose answer a process remembers. Memory only: a forgotten pair is asked again.
+keep_answers: 4000
 scopes:
   rules: ['.rules/**', 'AGENTS.md', 'CLAUDE.md', 'test/rules-contract.test.ts']
   bundle: ['scripts/build*', 'bin/**', 'package.json', 'bun.lock*', 'tsconfig*.json', 'src/cli/**', 'src/index.ts']

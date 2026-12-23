@@ -4,6 +4,7 @@ import { clampOpsNumber, withOpsValues } from '../kit/ops-values/reader.js';
 import { loadReadinessContract } from '../kit/host-readiness/contract.js';
 import { loadOnboardLedger } from './onboard-door.js';
 import type { SpotWorker, SpotFacts } from './spot-workers.js';
+import type { LendPolicy } from './spot-warm-pool.js';
 
 const file = 'warm-pool-keeper.yaml';
 const minute = 60_000;
@@ -11,12 +12,13 @@ interface Rule {
   checks: string[]; role: string; normal: number; peak: number; max: number;
   lead_min?: number; tail_min?: number; idle_min: number; wait_min?: number;
 }
-interface Policy { enabled: boolean; interval_min: number; idle_share: number; bundles: Record<string, Rule> }
+interface Policy { lend: LendPolicy; enabled: boolean; interval_min: number; idle_share: number; bundles: Record<string, Rule> }
 export function warmPolicy(stateRoot?: string) {
   const doc = parse(readFileSync(new URL('../../graphs/policies/' + file, import.meta.url), 'utf8'));
   const p = withOpsValues(file, doc, { stateRoot }) as Policy;
   p.interval_min = clampOpsNumber(file + '#interval_min', p.interval_min);
   p.idle_share = clampOpsNumber(file + '#idle_share', p.idle_share);
+  for (const key of ['warm', 'stale_hours', 'idle_min', 'start_min', 'alert_min', 'step_timeout_s'] as const) p.lend[key] = clampOpsNumber(`${file}#lend.${key}`, p.lend[key]);
   for (const r of Object.values(p.bundles)) {
     if (!r.checks.length || !r.role) throw Error('Invalid warm bundle');
     for (const key of ['normal', 'peak', 'max', 'lead_min', 'tail_min', 'idle_min', 'wait_min'] as const)

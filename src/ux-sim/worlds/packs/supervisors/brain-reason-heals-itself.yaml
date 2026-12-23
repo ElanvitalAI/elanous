@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BRAIN-REASON-HEALS-ITSELF
+    module: src/ux-sim/sim-world/supervisors/brain-reason-heals-itself.ts

@@ -141,8 +141,8 @@ describe('listPreviewTerminals — lastOutputAt (P4)', () => {
     expect(listPreviewTerminals('sid-a')).toEqual([]);
     expect(listAllPreviewTerminals()).toHaveLength(1);
     emit('after');
-    expect(sent.at(-1)).toEqual(['sid-b', 'term-x', 'after']);
-    detachB();
+    detachB(); // sends what was still waiting to travel together
+    expect(sent.slice(2)).toEqual([['sid-b', 'term-x', 'after']]);
     expect(listAllPreviewTerminals()).toEqual([]);
   });
 

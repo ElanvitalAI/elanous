@@ -326,7 +326,7 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
       let outcomes = json<PickOutcome[]>(marks[MARK_OUTCOMES], []);
       const last = json<LastPicks | null>(marks[MARK_LAST_PICKS], null);
       if (last && (f?.listed || brainSpec?.outcomesKept)) {
-        const got = pickOutcomes(last, { demand: f?.demand ?? null, kpi: obs.kpi, at }, ctx.state.acted, ctx.state.failStreak ?? {}, f?.pickResults ?? {});
+        const got = pickOutcomes(last, { demand: f?.demand ?? null, kpi: obs.kpi, at, kpiDir: ctx.card.kpi.dir }, ctx.state.acted, ctx.state.failStreak ?? {}, f?.pickResults ?? {});
         if (brainSpec?.outcomesKept) outcomes = [...outcomes, ...got].slice(-brainSpec.outcomesKept);
         for (const o of got) try { deps.contract?.outcome?.({ ...o, agent: deps.agentId }); } catch { /* observation */ }
         if (got.length) facts.push(`엘란 고름 결과 — ${got.map(o => `${o.key} ${o.result}`).join(' · ')}`);

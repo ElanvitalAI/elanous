@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/MAIN-HEAD-WITHOUT-GIT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "MAIN-HEAD-WITHOUT-GIT: a hundred reads of main's head from a checkout and its worktree start no git and see a moved main at once; a packed ref, a branch of the same name and a missing ref are still answered by git."
+    }
+  }
+}

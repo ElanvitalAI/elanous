@@ -226,7 +226,7 @@ describe('fetchActivitySnapshot', () => {
       expect(snapshot).toEqual({ kind: 'quiet' });
       expect(seen).toEqual([
         { url: 'http://nexus.test/v1/terminals', auth: 'Bearer device-token' },
-        { url: 'http://nexus.test/v1/logs?event=headless.progress-frame&limit=200', auth: 'Bearer device-token' },
+        { url: 'http://nexus.test/v1/logs?event=headless.progress-frame&since=30m&limit=200', auth: 'Bearer device-token' },
       ]);
     } finally {
       globalThis.fetch = realFetch;

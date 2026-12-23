@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HOST-MEMORY-LEDGER-CHECKS": {
+      "expect": "green",
+      "reason": "12-23: landing and pregate checks started beside a full ledger. RED before: no row while the check ran.",
+      "greenSince": "2026-12-23 HOST-MEMORY-ONE-RESERVATION"
+    },
+    "land/HOST-MEMORY-LEDGER-CHECKS-AS-BEFORE": {
+      "expect": "green",
+      "reason": "A server without seats, or with an older eln, keeps checking as before.",
+      "greenSince": "2026-12-23 HOST-MEMORY-ONE-RESERVATION"
+    }
+  }
+}

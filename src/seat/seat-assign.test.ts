@@ -10,6 +10,9 @@ import { attributeWriter, cellTargetPaths, opDirectAssignOpen, pathTouches, seat
 import type { HandPoolEntry } from './hand-pool.js';
 import { seatVeto, type SeatVetoDeps } from './seat-veto.js';
 import { preapprovedPool, runNeedsResApproval } from './resource-preapproval.js';
+import { seatAssignPolicyPath } from './seat-assign-policy.js';
+import { recordWorldEvents } from '../resource-ledger/resource-ledger.js';
+import { resetResourceFactsCache } from '../kit/resource-facts/facts.js';
 import { buildSeatAssignTool, dispatchSeatAssign } from '../skills/tools/seat-assign-tool.js';
 
 const NOW = new Date('2026-11-25T05:00:00.000Z');
@@ -73,6 +76,14 @@ describe('seatAssign', () => {
   });
 
   test('happy path: owner, one structured mail (+30m due), wake — in one call', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'assign-health-'));
+    const oldLedger = process.env.RESOURCE_FACTS_LEDGER;
+    const oldPolicy = process.env.RESOURCE_FACTS_POLICY;
+    process.env.RESOURCE_FACTS_LEDGER = join(root, 'events.jsonl');
+    process.env.RESOURCE_FACTS_POLICY = join(root, 'policy.json');
+    recordWorldEvents(['minim5', 'msb1', 'minih'].map(host => ({ event: 'world-actor' as const, at: new Date().toISOString(), by: 'loop:guardian', actor: { id: `host:${host}`, kind: 'host' as const, mode: 'owner' as const, registered: true, host, owner: 'RES', meta: { health: 'healthy' } } })), process.env.RESOURCE_FACTS_LEDGER);
+    resetResourceFactsCache();
+    try {
     const { deps, calls } = harness();
     const result = await seatAssign({ seat: 'hand-eln-els', cellId: 'IDLE-1', actor: 'op', why: 'idle 40m, P1 open' }, deps);
     expect(result.ok).toBe(true);
@@ -93,6 +104,22 @@ describe('seatAssign', () => {
     expect(mail.body).toContain("writer check is built in: open PRs/recent commits on the cell's paths shown below (checked)");
     expect(mail.body).toContain('resources: pre-approved pool minim5 · msb1 · minih — test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host) need no RES approval and no per-case authorization');
     expect(calls.logs).toEqual(['seat.assign']);
+    recordWorldEvents([{ event: 'world-actor', at: new Date().toISOString(), by: 'loop:guardian', actor: { id: 'host:msb1', kind: 'host', mode: 'owner', registered: true, host: 'msb1', owner: 'RES', meta: { health: 'unhealthy' } } }], process.env.RESOURCE_FACTS_LEDGER);
+    resetResourceFactsCache();
+    await seatAssign({ seat: 'hand-eln-els', cellId: 'IDLE-1', actor: 'op' }, deps);
+    expect(calls.post[1]!.body).not.toContain('msb1');
+    expect(calls.post[1]!.body).toContain('minim5');
+    writeFileSync(process.env.RESOURCE_FACTS_LEDGER, '{broken');
+    resetResourceFactsCache();
+    await seatAssign({ seat: 'hand-eln-els', cellId: 'IDLE-1', actor: 'op' }, deps);
+    expect(calls.post[2]!.body).toContain('health unavailable');
+    expect(calls.post[2]!.body).not.toContain('minim5');
+    } finally {
+      if (oldLedger === undefined) delete process.env.RESOURCE_FACTS_LEDGER; else process.env.RESOURCE_FACTS_LEDGER = oldLedger;
+      if (oldPolicy === undefined) delete process.env.RESOURCE_FACTS_POLICY; else process.env.RESOURCE_FACTS_POLICY = oldPolicy;
+      resetResourceFactsCache();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test('COORD-RIGHTS: --force passes a live writer — assigned, audited in the history reason and a force-past-writer log', async () => {
@@ -171,14 +198,14 @@ describe('writer helpers', () => {
 
 describe('pre-approved pool (L5)', () => {
   const pool = preapprovedPool('/nowhere', () => { throw Object.assign(new Error('absent'), { code: 'ENOENT' }); });
-  test('code default when the RES ledger is absent', () => {
-    expect(pool).toEqual({ hosts: ['minim5', 'msb1', 'minih'], scope: 'test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host)', source: 'code-default' });
+  test('policy file default when the RES ledger is absent', () => {
+    expect(pool).toEqual({ hosts: ['minim5', 'msb1', 'minih'], scope: 'test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host)', source: seatAssignPolicyPath() });
   });
-  test('the RES ledger replaces the default — only preApproved=true rows', () => {
+  test('the RES ledger replaces the policy — only preApproved=true rows', () => {
     const ledger = preapprovedPool('/state', () => JSON.stringify({ hosts: [{ host: 'minim5', preApproved: true }, { host: 'msb1', preApproved: false }, { host: 'aws1', preApproved: true }] }));
     expect(ledger).toEqual({ hosts: ['minim5', 'aws1'], scope: 'test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host)', source: '/state/RES/PREGATE-HOSTS.json' });
   });
-  test('a readable empty ledger denies and duplicate approved rows collapse', () => {
+  test('a readable empty ledger denies, duplicate approved rows collapse, and corrupted ledger / unreadable policy fail closed', () => {
     const empty = preapprovedPool('/state', () => JSON.stringify({ hosts: [] }));
     expect(empty.hosts).toEqual([]);
     expect(empty.source).toBe('/state/RES/PREGATE-HOSTS.json');
@@ -186,7 +213,30 @@ describe('pre-approved pool (L5)', () => {
     const host = 'minim5';
     const duplicate = preapprovedPool('/state', () => JSON.stringify({ hosts: [{ host, preApproved: true }, { host: host.toUpperCase(), preApproved: true }] }));
     expect(duplicate.hosts).toEqual(['minim5']);
-    expect(preapprovedPool('/state', () => '{broken').hosts).toEqual(['minim5', 'msb1', 'minih']);
+    const broken = preapprovedPool('/state', () => '{broken');
+    expect(broken.hosts).toEqual([]);
+    expect(runNeedsResApproval({ host: 'minim5', universe: 'test', readOnly: true }, broken).needsResApproval).toBe(true);
+    for (const payload of [
+      JSON.stringify({ hosts: [{ host: 'alpha', preApproved: true }, null] }),
+      JSON.stringify({ hosts: [{ host: 'alpha', preApproved: true }, { host: 'bad host!', preApproved: true }] }),
+      JSON.stringify({ hosts: [{ host: 'alpha', preApproved: true }, { host: 'beta', preApproved: 'true' }] }),
+      JSON.stringify({ hosts: [{ host: 'alpha', preApproved: true }, { host: 'beta' }] }),
+    ]) {
+      const mixed = preapprovedPool('/state', () => payload);
+      expect(mixed.hosts).toEqual([]);
+      expect(mixed.source).toBe('fail-closed');
+      expect(runNeedsResApproval({ host: 'alpha', universe: 'test', readOnly: true }, mixed).needsResApproval).toBe(true);
+    }
+    const unreadableLedger = preapprovedPool('/state', () => { throw Object.assign(new Error('permission denied'), { code: 'EACCES' }); });
+    expect(unreadableLedger.hosts).toEqual([]);
+    expect(runNeedsResApproval({ host: 'minim5', universe: 'test', readOnly: true }, unreadableLedger).needsResApproval).toBe(true);
+    const unreadablePolicy = preapprovedPool('/nowhere', () => { throw Object.assign(new Error('absent'), { code: 'ENOENT' }); }, { path: '/nowhere/seat-assign.yaml', read: () => { throw new Error('unreadable'); } });
+    expect(unreadablePolicy.hosts).toEqual([]);
+    expect(runNeedsResApproval({ host: 'minim5', universe: 'test', readOnly: true }, unreadablePolicy).needsResApproval).toBe(true);
+    const editedPolicy = preapprovedPool('/nowhere', () => { throw Object.assign(new Error('absent'), { code: 'ENOENT' }); }, { path: '/tmp/seat-assign.yaml', read: () => 'preapproved_hosts: [alpha, beta]\n' });
+    expect(editedPolicy.hosts).toEqual(['alpha', 'beta']);
+    expect(runNeedsResApproval({ host: 'alpha', universe: 'test', readOnly: true }, editedPolicy).needsResApproval).toBe(false);
+    expect(runNeedsResApproval({ host: 'minim5', universe: 'test', readOnly: true }, editedPolicy).needsResApproval).toBe(true);
   });
   test('only test-universe runs on pool hosts skip RES (isolated temp writes count as read-only)', () => {
     expect(runNeedsResApproval({ host: 'minim5', universe: 'test', readOnly: true }, pool)).toEqual({ needsResApproval: false, reason: 'pre-approved: test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host) on minim5' });

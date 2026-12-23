@@ -32,10 +32,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     deepStrictEqual(results, [...Array(6).fill('agy'), ...Array(3).fill('codex'), ...Array(2).fill('claude'), null]);
     ok(results.filter(x => x === null).length <= 1);
     equal(admission.snapshot().find(s => s.backend === 'claude')!.running, 2);
-    const capped = new RelayAdmission(p, { payerFactor: payer => payer === 'agy' ? 0 : null });
+    const capped = new RelayAdmission(p, { payerFactor: payer => payer === p.backends.agy!.payer ? 0 : null });
     const denied = await capped.admit('agy', 'probe', undefined, { queue: false });
     deepStrictEqual(!denied.ok && denied.refusal, 'payer-at-cap');
-    equal(relayBrainFor(p, 'spot-capsule', false, payer => payer === 'agy' ? 0 : null).model, 'hq:codex');
+    equal(relayBrainFor(p, 'spot-capsule', false, payer => payer === p.backends.agy!.payer ? 0 : null).model, 'hq:codex');
     ctx.recorder.event('relay.sessions', { results });
     return { ok: true };
   },

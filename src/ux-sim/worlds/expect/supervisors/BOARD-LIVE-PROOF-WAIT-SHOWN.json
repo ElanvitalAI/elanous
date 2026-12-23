@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BOARD-LIVE-PROOF-WAIT-SHOWN": {
+      "expect": "green",
+      "greenSince": "2026-12-22 BOARD-LIVE-PROOF-WAIT-SHOWN",
+      "reason": "A signed cell that still owes a real run is listed as waiting and left out of the completed count until the run is attached."
+    }
+  }
+}

@@ -1,7 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: FIRSTRUN-NO-AI-OPENS-APP
-    module: src/ux-sim/sim-world/desktop/firstrun-no-ai.ts
-  - id: FIRSTRUN-NO-AI-OPENS-APP-2
-    module: src/ux-sim/sim-world/desktop/firstrun-no-ai.ts

@@ -4,7 +4,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CHECKLIST_TEST_CONTRACT, withChecklistProof } from '../../test/helpers/checklist-proof.js';
+import { ownContract, withChecklistProof } from '../../test/helpers/checklist-proof.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { CONTRACT_REV_FIELD, listChecklist } from '../release-loop/checklist.js';
 import { simCli } from '../ux-sim/in-process-cli.js';
@@ -22,7 +22,7 @@ describe('release checklist set --contract (CHECKLIST-CONTRACT-AMEND)', () => {
       const V = '9.9.19';
       expect((await cli(root, 'add', 'AMEND-CLI', 'Registered cell', '--version', V, '--owner', 'TC')).exitCode).toBe(0);
       expect((await cli(root, 'set', 'AMEND-CLI', '--evidence', 'PR #1 landed', '--version', V)).exitCode).toBe(0);
-      const amended = readFileSync(CHECKLIST_TEST_CONTRACT, 'utf8').replace(
+      const amended = readFileSync(ownContract('AMEND-CLI'), 'utf8').replace(
         '\nsim:',
         '\n  - id: C2\n    claim: The other direction is proved too\n    security4: none\n    proof: { kind: sim, ref: supervisors/CHECKLIST-TEST-FIXTURE, status: new }\nsim:',
       );
@@ -44,6 +44,18 @@ describe('release checklist set --contract (CHECKLIST-CONTRACT-AMEND)', () => {
       expect(item.evidence).toBe('PR #1 landed');
       const rev = board.history.filter((row) => row.id === 'AMEND-CLI' && row.field === CONTRACT_REV_FIELD);
       expect(rev.map((row) => row.reason)).toEqual(['계약 개정 rev 2 · core +C2 · by OP · 사유: review: one direction only']);
+
+      // the cell's own first edge and event have a door that asks for a checker; nothing is written here
+      const { edges, universe } = item.contract!;
+      for (const [from, to, what] of [[edges[0]!.case, 'An easier edge', 'first edge'], [universe![0]!.event, 'An easier event', 'first event']] as const) {
+        expect(amended).toContain(from);
+        writeFileSync(file, amended.replace(from, to));
+        const easier = await cli(root, 'set', 'AMEND-CLI', '--contract', file, '--reason', 'easier', '--version', V);
+        expect(easier.exitCode).not.toBe(0);
+        expect(easier.stderr).toContain(`cannot change the ${what}`);
+        expect(easier.stderr).toContain('release checklist rows AMEND-CLI');
+        expect(listChecklist(V).items.find((row) => row.id === 'AMEND-CLI')?.contract).toEqual(item.contract);
+      }
 
       const help = await cli(root, 'set', '--help');
       expect(help.stdout.replace(/\s+/g, ' ')).toContain('rm → add 로 다시 만들지 말 것');

@@ -101,9 +101,14 @@ export type WorldHostExperimentEvent = {
   /** start: the launched child (pid · log) or why the launch failed */
   detail?: string; ok?: boolean;
 };
-export type WorldLedgerEvent = BodyCostEvent | WorldActorEvent | WorldSweepEvent | WorldControlEvent | WorldHostProposalEvent | WorldHostChangeEvent | WorldHostCognitionEvent | WorldOnDemandReviewEvent;
+export type FixedVmCost = {
+  event: 'guardian-fixed-vm'; at: string; by: string; host: string; instanceType: string | null;
+  since: string; decision: 'adopt' | 'unknown-cost-breach' | 'end'; hourlyUsd: number | null;
+};
 
-export const WORLD_LEDGER_EVENT_TYPES = ['body-cost', 'world-actor', 'world-sweep', 'world-control', 'world-host-proposal', 'world-host-change', 'world-host-cognition', 'world-host-observation', 'world-host-experiment', 'world-on-demand-review'] as const;
+export type WorldLedgerEvent = FixedVmCost | BodyCostEvent | WorldActorEvent | WorldSweepEvent | WorldControlEvent | WorldHostProposalEvent | WorldHostChangeEvent | WorldHostCognitionEvent | WorldOnDemandReviewEvent;
+
+export const WORLD_LEDGER_EVENT_TYPES = ['body-cost', 'world-actor', 'world-sweep', 'world-control', 'world-host-proposal', 'world-host-change', 'world-host-cognition', 'world-host-observation', 'world-host-experiment', 'world-on-demand-review', 'guardian-fixed-vm'] as const;
 
 const text = (v: unknown, max: number) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
 const optText = (v: unknown, max = 1000) => v === undefined || v === null || (typeof v === 'string' && v.length <= max);
@@ -124,6 +129,11 @@ export function validWorldActorFields(a: unknown): a is WorldActorFields {
 export function validWorldLedgerEvent(row: Record<string, unknown>): boolean {
   if (row.event === 'body-cost') return validBodyCostEvent(row);
   if (!ts(row.at) || !text(row.by, 200)) return false;
+  if (row.event === 'guardian-fixed-vm') {
+    return text(row.host, 300) && ts(row.since) && optText(row.instanceType)
+      && (row.decision === 'adopt' ? typeof row.hourlyUsd === 'number' && Number.isFinite(row.hourlyUsd) && row.hourlyUsd > 0
+        : (row.decision === 'unknown-cost-breach' || row.decision === 'end') && row.hourlyUsd === null);
+  }
   if (row.event === 'world-on-demand-review') {
     const evidence = row.justification;
     return text(row.host, 300) && text(row.day, 10) && text(row.reason, 1000)

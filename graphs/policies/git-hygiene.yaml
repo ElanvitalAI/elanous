@@ -13,6 +13,16 @@ fetch:
 gate_refs:
   prefix: refs/elanous/gate/
   ttl_days: 7
+cut_turn_refs:
+  prefix: refs/elanous/cut-turn/
+  ttl_days: 7
+  delete: false
+# 12-22: the rules before this block would have deleted 20,210 of the HQ's 32,961 names in one pass, one of them a tag made that afternoon.
+deletion:
+  min_age_days: 7
+  max_per_run: 500
+  keep_prefixes: [refs/heads/salvage/]   # also every remote's copy (refs/remotes/<remote>/salvage/) · refs/salvage/ itself is never touched
+  permanent_refs: 'refs/pull/*/head'                            # GitHub never deletes these, so the commit can be fetched again
 transport:
   command_timeout_ms: 20000
   host_timeout_ms: 90000

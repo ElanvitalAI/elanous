@@ -17,11 +17,13 @@
 import { deliverTelegramResultCard, type TelegramResultTarget } from './telegram-result-card.js';
 import type { ScreenFrame } from '../../apps/desktop/src/computer-use-ledger.js';
 import { desktopOnly } from '../platform/desktop-only.js';
-import type { RecipeDriver, RecipeStore } from '../graph-runner/capability-providers/computer-use-recipe.js';
+import type { RecipeDriver, RecipeStore, RecipeRunResult } from '../graph-runner/capability-providers/computer-use-recipe.js';
 import type { ScreenRecording } from '../graph-v2/play/screen-recording.js';
 import { acquireLockAsync, type AsyncLockHandle } from '../storage/file-lock.js';
 import { Database } from 'bun:sqlite';
+import { existsSync, rmSync, statSync, truncateSync } from 'node:fs';
 import { join } from 'node:path';
+import { playDir } from '../graph-v2/play/play.js';
 import component from '../../graphs/ui/components/result-card.yaml';
 import { policy, type Shotlist } from '../kit/atelier-storyboard/shotlist.js';
 import { redactSecretText } from '../debug/secret-redaction.js';
@@ -168,13 +170,18 @@ export async function runOutputFirstCard(
   let evidence: Record<string, unknown> = {};
   let thrown = false;
   try {
-    const reply = await provider({
-      graphId: ref.graph, runId: ref.run, nodeId: ref.node, outputs: {},
-      input: { goal: instruction.say, target_app: instruction.app, irreversible: [...(instruction.irreversible ?? [])] },
-      signal: deps.signal,
-    } as Parameters<GraphCapabilityProvider>[0]);
-    outcome = reply.outcome;
-    evidence = asRecord(reply.evidence) ?? asRecord(asRecord(reply.result)) ?? {};
+    if (!clean(instruction.say) || !clean(instruction.app)) {
+      outcome = 'needs-human';
+      evidence = { stopReason: 'goal, target app or irreversible list invalid' };
+    } else {
+      const reply = await provider({
+        graphId: ref.graph, runId: ref.run, nodeId: ref.node, outputs: {},
+        input: { goal: instruction.say, target_app: instruction.app, irreversible: [...(instruction.irreversible ?? [])] },
+        signal: deps.signal,
+      } as Parameters<GraphCapabilityProvider>[0]);
+      outcome = reply.outcome;
+      evidence = asRecord(reply.evidence) ?? asRecord(asRecord(reply.result)) ?? {};
+    }
   } catch {
     thrown = true;
   }
@@ -229,11 +236,23 @@ export async function runOutputFirstCard(
     : card;
 }
 
+/** Attach measured recipe evidence without exposing screen contents or command arguments. */
+export function cardWithRecipeResult(card: OutputCard, run: RecipeRunResult): OutputCard {
+  const layerDetails = (run.layerDecisions ?? []).filter(d => d.selected !== null)
+    .map(d => `Step ${d.step}: ${d.selected} — ${clean(d.reason)}`);
+  return { ...card, evidence: { ...card.evidence, layerDetails,
+    screenWarning: run.screenWarning ? clean(run.screenWarning) : undefined } };
+}
+
 /** The chat text for a card. Tool lines and intermediate output are never part of it. */
 export function renderOutputCard(card: OutputCard): string {
   const head = card.status === 'done' ? '✓ Done' : card.status === 'needs-human' ? '✋ Needs your help' : '✗ Failed';
   const rows = [`${head} · ${card.title}`, card.result];
+  if (card.placeLines) rows.push(`Run: ${card.ref.run}`, ...card.placeLines);
   rows.push(outputCardLayerRow(card.evidence.layerCounts));
+  rows.push(...(card.evidence.layerDetails ?? []));
+  if (card.evidence.screenWarning) rows.push(card.evidence.screenWarning);
+  if (card.evidence.surfaces) rows.push(`Took part: ${card.evidence.surfaces}`);
   if (card.blocked) rows.push(`Blocked: ${card.blocked.what}`, `Next step: ${card.blocked.humanAction}`);
   if (card.telegram === 'failed') rows.push('Telegram delivery failed. Your result remains available here.');
   rows.push(`Evidence: ${card.evidence.frameHashes.length} frames · ${card.evidence.mode}`, `${card.replay.label}: ${card.replay.href}`);
@@ -314,13 +333,42 @@ function openCardLedger(root: string) {
 
 /** Explicit, offline continuation of a finished card. Never fall back to planning or drive a device.
  * Publish the four results and their feedback together only after replay and Play both finish. */
-interface ReplayInput {
+export interface ReplayInput {
+  /** Explicit project root, supplied by the trusted replay host. */
+  project?: string;
   storeDir: string;
   store: RecipeStore;
   driver: RecipeDriver;
   recording: ScreenRecording;
   motionFrame: ScreenFrame;
   seed: number;
+}
+
+export interface RecaptureInput {
+  storeDir: string;
+  motionFrame: ScreenFrame;
+}
+
+function validateMotionFrame(motionFrame: ScreenFrame, app: string) {
+  if (motionFrame.app !== app) throw new Error('Check the card and recording before replay.');
+  const { width, height, pixels } = motionFrame;
+  if (![width, height].every(n => Number.isSafeInteger(n) && n > 0) || pixels.length !== width * height * 4)
+    throw new Error('Provide a complete motion frame.');
+}
+
+async function missedMaskAreas(storeDir: string, run: string, app: string, motionFrame: ScreenFrame) {
+  const { createScreenLedger } = await desktopOnly(() => import('../../apps/desktop/src/computer-use-ledger.js'));
+  const ledger = createScreenLedger({ dir: storeDir, runId: run, allowedApps: [app] });
+  const safe = ledger.redact(motionFrame);
+  if (safe.blocked) throw new Error('Remove the blocked app before capture.');
+  // Compare the proposed motion frame with the ledger mask. Never persist pixels or field values.
+  return safe.masked.filter(({ rect: [left, top, right, bottom] }) => {
+    for (let y = top; y < bottom; y++) {
+      const start = (y * motionFrame.width + left) * 4;
+      if (motionFrame.pixels.subarray(start, start + (right - left) * 4).some(Boolean)) return true;
+    }
+    return false;
+  });
 }
 
 export async function replayOutputCard(root: string, card: OutputCard, input: ReplayInput) {
@@ -335,64 +383,105 @@ export async function replayOutputCard(root: string, card: OutputCard, input: Re
   } finally { lock.release(); }
 }
 
+/** Separate re-capture after mask reinforcement on a run whose initial replay was capture-blocked. */
+export async function recaptureOutputCard(root: string, card: OutputCard, input: RecaptureInput) {
+  const lock = await acquireLockAsync(join(root, 'card-replay.lock'), { breakDeadHolder: true });
+  try {
+    const { graph, run, node } = card.ref;
+    if (card.status !== 'done') throw new Error('Check the card and recording before replay.');
+    validateMotionFrame(input.motionFrame, card.app);
+    const db = openCardLedger(root);
+    let recipeId = '';
+    try {
+      if (!db.query("SELECT 1 FROM recipe_ledger WHERE run_id=? AND detail='replay'").get(run))
+        throw new Error('Replay this run before recapturing.');
+      if (!db.query("SELECT 1 FROM recipe_ledger WHERE run_id=? AND kind='motion-mask' AND detail='replay'").get(run))
+        throw new Error('This run has already been replayed.');
+      if (db.query("SELECT 1 FROM recipe_ledger WHERE run_id=? AND detail='recapture'").get(run))
+        throw new Error('This run has already been recaptured.');
+      const recipeRow = db.query<{ payload: string }, [string]>(
+        "SELECT payload FROM recipe_ledger WHERE run_id=? AND kind='recipe' AND detail='replay'",
+      ).get(run);
+      recipeId = recipeRow ? (JSON.parse(recipeRow.payload) as { recipeId?: string }).recipeId ?? '' : '';
+    } finally { db.close(); }
+    const missed = await missedMaskAreas(input.storeDir, run, card.app, input.motionFrame);
+    const video = draft(card, 'video');
+    if (missed.length) return { runId: run, video, captureBlocked: true };
+    if (!lock.stillHeld()) throw new Error('Replay lock lost. Review this run before retrying.');
+    const writeDb = openCardLedger(root);
+    try {
+      writeDb.transaction(() => {
+        const put = (kind: string, payload: unknown) => writeDb.run(
+          'INSERT INTO recipe_ledger VALUES (?, ?, ?, ?, ?, ?)',
+          [graph, run, node, kind, 'recapture', JSON.stringify(payload)]);
+        put('motion-mask', { recipeId, reasons: [], cleared: true });
+        put('video', video);
+      })();
+    } finally { writeDb.close(); }
+    return { runId: run, video, captureBlocked: false };
+  } finally { lock.release(); }
+}
+
 async function replayLocked(root: string, card: OutputCard, input: ReplayInput, lock: AsyncLockHandle) {
   const { graph, run, node } = card.ref;
   const { recording, motionFrame, driver, storeDir, store } = input;
   if (card.status !== 'done' || driver.mode !== 'dry-run' || recording.targetApp !== card.app ||
-      motionFrame.app !== card.app || recording.id !== run) throw new Error('Check the card and recording before replay.');
-  const { width, height, pixels } = motionFrame;
-  if (![width, height].every(n => Number.isSafeInteger(n) && n > 0) || pixels.length !== width * height * 4)
-    throw new Error('Provide a complete motion frame.');
+      recording.id !== run) throw new Error('Check the card and recording before replay.');
+  validateMotionFrame(motionFrame, card.app);
   const { recordingProblem } = await import('../graph-v2/play/screen-recording.js');
   if (recordingProblem(recording)) throw new Error('Provide a dry-run recording with no injected input.');
   const { runWithRecipe } = await import('../graph-runner/capability-providers/computer-use-recipe.js');
   const replay = await runWithRecipe({ goal: card.title, target_app: card.app, irreversible: card.irreversible }, {
-    store, driver, scenario: run, now: Date.now,
+    store, driver, project: input.project, scenario: run, now: Date.now,
     planner: async () => ({ ok: false, reason: 'Review the saved recipe before replay.' }),
   });
   const recipe = replay.recipe;
   if (!recipe || replay.outcome !== 'done' || replay.path !== 'recipe' || replay.modelCalls)
     throw new Error('Review the signed recipe and retry.');
-  const { temperRecipe } = await import('./recipe-weave.js');
+  const missed = await missedMaskAreas(storeDir, run, card.app, motionFrame);
+  const { RECIPE_REPAIRS_FILE, temperRecipe } = await import('./recipe-weave.js');
   const { loadWeavePlayPolicy } = await import('../graph-v2/play/policy.js');
-  const { play, repairs } = await temperRecipe({
-    root, storeDir, runId: run, recipe, screenRecordings: [recording], count: loadWeavePlayPolicy().edges.ledgerCount, seed: input.seed,
-  });
-  if (!play.ok || play.play.status !== 'done' || play.detail.screenInputs !== 0 || play.play.playId !== `${run}-play`)
-    throw new Error('Review the Weave Play result before preparing video.');
-  const video = draft(card, 'video');
-  const { createScreenLedger } = await desktopOnly(() => import('../../apps/desktop/src/computer-use-ledger.js'));
-  const ledger = createScreenLedger({ dir: storeDir, runId: run, allowedApps: [card.app] });
-  const safe = ledger.redact(motionFrame);
-  if (safe.blocked) throw new Error('Remove the blocked app before capture.');
-  // Compare the proposed motion frame with the ledger mask. Never persist pixels or field values.
-  const missed = safe.masked.filter(({ rect: [left, top, right, bottom] }) => {
-    for (let y = top; y < bottom; y++) {
-      const start = (y * motionFrame.width + left) * 4;
-      if (motionFrame.pixels.subarray(start, start + (right - left) * 4).some(Boolean)) return true;
-    }
-    return false;
-  });
-  const { proposeRecipeApi } = await import('../decide/recipe.js');
-  const promotion = proposeRecipeApi(recipe, run);
-  if (!lock.stillHeld()) throw new Error('Replay lock lost. Review this run before retrying.');
-  const db = openCardLedger(root);
+  const repairsFile = join(storeDir, RECIPE_REPAIRS_FILE);
+  const priorRepairsSize = existsSync(repairsFile) ? statSync(repairsFile).size : null;
+  const mainPlayId = `${run}-play`;
+  const mainPlayExisted = existsSync(playDir(root, mainPlayId));
+  const recoveryPlays: string[] = [];
   try {
-    db.transaction(() => {
-      const put = (kind: string, payload: unknown) => db.run(
-        'INSERT INTO recipe_ledger VALUES (?, ?, ?, ?, ?, ?)',
-        [graph, run, node, kind, 'replay', JSON.stringify(payload)]);
-      put('card', { title: card.title, app: card.app, replay: card.replay.href });
-      put('recipe', { recipeId: recipe.id, path: replay.path, modelCalls: replay.modelCalls });
-      put('weave', { recipeId: recipe.id, playId: play.play.playId, status: play.play.status });
-      put('video', video);
-      if (repairs.length) put('edge-repair', repairs);
-      if (missed.length) put('motion-mask', { recipeId: recipe.id, reasons: missed.map(area => area.reason),
-        suggestion: 'Extend the screen mask before recording again.' });
-      if (promotion) put('layer-badge', { recipeId: promotion.recipeId, badge: promotion.title });
-    })();
-  } finally {
-    db.close();
+    const { play, repairs } = await temperRecipe({
+      root, storeDir, runId: run, recipe, screenRecordings: [recording], count: loadWeavePlayPolicy().edges.ledgerCount, seed: input.seed,
+    });
+    for (const row of repairs) if (row.recovery?.playId) recoveryPlays.push(row.recovery.playId);
+    if (!play.ok || play.play.status !== 'done' || play.detail.screenInputs !== 0 || play.play.playId !== mainPlayId)
+      throw new Error('Review the Weave Play result before preparing video.');
+    const video = draft(card, 'video');
+    const { proposeRecipeApi } = await import('../decide/recipe.js');
+    const promotion = proposeRecipeApi(recipe, run);
+    if (!lock.stillHeld()) throw new Error('Replay lock lost. Review this run before retrying.');
+    const db = openCardLedger(root);
+    try {
+      db.transaction(() => {
+        const put = (kind: string, payload: unknown) => db.run(
+          'INSERT INTO recipe_ledger VALUES (?, ?, ?, ?, ?, ?)',
+          [graph, run, node, kind, 'replay', JSON.stringify(payload)]);
+        put('card', { title: card.title, app: card.app, replay: card.replay.href });
+        put('recipe', { recipeId: recipe.id, path: replay.path, modelCalls: replay.modelCalls });
+        put('weave', { recipeId: recipe.id, playId: play.play.playId, status: play.play.status });
+        put('video', video);
+        if (repairs.length) put('edge-repair', repairs);
+        if (missed.length) put('motion-mask', { recipeId: recipe.id, reasons: missed.map(area => area.reason),
+          suggestion: 'Extend the screen mask before recording again.' });
+        if (promotion) put('layer-badge', { recipeId: promotion.recipeId, badge: promotion.title });
+      })();
+    } finally {
+      db.close();
+    }
+    return { runId: run, playId: play.play.playId, video, captureBlocked: missed.length > 0, promotion,
+      card: cardWithRecipeResult(card, replay) };
+  } catch (error) {
+    if (!mainPlayExisted) rmSync(playDir(root, mainPlayId), { recursive: true, force: true });
+    for (const playId of recoveryPlays) rmSync(playDir(root, playId), { recursive: true, force: true });
+    if (priorRepairsSize === null) rmSync(repairsFile, { force: true });
+    else if (existsSync(repairsFile)) truncateSync(repairsFile, priorRepairsSize);
+    throw error;
   }
-  return { runId: run, playId: play.play.playId, video, captureBlocked: missed.length > 0, promotion };
 }

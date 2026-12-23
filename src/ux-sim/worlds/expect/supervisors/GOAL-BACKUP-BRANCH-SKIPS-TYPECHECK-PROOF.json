@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BACKUP-BRANCH-SKIPS-TYPECHECK-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 BACKUP-BRANCH-SKIPS-TYPECHECK",
+      "reason": "A branch named wt-backup/<host>/<folder>-<commit> is saved without the type check and counts as no pass. Any other name, or the same commit pushed to an ordinary branch too, is still refused."
+    }
+  }
+}

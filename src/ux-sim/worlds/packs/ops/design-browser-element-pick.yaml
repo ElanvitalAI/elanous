@@ -1,5 +1,0 @@
-schema: 1
-world: ops
-scenarios:
-  - id: DESIGN-BROWSER-ELEMENT-PICK
-    module: src/ux-sim/sim-world/ops/design-browser-element-pick.ts

@@ -1,4 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - { id: GOAL-RTCU-DEMO-SCENE-5-REAL-3X-PROOF, module: src/ux-sim/sim-world/supervisors/goal-rtcu-demo-scene-5-real-3x-proof.ts }

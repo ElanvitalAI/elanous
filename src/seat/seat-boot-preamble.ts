@@ -340,7 +340,11 @@ function newestHandoff(seatDir: string): { path: string; mtime: Date } | null {
   };
   // 제어 문자가 든 파일명은 후보에서 뺀다 — 이름·경로를 줄에 그대로 싣기 때문이다.
   // 파일명은 안전 문자만(영숫자 · . _ -) — 셸 문자·제어 문자가 든 이름은 후보에서 뺀다(이름을 줄에 그대로 싣는다).
-  return pick(readdirSync(seatDir).filter((name) => /^HANDOFF-[A-Za-z0-9._-]+\.md$/.test(name)));
+  // DIR-CROWN-RULES-BOOT — a seat without a seat-state folder (a new or renamed seat) has no handoff. readdirSync threw here and the
+  // whole boot card (role pack · CEO rules · mail) silently vanished.
+  let names: string[];
+  try { names = readdirSync(seatDir); } catch { return null; }
+  return pick(names.filter((name) => /^HANDOFF-[A-Za-z0-9._-]+\.md$/.test(name)));
 }
 
 /** 자리의 직전 인계 회상 한 줄. 소스가 없거나 읽을 수 없으면 `line: null`.

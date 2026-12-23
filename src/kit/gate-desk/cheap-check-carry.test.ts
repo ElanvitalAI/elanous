@@ -72,3 +72,30 @@ test('carry before pending: a disjoint main carries the GREEN and cancels the qu
     expect(store.list('cheap-check-').some(j => j.params.pr === '1' && j.params.head === head3 && j.status === 'queued')).toBe(true);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+test('main gained only a ratchet: a GREEN of the last 30 minutes carries and names the PR, an older one and gate code are measured again', () => {
+  const f = fixture();
+  try {
+    const store = liveDeskStore(f.root), kinds = loadJobKinds(), now = Date.parse('2026-12-23T04:05:32.000Z'), min = 60_000;
+    const carry = { repo: f.cwd, stateRoot: f.root, maxAgeMs: DAY, newRatchetMs: 30 * min };
+    mkdirSync(join(f.cwd, 'graphs/policies'), { recursive: true }); mkdirSync(join(f.cwd, 'src/land-graph'), { recursive: true });
+    const base = f.commit('graphs/policies/always-ratchets.yaml', "tests: ['*.ratchet.ts']\n");
+    const change = (path: string) => { f.git('checkout', '-q', '--detach', base); return f.commit(path, 'export const a = 1\n'); };
+    const young = change('a.ts'), gate = change('src/land-graph/x.ts');
+    f.git('checkout', '-q', '--detach', base); const main = f.commit('new.ratchet.ts', 'export const r = 0\n');
+    measuredGreen(store, kinds, f.root, 1, young, base, now - 29 * min);
+    const at = (pr: number, head: string, on: string, o = carry) => cheapChecks(store, kinds, on, [{ pr, head }], now, o);
+    expect(at(1, young, main)).toMatchObject({ verdict: 'green', carriedFrom: { 1: base }, overRatchet: [1] });
+    expect(store.list('cheap-check-').some(j => j.status === 'queued')).toBe(false);
+    // the caller that does not measure ratchets itself asks for them
+    expect(at(1, young, main, { ...carry, newRatchetMs: undefined as never }).verdict).toBe('unmeasured');
+    measuredGreen(store, kinds, f.root, 2, young, base, now - 31 * min);
+    expect(at(2, young, main).verdict).toBe('unmeasured');
+    measuredGreen(store, kinds, f.root, 3, gate, base, now - min);
+    expect(at(3, gate, main).verdict).toBe('unmeasured');
+    // the ratchet and a change of the PR's own file: measured again
+    const both = f.commit('a.ts', 'export const a = 9\n');
+    measuredGreen(store, kinds, f.root, 4, young, base, now - min);
+    expect(at(4, young, both).verdict).toBe('unmeasured');
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});

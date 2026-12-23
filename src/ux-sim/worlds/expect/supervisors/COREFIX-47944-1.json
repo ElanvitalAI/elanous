@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-47944-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-47944",
+      "reason": "Preserve rc=null when detach or door is skipped due to spent tick budget so runCeoTick records null and verifyTick fails."
+    }
+  }
+}

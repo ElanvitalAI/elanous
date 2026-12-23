@@ -19,7 +19,7 @@ import { parse } from 'yaml';
 import { findPregateReceipt } from '../../commitment/pregate-receipt-dir.js';
 import { readTriggerDecl } from '../../loops/trigger-registry.js';
 import type { ElanBrain } from './brain.js';
-import { formLandRepairUnits, organMaxTicks, readTried, recordFormed, recordStartedUnits, repairLaneTouched, writeLastRun, type LandRepairFormDeps, type OpenPrFact } from './form-source.js';
+import { formLandRepairUnits, organMaxTicks, readAttempts, readTried, recordFormed, recordStartedUnits, repairLaneTouched, writeLastRun, type LandRepairFormDeps, type OpenPrFact } from './form-source.js';
 import { driveLiveOrgan, type LiveElanEnd, type LiveElanHandle, type LiveElanRequest, type LiveOrganDeps } from './live.js';
 import { unitWork } from './live-wiring.js';
 import { autopsyOrganRun, verifyOrganRun } from './organ-run-nodes.js';
@@ -98,6 +98,15 @@ test('FORM-BELOW: fewer repairable units than form.units_at_least → no run', a
   const s = stateWith([refuse(101, H('a'), 90, 'review-must-fix', 'OP'), refuse(102, H('b'), 60, 'ratchet-preflight', 'DSP'), refuse(104, H('d'), 50, 'stale-head', 'land-graph')]);
   const f = await formLandRepairUnits(shipped(), NOW, deps(s.root, s.greenDir, PRS));
   expect([f.form, f.reason, f.units.length]).toEqual([false, '2 repairable unit(s) in 120m < 3', 2]);
+});
+
+test('SHIFT-SUB-SURGE: 1 shift + 2 fresh below floor 3 admits only the shift, not the 2 fresh', async () => {
+  const s = stateWith([refuse(101, H('a'), 90, 'review-must-fix', 'OP'), refuse(102, H('b'), 60, 'ratchet-preflight', 'DSP'), refuse(103, H('c'), 30, 'ratchet-preflight', 'DSP')]);
+  recordFormed(s.root, 'land-repair', at(100), [{ id: '101', head: H('a'), host: 'host-a' }]);
+  const f = await formLandRepairUnits(shipped(), NOW, { ...deps(s.root, s.greenDir, PRS), attempts: () => readAttempts(s.root, 'land-repair') });
+  expect(f.form).toBe(true);
+  expect(f.reason).toBe('2 repairable unit(s) in 120m < 3 · body-shift retry');
+  expect(f.units.map(u => u.id)).toEqual(['101']);
 });
 
 test('GREEN-HEAD: a head that already has a green pregate receipt is never a repair unit · an older head\'s receipt does not count', async () => {

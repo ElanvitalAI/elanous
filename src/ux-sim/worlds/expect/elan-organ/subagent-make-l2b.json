@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/SUBAGENT-MAKE-L2B-PORT-VERIFIED": {
+      "expect": "green",
+      "reason": "Lifecycle port proof only; live CoW binding awaits CAPSULE-COW-OVERLAY-PATCH.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-MAKE-L2B-PORT-TEST-SLOT": {
+      "expect": "green",
+      "reason": "Lifecycle port proof only; live CoW binding awaits CAPSULE-COW-OVERLAY-PATCH.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-MAKE-L2B-PORT-PROMOTION": {
+      "expect": "green",
+      "reason": "Lifecycle port proof only; live CoW binding awaits CAPSULE-COW-OVERLAY-PATCH.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-MAKE-L2B-PORT-TEST-RED": {
+      "expect": "green",
+      "reason": "Lifecycle port proof only; live CoW binding awaits CAPSULE-COW-OVERLAY-PATCH.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-MAKE-L2B-PORT-TYPECHECK-RED": {
+      "expect": "green",
+      "reason": "Lifecycle port proof only; live CoW binding awaits CAPSULE-COW-OVERLAY-PATCH.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-MAKE-L2B-PORT-CANCEL-SLOT": {
+      "expect": "green",
+      "reason": "Lifecycle port proof only; live CoW binding awaits CAPSULE-COW-OVERLAY-PATCH.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

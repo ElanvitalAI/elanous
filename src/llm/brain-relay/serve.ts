@@ -11,7 +11,10 @@ import { draining, recordFact, relayBuild } from './resident.js';
 import { dirname, join } from 'node:path';
 import { debug } from '../../debug/log.js';
 import { makeMissionShipper } from './mission-shipping.js';
+import { makeDoctorDoor } from './ask-doctor.js';
+import { askPolicy } from '../../kit/ask-doctor/index.js';
 import { makePregatePullHandlers } from './pregate-pull.js';
+import { RelayCodexAccounts, onCodexAccount } from './codex-accounts.js';
 import { RelayAdmission } from './admission.js';
 import { nextRelayBrain } from '../../kit/fleet-conductor/mission-brain.js';
 import { liveSpotKey } from './spot-key.js';
@@ -84,14 +87,18 @@ export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: stri
   // An ACP ref (`claude:…` · `agy:…`) is its own route; any other ref runs on the provider its catalog route names (codex →
   // openai-codex = HQ's subscription and account rotation · grok → the native grok subscription) — never inferred from the id,
   // which would pick an API-key provider for a `gpt-…` id.
-  const relayProvider = (ref: string, routeProvider: string) => {
+  const relayProvider = (ref: string, routeProvider: string, account?: string) => {
     const cfg = getUserConfig();
-    return llm.getProviderForConfig({ ...cfg, llm: { ...cfg.llm, provider: routeProvider as typeof cfg.llm.provider, model: ref, apiKey: undefined, baseUrl: undefined } }, ref);
+    const provider = llm.getProviderForConfig({ ...cfg, llm: { ...cfg.llm, provider: routeProvider as typeof cfg.llm.provider, model: ref, apiKey: undefined, baseUrl: undefined } }, ref);
+    return account ? onCodexAccount(provider, account) : provider;
   };
   const { endAcpParkedForSession } = await import('../acp-llm/provider.js');
   const peers = new WeakMap<Request, string | null>();
   const dir = dirname(relayAuditPath());
   const start = { ...relayBuild(), pid: process.pid, startedAt: new Date().toISOString() };
+  const { codexAccountsNow } = await import('../../oauth/codex-account-store.js');
+  const codexAccounts = new RelayCodexAccounts({ accounts: codexAccountsNow, holdPercent: () => policy().codexHoldPercent,
+    liveMs: () => (policy().turnTimeoutSec + policy().toolResultWaitSec) * 1000, keepMs: () => policy().codexPinKeepMs, file: join(dir, 'codex-accounts.json') });
   let pending = 0;
   const handler = makeBrainRelayHandler({
     start, draining: () => draining(dir),
@@ -104,11 +111,16 @@ export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: stri
       const r = liveRelayRef(b);
       return r.ref && r.provider ? { ref: r.ref, provider: r.provider } : null;
     },
-    provider: (ref, routeProvider) => relayProvider(ref, routeProvider),
+    provider: relayProvider,
+    // an account named for this whole process stays the choice
+    account: (routeProvider, conversation) => routeProvider === 'openai-codex' && !process.env.ELANOUS_CODEX_ACCOUNT?.trim() ? codexAccounts.pick(conversation) : null,
+    accountFull: (account, until) => codexAccounts.full(account, until),
     next: (tried) => nextRelayBrain(tried),
     endSession: (sid, reason) => endAcpParkedForSession(sid, reason),
     record: (row) => appendRelayAudit(row),
     shipMission: makeMissionShipper(),
+    askDoctor: makeDoctorDoor(),
+    askMaxBytes: () => askPolicy().maxBytes,
     ...makePregatePullHandlers(),
   });
   const port = o.port ?? policy().listenPort;

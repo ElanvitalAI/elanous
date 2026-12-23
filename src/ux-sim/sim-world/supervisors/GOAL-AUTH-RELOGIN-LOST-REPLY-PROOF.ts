@@ -14,7 +14,7 @@ const ID = 'brain_login:grok', START = Date.parse('2026-12-22T01:00:00Z');
 type Reply = 'signed-in' | 'lost' | 'timeout' | 'overtaken';
 
 /** Each tick is one sweep of a fresh process: only the state file carries over. */
-export async function relogin(ticks: { atMs: number; reply?: Reply; signedIn?: boolean }[]): Promise<{ starts: number; actions: string[]; pending: unknown }> {
+async function relogin(ticks: { atMs: number; reply?: Reply; signedIn?: boolean }[]): Promise<{ starts: number; actions: string[]; pending: unknown }> {
   const root = mkdtempSync(join(tmpdir(), 'auth-lost-'));
   const dir = join(root, 'host-readiness', 'auth');
   const stateFile = () => join(dir, readdirSync(dir).find(f => f.endsWith('.json'))!);

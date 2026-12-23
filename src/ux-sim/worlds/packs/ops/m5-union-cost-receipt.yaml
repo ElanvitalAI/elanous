@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: M5-UNION-COST-RECEIPT
+    module: src/ux-sim/sim-world/ops/m5-union-cost-receipt.ts

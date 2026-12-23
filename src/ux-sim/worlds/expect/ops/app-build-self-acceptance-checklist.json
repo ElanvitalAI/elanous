@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/APP-BUILD-SELF-ACCEPTANCE-CHECKLIST": {
+      "expect": "green",
+      "reason": "Partial evidence: the supervisor preserves the observed scenario reason on a correction budget failure; end-to-end acceptance remains outstanding.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

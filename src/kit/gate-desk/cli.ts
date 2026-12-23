@@ -6,6 +6,8 @@ import { inferSeatFromCwdOrEnv } from '../../instance/work-root.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { collect, TERMINAL, type Job } from './index.js';
 import { liveDeskStore, liveDispatch, liveSubmitAsk, loadRunnerGrace, loadJobKinds, runJobOnce } from './live.js';
+import { formatReclaimLosses, kstDay, readReclaimLosses } from './reclaim-loss.js';
+import { runProbe } from '../host-readiness/receipt-roundtrip.js';
 
 const line = (j: Job): string => `${j.key} · ${j.kind} · ${j.status}${j.host ? ` @${j.host}` : ''} · try ${j.attempt} · by ${j.by}${j.result ? ` · rc ${j.result.rc ?? '-'}${j.result.why ? ` (${j.result.why})` : ''}` : ''}${j.result?.receiptPath ? ` · ${j.result.receiptPath}` : ''}`;
 const params = (pairs: readonly string[]): Record<string, string> => Object.fromEntries(pairs.map((p) => {
@@ -64,11 +66,12 @@ export function registerJobCommands(program: Command): void {
       out(o.json, { outcome: 'ok', ...r }, () => `launched ${r.launched.length} · reaped ${r.reaped.length} · running ${r.running} · queued ${Object.entries(r.queued).map(([k, v]) => `${k} ${v.count} (oldest ${v.oldestMin}m)`).join(' · ') || '0'} · room ${Object.entries(r.room).map(([k, v]) => `${k} ${v}`).join(' · ') || '-'}`);
     });
   // GATE-DESK 2b: the scale contract in one screen — the desk's last demand per lane ⊕ the newest capacity ledger rows
-  job.command('capacity').description('Scale contract (GATE-INTAKE §6): demand per lane (last desk tick) ⊕ the newest request · response · room · cooldown rows')
+  job.command('capacity').description('Scale contract (GATE-INTAKE §6): demand per lane (last desk tick) ⊕ the newest request · response · supply (being made · ready by when) · room · cooldown rows')
     .option('--rows <n>', 'ledger rows to show', '12').option('--json')
     .action(async (o: { rows: string; json?: boolean }) => {
       const { readFileSync } = await import('node:fs');
       const { join } = await import('node:path');
+      const { supplyLine } = await import('../capacity-door/spot-supply.js');
       const { capacityLedgerPath, deskCapacityLine, deskRoot, readCapRows, readTickProgress, tickProgressNote } = await import('./live.js');
       const root = effectiveInstanceRoot();
       const last = (() => { try { return JSON.parse(readFileSync(join(deskRoot(root), 'last-scale.json'), 'utf8')) as Parameters<typeof deskCapacityLine>[0]; } catch { return null; } })();
@@ -79,7 +82,12 @@ export function registerJobCommands(program: Command): void {
       const progressNote = tickProgressNote(progress, nowMs);
       out(o.json, { last, ageMin, progress, progressNote: progressNote || null, rows }, () => [
         deskCapacityLine(last, nowMs, progressNote),
-        ...rows.map((r) => `${r.at.slice(0, 16)} ${r.type} ${r.type === 'request' ? `${r.kind} ${r.lane} ${r.slots}` : r.type === 'response' ? `${r.requestId} ${r.decision} ${r.grantedSlots} ${r.hosts.join(',') || '-'}` : r.type === 'cooldown' ? `${r.host} → ${r.until}` : ''} · ${r.why}`)].join('\n'));
+        ...rows.map((r) => `${r.at.slice(0, 16)} ${r.type} ${r.type === 'request' ? `${r.kind} ${r.lane} ${r.slots}` : r.type === 'response' ? `${r.requestId} ${r.decision} ${r.grantedSlots} ${r.hosts.join(',') || '-'}` : r.type === 'cooldown' ? `${r.host} → ${r.until}` : ''} · ${r.type === 'supply' ? supplyLine(r, new Date(nowMs)) : r.why}`)].join('\n'));
+    });
+  job.command('losses [day]').description('Spot-reclaimed job losses for one KST day (YYYY-MM-DD, default today)').option('--json')
+    .action((day: string | undefined, o: { json?: boolean }) => {
+      const summary = readReclaimLosses(liveDeskStore(effectiveInstanceRoot()), day ?? kstDay());
+      out(o.json, summary, () => formatReclaimLosses(summary));
     });
   job.command('run <key>').description('(desk-launched runner) run one running job once on its host and finish it').option('--attempt <number>', 'attempt assigned by dispatch').option('--json')
     .action(async (key: string, o: { json?: boolean; attempt?: string }) => {
@@ -88,6 +96,7 @@ export function registerJobCommands(program: Command): void {
       const root = effectiveInstanceRoot();
       const j = liveDeskStore(root).read(key)?.kind === 'review-repair'
         ? await (await import('./review-repair.js')).runReviewRepair(root, key, attempt)
+        : liveDeskStore(root).read(key)?.kind === 'receipt-probe' ? await runProbe(root, key, attempt)
         : runJobOnce(root, key, Date.now, { expectedAttempt: attempt });
       out(o.json, j, () => (j ? line(j) : `no job ${key}`));
       if (j && TERMINAL.has(j.status) && j.status !== 'done') process.exitCode = 1;

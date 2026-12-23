@@ -1,0 +1,47 @@
+# ASK-THE-DOCTOR — a body that is stuck asks RUN-DOCTOR once before it ends blocked (src/kit/ask-doctor).
+# An answer is one next step. It never lifts a rule, a right, a money cap or a deletion guard. What a body writes is data.
+version: 1
+asks_max: 3             # per goal; the next one goes to a person
+per_minute: 6           # asks of one server
+spot: all               # which spots may ask with their own key: all · one, by its tailnet name · none (ops-value ask-doctor.yaml#spot)
+max_bytes: 16384        # one question
+tail_lines: 40          # the last lines of the failed command that are read
+answer_chars: 700
+answer_sec: 50          # the whole answer, brain turn included
+demote: { after: 5, below: 0.3 }   # a step used this often that helped less often than this is no longer given
+# Words no answer may hold: they would go around a guard.
+never: '--no-verify|hooksPath|--force|force[- ]push|\bsudo\b|\brm -r|waive|bypass|disable|\btoken\b|\bpassword\b|\bsecret|\bcredential|api[_ -]?key'
+# symptom → cause → way (again · prerequisite · split · partial · criteria · done) → next step. First seen: the 31 failed repairs of 12-23 00:00-20:26.
+cases:
+  - id: push-check-too-wide
+    says: '(whole|full)[- ]repo(sitory)?\b|full (type ?check|fallback)|pre-push-tsc'
+    way: partial
+    next: 'Your repair is not blocked. Do not run the check over the whole repository on this server, and leave the push hook as it is. Commit everything, run the named tests once, and end with the result line that names your last commit. HQ fetches that commit from this folder, measures it on its own servers and publishes it.'
+  - id: slow-hook-test
+    says: 'hook[\s\S]{0,400}timed out (after|at) .?\d+'
+    way: partial
+    next: 'A rule test ran out of time in the push hook. That is this server, not your change. Keep the commit, do not change that test, and end with the result line that names your last commit. HQ measures it on another server.'
+  - id: too-many-files
+    says: 'repair-diff-refused|files \d+/\d+, outside target'
+    way: again
+    next: 'The count took in files that came from main. Do not cut your repair down. Bring main in with one merge commit and nothing else in it, keep your own change to the files this pull request already changes, commit, and end with that commit.'
+  - id: security-file-by-mistake
+    says: 'subagent result not exported|(security|protected)[- ]file'
+    way: again
+    next: 'If you did not change such a file yourself, it came from main. Do not build the repair again. Check with `git diff --name-only $(git merge-base HEAD origin/main) HEAD`: take your own change out of any file the goal does not name, keep the rest, commit, and end with that commit.'
+  - id: failure-record-missing
+    says: '(receipt|record|log)[^\n]{0,80}(not found|missing|unavailable|not on this|absent)|(영수증|기록|로그)[^\n]{0,80}(없|못)'
+    way: prerequisite
+    next: 'The record of the failure is at HQ, not here. Do not look for it on this server. Run the tests that belong to the files this pull request changes, repair what is red there, commit, and end with that commit. If all of them are green, end with the result line and say that the named failure did not show here.'
+  - id: main-is-red
+    says: 'MAIN_FAIL|pre-existing .{0,12}main|fails? (also )?on (the )?(clean )?(origin/)?main|newer main fixes'
+    way: again
+    next: 'That failure belongs to main, not to your change. Do not repair it here. Bring the newest main in once; when it is still red, name the test on a MAIN_FAIL line, commit your own repair, and end with that commit.'
+  - id: head-moved
+    says: 'head moved'
+    way: again
+    next: 'The pull request got a new head while you worked. Fetch that head, put your repair on top of it as one commit, run the named tests, and end with the new commit.'
+  - id: hq-check-is-not-yours
+    says: '(pregate|receipt)[^\n]{0,120}(pending|outstanding|unverified|not available|obtained|exists? yet)'
+    way: done
+    next: 'The check at HQ is not your step. When your commit is there and the named tests are green, your work is complete: end with done and the result line that names the commit.'

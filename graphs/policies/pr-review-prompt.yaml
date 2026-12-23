@@ -6,6 +6,13 @@ max_review_image_total_bytes: 12582912 # 12 MiB
 min_per_file: 300
 # Keep reviewer notes and referenced files within separate prompt budgets.
 reviewer_context_max_chars: 12000
+# A delta review carries the files its earlier findings cite, up to this many characters.
+reviewer_context_delta_max_chars: 60000
+delta_own_files_max: 8
+# REVIEW-ASKS-AGAIN-WITH-WHOLE-FILES: a finding left undecided for want of code is asked once more with whole files, up to this many bytes.
+ask_again_max_bytes: 240000
+# REVIEW-GETS-NEW-TESTS: the tests and scenes a PR brings go whole into every review of it and into every part of a split one, up to this many bytes.
+new_tests_max_bytes: 120000
 referenced_context_max_files: 4
 referenced_context_max_chars_per_file: 4000
 referenced_context_max_chars: 12000

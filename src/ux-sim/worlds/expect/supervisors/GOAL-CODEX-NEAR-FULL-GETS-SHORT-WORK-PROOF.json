@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CODEX-NEAR-FULL-GETS-SHORT-WORK-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "An account past the near-full line gets no new long job while another subscription can take it; a review still uses it up to its stop line."
+    }
+  }
+}

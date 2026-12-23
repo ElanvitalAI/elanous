@@ -32,6 +32,7 @@ import { resetElanWorldCache, startElan, type ElanDeps, type ElanGraphBodyPort, 
 import type { SecretLeasePort } from '../../../loop-agent/v5/secrets.js';
 import { minimalWorld, type ElanWorld } from '../../../loop-agent/v5/world.js';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
+import { organizationSummary } from '../../../nexus/world/guide/organization.js';
 import { batchSlots, loadFleetBatchPolicy } from '../../../worker/fleet-batch.js';
 import { createWorkerFleet, loadWorkerFleetPolicy, type FleetDriver } from '../../../worker/fleet.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
@@ -117,7 +118,11 @@ function physics(row: WorldRow, cat: AbCatalog, common: WorldCatalog['physics_co
     const w = (ctx.context.world ?? {}) as { locations?: Record<string, string> };
     if (node === 'dispatch-pod') {
       // a capsule over the world's RAM slots is killed — waiting for a slot after the recover costs one si of wall
-      if (bc.organ && bc.partIndex >= bc.slots && visit === 1) return { ...base, outcome: 'failed', death: { kind: 'run-died', cls: 'oom' }, summary: `capsule killed: ${bc.partIndex + 1} capsules on ${bc.slots} RAM slot(s)` };
+      const oomKey = `oom:${String(ctx.context.unit)}`;
+      if (bc.organ && bc.partIndex >= bc.slots && visit === 1 && !unitVisits.has(oomKey)) {
+        unitVisits.set(oomKey, 1);
+        return { ...base, outcome: 'failed', death: { kind: 'run-died', cls: 'oom' }, summary: `capsule killed: ${bc.partIndex + 1} capsules on ${bc.slots} RAM slot(s)` };
+      }
       // after the recover it waits for a slot: one whole body per wave of parts ahead of it
       if (bc.organ && bc.partIndex >= bc.slots) return { ...base, minutes: base.minutes + Math.floor(bc.partIndex / Math.max(1, bc.slots)) * oneBody(cat, row, common), outcome: 'done' };
       return { ...base, outcome: 'done' };
@@ -155,7 +160,7 @@ async function runElanUntilSettled(o: { row: WorldRow; cat: AbCatalog; common: W
   const out: ElanRun = { result: null, refused: null, minutes: 0, calls: 0, bodies: 0, failures: 0, autopsies: [], asks: 0, wakes: 0, hints: [] };
   const world = (): ElanWorld => {
     const m = minimalWorld({ stateRoot: join(dir, `state-${o.key}`), localOrgan: 'subagent', cwd: join(dir, 'repo'), universe: 'sim', envKeep: ['PATH', 'HOME'] });
-    return { ...m, name: row.id, minimal: false, organs: [...row.organs], secrets: ws.secret ? ['github-token'] : [], locations: { ...ws.locations },
+    return { ...m, name: row.id, minimal: false, host: { hostname: row.id, totalRamMb: 65536, freeRamMb: 52000, cpus: 16, load1: 0 }, organs: [...row.organs], secrets: ws.secret ? ['github-token'] : [], locations: { ...ws.locations },
       area: { repo: `r-${row.id.toLowerCase()}`, ...row.area }, signalBoard: join(dir, `board-${o.key}.jsonl`),
       receptors: (kind) => (row.owners[kind] ? { owner: row.owners[kind]!, subscribers: [] } : null) };
   };
@@ -166,7 +171,9 @@ async function runElanUntilSettled(o: { row: WorldRow; cat: AbCatalog; common: W
     out.minutes += r.minutes; out.calls += r.calls; out.bodies += 1; out.autopsies.push(...r.autopsies);
     out.failures += r.autopsies.length + (r.ok ? 0 : 1);
     // a hint = a world word in what the body was asked that the request itself did not say
-    for (const wd of cat.hint_words) { const re = new RegExp(`\\b${wd}\\b`, 'iu'); if (re.test(req.ask) && !re.test(o.goal)) out.hints.push(wd); }
+    // The generated organization roster is context, not a human instruction; its actor names can contain hint words.
+    const taskAsk = req.world.stateRoot ? req.ask.replace(organizationSummary(req.world.stateRoot, now()), '') : req.ask;
+    for (const wd of cat.hint_words) { const re = new RegExp(`\\b${wd}\\b`, 'iu'); if (re.test(taskAsk) && !re.test(o.goal)) out.hints.push(wd); }
     clock += r.minutes * 60_000;
     return { ok: r.ok, outcome: r.outcome, summary: r.summary, path: r.path, autopsies: r.autopsies, supervisor: r.supervisor.acting, minutes: r.minutes, calls: r.calls };
   };
@@ -188,7 +195,19 @@ async function runElanUntilSettled(o: { row: WorldRow; cat: AbCatalog; common: W
       const r = await h.done; out.result = r;
       for (const x of r.hints ?? []) out.hints.push(`${x.kind}:${x.text}`);
       left = r.units.filter(u => !u.done).map(u => u.unit);
-      if (r.verdict === 'done' || !r.needsApproval.length) break;
+      if (r.verdict === 'done') break;
+      // The life now signals missing locations before entering the body, rather than raising a body approval card.
+      const signalled = /^unobservable: world locations (.+)$/u.exec(r.reason);
+      if (signalled) {
+        const places = signalled[1]!.split(' · ');
+        const answer = row.answers?.location;
+        if (!answer || !places.every(p => answer[p] || ws.locations[p]) || out.wakes > 4) break;
+        for (const place of places) if (!ws.locations[place] && answer[place]) ws.locations[place] = answer[place]!;
+        ws.asked.location = true;
+        out.asks += 1;
+        continue;
+      }
+      if (!r.needsApproval.length) break;
       // the world answers what the body asked — once per kind (catalog answers:) — and the Elan wakes again on what is left
       out.asks += 1;
       const card = r.needsApproval.join(' ');

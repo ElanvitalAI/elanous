@@ -183,7 +183,8 @@ const guardianPulse: DoorFactory = async (root, inject) => {
   const { guardianDef } = await import('../../guardian-agent/def.js');
   const { fireReceiptsPath } = await import('../fire/index.js');
   const host = String(inject.host ?? 'host-x');
-  const healthy = { host, reachable: true, load1: 2, ncpu: 10, ...(inject.hq === true ? { hq: true } : {}) };
+  const healthy = { host, reachable: true, load1: 2, ncpu: 10,
+    ...(typeof inject.recovered_mb === 'number' ? { diskFreeMb: inject.recovered_mb } : {}), ...(inject.hq === true ? { hq: true } : {}) };
   const faulty = {
     ...healthy,
     ...(inject.unreachable === true ? { reachable: false, load1: null, ncpu: null, why: 'chaos: host down' } : {}),
@@ -193,6 +194,9 @@ const guardianPulse: DoorFactory = async (root, inject) => {
   };
   const relief = new Set(strArr(inject.relief_on));
   const exposure = inject.exposure && typeof inject.exposure === 'object' ? inject.exposure as Record<string, unknown> : null;
+  const spare = typeof inject.spare === 'string' ? { ...healthy, host: inject.spare, paid: false } : null;
+  const probes = () => spare ? [probe, spare] : [probe];
+  const incident = `disk-pressure:${host}`;
   let probe: typeof healthy = faulty as typeof healthy;
   let relieved = false;
   const state = root; const home = loopHome(state, 'guardian');
@@ -225,11 +229,12 @@ const guardianPulse: DoorFactory = async (root, inject) => {
       const memory = fileMemory(state, { agent: GUARDIAN_ID, supervisor: GUARDIAN_SUPERVISOR, demoters: GUARDIAN_DEMOTERS });
       const post = (key: string, to: string): number | null => { if (posts.some(p => p.key === key)) return 0; posts.push({ key, to }); return posts.length; };
       const before = receipts().length;
+      const routes: (string | null)[] = [];
       const report = runResidentPulse({
-        stateRoot: state, now, memory, probes: () => [probe], fuelSnapshot: () => null, refreshFuel: () => {}, credentials: () => [],
+        stateRoot: state, now, memory, probes, fuelSnapshot: () => null, refreshFuel: () => {}, credentials: () => [],
         scanSecrets: () => (exposure && !relieved ? [{ store: String(exposure.store ?? 'logs'), rowId: 'chaos-1', kind: String(exposure.kind ?? 'key'), prefix: String(exposure.prefix ?? ''), length: numOr(exposure.length, 40) }] : []),
         supervisors: () => [], post,
-        heavy: () => ({ view: { now, probes: [probe], procs: new Map(), registry: new Map(), ready: null, hands: null }, ports: { memory, kill: () => ({ killed: [], skipped: [] }), writeRoute: () => {}, post, audit: () => {} }, close: () => {} }) as never,
+        heavy: () => ({ view: { now, probes: probes(), procs: new Map(), registry: new Map(), ready: null, hands: null }, ports: { memory, kill: () => ({ killed: [], skipped: [] }), writeRoute: (r: { host: string | null }) => routes.push(r.host), post, audit: () => {} }, close: () => {} }) as never,
         beat: () => {}, resRoot: () => resRoot, cloudStates: () => new Map(SPARE_HOSTS.map(host => [host, 'stopped' as const])), census: () => null,
         spawnElan: (template) => { spawns.push(template); return { ok: true, line: `pid ${9000 + spawns.length}` }; },
         stageCap: () => 4, worldFacts,
@@ -237,8 +242,9 @@ const guardianPulse: DoorFactory = async (root, inject) => {
       const fresh = receipts().slice(before);
       const fires = fresh.filter(r => r.threshold !== undefined || r.cause !== undefined);
       const acts = fresh.filter(r => typeof r.action === 'string' && r.ok !== false).map(r => String(r.action));
+      if (spare && routes.includes(spare.host) && report.cases?.acting.includes(incident)) acts.push('route-away');
       if (!relieved && acts.some(a => relief.has(a))) { relieved = true; probe = healthy; }
-      const recovered = fresh.some(r => r.outcome === 'recovered');
+      const recovered = spare ? relieved && report.cases?.resolved.includes(incident) : fresh.some(r => r.outcome === 'recovered');
       const toOp = posts.filter(p => p.to === 'OP' && firstClass().some(f => p.key.startsWith(f)));
       const opened = report.cases?.opened ?? [];
       const detected = fires.length || opened.some(c => c.includes(host) || (exposure !== null && c.startsWith('secret-exposure'))) || toOp.length ? 'GUARDIAN' : null;
@@ -358,7 +364,7 @@ const triggerRetry: DoorFactory = async (root, inject, t0) => {
   try {
     db.transaction(() => {
       db.run(`INSERT INTO graph_trigger_registry(graph_id,decl_json,decl_sha,stage,registered_at,updated_at)
-        VALUES (?,?,?,'live',?,?)`, [graphId, JSON.stringify({ graphId, owner, file: 'graphs/chaos-retry.yaml' }), 'chaos', at, at]);
+        VALUES (?,?,?,'live',?,?)`, [graphId, JSON.stringify({ graphId, owner, file: 'chaos-drill' }), 'chaos', at, at]);
       for (let i = 0; i < windows; i++) {
         db.run(`INSERT INTO graph_trigger_fires(graph_id,window,stage,status,attempt,error,updated_at)
           VALUES (?,?,'live','retry-wait',1,'exit 1',?)`, [graphId, new Date(+t0 - i * 60_000).toISOString(), at]);

@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: ATELIER-RECOVER-REFUSAL-PERSIST
-    module: src/ux-sim/sim-world/desktop/atelier-recover-refusal-persist.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-7F89E999AEB405B10658-1591": {
+      "expect": "green",
+      "reason": "Fixed gate host restores B-PREGATE capability gap on remeasurement without repeat failure.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

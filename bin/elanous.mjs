@@ -3,8 +3,15 @@
 //   `import.meta.main` 은 항상 false — 실행은 여기서 명시적으로 건다(#6701 회귀).
 // ⛔ 워커 스레드 안에서 이 파일이 «다시 적재» 되면 CLI 를 걸지 않는다 — `harness progress` 하위 조회는
 //   전용 엔트리(`../src/harness/progress-worker-entry.ts`)를 직접 적재하므로 이 파일은 조회를 담당하지 않는다(HARNESS-PROGRESS-HANG).
+// A copy started on the person's Bun (a start-up definition of an earlier release) moves to its own Bun first, before anything listens.
+const ownBun = await import('../src/nexus/install/own-bun.ts');
+ownBun.moveToOwnBun(import.meta.dir);
+if (process.argv[process.argv.indexOf('nexus') + 1] === 'run' && process.argv.includes('nexus')) ownBun.retryOwnBun(import.meta.dir);
+const { enterCompiledCli, pinInstalledEntry, putCompiledAside } = await import('../src/version/directory-lease.ts');
+// ELN-COMPILED-AT-INSTALL: a version compiled after its install goes on in that file.
+enterCompiledCli(import.meta.dir);
 // Pin the resolved tree for every installed CLI, including watchdog children.
-(await import('../src/version/directory-lease.ts')).pinInstalledEntry(import.meta.dir);
+pinInstalledEntry(import.meta.dir);
 // Hide Windows consoles before any CLI or daemon child starts.
 (await import('../src/platform/windows-child-hide.ts')).installWindowsChildHide();
 const { shouldRunCliEntry } = await import('../src/harness/progress-worker-runtime.ts');
@@ -21,7 +28,8 @@ if (!shouldRunCliEntry()) {
     installCliShutdown(args);
     // STDOUT-PIPE-CUT: a listing over 64 KiB reaches a slower reader whole.
     (await import('../src/cli/stdout-flush.ts')).installPipeSafeConsole();
-    await dispatch(setSpawnRoute);
+    try { await dispatch(setSpawnRoute); }
+    catch (error) { putCompiledAside(import.meta.dir, error); throw error; }
   }
 }
 
@@ -36,6 +44,7 @@ async function dispatch(setSpawnRoute) {
   }
   const { prependElanousBinToPath } = await import('../src/instance/cli-bin.ts');
   prependElanousBinToPath(process.env);
+  if (process.env.CODEX_HOME) (await import('../src/oauth/bare-codex-home.ts')).forgetBareCodexHome(process.env);
   // REMOTE-CHILD-TEST-UNIVERSE: a test/sim parent's child on a worker host refuses to boot in the host's operational root.
   if (process.env.ELANOUS_REMOTE_UNIVERSE) await (await import('../src/worker/remote-universe.ts')).assertRemoteUniverseBoot();
   // REMOTE-HAND-HQ-LEDGER-VIEW: a remote hand's seat folder wrapper (.hq-bin/eln) is its HQ mark even when the tab was reopened

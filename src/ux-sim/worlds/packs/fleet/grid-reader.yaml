@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GRID-CAPTAIN-ASKS-A-READER
+    module: src/ux-sim/sim-world/fleet/grid-reader.ts

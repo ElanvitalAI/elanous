@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: JUDGE-FACTS-META-WITHOUT-GITHUB
+    module: src/ux-sim/sim-world/supervisors/JUDGE-FACTS-META-WITHOUT-GITHUB.ts

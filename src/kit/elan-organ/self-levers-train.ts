@@ -72,7 +72,7 @@ export function orderPinPlan(i: OrderPinPlanIn, nowMs: number, prIds?: readonly 
     return m;
   };
   const hogs = [...count(r => r.event === 'landing')].filter(([pr, n]) => n >= REPEAT_MIN && eligible.has(pr) && !landed.has(`${pr}@${open.get(pr)!.head}`)).map(([pr]) => pr).sort((a, b) => a - b);
-  const victims = [...count(r => r.event === 'decision' && /decide budget/iu.test(r.why ?? ''))].filter(([, n]) => n >= REPEAT_MIN).map(([pr]) => pr).filter(pr => eligible.has(pr) && !hogs.includes(pr)).sort((a, b) => a - b);
+  const victims = [...count(r => (r.event === 'decision' || r.event === 'not-seen') && /decide budget/iu.test(r.why ?? ''))].filter(([, n]) => n >= REPEAT_MIN).map(([pr]) => pr).filter(pr => eligible.has(pr) && !hogs.includes(pr)).sort((a, b) => a - b);
   const churn = [...count(r => r.event === 'refused' && CHURN.has(r.cls ?? ''))].map(([pr]) => pr).filter(pr => eligible.has(pr) && !hogs.includes(pr)).sort((a, b) => a - b);
   const firstRank = (pr: number): number => (victims.includes(pr) ? 0 : churn.includes(pr) ? 1 : 2);
   const on = (f: string) => [...eligible].filter(n => open.get(n)!.files.includes(f));

@@ -63,13 +63,100 @@ export function loadJudgingSignPolicy(path: string = policyFile): JudgingSignPol
   };
 }
 
+export interface GoalFloor {
+  readonly newFiles?: readonly string[];
+  readonly files?: readonly string[];
+  readonly requiredOptions?: readonly string[];
+  readonly scenes?: readonly string[];
+}
+
+export interface PrDiffFloorInput {
+  readonly files: readonly string[];
+  readonly addedFiles?: readonly string[];
+  readonly diffText?: string;
+  readonly fileContents?: Readonly<Record<string, string>>;
+}
+
+export function hasGoalFloor(floor: GoalFloor | undefined): floor is GoalFloor {
+  return !!floor && (
+    (floor.newFiles?.length ?? 0) > 0 ||
+    (floor.files?.length ?? 0) > 0 ||
+    (floor.requiredOptions?.length ?? 0) > 0 ||
+    (floor.scenes?.length ?? 0) > 0
+  );
+}
+
+export function formatGoalFloor(floor: GoalFloor): string {
+  const lines = ['## 골 하한 (Goal Floor)'];
+  if (floor.newFiles?.length) lines.push(`신설: ${floor.newFiles.join(' · ')}`);
+  if (floor.files?.length) lines.push(`하한 파일: ${floor.files.join(' · ')}`);
+  if (floor.requiredOptions?.length) lines.push(`필수 옵션: ${floor.requiredOptions.join(' · ')}`);
+  if (floor.scenes?.length) lines.push(`필수 장면: ${floor.scenes.join(' · ')}`);
+  return lines.join('\n');
+}
+
+const normFloorPath = (p: string): string => p.trim().replace(/\\/gu, '/').replace(/^\.\//u, '');
+
+function addedDiffText(diff: PrDiffFloorInput | undefined): string {
+  if (!diff) return '';
+  const chunks: string[] = [];
+  if (diff.diffText) {
+    const isUnified = /^(?:diff --git |@@ |\+\+\+ )/mu.test(diff.diffText);
+    if (isUnified) {
+      chunks.push(
+        diff.diffText
+          .split(/\r?\n/u)
+          .filter(line => line.startsWith('+') && !line.startsWith('+++ '))
+          .map(line => line.slice(1))
+          .join('\n'),
+      );
+    } else {
+      chunks.push(diff.diffText);
+    }
+  }
+  if (diff.fileContents) chunks.push(...Object.values(diff.fileContents));
+  return chunks.join('\n');
+}
+
+/** Check declared goal floor items (newFiles, files, scenes, requiredOptions) against PR diff. */
+export function checkGoalFloorAgainstDiff(floor: GoalFloor, diff: PrDiffFloorInput | undefined): string[] {
+  const missing: string[] = [];
+  const fileSet = new Set((diff?.files ?? []).map(normFloorPath).filter(Boolean));
+  const addedSet = diff?.addedFiles !== undefined ? new Set(diff.addedFiles.map(normFloorPath).filter(Boolean)) : fileSet;
+
+  for (const nf of floor.newFiles ?? []) {
+    const p = normFloorPath(nf);
+    if (p && !addedSet.has(p)) missing.push(`newFiles:${p}`);
+  }
+  for (const f of floor.files ?? []) {
+    const p = normFloorPath(f);
+    if (p && !fileSet.has(p)) missing.push(`file:${p}`);
+  }
+  for (const s of floor.scenes ?? []) {
+    const scene = s.trim();
+    if (!scene) continue;
+    const [world, id] = scene.split('/');
+    const candidates = [`src/ux-sim/sim-world/${scene}.ts`, ...(world && id ? [`src/ux-sim/sim-world/${world}/${id.toLowerCase()}.ts`] : [])];
+    if (!candidates.some(c => fileSet.has(c))) missing.push(`scene:${scene}`);
+  }
+  const text = addedDiffText(diff);
+  for (const opt of floor.requiredOptions ?? []) {
+    const trimmed = opt.trim();
+    if (!trimmed) continue;
+    const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    const re = new RegExp(`(^|[^\\w-])${escaped}(?=$|[^\\w-])`, 'u');
+    if (!re.test(text)) missing.push(`option:${trimmed}`);
+  }
+  return missing;
+}
+
 /** NO-AUTO-PAPER-CELLS (대표 11-29 17:0x «엣지 FU 는 만들지 않는다»): what the sign did not verify is ONE line on the signed
  *  cell's own sign line — never a new cell («<cell>-FU» · «<cell>-E4» · «<cell>-FU-<sha8>» were 140 of 216 cells of 0.4.1). */
 export interface SignNote { readonly reason: FallbackKind | 'edge' | 'rejected'; readonly line: string }
 export type SignDecision =
   | { sign: true; basis: 'criterion' | 'baseline'; note: string; semantic: string; notes: SignNote[]; policyVersion: string; model?: string }
   /** `classes` = why the cited gap blocks (same-pr-fix.ts) — a cited gap off every class never refuses (it is a rejected finding). */
-  | { sign: false; why: string; cited: Array<{ clause: string; evidenceIds: string[]; reason: string }>; classes?: SamePrFixClass[]; model?: string };
+  | { sign: false; why: string; cited: Array<{ clause: string; evidenceIds: string[]; reason: string }>; classes?: SamePrFixClass[]; model?: string; refusalCode?: 'goal-floor-miss'; missingFloor?: readonly string[] };
 
 /** A «must unmet» row that meets the refusal bar: gap contradicted ⊕ a verbatim clause of the requirement ⊕ ≥1 real evidence id. */
 export function citedMustGap(row: RequirementJudgment, req: BoardRequirement, evidence: readonly BoardEvidence[]): boolean {
@@ -102,7 +189,14 @@ const reasonLine: Record<FallbackKind, string> = {
   judgment_untrusted: '판정 불확실', must_unmet_uncited: '필수 미충족 주장에 기준 구절·반대 근거 인용 없음',
 };
 
-export interface AssessInput { readonly cellId: string; readonly criterion: string | undefined; readonly evidence: readonly BoardEvidence[]; readonly settlement?: { contract: GoalContract; evidence: SettlementEvidence } }
+export interface AssessInput {
+  readonly cellId: string;
+  readonly criterion: string | undefined;
+  readonly evidence: readonly BoardEvidence[];
+  readonly settlement?: { contract: GoalContract; evidence: SettlementEvidence };
+  readonly goalFloor?: GoalFloor;
+  readonly prDiff?: PrDiffFloorInput;
+}
 export interface AssessDeps {
   /** Present-and-undefined = unavailable (→ fallback); absent = the kit's own LLM. */
   decompose?: ((cellId: string, criterion: string) => Promise<CriterionDecomposition>) | undefined;
@@ -114,6 +208,18 @@ export interface AssessDeps {
 
 /** doneCriterion ⊕ evidence → the sign decision. Precondition: the baseline holds (judgeCell said «sign»). Never throws. */
 export async function assessCriterionForSign(input: AssessInput, deps: AssessDeps = {}): Promise<SignDecision> {
+  if (hasGoalFloor(input.goalFloor)) {
+    const missingFloor = checkGoalFloorAgainstDiff(input.goalFloor, input.prDiff);
+    if (missingFloor.length > 0) {
+      return {
+        sign: false,
+        why: `goal-floor-miss: ${missingFloor.join(' · ')}`,
+        cited: [],
+        refusalCode: 'goal-floor-miss',
+        missingFloor,
+      };
+    }
+  }
   if (input.settlement) {
     const { contract, evidence } = input.settlement;
     const result = settledFromContract(contract, evidence);
