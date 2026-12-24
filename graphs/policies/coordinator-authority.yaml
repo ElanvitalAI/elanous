@@ -84,6 +84,9 @@ organs:
   # the lever's snapshot is the undo file, written before the act · verify = the machine read the lever makes right after
   # (#47535 r1f · OP 22:0x scope cut) harness-pod-pool-resize is NOT an act door here — observe only (`eln guardian pod-pool-plan` ·
   # a proposal line, never a write); the Pod pool write comes with GUARDIAN-POD-POOL-GATE-WIRE behind one atomic config door
+  gate-desk:
+    decisions:
+      tests-gates-offload: { mode: act, owner: GATE-DESK, door: 'gate-desk offload-run on remote host (no local HQ checks, no promotion)', per_hour_max: 4, undo: 'eln job cancel <key> (cancel queued offload-run job)', verify: 'hq_tests_gates_cpu < 1.0' }
   guardian:
     decisions:
       rail-downgrade-guard: { mode: act, owner: GUARDIAN, door: 'eln loop trigger emit rail.now — only after the rail refused an older main target (rail run · RAIL-REGULAR-DOWNGRADE · no pin)', per_hour_max: 2, undo: 'a request event — nothing to undo (the undo file keeps the rail row it read)', verify: 'probe:rail-ledger:next-install-at-main' }

@@ -107,11 +107,15 @@ const ALLOWED_CLOCKS: Readonly<Record<string, readonly string[]>> = {
   'src/llm/acp-llm/mcp-bridge.ts': ['Math.max(0, ms)'],
   'src/llm/acp-llm/pool.ts': ['ms', 'this.policy.idleMs', 'this.policy.stopGraceMs'],
   'src/llm/acp-llm/provider.ts': ['Math.max(1, timeoutMs)', 'turn.pool.policy.stopGraceMs', 'turn.pool.policy.toolResultWaitMs'],
-  'src/llm/brain-relay/admission.ts': ['this.policy.queueWaitSec * 1000'],
+  // Admission waits for either a queue seat or a returning tool result, according to policy.
+  'src/llm/brain-relay/admission.ts': ['waitSec * 1000'],
+  // Doctor's separate process/page probe has startup headroom beyond its answer policy.
+  'src/llm/brain-relay/ask-doctor.ts': ['p.answerMs + 10_000'],
   'src/llm/brain-relay/cli.ts': ['8000'],
-  'src/llm/brain-relay/client.ts': ['ms', '5000', '(deps.turnTimeoutMs ?? defaultTurnTimeoutMs)()'],
+  'src/llm/brain-relay/client.ts': ['ms', '5000', '(deps.turnTimeoutMs ?? relayTurnTimeoutMs)()'],
   'src/llm/brain-relay/mission-shipping.ts': ['policy.shipMs'],
-  'src/llm/brain-relay/server.ts': ['deps.policy().toolResultWaitSec * 1000', 'deps.policy().turnTimeoutSec * 1000'],
+  // Seat lending is distinct from the parked-tool and turn limits.
+  'src/llm/brain-relay/server.ts': ['deps.policy().toolResultWaitSec * 1000', 'deps.policy().turnTimeoutSec * 1000', 'deps.policy().toolSeatKeepSec * 1000'],
 };
 
 const calleeName = (call: ts.CallExpression): string => {
@@ -279,6 +283,24 @@ describe('SILENT-TURN-CLOCKS', () => {
       return findSilentTurnClockViolations(rel, readFileSync(full, 'utf8'));
     });
     expect(violations).toEqual([]);
+  });
+
+  test('clock guard: relay policy clocks do not allow a different expression or file', () => {
+    const cases = [
+      ['src/llm/brain-relay/admission.ts', 'waitSec * 1000'],
+      ['src/llm/brain-relay/ask-doctor.ts', 'p.answerMs + 10_000'],
+      ['src/llm/brain-relay/client.ts', '(deps.turnTimeoutMs ?? relayTurnTimeoutMs)()'],
+      ['src/llm/brain-relay/server.ts', 'deps.policy().toolSeatKeepSec * 1000'],
+    ] as const;
+    for (const [file, expression] of cases) {
+      expect(findSilentTurnClockViolations(file, `setTimeout(cancel, ${expression});`)).toEqual([]);
+      expect(findSilentTurnClockViolations(file, `setTimeout(cancel, (${expression}) + 1);`)).toEqual([
+        `${file}:1: clock not on the allowlist ((${expression}) + 1)`,
+      ]);
+      expect(findSilentTurnClockViolations('src/llm/acp-llm/mcp-bridge.ts', `setTimeout(cancel, ${expression});`)).toEqual([
+        `src/llm/acp-llm/mcp-bridge.ts:1: clock not on the allowlist (${expression})`,
+      ]);
+    }
   });
 
   test('clock guard: fails on example strings with the old constant or an unguarded fetch', () => {

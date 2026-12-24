@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ONE-ROW-CHANGES": {
+      "expect": "green",
+      "reason": "One known PR changes its own row; the shared list stays, also while it is asked for again",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

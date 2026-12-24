@@ -96,7 +96,7 @@ describe('SMART-ROUTER-TIER-FULL-WIRE — ② 실제 회원 등급 원천(src/me
   });
 
   test('원천 등급(pro)이 env(advanced)보다 우선한다 — 실제 원천이 정본', () => {
-    const resolver = memberTierResolver(createMemberTierStore({ fixture: 'pro' }), { ELANOUS_ROUTER_TIER: 'advanced' });
+    const resolver = memberTierResolver(createMemberTierStore({ fixture: 'pro' }), { ELANOUS_ROUTER_TIER: 'advanced' }, true);
     expect(resolver.currentTier()).toBe('pro');
     // pro 는 team_shared_pool(advanced 전용)을 거부 — env 의 advanced 로 우회되지 않는다.
     expect(authorizeRouterFeature('router.team_shared_pool', resolver).allowed).toBe(false);
@@ -105,7 +105,7 @@ describe('SMART-ROUTER-TIER-FULL-WIRE — ② 실제 회원 등급 원천(src/me
 });
 
 describe('SMART-ROUTER-TIER-FULL-WIRE — ③ 16기능 진입점 결속(실측 매핑 · wired 10 / 진입점 부재 6)', () => {
-  const member = (tier: string) => memberTierResolver(createMemberTierStore({ fixture: tier }), {});
+  const member = (tier: string) => memberTierResolver(createMemberTierStore({ fixture: tier }), {}, true);
 
   test('배선 완료선 실측: wired 10 · 부재 6(wired=false 는 absentReason 실측 문구를 갖는다)', () => {
     const wired = ROUTER_FULL_WIRE_FEATURES.filter((row) => row.wired);
@@ -154,7 +154,7 @@ describe('SMART-ROUTER-TIER-FULL-WIRE — ③ 16기능 진입점 결속(실측 �
 });
 
 describe('SMART-ROUTER-TIER-FULL-WIRE — ④ 진입점 실제 배선(소비 코드가 게이트를 호출해 결정을 바꾼다)', () => {
-  const member = (tier: string) => memberTierResolver(createMemberTierStore({ fixture: tier }), {});
+  const member = (tier: string) => memberTierResolver(createMemberTierStore({ fixture: tier }), {}, true);
 
   test('subscription_window_aware — readAccountWindowSnapshot: `on` 요청은 허용 등급에서만 on · 미달은 shadow 강등(fail-closed)', () => {
     const granted = table.features.find((row) => row.key === 'router.subscription_window_aware')!.grant;

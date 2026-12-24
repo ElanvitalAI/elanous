@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import studio from '../../../graphs/policies/studio-mcp.yaml';
+import setup from '../../../graphs/policies/booth-studio-strings/setup.yaml';
 import { createStudioRegistry, type StudioContext } from './registry.js';
 import { studioContractId } from './weave-contract.js';
 import { studioWeaveRegistry } from './weave-capabilities.js';
@@ -29,7 +29,7 @@ test('image sees only schema keys and returns localized refusals or the original
     });
   for (const locale of ['ko', 'en'] as const) {
     expect(await invoke({ ...base, locale })).toEqual({
-      ok: false, outcome: 'fail', error: studio.image.refusals['no-credit'][locale], costUsd: 0,
+      ok: false, outcome: 'fail', error: setup.locales[locale]['setup.imageMissing'], costUsd: 0,
     });
   }
   const result = { png_path: 'demo.png', seconds: 0 };

@@ -1,2 +1,7 @@
 # TERMINAL-OUTPUT-BATCH — how a shell's output is sent to the app. Reader: src/web-terminal/output-batch.ts.
 batch_ms: 5   # output that follows within this time travels together; output after a pause goes at once (a typed key)
+behind_kb: 1024     # this much unsent on a socket: what follows waits in order (Bun throws messages away at 16 MB)
+owed_mb: 64         # a page that owes more than this loses its connection; no single message is ever dropped
+keep_kb: 2048       # newest output a viewer that fell behind still gets; more than the 5,000 lines its page keeps
+missed_kb: 512      # newest output kept of each shell for a page that lost its line; more than 5,000 lines of 80
+paint_wait_ms: 1000 # longest wait for the present screen of a shell that may have just ended

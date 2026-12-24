@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: LAND-REPAIR-53475-REST-REMAINING, module: src/ux-sim/sim-world/supervisors/land-repair-53475-rest-remaining.ts }

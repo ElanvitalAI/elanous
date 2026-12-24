@@ -9,6 +9,7 @@ import {
 import { simCellContract } from '../fleet/cell-contract.js';
 import { simWorldScenarios as opsScenarios } from '../ops/fu-main-624814bf296047e50629.js';
 import type { SimWorldScenario } from '../types.js';
+import { verifyWorker } from './fu-main-624814bf-worker.js';
 
 const id = 'FU-MAIN-624814BF296047E50629';
 const incident = '4D177D77F2870B08226E-238';
@@ -110,6 +111,23 @@ async function verifyConductorRecovery(root: string) {
     prView: p => p === pr ? { state: 'OPEN', isDraft: false, head } : null,
   };
   const d = { dir, now, policy: loadFleetConductorPolicy(), ports, runId: 'sim' };
+
+  // C1: a launcher receipt is an external input; the conductor decides whether it closes the goal.
+  const greenDir = join(root, 'green/loop-agents/fleet-conductor');
+  mkdirSync(greenDir, { recursive: true });
+  writeFileSync(join(greenDir, 'ledger.json'), JSON.stringify({ goals: { [id]: goal }, batches: { first }, pregates: {} }));
+  const greenPorts: ConductorPorts = { ...ports, readBatch: () => JSON.stringify({
+    plan: { slots: { slots: 1 } },
+    envelopes: [{ id, state: 'done', testedGreen: true, summary: `CHILD_RESULT ${id} pr=none test-green ${head} 1 pass 0 fail` }],
+  }) };
+  const greenRun = { ...d, dir: greenDir, ports: greenPorts, runId: 'green-receipt' };
+  const greenHarvest = nodeHarvest(greenRun);
+  const closed = readLedger(greenRun).goals[id];
+  assert.equal(closed?.status, 'done', `C1 green test must close the goal: expected done, observed ${closed?.status}`);
+  assert.equal(closed?.greenReceipt, `test green ${head} 1 pass 0 fail`, `C1 closure must retain test evidence: expected test green ${head} 1 pass 0 fail, observed ${closed?.greenReceipt}`);
+  assert.equal(closed?.pr, undefined, `C1 green test must not open a PR: expected no PR, observed ${closed?.pr}`);
+  assert.deepEqual(greenHarvest.queued, [], `C1 green test must not queue a PR: expected [], observed ${JSON.stringify(greenHarvest.queued)}`);
+
   nodeHarvest(d);
   nodeAutopsy(d);
   assert.equal(readLedger(d).goals[id]?.status, 'verified');
@@ -131,6 +149,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-FU-MAIN-624814BF296047E50629-PROOF',
   title: 'ops/FU-MAIN-624814BF296047E50629 stays unresolved without original report, and FU-MAIN-624814BF296047E50629 re-places and harvests with PR #49884 open',
   async run(ctx) {
+    await verifyWorker(join(ctx.universeRoot, 'worker-proof'));
     const c1 = await verifyUnresolvedRecoveryFailure(ctx.universeRoot);
     const conductor = await verifyConductorRecovery(ctx.universeRoot);
     ctx.recorder.event('recovery.test-failure', { ...c1, ...conductor });

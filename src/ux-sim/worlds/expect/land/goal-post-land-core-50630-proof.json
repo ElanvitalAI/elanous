@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-50630-PROOF": {
+      "expect": "green",
+      "reason": "Split delivery survives status and ledger failures, explains complete children, and preserves the normal handoff.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

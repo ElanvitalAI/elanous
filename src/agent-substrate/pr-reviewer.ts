@@ -96,7 +96,7 @@ function fitReviewContext(
   initial: ReturnType<typeof budgetContextWithDiffFiles>,
 ): ReturnType<typeof budgetContextWithDiffFiles> {
   const cap = input.inputCapBytes;
-  if (cap === undefined || input.deltaReview || Buffer.byteLength(buildReviewPrompt(input, diff, referenced, initial.budget)) <= cap) return initial;
+  if (cap === undefined || input.deltaReview || items.some(item => item.intentExcerpt) || Buffer.byteLength(buildReviewPrompt(input, diff, referenced, initial.budget)) <= cap) return initial;
   const protectedPaths = new Set(input.wholeFiles ?? []);
   let low = 0, high = initial.budget.totalChars;
   let fitted = budgetContextWithDiffFiles(items, protectedPaths, 0);
@@ -111,6 +111,50 @@ function fitReviewContext(
   return fitted;
 }
 
+function withIntentExcerpts(input: ReviewInput): ReviewInput {
+  if (!input.requireFullDiff) return input;
+  const targets = new Map<string, number[]>();
+  for (const match of (input.intentExcerptTargets ?? '').matchAll(/(?<![\w/])([\w.@/-]+\.[\w]+):(\d+)(?!\d)/g)) {
+    const path = match[1]!;
+    const line = Number(match[2]);
+    if (!Number.isSafeInteger(line) || line < 1 || path.startsWith('/') || path.split('/').includes('..')) throw new Error(`Invalid intent target: ${path}:${match[2]}`);
+    targets.set(path, [...new Set([...(targets.get(path) ?? []), line])].sort((a, b) => a - b));
+  }
+  if (!targets.size) return input;
+  const items = [...(input.reviewerContext ?? [])];
+  for (const [path, targetLines] of targets) {
+    const indexes = items.flatMap((item, i) => !item.image && contextMatchesDiffPath(item.label, new Set([path])) ? [i] : []);
+    if (indexes.some(i => items[i]!.intentExcerpt)) continue;
+    const read = indexes.length ? undefined : input.readReferencedFile?.(path);
+    const body = indexes.length ? items[indexes[0]!]!.body : read?.kind === 'ok' ? read.contents : undefined;
+    if (body === undefined) throw new Error(`Unable to read intent target: ${path}`);
+    const rows = body.split('\n');
+    if (targetLines.some(line => line > rows.length)) throw new Error(`Intent line outside file: ${path}`);
+    const selected = new Set<number>();
+    for (const line of targetLines) {
+      if (line > rows.length) continue;
+      for (let n = Math.max(1, line - 20); n <= Math.min(rows.length, line + 20); n++) selected.add(n);
+      const synthetic = `@@ -${line},1 +${line},1 @@\n+target\n`;
+      for (const span of changedFunctions(path, body, synthetic)) {
+        const fn = body.slice(span.start, span.end);
+        if (fn.length > 12000) continue;
+        const first = body.slice(0, span.start).split('\n').length;
+        const last = first + fn.split('\n').length - 1;
+        for (let n = first; n <= last; n++) selected.add(n);
+      }
+    }
+    const excerpt = [...selected].sort((a, b) => a - b).map(n => `${n}: ${rows[n - 1]}`).join('\n');
+    const targetOnly = targetLines.filter(line => line <= rows.length).map(line => `${line}: ${rows[line - 1]}`).join('\n');
+    const item: ReviewerContextItem = { label: path, body: excerpt || '[Intent line is outside the file]', intentExcerpt: true,
+      intentTargetOnly: targetOnly || '[Intent line is outside the file]' };
+    if (indexes.length) {
+      items[indexes[0]!] = item;
+      for (const index of indexes.slice(1).reverse()) items.splice(index, 1);
+    } else items.push(item);
+  }
+  return { ...input, reviewerContext: items };
+}
+
 /** ★ 자율 PR 리뷰 — PR diff 를 critic(llmReview 주입 seam)에 실어 verdict 산출. llmReview 미주입/예외 시
  *  fail-soft: verdict='pass'·reviewed=false(리뷰 실패가 미션/호출측을 막지 않음). */
 export async function reviewPullRequest(
@@ -118,6 +162,11 @@ export async function reviewPullRequest(
   /** ⭐ `P4b` — 두 번째 인자로 이미지를 «같이» 받는다. 안 받는 리뷰어(API 백엔드)는 그냥 무시한다. */
   llmReview?: (prompt: string, images?: readonly ReviewImage[]) => Promise<string>,
 ): Promise<ReviewResult> {
+  try {
+    input = withIntentExcerpts(input);
+  } catch (error) {
+    return { reviewed: false, verdict: 'fail', mustFix: [], shouldFix: [], failureReason: failureReasonText(error) };
+  }
   let result = await reviewWithPlan(input, llmReview);
   const truncationOnly = (review: ReviewResult): boolean => {
     const findings = [...review.mustFix, ...review.shouldFix];
@@ -146,12 +195,16 @@ async function reviewWithPlan(input: ReviewInput, llmReview: Parameters<typeof r
     const diffBudget = budgetedDiff(input.prDiff, input.inputCapBytes === undefined ? undefined : input.prDiff.length);
     // Existing caller: self-review-cli.ts runSelfReviewCliCommand → deps.reviewPullRequest(reviewInput, llmReview).
     const plan = planReviewChunks(input.prDiff);
+    const intentExcerptReview = input.reviewerContext?.some(item => item.intentExcerpt) === true;
+    const requireFullDiff = intentExcerptReview || input.requireFullDiff === true;
+    if (requireFullDiff) Object.assign(plan, { passes: [input.prDiff], coversAll: true, coveredChars: input.prDiff.length,
+      omittedFiles: 0, oversizedFiles: 0, droppedByCap: 0 });
     // Capped reviews and delta evidence must never silently lose an oversized hunk.
     const emptyPromptBytes = input.inputCapBytes === undefined ? 0
       : Buffer.byteLength(buildReviewPrompt({ ...input, prDiff: '', reviewerContext: [] }, budgetedDiff('', 0)));
     const targetBytes = input.inputCapBytes === undefined ? reviewDiffCharLimit() : input.inputCapBytes - emptyPromptBytes - 1024;
     const needsByteSplit = input.inputCapBytes !== undefined && Buffer.byteLength(input.prDiff) > targetBytes;
-    if ((input.deltaReview || input.inputCapBytes !== undefined)
+    if (!requireFullDiff && (input.deltaReview || input.inputCapBytes !== undefined)
       && (!plan.coversAll || plan.coveredChars !== input.prDiff.length || needsByteSplit) && !splitPasses) {
       if (targetBytes <= 0) throw new Error('review-input-cap-too-small');
       const pending = [input.prDiff];
@@ -181,7 +234,17 @@ async function reviewWithPlan(input: ReviewInput, llmReview: Parameters<typeof r
       const retained = contextItems.filter(item => !item.optionalContextPack);
       if (retained.length !== contextItems.length) {
         const retry = await reviewPullRequest({ ...input, reviewerContext: retained }, llmReview);
-        return { ...retry, droppedParts: ['context-pack'] };
+        return { ...retry, droppedParts: [`context-pack-first-then-unchanged-neighbours: context-pack (${inputBytes} → ${retry.inputBytes ?? 'unknown'} bytes)`, 'context-pack', ...(retry.droppedParts ?? [])] };
+      }
+      if (requireFullDiff) {
+        const reduced = contextItems.map(item => item.intentExcerpt && item.intentTargetOnly !== undefined
+          ? { ...item, body: item.intentTargetOnly } : item);
+        if (reduced.some((item, index) => item.body !== contextItems[index]!.body)) {
+          const retry = await reviewWithPlan({ ...input, reviewerContext: reduced }, llmReview);
+          return { ...retry, droppedParts: [`context-pack-first-then-unchanged-neighbours: unchanged neighbours (${inputBytes} → ${retry.inputBytes ?? 'unknown'} bytes)`, ...(retry.droppedParts ?? [])] };
+        }
+        return { reviewed: false, verdict: 'fail', mustFix: [], shouldFix: [], inputBytes, droppedParts: [],
+          inputTooLarge: true, failureReason: `input too large · ${inputBytes} bytes > ${input.inputCapBytes}` };
       }
       const cap = input.inputCapBytes;
       const passes = turns.flatMap(({ passDiff, passPrompt }) => {
@@ -484,6 +547,7 @@ export function renderReview(r: ReviewResult): string {
   const icon = r.verdict === 'pass' ? '✅' : r.verdict === 'warn' ? '⚠️' : '⛔';
   const head = `${icon} 자율 PR 리뷰: ${r.verdict.toUpperCase()}`;
   const parts = [head];
+  if (r.droppedParts?.length) parts.push(`Input trimming: ${r.droppedParts.join('; ')}`);
   if (r.requirementCheck) {
     parts.push(
       '**요구사항 자체 점검 (리뷰 1라운드)**',

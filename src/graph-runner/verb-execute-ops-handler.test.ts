@@ -110,6 +110,7 @@ describe('VERB-EXECUTE-OPS-HANDLER: production ta-execute registration & guardra
     const okRes = await handler({
       graphId: 'verb-execute',
       runId: 'exec-op-1',
+      ourRun: true,
       nodeId: 'execute',
       input: {
         ask: 'update switch',
@@ -134,6 +135,7 @@ describe('VERB-EXECUTE-OPS-HANDLER: production ta-execute registration & guardra
     const unknownRes = await handler({
       graphId: 'verb-execute',
       runId: 'exec-op-2',
+      ourRun: true,
       nodeId: 'execute',
       input: {
         ask: 'unknown op',

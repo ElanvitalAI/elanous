@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LEDGER-WRITES-ONLY-REAL-CHANGES": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Partial evidence: late readiness observations are ignored and same-time check changes are recorded immediately; measurement-only suppression remains outstanding."
+    }
+  }
+}

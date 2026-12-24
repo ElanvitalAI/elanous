@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-505038": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-505038",
+      "reason": "The existing hourly health hand proof is discoverable and E4 resumes after the exact mail 505038 request when the scene or head changes."
+    }
+  }
+}

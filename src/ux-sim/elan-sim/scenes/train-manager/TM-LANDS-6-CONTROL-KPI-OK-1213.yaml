@@ -1,0 +1,17 @@
+schema: elan-sim-scene@1
+id: TM-LANDS-6-CONTROL-KPI-OK-1213
+title: Six recent landings without conflicts keep churn in control
+agent: train-manager
+assumptions: { seed: 1, clock: "2026-12-12T10:00:00Z", llm: stub }
+ticks: [{}]
+world:
+  open_prs: []
+  ledger:
+    - { pr: 1, at: "2026-12-12T09:02:00Z", event: landed }
+    - { pr: 2, at: "2026-12-12T09:03:00Z", event: landed }
+    - { pr: 3, at: "2026-12-12T09:04:00Z", event: landed }
+    - { pr: 4, at: "2026-12-12T09:05:00Z", event: landed }
+    - { pr: 5, at: "2026-12-12T09:06:00Z", event: landed }
+    - { pr: 6, at: "2026-12-12T09:07:00Z", event: landed }
+expect:
+  - { tick: 1, kind: acted, none: true }

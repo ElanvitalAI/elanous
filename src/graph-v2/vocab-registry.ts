@@ -553,11 +553,12 @@ export function listWeavePaletteEntries(
   };
   const entries = new Map<string, WeavePaletteEntry>();
   const add = (declaration: NodeDeclaration, plugin: string | null) => {
-    if (entries.has(declaration.id)) {
+    const key = JSON.stringify([declaration.id, plugin]);
+    if (entries.has(key)) {
       debug.log('graph.kinds', 'node-declaration-duplicate', { plugin });
       return;
     }
-    entries.set(declaration.id, { declaration, plugin });
+    entries.set(key, { declaration, plugin });
   };
   const readSkills = (root: string, plugin: string | null, nested: boolean) => {
     if (!existsSync(root)) return;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48885": {
+      "expect": "green",
+      "greenSince": "SC-1799",
+      "reason": "A failed rail delivery can be retried for the ratchet repair merge and an ordinary urgent merge still dispatches."
+    }
+  }
+}

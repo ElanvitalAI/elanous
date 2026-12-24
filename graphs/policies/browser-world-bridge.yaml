@@ -235,3 +235,14 @@ verbs:
     needs_input: true
     consent: each
     step: act
+
+  # ONE-BOX-CORE: a saved page recipe enters the same cross-surface approval card as other page actions.
+  - id: replay-saved-page
+    label: Run saved page recipe
+    help: Open the page from a saved recipe after you approve its card
+    via: mcp
+    tool: desktop_browser_open
+    args: { url: '{input}' }
+    needs_input: true
+    consent: card
+    step: act

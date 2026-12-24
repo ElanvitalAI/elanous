@@ -253,7 +253,7 @@ test('release simulation runs the real release graph with injected node outcomes
     expect((macrophage.injectedEvidence.simulation as { remaining: string[] }).remaining).toContain('worktree-live');
     expect((macrophage.injectedEvidence.simulation as { remaining: string[] }).remaining).toContain('receipt-unverified');
     const realCutoff = result.cases.find((item) => item.id === 'cutoff-notes-empty-real-cli')!;
-    expect(realCutoff).toMatchObject({ pass: true, status: 'failed', path: ['version-release', 'traffic-cut-start', 'cutoff', 'traffic-failed-restore', 'failed'],
+    expect(realCutoff).toMatchObject({ pass: true, status: 'failed', path: ['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'traffic-failed-restore', 'failed'],
       injectedEvidence: { actualCli: 'version-node.ts release → node-verdict.ts cutoff → cutoff.ts' } });
     expect(String(realCutoff.injectedEvidence.actualVersionReleaseCliOutput)).toContain('release/0.3.1');
     expect(String(realCutoff.injectedEvidence.actualCutoffCliOutput)).toContain('cutoff notes-empty');
@@ -311,7 +311,7 @@ test('release simulation runs the real release graph with injected node outcomes
       ['gate-cut', 'c159bb8d'], ['gate-a', '1475eed8'], ['gate-b', 'c159bb8d'],
     ]);
     expect(result.cases.find((item) => item.id === 'cut-tip-moved-after-resume')).toMatchObject({
-      status: 'resume-refused', dispatchedNodes: ['version-release'], checks: { mustVisit: true, mustNotVisit: true },
+      status: 'resume-refused', dispatchedNodes: ['traffic-prep', 'cut-branch'], checks: { mustVisit: true, mustNotVisit: true },
     });
     const appendedTipRegate = result.cases.find((item) => item.id === 'appended-tip-regate-before-waiver')!;
     expect(appendedTipRegate).toMatchObject({ pass: true, status: 'done', checks: {
@@ -402,7 +402,8 @@ test('release simulation runs the real release graph with injected node outcomes
     expect(fixtureOwnerCase.injectedEvidence?.verifyEvidence).toMatchObject({ result: { outcome: 'ok' }, npmLatest: '0.2.46' });
     const fixtureLedgerPath = String(fixtureOwnerCase.injectedEvidence?.ownerLedgerPath);
     const fixtureLedger = JSON.parse(readFileSync(fixtureLedgerPath, 'utf8')) as { nodes: Array<{ nodeId: string; waiver?: { introducedIds?: string[] } }> };
-    expect(fixtureLedger.nodes.find((node) => node.nodeId === 'gate')?.waiver?.introducedIds).toHaveLength(101);
+    expect(fixtureLedger.nodes.find((node) => node.nodeId === 'gate')?.waiver?.introducedIds).toBeUndefined();
+    expect((fixtureOwnerCase.injectedEvidence?.actualGateTriage as { introduced: string[] }).introduced).toHaveLength(101);
     const negativeOverlapSource = readFileSync(scenarioPath, 'utf8')
       .replace('id: release-sim-rig-0241', 'id: release-sim-negative-overlap-0245').replace(
       '      mustNotVisit: [cutoff, gate, publish]\n',

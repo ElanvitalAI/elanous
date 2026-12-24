@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-LOCAL-CHECKS-MOVE-OFF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "OP tests-gates order routes via order-routes.yaml act:tests-gates-offload to GATE-DESK, which queues and dispatches an offload-run job on the ledger remote host with zero local HQ checks, zero promotion, idempotent retries, and fail-closed snapshot errors."
+    }
+  }
+}

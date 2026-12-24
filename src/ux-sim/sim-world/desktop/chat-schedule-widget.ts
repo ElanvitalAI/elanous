@@ -31,7 +31,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const expected = ['2026-12-13T23:00:00.000Z', '2026-12-20T23:00:00.000Z', '2026-12-27T23:00:00.000Z'];
       const fixed = await buildCoreTools().dispatch('propose_schedule', input); // live clock is later; fixed clock is checked in the edge scene
       ctx.recorder.event('chat-schedule', { before: before.count, after: after.count, card: card?.id, schedule: confirmed.id, cli: cliRows?.schedules.some(row => row.id === confirmed.id), expected, tool: !!fixed });
-      const ok = !!card && card.nextRuns.length === 3 && after.count === before.count + 1 && after.schedules.some(row => row.id === confirmed.id && row.cron === '0 23 * * 0') && cliRows?.schedules.some(row => row.id === confirmed.id) === true;
+      const ok = !!card && card.nextRuns.length === 3 && after.count === before.count + 1 && after.schedules.some(row => row.id === confirmed.id && row.cron === '0 8 * * 1') && cliRows?.schedules.some(row => row.id === confirmed.id) === true;
       return ok ? { ok: true } : { ok: false, diff: 'Tool, card, confirm, and CLI list did not agree.' };
     }); } },
   { id: 'chat-schedule-widget-edge', title: 'Double confirm and policy refusals keep a single row; UTC host still previews KST', engines: ['legacy'],

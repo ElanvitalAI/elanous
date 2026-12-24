@@ -3,3 +3,7 @@ world: fleet
 scenarios:
   - id: BODY-KEEPS-GOING-UNTIL-ROWS-GREEN
     module: src/ux-sim/sim-world/fleet/body-keeps-going-until-rows-green.ts
+  - id: REPAIR-ENDS-ON-ITS-TEST
+    module: src/ux-sim/sim-world/fleet/body-keeps-going-until-rows-green.ts
+  - id: REPAIR-ALL-ITS-TESTS
+    module: src/ux-sim/sim-world/fleet/body-keeps-going-until-rows-green.ts

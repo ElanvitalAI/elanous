@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SILENT-MISSION-STILL-WORKS
+    module: src/ux-sim/sim-world/fleet/silent-mission.ts
+  - id: SILENT-MISSION-CLOSES-ITS-HOST
+    module: src/ux-sim/sim-world/fleet/silent-mission.ts
+  - id: SILENT-MISSION-APART-CLOSES-NONE
+    module: src/ux-sim/sim-world/fleet/silent-mission.ts

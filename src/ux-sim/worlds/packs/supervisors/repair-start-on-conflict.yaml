@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REPAIR-START-ON-CONFLICT
+    module: src/ux-sim/sim-world/supervisors/repair-start-on-conflict.ts

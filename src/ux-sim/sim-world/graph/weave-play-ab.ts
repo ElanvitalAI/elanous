@@ -9,16 +9,65 @@ export const runWeavePlayAb: SimWorldScenario['run'] = async (ctx) => {
   const trigger = { url: 'https://example.test/post/1', text: 'example' };
   const good = { name: 'good', llm: 'stub' as const, trigger };
   const bad = { name: 'bad', llm: 'stub' as const, trigger, stubs: { fetch: { ok: false, outcome: 'fail' } } };
+  const slow = { name: 'slow', llm: 'stub' as const, trigger, stubs: { fetch: { delayMs: 1000 } } };
   const opts = { root: ctx.universeRoot, seeds: [7], edgeCount: 1 };
   const a = { yaml, set: bad }, b = { yaml, set: good };
-  const better = await comparePlayWeaves({ ...opts, a, b });
-  const repeat = await comparePlayWeaves({ ...opts, a, b });
-  const regressed = await comparePlayWeaves({ ...opts, a: b, b: a });
-  const tie = await comparePlayWeaves({ ...opts, a: b, b });
-  const actual = [better.schema, better.verdict, regressed.verdict, tie.verdict, JSON.stringify(better) === JSON.stringify(repeat)];
-  const expected = ['simkit-ab@1', 'b-better', 'b-regressed', 'tie', true];
-  ctx.recorder.event('weave-play-ab', { actual });
-  if (JSON.stringify(actual) !== JSON.stringify(expected)) return { ok: false, diff: JSON.stringify(actual), reason: 'A/B results differ from independent expectations' };
+  // Cache only within this scene; each edition below enters the real A/B door independently.
+  const once = <T>(run: () => Promise<T>) => { let result: Promise<T> | undefined; return () => result ??= run(); };
+  const better = once(() => comparePlayWeaves({ ...opts, a, b }));
+  const repeat = once(() => comparePlayWeaves({ ...opts, a, b }));
+  const regressed = once(() => comparePlayWeaves({ ...opts, a: b, b: a }));
+  const tie = once(() => comparePlayWeaves({ ...opts, a: b, b }));
+  const slower = once(() => comparePlayWeaves({ ...opts, a: b, b: { yaml, set: slow } }));
+  const improvedEdition = once(() => comparePlayWeaves({ ...opts, a, b }));
+  const regressedEdition = once(() => comparePlayWeaves({ ...opts, a: b, b: a }));
+  const table = [
+    { part: 'C1.1 same seeds and edge count on each side', event: async () => [ (await better()).a.receipt, (await better()).b.receipt ].map(side => side?.runs.map(run => [run.seed, run.scene])), expect: [[[7, 'play'], [7, 'edge-1']], [[7, 'play'], [7, 'edge-1']]] },
+    { part: 'C1.2 b-better', event: async () => (await better()).verdict, expect: 'b-better' },
+    { part: 'C1.3 a-better', event: async () => (await slower()).verdict, expect: 'a-better' },
+    { part: 'C1.4 tie', event: async () => (await tie()).verdict, expect: 'tie' },
+    { part: 'C1.5 b-regressed', event: async () => (await regressed()).verdict, expect: 'b-regressed' },
+    { part: 'C2.1 identical receipt bytes', event: async () => JSON.stringify(await better()) === JSON.stringify(await repeat()), expect: true },
+    // E1.1: same hash with different sets actually returns b-better; do not mask the product gap.
+    // U1.1: the two editions are test inputs; their creation here is not a product synthesis assertion.
+    { part: 'U1.2 synthetic improvement', event: async () => (await improvedEdition()).verdict, expect: 'b-better' },
+    { part: 'U1.3 synthetic regression', event: async () => (await regressedEdition()).verdict, expect: 'b-regressed' },
+    { part: 'C1.2 existing receipt schema', event: async () => (await better()).schema, expect: 'simkit-ab@1' },
+  ];
+  const failures: string[] = [];
+  for (const row of table) {
+    try {
+      const observed = await row.event();
+      if (JSON.stringify(observed) !== JSON.stringify(row.expect)) failures.push(`${row.part}: expected ${JSON.stringify(row.expect)}, observed ${JSON.stringify(observed)}`);
+    } catch (error) {
+      failures.push(`${row.part}: expected ${JSON.stringify(row.expect)}, observed ${String(error)}`);
+    }
+  }
+  ctx.recorder.event('weave-play-ab', { failures });
+  if (failures.length) return { ok: false, diff: failures.join('\u2028'), reason: failures.join('\u2028') };
   return { ok: true };
 };
-export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'WEAVE-PLAY-AB', title: 'Weave Play A/B', run: runWeavePlayAb }];
+
+export const runWeavePlayAbHashTie: SimWorldScenario['run'] = async (ctx) => {
+  const yaml = readFileSync(join(import.meta.dir, '../../../graph-v2/play/fixtures/weave-play-demo.yaml'), 'utf8')
+    .replace('ok: approve-post, fail: done', 'ok: done, fail: done');
+  const trigger = { url: 'https://example.test/post/1', text: 'example' };
+  const good = { name: 'good', llm: 'stub' as const, trigger };
+  const alias = { name: 'good-alias', llm: 'stub' as const, trigger };
+  const bad = { name: 'bad', llm: 'stub' as const, trigger, stubs: { fetch: { ok: false, outcome: 'fail' } } };
+  const opts = { root: ctx.universeRoot, seeds: [7], edgeCount: 1 };
+  const same = await comparePlayWeaves({ ...opts, a: { yaml, set: good }, b: { yaml, set: good } });
+  const sets = await comparePlayWeaves({ ...opts, a: { yaml, set: good }, b: { yaml, set: bad } });
+  const renamed = await comparePlayWeaves({ ...opts, a: { yaml, set: good }, b: { yaml, set: alias } });
+  const reordered = await comparePlayWeaves({ ...opts, a: { yaml, set: good }, b: { yaml, set: { trigger, llm: 'stub' as const, name: 'good' } } });
+  const again = await comparePlayWeaves({ ...opts, a: { yaml, set: good }, b: { yaml, set: good } });
+  const actual = [reordered.comparison.kind, same.comparison.why.includes('tie'), sets.comparison.why.includes('only the assumption sets differ'), same.digest === again.digest, same.verdict, same.comparison.kind, same.a.graphHash === same.b.graphHash, sets.comparison.kind, sets.verdict, renamed.comparison.kind, renamed.verdict];
+  const expected = ['identical', true, true, true, 'tie', 'identical', true, 'set', 'b-regressed', 'set', 'tie'];
+  ctx.recorder.event('weave-play-ab-hash-tie', { actual, receipts: { same, sets, renamed, reordered, again } });
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) return { ok: false, diff: JSON.stringify(actual), reason: 'hash-tie contract differs from expectations' };
+  return { ok: true };
+};
+export const simWorldScenarios: readonly SimWorldScenario[] = [
+  { id: 'WEAVE-PLAY-AB', title: 'Weave Play A/B', run: runWeavePlayAb },
+  { id: 'WEAVE-PLAY-AB-CORE-REST-HASH-TIE', title: 'Weave Play A/B same-graph-hash tie', run: runWeavePlayAbHashTie },
+];

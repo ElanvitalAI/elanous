@@ -24,6 +24,7 @@ import {
 import { keyboardShortcutPlan } from './computer-use-shortcuts.js';
 import { authorComputerUseScenario } from './computer-use-scenario.js';
 import { computerUseExecutionGate } from './computer-use-execution-gate.js';
+import { pickRoad, type RoadDecision } from './pick-road.js';
 
 type Fields = Record<string, unknown>;
 const revision = '3353e6265c6103ae8f437257df86f4077e17bda8';
@@ -94,6 +95,8 @@ export interface ComputerUseHost {
   inputEngine?: object;
   timeoutSignal?: (ms: number) => AbortSignal;
   transport?: () => ComputerUseTransport;
+  /** Trusted host-supplied approved composition; never constructed from graph input. */
+  approvedRecipe?: UnifiedRecipeHost;
 }
 
 function stdio({ key, baseUrl }: ComputerUseHost['gateway']): ComputerUseTransport {
@@ -116,8 +119,15 @@ function unpack(reply: McpToolCallResult): Fields {
 
 export function createComputerUseProvider(host?: ComputerUseHost | BrowserRecipeHost | UnifiedRecipeHost, costs?: RunCostDeps): GraphCapabilityProvider {
   if (host && 'sequence' in host) return ledgeredComputerUse(createUnifiedRecipeProvider(host), costs);
-  if (!host || !('recipe' in host))
-    return ledgeredComputerUse(standardProvider(host), costs ?? host?.supervisor);
+  if (!host || !('recipe' in host)) {
+    const standard = standardProvider(host);
+    const approved = host?.approvedRecipe && createUnifiedRecipeProvider(host.approvedRecipe);
+    return ledgeredComputerUse(context => {
+      const request = context.nodeInput ?? context.input;
+      return approved && request && typeof request === 'object' && 'recipe' in request
+        ? approved(context) : standard(context);
+    }, costs ?? host?.supervisor);
+  }
   return ledgeredComputerUse(createBrowserRecipeProvider(host), costs);
 }
 
@@ -133,16 +143,18 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
     const frameHashes: string[] = [];
     let usage: TokenUsage | null = null;
     const frames: string[] = [];
+    let road: RoadDecision | undefined;
     const finish = (outcome: 'rejected' | 'needs-human' | 'failed' | 'done', stopReason: string,
       supervision?: Fields) => {
       const evidence = { mode: execution ?? 'dry-run', confirmations: true,
         confirmationsOverridden: record(request) && request.confirmations === false,
         lines, layerCounts: { ...layerCounts }, frameHashes, tokenUsage: usage, stopReason, startedAt, endedAt: new Date().toISOString(),
-        ...(supervision && { supervisor: supervision }) };
+        ...(road && { road }), ...(supervision && { supervisor: supervision }) };
       const scenario = outcome === 'done' && !execution && record(request)
         ? authorComputerUseScenario({ graphId, runId, nodeId, targetApp: String(request.target_app).trim(), lines, frames })
         : undefined;
-      noteGraphScreen(stateRoot ?? host?.supervisor?.stateRoot ?? effectiveInstanceRoot(), runId, { status: outcome, part: nodeId });
+      noteGraphScreen(stateRoot ?? host?.supervisor?.stateRoot ?? effectiveInstanceRoot(), runId, { status: outcome, part: nodeId,
+        ...(road?.road && { road: road.road, roadReason: road.reason }) });
       // A handled domain outcome must reach the graph's outcome map, including rejection.
       return { ok: true, outcome, result: { outcome, ...evidence, ...(scenario && { scenario }), ...(recipeIds.some(Boolean) && { recipeIds }) }, evidence };
     };
@@ -166,7 +178,7 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
     const create = { type: 'session.create', data: { mode: 'dry-run', modes: ['dry-run'],
       capture: 'app', target_app, confirmations: true, drive_consent: false } };
     if ([...target_app].length > 256) return finish('rejected', 'invalid target app'); // v1 SessionCreate
-    if (!host?.gateway.key.trim()) return finish('needs-human', 'guardian gateway key required');
+    if (!host?.gateway.key.trim()) return finish('needs-human', 'Guardian gateway key required. No screen picture is available.');
     const { model, key, baseUrl } = host.gateway;
     if (!model.trim() || /chatgpt\s*:/i.test(model) || !URL.canParse(baseUrl)
       || !['127.0.0.1', '[::1]', 'localhost'].includes(new URL(baseUrl).hostname)
@@ -274,6 +286,8 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
       const frameHash = createHash('sha256').update(frame).digest('hex');
       frameHashes.push(frameHash);
       frames.push(image.data);
+      // This host exposes no API or browser preflight; a valid frame confirms only the screen road.
+      road = pickRoad({ signedApiForStep: 'unknown' }, { apiCheck: 'unknown', browser: 'unknown', screen: 'available' });
       watch(() => supervisor.frame(Number.isSafeInteger(seen.seq) ? seen.seq as number : undefined, frameHash));
       const provider = 'openai-compatible:' + model;
       abort.throwIfAborted();

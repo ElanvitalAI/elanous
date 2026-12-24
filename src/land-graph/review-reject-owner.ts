@@ -297,7 +297,7 @@ export function decideOwner(f: OwnerFacts, p: RepairOwnerPolicy, now: Date): Own
 /** #47545 r1 ②: every relaunch of a head keeps what its earlier launches taught — the wallclock step (timeouts so far) and the hosts
  *  whose lease was lost — whatever ended the newest launch (timeout → lease-lost · lease-lost → timeout · refused · stranded). */
 function carryRelaunchState(dec: OwnerDecision, f: OwnerFacts): OwnerDecision {
-  if (dec.kind !== 'assign') return dec;
+  if (dec.kind !== 'assign' && !(dec.kind === 'handoff' && (dec.attempt?.kind === 'timeout' || dec.attempt?.kind === 'lease-lost'))) return dec;
   const step = f.request?.timeoutTries ?? 0;
   const avoid = [...new Set([...(f.request?.lostHosts ?? []), ...(dec.avoidHosts ?? [])])];
   // A timeout or lost lease can interrupt a recovery before the worker reports a new tip.
@@ -471,6 +471,8 @@ export interface RepairOwnerPorts {
   recordCard(row: RepairCardRow): { id: string } | { error: string };
   /** The PR as it is now, asked right before a launch · null = could not be read. The waiver graph passes its own reader. */
   prNow?(pr: number): Promise<PrInfo | null>;
+  /** Offer a confirmed conflicting head to the shared head-move desk. */
+  conflict?(pr: PrInfo): void;
   /** The fleet batch door, detached (`eln <argv> --goals-file <goalsFile>` · output to `logFile`) → its pid · or why not. */
   launch(argv: readonly string[], goalsFile: string, logFile: string): { ok: true; pid: number } | { ok: false; detail: string };
   /** Close the PR with this comment → closed? */
@@ -570,13 +572,14 @@ export function repairOwnerHandlers(input: {
           try { writeFileSync(join(input.stateRoot, policy.launch.dir, a.batch, HANDOFF_MARK), `${input.now().toISOString()} ${a.kind} ${strandedRef(a)}\n`); } catch { /* the card row still names it */ }
           const ho = policy.handoff;
           const s = a.stranded;
-          const id = record(dec.final ? 'exhausted' : 'handed', ho.to, a.batch, `${a.kind === 'stranded' ? '' : `${a.kind}: `}${strandedRef(a)}`);
+          const recovery = dec.stranded && a.kind !== 'stranded' ? ` · last recovery ${strandedRef(dec.stranded)}` : '';
+          const id = record(dec.final ? 'exhausted' : 'handed', ho.to, a.batch, `${a.kind === 'stranded' ? '' : `${a.kind}: `}${strandedRef(a)}${recovery}`);
           if (ports.notice) {
             const vars = { pr: String(dec.pr), head12: dec.head.slice(0, 12), host: s?.host ?? a.host ?? '?', branch: s?.branch ?? '?', commit: s?.commit ?? '?', gate: s?.gate ?? '?',
               batch: a.batch, count: String(policy.relaunch.maxRefusals), detail: a.detail.slice(0, 200) };
             const tmpl = a.kind === 'refused' ? ho.refused : a.kind === 'stranded' ? ho.stranded : ho.retried;
             const count = a.kind === 'timeout' ? String(policy.timeout.retries + 1) : a.kind === 'lease-lost' ? String(policy.leaseLost.maxRelaunches + 1) : vars.count;
-            try { ports.notice(ho.to, fill(tmpl, { ...vars, count, kind: a.kind }), `review-reject-owner:${dec.pr}:${dec.head.slice(0, 12)}:${a.kind}`); } catch { /* the card row stands */ }
+            try { ports.notice(ho.to, fill(tmpl, { ...vars, count, kind: a.kind }) + recovery, `review-reject-owner:${dec.pr}:${dec.head.slice(0, 12)}:${a.kind}`); } catch { /* the card row stands */ }
           }
           input.owners.push({ pr: dec.pr, head: dec.head, kind: 'handoff', why: dec.why, status: 'handed', batch: a.batch, ...(id ? { card: id } : {}) });
           acted++;
@@ -605,6 +608,19 @@ export function repairOwnerHandlers(input: {
           const live = await ports.prNow(dec.pr).catch(() => null);
           const gone = !live ? 'PR state could not be read' : live.state !== 'OPEN' ? `PR is ${live.state}` : live.head !== r.head && live.head !== r.info.head ? `head moved to ${live.head.slice(0, 12)}` : null;
           if (gone) { input.owners.push({ pr: dec.pr, head: dec.head, kind: 'skip', why: `${gone} — nothing launched` }); continue; }
+          // An unstarted capsule cannot repair a head that fails its initial merge with main.
+          // An absent mergeability result is not evidence of a clean merge either.
+          if (live!.headMove === 'CONFLICTING' || live!.mergeableNow !== true) {
+            const why = live!.headMove === 'CONFLICTING' ? 'PR conflicts with main' : 'PR mergeability is unknown';
+            if (live!.headMove === 'CONFLICTING' && ports.conflict) {
+              try { ports.conflict(live!); } catch (e) {
+                input.owners.push({ pr: dec.pr, head: dec.head, kind: 'skip', why: `${why} · smart merge unavailable: ${String(e).slice(0, 150)} — nothing launched` });
+                continue;
+              }
+            }
+            input.owners.push({ pr: dec.pr, head: dec.head, kind: 'skip', why: `${why} — nothing launched` });
+            continue;
+          }
         }
         // assign: the goals file (the fleet batch door's input) first — the card names it whether or not the gate lets it run now
         // REPAIR-PLACEMENT-NEEDS-PR-READ: a relaunch / retry is a new request dir of the same head (each launch keeps its own batch.log)

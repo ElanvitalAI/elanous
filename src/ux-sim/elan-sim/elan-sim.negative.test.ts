@@ -29,7 +29,7 @@ describe('ELAN-SIM-M0 · negative and honest cases', () => {
     const x = await runElanSimScene(scene('schema: elan-sim-scene@1\nid: DSP-PLAIN\nagent: dsp\nstart: "2026-12-12T00:00:00Z"\nticks: [{}]\nexpect: [{ kind: acted }]\n'));
     expect(x.verdict).toBe('unsupported');
     expect(x.kind).toBe('dsp.observe');
-    expect(x.reason).toBe('unsupported-kind dsp.observe — M0 바인더: coord-homeostasis.observe, elan-organ.observe, gate-desk.scale, judge-butler.tick, rights-turn.observe, run-doctor.observe');
+    expect(x.reason).toBe('unsupported-kind dsp.observe — M0 바인더: bottleneck-doctor.diagnose, coord-homeostasis.observe, elan-organ.observe, gate-desk.scale, guardian.pulse, judge-butler.tick, rights-turn.observe, run-doctor.observe');
     expect(exitCodeOf([{ file: 'x', receipt: x, errors: [] }])).toBe(2);
   });
 

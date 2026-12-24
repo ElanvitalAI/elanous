@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: ATELIER-PSD-LARGE-DOWNSCALE
+    module: src/ux-sim/sim-world/desktop/atelier-psd-large-downscale.ts

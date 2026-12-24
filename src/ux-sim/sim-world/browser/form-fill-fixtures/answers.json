@@ -1,0 +1,442 @@
+[
+  {
+    "file": "ko-01.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.postal_code",
+      "f1": "contact.address",
+      "f2": "contact.address_detail",
+      "f3": "company.name",
+      "f4": "company.department"
+    }
+  },
+  {
+    "file": "ko-02.html",
+    "group": "development",
+    "expected": {
+      "f0": "company.name",
+      "f1": "company.department",
+      "f2": "company.business_number",
+      "f3": "company.tax_email",
+      "f4": "contact.family_name_ko"
+    }
+  },
+  {
+    "file": "ko-03.html",
+    "group": "development",
+    "expected": {
+      "f0": "company.tax_email",
+      "f1": "contact.family_name_ko",
+      "f2": "contact.given_name_ko",
+      "f3": "contact.family_name_en",
+      "f4": "contact.given_name_en"
+    }
+  },
+  {
+    "file": "ko-04.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.family_name_en",
+      "f1": "contact.given_name_en",
+      "f2": "contact.full_name_ko",
+      "f3": "contact.email",
+      "f4": "contact.phone"
+    }
+  },
+  {
+    "file": "ko-05.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.email",
+      "f1": "contact.phone",
+      "f2": "contact.postal_code",
+      "f3": "contact.address",
+      "f4": "contact.address_detail"
+    }
+  },
+  {
+    "file": "ko-06.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.address",
+      "f1": "contact.address_detail",
+      "f2": "company.name",
+      "f3": "company.department",
+      "f4": "company.business_number"
+    }
+  },
+  {
+    "file": "ko-07.html",
+    "group": "development",
+    "expected": {
+      "f0": "company.department",
+      "f1": "company.business_number",
+      "f2": "company.tax_email",
+      "f3": "contact.family_name_ko",
+      "f4": "contact.given_name_ko"
+    }
+  },
+  {
+    "file": "ko-08.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.family_name_ko",
+      "f1": "contact.given_name_ko",
+      "f2": "contact.family_name_en",
+      "f3": "contact.given_name_en",
+      "f4": "contact.full_name_ko"
+    }
+  },
+  {
+    "file": "ko-09.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.given_name_en",
+      "f1": "contact.full_name_ko",
+      "f2": "contact.email",
+      "f3": "contact.phone",
+      "f4": "contact.postal_code"
+    }
+  },
+  {
+    "file": "ko-10.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.phone",
+      "f1": "contact.postal_code",
+      "f2": "contact.address",
+      "f3": "contact.address_detail",
+      "f4": "company.name"
+    }
+  },
+  {
+    "file": "ko-11.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.address_detail",
+      "f1": "company.name",
+      "f2": "company.department",
+      "f3": "company.business_number",
+      "f4": "company.tax_email"
+    }
+  },
+  {
+    "file": "ko-12.html",
+    "group": "development",
+    "expected": {
+      "f0": "company.business_number",
+      "f1": "company.tax_email",
+      "f2": "contact.family_name_ko",
+      "f3": "contact.given_name_ko",
+      "f4": "contact.family_name_en"
+    }
+  },
+  {
+    "file": "ko-13.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.given_name_ko",
+      "f1": "contact.family_name_en",
+      "f2": "contact.given_name_en",
+      "f3": "contact.full_name_ko",
+      "f4": "contact.email"
+    }
+  },
+  {
+    "file": "ko-14.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.full_name_ko",
+      "f1": "contact.email",
+      "f2": "contact.phone",
+      "f3": "contact.postal_code",
+      "f4": "contact.address"
+    }
+  },
+  {
+    "file": "ko-15.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.postal_code",
+      "f1": "contact.address",
+      "f2": "contact.address_detail",
+      "f3": "company.name",
+      "f4": "company.department"
+    }
+  },
+  {
+    "file": "ko-16.html",
+    "group": "holdout",
+    "expected": {
+      "f0": "company.name",
+      "f1": "company.department",
+      "f2": "company.business_number",
+      "f3": "company.tax_email",
+      "f4": "contact.family_name_ko"
+    }
+  },
+  {
+    "file": "ko-17.html",
+    "group": "holdout",
+    "expected": {
+      "f0": "company.tax_email",
+      "f1": "contact.family_name_ko",
+      "f2": "contact.given_name_ko",
+      "f3": "contact.family_name_en",
+      "f4": "contact.given_name_en"
+    }
+  },
+  {
+    "file": "ko-18.html",
+    "group": "holdout",
+    "expected": {
+      "f0": "contact.family_name_en",
+      "f1": "contact.given_name_en",
+      "f2": "contact.full_name_ko",
+      "f3": "contact.email",
+      "f4": "contact.phone"
+    }
+  },
+  {
+    "file": "ko-19.html",
+    "group": "holdout",
+    "expected": {
+      "f0": "contact.email",
+      "f1": "contact.phone",
+      "f2": "contact.postal_code",
+      "f3": "contact.address",
+      "f4": "contact.address_detail"
+    }
+  },
+  {
+    "file": "ko-20.html",
+    "group": "holdout",
+    "expected": {
+      "f0": "contact.address",
+      "f1": "contact.address_detail",
+      "f2": "company.name",
+      "f3": "company.department",
+      "f4": "company.business_number"
+    }
+  },
+  {
+    "file": "en-01.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.phone",
+      "f1": "contact.postal_code",
+      "f2": "contact.address",
+      "f3": "contact.address_detail",
+      "f4": "company.name"
+    }
+  },
+  {
+    "file": "en-02.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.address_detail",
+      "f1": "company.name",
+      "f2": "company.department",
+      "f3": "company.business_number",
+      "f4": "company.tax_email"
+    }
+  },
+  {
+    "file": "en-03.html",
+    "group": "development",
+    "expected": {
+      "f0": "company.business_number",
+      "f1": "company.tax_email",
+      "f2": "contact.given_name_en",
+      "f3": "contact.family_name_en",
+      "f4": "contact.email"
+    }
+  },
+  {
+    "file": "en-04.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.family_name_en",
+      "f1": "contact.email",
+      "f2": "contact.phone",
+      "f3": "contact.postal_code",
+      "f4": "contact.address"
+    }
+  },
+  {
+    "file": "en-05.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.postal_code",
+      "f1": "contact.address",
+      "f2": "contact.address_detail",
+      "f3": "company.name",
+      "f4": "company.department"
+    }
+  },
+  {
+    "file": "en-06.html",
+    "group": "development",
+    "expected": {
+      "f0": "company.name",
+      "f1": "company.department",
+      "f2": "company.business_number",
+      "f3": "company.tax_email",
+      "f4": "contact.given_name_en"
+    }
+  },
+  {
+    "file": "en-07.html",
+    "group": "development",
+    "expected": {
+      "f0": "company.tax_email",
+      "f1": "contact.given_name_en",
+      "f2": "contact.family_name_en",
+      "f3": "contact.email",
+      "f4": "contact.phone"
+    }
+  },
+  {
+    "file": "en-08.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.email",
+      "f1": "contact.phone",
+      "f2": "contact.postal_code",
+      "f3": "contact.address",
+      "f4": "contact.address_detail"
+    }
+  },
+  {
+    "file": "en-09.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.address",
+      "f1": "contact.address_detail",
+      "f2": "company.name",
+      "f3": "company.department",
+      "f4": "company.business_number"
+    }
+  },
+  {
+    "file": "en-10.html",
+    "group": "development",
+    "expected": {
+      "f0": "company.department",
+      "f1": "company.business_number",
+      "f2": "company.tax_email",
+      "f3": "contact.given_name_en",
+      "f4": "contact.family_name_en"
+    }
+  },
+  {
+    "file": "en-11.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.given_name_en",
+      "f1": "contact.family_name_en",
+      "f2": "contact.email",
+      "f3": "contact.phone",
+      "f4": "contact.postal_code"
+    }
+  },
+  {
+    "file": "en-12.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.phone",
+      "f1": "contact.postal_code",
+      "f2": "contact.address",
+      "f3": "contact.address_detail",
+      "f4": "company.name"
+    }
+  },
+  {
+    "file": "en-13.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.address_detail",
+      "f1": "company.name",
+      "f2": "company.department",
+      "f3": "company.business_number",
+      "f4": "company.tax_email"
+    }
+  },
+  {
+    "file": "en-14.html",
+    "group": "development",
+    "expected": {
+      "f0": "company.business_number",
+      "f1": "company.tax_email",
+      "f2": "contact.given_name_en",
+      "f3": "contact.family_name_en",
+      "f4": "contact.email"
+    }
+  },
+  {
+    "file": "en-15.html",
+    "group": "development",
+    "expected": {
+      "f0": "contact.family_name_en",
+      "f1": "contact.email",
+      "f2": "contact.phone",
+      "f3": "contact.postal_code",
+      "f4": "contact.address"
+    }
+  },
+  {
+    "file": "en-16.html",
+    "group": "holdout",
+    "expected": {
+      "f0": "contact.postal_code",
+      "f1": "contact.address",
+      "f2": "contact.address_detail",
+      "f3": "company.name",
+      "f4": "company.department"
+    }
+  },
+  {
+    "file": "en-17.html",
+    "group": "holdout",
+    "expected": {
+      "f0": "company.name",
+      "f1": "company.department",
+      "f2": "company.business_number",
+      "f3": "company.tax_email",
+      "f4": "contact.given_name_en"
+    }
+  },
+  {
+    "file": "en-18.html",
+    "group": "holdout",
+    "expected": {
+      "f0": "company.tax_email",
+      "f1": "contact.given_name_en",
+      "f2": "contact.family_name_en",
+      "f3": "contact.email",
+      "f4": "contact.phone"
+    }
+  },
+  {
+    "file": "en-19.html",
+    "group": "holdout",
+    "expected": {
+      "f0": "contact.email",
+      "f1": "contact.phone",
+      "f2": "contact.postal_code",
+      "f3": "contact.address",
+      "f4": "contact.address_detail"
+    }
+  },
+  {
+    "file": "en-20.html",
+    "group": "holdout",
+    "expected": {
+      "f0": "contact.address",
+      "f1": "contact.address_detail",
+      "f2": "company.name",
+      "f3": "company.department",
+      "f4": "company.business_number"
+    }
+  }
+]

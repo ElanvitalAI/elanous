@@ -20,7 +20,8 @@ const onSide = (e: ScreenElement, ref: ScreenElement, side: ElementAnchor['side'
 
 /** Keep semantics strict; a relative landmark only narrows same-role, same-text candidates. */
 export function anchoredElements(view: ScreenView, target: ScreenTarget): ScreenElement[] {
-  const candidates = view.elements.filter(e => sameElementLabel(e, target) && validBox(e));
+  const candidates = view.elements.filter(e => sameElementLabel(e, target));
+  if (candidates.some(e => !validBox(e))) return [];
   if (!target.anchor) return candidates;
   const { reference, side } = target.anchor;
   const refs = view.elements.filter(e => sameElementLabel(e, reference));
@@ -37,6 +38,7 @@ export function captureElementAnchor(view: ScreenView, selected: ScreenElement):
   for (const ref of refs) {
     for (const side of ['left', 'right', 'above', 'below'] as const) {
       const anchored = { ...target, anchor: { reference: identity(ref), side } };
+      if (!parseElementAnchor(anchored.anchor)) continue;
       const found = anchoredElements(view, anchored);
       if (found.length === 1 && found[0] === selected) return anchored;
     }

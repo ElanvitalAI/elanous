@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { runGraph } from '../../../graph-runner/runner.js';
 import { parse } from 'yaml';
 import { shippedVerbCatalog } from '../../../graph-runner/verb-catalog.js';
 import { brainFor, loadBrainDoorPolicy } from '../../../kit/brain-door/index.js';
@@ -33,11 +34,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const families = loadBrainFamilies();
     const doorPolicy = loadBrainDoorPolicy();
     const owner = spec.id;
-    for (const fault of [false, true]) {
+    for (const fault of ['recovered', false, true] as const) {
       let clock = Date.parse(world.startedAt);
       let state: OrganState | null = null;
       let board = emptyBoard();
       let starts = 0;
+      let preemptedOnce = false;
       const store = fileLeaseStore(join(ctx.universeRoot, `leases-${fault}.jsonl`));
       const parts = { policy, store, now: () => clock, silenceMin: writerLeaseSilenceMin() };
       const survivor = hosts[1 - failed]!;
@@ -64,9 +66,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         async start(req) {
           const placed = host();
           const elan = `member-${++starts}`;
-          const preempted = fault && req.units[0]?.id === 'part-0';
+          const preempted = !!fault && (fault !== 'recovered' || !preemptedOnce) && req.units[0]?.id === 'part-0';
+          if (preempted) preemptedOnce = true;
+          const unit = req.units[0]!.id;
           return { elan, host: placed, done: preempted ? Promise.reject(new Error('pod-vanished'))
-            : Promise.resolve({ verdict: 'done' as const, reason: 'verified', artifacts: [] }) };
+            : Promise.resolve({ verdict: 'done' as const, reason: 'verified', artifacts: [{
+              apiVersion: 'elanous/elan-artifact@1' as const, id: `member.${unit}`, kind: 'doc' as const,
+              title: unit, path: `member/${unit}/receipt.json`, version: 1, facts: {},
+              producedBy: { elan, template: req.template, role: req.role },
+            }] }) };
         },
         autopsy: reason => memberAutopsy(ctx.universeRoot, reason),
         async tick(facts, now, deps) {
@@ -80,15 +88,77 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         },
       });
       const leases = [...foldLeases(store.read()).values()];
-      assert.ok(leases.every(l => l.endedAt));
+      if (fault === 'recovered') {
+        const unended = leases.filter(l => !l.endedAt).map(l => l.cell);
+        assert.deepEqual(unended, [], `E1: expected no unreleased leases after host loss, observed ${JSON.stringify(unended)}`);
+        const elections = result.moves.filter(m => m.kind === 'elect').map(m => m.by);
+        assert.deepEqual(elections, ['convener:convener', 'repairer:slot-2', 'doctor:doctor'],
+          `E1: expected captain re-election after host loss, observed ${JSON.stringify(elections)}`);
+        const workers = [leases[0]?.assignment?.worker, leases.at(-1)?.assignment?.worker];
+        assert.ok(workers[0] && workers[1] && workers[0] !== workers[1] && leases.at(-1)?.assignment?.host === survivor,
+          `E1: expected a different replacement body on ${survivor}, observed ${JSON.stringify({ workers, host: leases.at(-1)?.assignment?.host })}`);
+      }
+      if (!fault) {
+        const placements = (result.events.find(e => e.type === 'memory.saved')?.placements ?? []) as CaptainPlacement[];
+        const placedUnits = placements.flatMap(p => p.units).sort();
+        const placedHosts = [...new Set(placements.map(p => p.host))].sort();
+        assert.deepEqual(placedUnits, units.map(u => u.id).sort(),
+          `U1: expected five deployed members, observed ${JSON.stringify(placedUnits)}`);
+        assert.deepEqual(placedHosts, [...hosts].sort(),
+          `U1: expected placements on ${JSON.stringify([...hosts].sort())}, observed ${JSON.stringify(placedHosts)}`);
+        const outputs = Object.values(result.outputs).flat();
+        const inputParts = outputs.map(a => ({ part: a.id.slice('member.'.length), units: [a.id.slice('member.'.length)],
+          outcome: 'done', files: [], base: null, evidence: [a.path] }));
+        const outputUnits = inputParts.map(p => p.part).sort();
+        assert.deepEqual(outputUnits, placedUnits,
+          `U1: expected outputs for deployed members ${JSON.stringify(placedUnits)}, observed ${JSON.stringify(outputUnits)}`);
+        const root = join(ctx.universeRoot, 'placed-aggregate');
+        const ledger = join(root, 'receipt.jsonl');
+        const aggregate = await runGraph(resolve(import.meta.dir, '../../../../graphs/work/aggregate-receipt.yaml'), {
+          quiet: true, input: { ask: 'Union goal 1', context: { cell: 'M5-RECEIPT-ONE-AGGREGATE', parts: inputParts,
+            units: units.map(u => u.id), receipt_ledger: ledger } }, deps: { root },
+        });
+        assert.deepEqual(aggregate.path, ['aggregate', 'receipt', 'done'],
+          `U1: expected aggregate receipt path, observed ${JSON.stringify(aggregate.path)}`);
+        const aggregateRows = readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+        assert.equal(aggregateRows.length, 1, `U1: expected one aggregate receipt, observed ${aggregateRows.length}`);
+        const links = aggregateRows[0]?.details?.aggregate?.members?.map((m: { part: string; evidence: string[] }) => [m.part, m.evidence]).sort();
+        const expectedLinks = inputParts.map(p => [p.part, p.evidence]).sort();
+        assert.deepEqual(links, expectedLinks, `U1: expected deployed member links ${JSON.stringify(expectedLinks)}, observed ${JSON.stringify(links)}`);
+      }
+      assert.ok(leases.every(l => l.endedAt), `all leases released (${fault})`);
       if (fault) {
         assert.deepEqual(result.moves.filter(m => m.kind === 'elect').map(m => m.by),
           ['convener:convener', 'repairer:slot-2', 'doctor:doctor']);
-        assert.equal(result.events.filter(e => e.kind === 'autopsy@1' && e.route === 'recover').length, 2);
-        assert.ok(result.moves.some(m => m.kind === 'unit.blocked' && m.units?.includes('part-0')));
+        if (fault === true) assert.equal(result.events.filter(e => e.kind === 'autopsy@1' && e.route === 'recover').length, 2);
+        if (fault === true) assert.ok(result.moves.some(m => m.kind === 'unit.blocked' && m.units?.includes('part-0')));
         assert.equal(starts, 6);
         assert.equal(leases.at(-1)?.assignment?.host, survivor);
         assert.notEqual(leases[0]?.assignment?.worker, leases.at(-1)?.assignment?.worker);
+        if (fault === true) continue;
+        const artifacts = Object.values(result.outputs).flat();
+        const recoveredParts = artifacts.map(a => ({
+          part: a.id.slice('member.'.length), units: [a.id.slice('member.'.length)], outcome: 'done',
+          files: [], base: null, evidence: [a.path],
+        }));
+        const root = join(ctx.universeRoot, 'recovered-aggregate');
+        const ledger = join(root, 'receipt.jsonl');
+        const aggregate = await runGraph(resolve(import.meta.dir, '../../../../graphs/work/aggregate-receipt.yaml'), {
+          quiet: true, input: { ask: 'Union goal', context: { cell: 'M5-RECEIPT-ONE-AGGREGATE', parts: recoveredParts,
+            units: units.map(u => u.id), receipt_ledger: ledger } }, deps: { root },
+        });
+        assert.deepEqual(aggregate.path, ['aggregate', 'receipt', 'done'],
+          `E1: expected recovered aggregate receipt path, observed ${JSON.stringify(aggregate.path)}`);
+        const aggregateRows = readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+        assert.equal(aggregateRows.length, 1, `E1: expected one recovered aggregate receipt, observed ${aggregateRows.length}`);
+        const recoveredLinks = aggregateRows[0]?.details?.aggregate?.members?.map((m: { part: string; evidence: string[] }) => [m.part, m.evidence]).sort();
+        const wantedLinks = recoveredParts.map(p => [p.part, p.evidence]).sort();
+        assert.deepEqual(recoveredLinks, wantedLinks, `E1: expected recovered member links ${JSON.stringify(wantedLinks)}, observed ${JSON.stringify(recoveredLinks)}`);
+        assert.deepEqual(aggregate.path, ['aggregate', 'receipt', 'done'], 'recovered aggregate path');
+        assert.equal(aggregateRows.length, 1);
+        assert.equal(aggregateRows[0].status, 'PASS');
+        assert.deepEqual(aggregateRows[0].details.aggregate.members.map((m: { part: string; evidence: string[] }) => [m.part, m.evidence]).sort(),
+          units.map(u => [u.id, [`member/${u.id}/receipt.json`]]).sort(), 'E1: five recovered member links');
         continue;
       }
       const receipts = result.events.filter(e => e.type === 'memory.saved');

@@ -16,6 +16,7 @@ for (const [world, scenario] of [['fleet', fleet[0]!], ['supervisors', superviso
       const result = await scenario.run({
         ...run, scenarioId: scenario.id, universeRoot, random: () => 0,
         device: () => { throw new Error('Unexpected device request'); },
+        readProduct: () => { throw new Error('Unexpected product read'); },
         recorder: {
           ...recorder,
           event(kind, data) {
@@ -34,9 +35,8 @@ for (const [world, scenario] of [['fleet', fleet[0]!], ['supervisors', superviso
         expect(events).toEqual(expect.arrayContaining([
           expect.objectContaining({ axis: 'DONE-NEEDS-ARTIFACT', endState: 'done', remoteTip: true, worktreeExists: false }),
           expect.objectContaining({ axis: 'TOOLCAP', endState: 'budget', remoteTip: true, worktreeExists: true }),
-          ...['DONE-NEEDS-ARTIFACT', 'TOOLCAP'].map(axis => expect.objectContaining({
-            axis, endState: 'blocked', remoteTip: false, drafts: [], worktreeExists: true,
-          })),
+          expect.objectContaining({ axis: 'DONE-NEEDS-ARTIFACT', endState: 'blocked', remoteTip: false, drafts: [], worktreeExists: true }),
+          expect.objectContaining({ axis: 'TOOLCAP', endState: 'budget', remoteTip: false, drafts: [], worktreeExists: true }),
         ]));
       }
     } finally {

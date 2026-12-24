@@ -170,13 +170,13 @@ describe('loop voice super grade — grok at its weekly cap', () => {
 
 // BRAIN-TIERS (#44031): an un-pinned voice follows its own role's grade. The grade route order
 // is checked independently above; agent.yaml must not bypass it with an OpenRouter override.
-test('un-pinned agents ride their assigned grade: review super, BRD high, COS apex', () => {
-  for (const id of ['review-loop', 'brd', 'steward-mail']) {
+test('un-pinned agents ride their assigned grade: BRD high, COS apex', () => {
+  for (const id of ['brd', 'steward-mail']) {
     const dir = join(REPO, 'graphs', 'loop-agents', id);
     const model = lintAgentYaml(readFileSync(join(dir, 'agent.yaml'), 'utf8'), dir).compiled?.voice.model;
     expect(model ?? null).toBeNull();
     const agent = id === 'steward-mail' ? 'cos' : id;
-    const grade = id === 'review-loop' ? 'super' : id === 'brd' ? 'brain-high' : 'apex';
+    const grade = id === 'brd' ? 'brain-high' : 'apex';
     const policy = loopVoicePolicy();
     const pick = agentVoiceSteps(agent, model ?? null, policy);
     expect(pick.grade).toBe(grade);

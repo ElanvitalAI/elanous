@@ -1,9 +1,9 @@
 // `elanous release critpath` — wires the existing release commands into scripts/release-loop/critpath.ts.
 // Nothing here reimplements publish or npm: prepare/publish/verify are release-cli's functions, npm is npm-publish-node.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { Command } from 'commander';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
@@ -208,8 +208,21 @@ export function registerReleaseCritpathCommand(release: Command, depsFactory: (l
       const dir = join(effectiveInstanceRoot(), 'release', o.version);
       try {
         const deps = await depsFactory(log);
+        // The rehearsal's remote prepare is next to its notes, outside its isolated CLI instance.
+        // A present but invalid manifest is checked by runCritpath, never silently rebuilt.
+        const adjacent = join(dirname(resolve(o.notesFile)), 'critpath-prepared');
+        let adjacentExists = false;
+        if (o.dryRun) {
+          try { statSync(join(adjacent, 'release.json')); adjacentExists = true; }
+          catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+        }
+        const preparedDir = o.dryRun ? process.env.ELANOUS_RELEASE_PREPARED_DIR : undefined;
+        if (preparedDir !== undefined) {
+          if (!preparedDir.trim()) throw new Error('Prepared release directory is empty');
+          statSync(join(preparedDir, 'release.json'));
+        }
         const r = await runCritpath({ version: o.version, notesFile: resolve(o.notesFile), cutCommit: o.cutCommit, branch: o.branch, waiveReason: o.waiveReason,
-          dryRun: o.dryRun, out: join(dir, 'critpath-prepared'), ledgerPath: join(dir, 'critpath.json') }, deps);
+          dryRun: o.dryRun, out: preparedDir ?? (adjacentExists ? adjacent : join(dir, 'critpath-prepared')), ledgerPath: join(dir, 'critpath.json') }, deps);
         if (o.json) process.stdout.write(`${JSON.stringify({ ok: r.status === 'done' || r.status === 'dry-run', ...r })}\n`);
         process.exitCode = r.exitCode;
       } catch (e) {

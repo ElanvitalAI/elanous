@@ -14,6 +14,7 @@ import type { LLMToolSpec } from '../llm/tool-spec.js';
 // gating). The wrapper's only added value is context bundling +
 // active-provider label resolution for the response envelope.
 
+import { toolFailure } from '../acp/tool-outcome.js';
 import type { DaemonSessionHistory } from '../boot/daemon-runtime.js';
 import { composeDaemonSystemPrompt } from '../boot/daemon-runtime.js';
 import type { DaemonToolSurface } from '../boot/daemon-tools/types.js';
@@ -216,7 +217,7 @@ async function runReplGoalLoop({
                     alt: `${call.name} result`,
                   });
                 }
-                input.onToolResultMeta?.({ id: call.id, name: call.name, ok: true });
+                input.onToolResultMeta?.({ id: call.id, name: call.name, ok: toolFailure(call.result) === null });
               } catch {
                 // Supplemental output callbacks must not interrupt the selected engine.
               }

@@ -115,6 +115,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(c0.candidates.length, 0);
       assert.deepEqual((c0.rosterBlocked ?? []).filter((r) => TOP.includes(r.id)).map((r) => r.id), TOP);
 
+      // a place on the roster is read whatever the priority says, in the roster's own order; a P2 cell without a place stays out
+      const low = await read({ boardList: () => [...fresh(['LOW-01'], { priority: 'P2' }), ...fresh(['LOW-02']), ...fresh(['LOW-03'], { priority: undefined }), ...fresh(['UNRANKED'], { priority: 'P2' }),
+        ...fresh(['TOP-1'], { predecessors: ['ROOT-1'] }), ...fresh(['ROOT-1'], { priority: 'P2' })] });
+      assert.deepEqual(low.candidates.map((c) => c.id), ['ROOT-1', 'LOW-01', 'LOW-02', 'LOW-03']);
+      assert.ok(!(low.rosterBlocked ?? []).some((r) => r.why.includes('priority')), JSON.stringify(low.rosterBlocked));
+      writeFileSync(ledgerPath, JSON.stringify({ goals: {}, batches: {}, pregates: {} }));
+
       // a predecessor whose work is on main holds nothing back while its cell is still yellow; another cell's commit, or a main log nobody could read, does
       const after = async (mainSubjectsRead: () => string[] | null) => { const c = await read({ mainSubjectsRead }); return TOP.filter((t) => c.candidates.some((x) => x.id === t)); };
       assert.deepEqual(await after(() => ['fix(x): the part is there (ROOT-1) (#7)', 'fix(x): another part (ROOT-22) (#8)']), ['TOP-1']);

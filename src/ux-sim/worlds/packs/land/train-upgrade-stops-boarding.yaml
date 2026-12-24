@@ -5,7 +5,17 @@ scenarios:
     module: src/ux-sim/sim-world/land/train-upgrade-stops-boarding.ts
   - id: UPGRADE-STOPS-BOARDING-PICK
     module: src/ux-sim/sim-world/land/train-upgrade-stops-boarding.ts
+  - id: UPGRADE-STOPS-BOARDING-HUNG
+    module: src/ux-sim/sim-world/land/train-upgrade-stops-boarding.ts
   - id: UPGRADE-STOPS-BOARDING-NEVER
     module: src/ux-sim/sim-world/land/train-upgrade-stops-boarding.ts
   - id: UPGRADE-STOPS-BOARDING-UNREADABLE
+    module: src/ux-sim/sim-world/land/train-upgrade-stops-boarding.ts
+  - id: UPGRADE-STOPS-BOARDING-LANDING
+    module: src/ux-sim/sim-world/land/train-upgrade-stops-boarding.ts
+  - id: UPGRADE-STOPS-BOARDING-LANDED
+    module: src/ux-sim/sim-world/land/train-upgrade-stops-boarding.ts
+  - id: UPGRADE-STOPS-BOARDING-SLOW
+    module: src/ux-sim/sim-world/land/train-upgrade-stops-boarding.ts
+  - id: UPGRADE-STOPS-BOARDING-VERIFY
     module: src/ux-sim/sim-world/land/train-upgrade-stops-boarding.ts

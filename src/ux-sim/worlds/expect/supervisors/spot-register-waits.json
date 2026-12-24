@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-REGISTER-WAITS": {
+      "expect": "green",
+      "reason": "A fully prepared spot is registered after a busy fleet ledger becomes available.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

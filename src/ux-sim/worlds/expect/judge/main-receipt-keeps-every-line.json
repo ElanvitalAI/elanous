@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/MAIN-RECEIPT-KEEPS-EVERY-LINE": {
+      "expect": "green",
+      "reason": "C1/C2/E1/U1: every landed line and own scene is checked through real git, desk jobs, two servers, receipt files, collection and judging.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

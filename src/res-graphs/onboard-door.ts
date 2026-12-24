@@ -27,6 +27,8 @@ import { fixedVm } from '../kit/resource-facts/sweep-hosts.js';
 import { workerHosts } from '../kit/resource-facts/route.js';
 import { readinessCurrent } from '../kit/host-readiness/index.js';
 import { writeHost } from '../resource-ledger/host-registry.js';
+import { prepareMachine } from './machine-prepare.js';
+import type { ReadyPort } from '../kit/spot-ready/index.js';
 import { catchupRetries, catchupRetryReason, STEP_TIMEOUT_MS } from './res-nodes.js';
 
 export type OnboardStep = 'detect' | 'sanitize' | 'catchup' | 'auth' | 'smoke' | 'register';
@@ -48,7 +50,7 @@ type ActResult = { status: number | null; stdout: string; stderr: string };
 
 export interface OnboardDeps {
   /** The one machine seam: default scripts/res/res-actuator.sh (env ELANOUS_RES_ACTUATOR replaces it in tests). */
-  actuate?: (step: string, host: string, leaseId: string) => ActResult;
+  actuate?: (step: string, host: string, leaseId: string) => ActResult | Promise<ActResult>;
   now?: () => Date;
   sourceTree?: (host: string) => CloudVmCheckResult;
   registryHealth?: (host: string, health: 'onboarding' | 'ready', reason: string) => void;
@@ -56,6 +58,7 @@ export interface OnboardDeps {
   registryRow?: (host: string, tags: readonly string[], reason: string) => void;
   registryLedgerPath?: string;
   policyFile?: string;
+  /** Writes one note on the server and reads it back. */ store?: (host: string) => Promise<string | null>;
 }
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -120,7 +123,7 @@ export function discoveredCatalogRow(host: string, detection: Detection, at: str
  * The production onboarding driver. `root` = the RES graph-state root (ready.json · burst-hosts.json live there);
  * `host` = a machine already running (person-plugged) — this driver NEVER powers a machine on (no `start` step, no budget).
  */
-export function onboardHost(root: string, target: string | undefined, input: { requester: string; reason: string }, deps: OnboardDeps = {}): OnboardOutcome {
+export async function onboardHost(root: string, target: string | undefined, input: { requester: string; reason: string }, deps: OnboardDeps = {}): Promise<OnboardOutcome> {
   const facts = resourceFacts({ fresh: true, ledgerPath: deps.registryLedgerPath, policyFile: deps.policyFile });
   const requested = target?.trim().toLowerCase();
   const workers = new Set(workerHosts({ facts }));
@@ -142,20 +145,16 @@ export function onboardHost(root: string, target: string | undefined, input: { r
     }
     return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? (r.error ? String(r.error) : '')) };
   });
-  const steps = onboardSteps(root, host, input, deps.now?.() ?? new Date(), process.env.ELANOUS_RES_SMOKE_PR, deps);
-  let next = steps.next();
-  while (!next.done) {
-    const request = next.value;
-    if (Array.isArray(request)) { next = steps.next(act(...request)); continue; }
-    if ('source' in request) {
-      try { next = steps.next(sourceResult((deps.sourceTree ?? (h => sanitizeSourceTree(h, 'linux')))(request.source))); }
-      catch (error) { next = steps.next({ status: 1, stdout: '', stderr: String(error) }); }
-      continue;
-    }
-    const error = request.register();
-    next = steps.next(error ? { status: 1, stdout: '', stderr: error } : { status: 0, stdout: '', stderr: '' });
-  }
-  return next.value;
+  if (!HOST_RE.test(host.toLowerCase())) return { outcome: 'incident', host, step: 'detect', rc: 2, reason: `host «${host}» is not a plain token (a-z0-9._-)` };
+  let last: StepStop | null = null;
+  const p = preparationSteps(root, host, input, { ...deps, actuate: async (...ask) => act(...ask), now: deps.now?.() ?? new Date(), smokePr: process.env.ELANOUS_RES_SMOKE_PR });
+  const step = (ask: () => Promise<StepStop | null>): ReadyPort => async () => (last = await ask())?.reason ?? null;
+  // The same unit a new spot goes through: a step that stops is put right and asked again before the server is refused.
+  const end = await prepareMachine(root, { host, kind: 'fixed', roles: ['gate', 'test'] }, { now: () => performance.now(), once: ['versions'],
+    steps: { detect: step(p.detect), source: step(p.source), versions: step(p.versions), logins: step(p.logins), check: step(p.check), register: step(p.register),
+      store: async () => { const why = await deps.store?.(host) ?? null; if (why) last = { step: 'smoke', rc: 1, reason: why }; return why; } },
+    record: row => receipt(root, { kind: 'spot-ready', ...row }, new Date()) });
+  return end.exit === 'ready' ? p.done() : p.incident(last ?? { step: 'register', rc: 1, reason: end.why });
 }
 
 /** The register step handed to the caller: runs the ledger writes, returns null or the failure reason. */
@@ -167,11 +166,16 @@ export async function onboardHostAsync(root: string, host: string, input: { requ
   opts: {
     actuate: (step: string, host: string, leaseId: string) => Promise<ActResult>;
     now: Date;
-    smokePr: string;
+    /** Absent = no test is run (test universe). */ smokePr?: string;
     spot?: boolean;
     commitRegister?: (detection: Detection, register: OnboardRegister) => Promise<void>;
   } & OnboardSafety): Promise<OnboardOutcome> {
-  const steps = onboardSteps(root, host, input, opts.now, opts.smokePr, opts, opts.spot);
+  return walk(onboardSteps(root, host, input, opts.now, opts.smokePr, opts, opts.spot), opts);
+}
+
+type AsyncDoor = Parameters<typeof onboardHostAsync>[3];
+/** Answers what the steps ask for, one after another. */
+async function walk<T>(steps: Generator<StepAsk, T, ActResult>, opts: AsyncDoor): Promise<T> {
   let next = steps.next();
   while (!next.done) {
     const request = next.value;
@@ -197,6 +201,18 @@ export async function onboardHostAsync(root: string, host: string, input: { requ
   return next.value;
 }
 
+/** The same steps one by one, for a graph that decides itself what follows a stop (graphs/units/spot-ready.yaml). */
+export function preparationSteps(root: string, host: string, input: { requester: string; reason: string }, opts: AsyncDoor) {
+  const p = preparation(root, host, input, opts.now, opts.smokePr, opts, opts.spot ?? input.requester === 'guardian-spot');
+  return {
+    detect: () => walk(p.detect(), opts), source: () => walk(p.sanitize(), opts), versions: () => walk(p.work('catchup'), opts),
+    logins: () => walk(p.work('auth'), opts), check: () => walk(p.work('smoke'), opts), register: () => walk(p.register(), opts),
+    detected: p.detected, incident: p.incident, done: p.done,
+    /** Its registry row counts again: one that was set aside meanwhile is not in the list the last check reads. */
+    readmit: p.readmit,
+  };
+}
+
 const sourceResult = (check: CloudVmCheckResult): ActResult => ({ status: 0, stdout: JSON.stringify(check), stderr: '' });
 
 /** The spot source-tree seams (GUARDIAN-SANITIZE-SOURCE-TREE) both drivers pass through. */
@@ -210,16 +226,21 @@ export function declaredPolicyTags(host: string, policyFile?: string): string[] 
   return Array.isArray(tags) ? tags.filter(t => typeof t === 'string' && !tagError(t, schema)) : [];
 }
 
-function* onboardSteps(root: string, host: string, input: { requester: string; reason: string }, now: Date,
-  smokePr: string | undefined, deps: OnboardSafety = {}, spot = input.requester === 'guardian-spot'):
-  Generator<[string, string, string] | { source: string } | { detection: Detection; register: OnboardRegister }, OnboardOutcome, ActResult> {
-  if (!HOST_RE.test(host.trim().toLowerCase())) return { outcome: 'incident', host, step: 'detect', rc: 2, reason: `host «${host}» is not a plain token (a-z0-9._-)` };
+type StepAsk = [string, string, string] | { source: string } | { detection: Detection; register: OnboardRegister };
+/** Why a step stopped. */
+export interface StepStop { readonly step: OnboardStep; readonly rc: number; readonly reason: string; readonly tail?: string }
+type StepRun = Generator<StepAsk, StepStop | null, ActResult>;
+
+/** One preparation of one machine, step by step. onboardHostAsync walks them in a row, spot-ready@1 one graph node each. */
+function preparation(root: string, host: string, input: { requester: string; reason: string }, now: Date,
+  smokePr: string | undefined, deps: OnboardSafety, spot: boolean) {
   const h = host.trim().toLowerCase();
   const runId = `onboard-${h}-${now.toISOString().replace(/[-:]/g, '').slice(0, 13)}`;
   const leaseId = runId;
   const steps: Array<{ step: OnboardStep; rc: 0; tail: string }> = [];
   let detection: Detection | null = null;
-  const incident = (step: OnboardStep, rc: number, reason: string, tail?: string): OnboardOutcome => {
+  const stop = (step: OnboardStep, rc: number, reason: string, tail?: string): StepStop => ({ step, rc, reason, ...(tail !== undefined ? { tail } : {}) });
+  const incident = ({ step, rc, reason, tail }: StepStop): OnboardOutcome => {
     markReady(root, h, 'failed', `onboard ${runId} · ${step} exit ${rc}: ${reason.slice(0, 300)}`, now);
     receipt(root, { kind: 'onboard-incident', host: h, runId, step, exit: rc, reason: reason.slice(0, 300) }, now);
     appendOnboardLedger(root, { host: h, at: now.toISOString(), outcome: 'incident', requester: input.requester, reason: input.reason, step, rc, ...(detection ? { detection } : {}) });
@@ -235,35 +256,42 @@ function* onboardSteps(root: string, host: string, input: { requester: string; r
     const result = writeHost({ op: 'add', host, by: 'GUARDIAN', health: 'ready', reason, ...(tags.length ? { addTags: [...tags] } : {}) }, { now, ledgerPath: deps.registryLedgerPath });
     if (result.result !== 'applied' && result.result !== 'noop') throw new Error(result.why);
   });
-  if (spot) {
-    try { registryHealth(h, 'onboarding', `source tree preparation ${runId}`); }
-    catch (e) { return incident('sanitize', 1, `registry onboarding failed: ${String(e)}`); }
-  }
+  const passed = (step: OnboardStep, tail: string) => { steps.push({ step, rc: 0, tail }); return null; };
+
   // 1. detect — one ssh round trip
-  const dRes = yield ['detect', h, leaseId];
-  if (dRes.status !== 0) return incident('detect', dRes.status ?? 1, dRes.stderr.trim() || dRes.stdout.trim().slice(0, 300) || 'detect failed', tailOf(dRes.stdout));
-  detection = parseDetection(dRes.stdout);
-  if (!detection) return incident('detect', 2, 'detect produced no readable {os,cpus,ramGiB,container} JSON', tailOf(dRes.stdout));
-  steps.push({ step: 'detect', rc: 0, tail: `${detection.os} · ${detection.cpus} cpu · ${detection.ramGiB} GiB · ${detection.container}${detection.wsl ? ' · wsl' : ''}` });
-  // 2. sanitize (stale /tmp · worktree prune · disk/mem gates)
-  const sRes = yield ['sanitize', h, leaseId];
-  if (sRes.status !== 0) return incident('sanitize', sRes.status ?? 1, sRes.stderr.trim() || tailOf(sRes.stdout) || 'sanitize failed', tailOf(sRes.stdout));
-  steps.push({ step: 'sanitize', rc: 0, tail: tailOf(sRes.stdout) });
-  if (spot) {
-    if (!detection.os.toLowerCase().startsWith('linux')) return incident('sanitize', 1, 'spot source tree requires Linux');
-    const sourced = yield { source: h };
-    try {
-      if (sourced.status !== 0) throw sourced.stderr;
-      const check = JSON.parse(sourced.stdout) as CloudVmCheckResult;
-      if (!check.ok) return incident('sanitize', 1, `source_tree_fresh: ${check.detail}`);
-      receipt(root, { kind: 'onboard-source-tree', host: h, runId, remediated: check.remediated, detail: check.detail }, now);
-    } catch (e) { return incident('sanitize', 1, `source_tree_fresh: ${String(e)}`); }
+  function* detect(): StepRun {
+    if (!HOST_RE.test(h)) return stop('detect', 2, `host «${host}» is not a plain token (a-z0-9._-)`);
+    if (spot) {
+      try { registryHealth(h, 'onboarding', `source tree preparation ${runId}`); }
+      catch (e) { return stop('sanitize', 1, `registry onboarding failed: ${String(e)}`); }
+    }
+    const r = yield ['detect', h, leaseId];
+    if (r.status !== 0) return stop('detect', r.status ?? 1, r.stderr.trim() || r.stdout.trim().slice(0, 300) || 'detect failed', tailOf(r.stdout));
+    detection = parseDetection(r.stdout);
+    if (!detection) return stop('detect', 2, 'detect produced no readable {os,cpus,ramGiB,container} JSON', tailOf(r.stdout));
+    return passed('detect', `${detection.os} · ${detection.cpus} cpu · ${detection.ramGiB} GiB · ${detection.container}${detection.wsl ? ' · wsl' : ''}`);
+  }
+  // 2. sanitize (stale /tmp · worktree prune · disk/mem gates), then the source tree of a spot
+  function* sanitize(): StepRun {
+    const r = yield ['sanitize', h, leaseId];
+    if (r.status !== 0) return stop('sanitize', r.status ?? 1, r.stderr.trim() || tailOf(r.stdout) || 'sanitize failed', tailOf(r.stdout));
+    if (spot) {
+      if (!detection?.os.toLowerCase().startsWith('linux')) return stop('sanitize', 1, 'spot source tree requires Linux');
+      const sourced = yield { source: h };
+      try {
+        if (sourced.status !== 0) throw sourced.stderr;
+        const check = JSON.parse(sourced.stdout) as CloudVmCheckResult;
+        if (!check.ok) return stop('sanitize', 1, `source_tree_fresh: ${check.detail}`);
+        receipt(root, { kind: 'onboard-source-tree', host: h, runId, remediated: check.remediated, detail: check.detail }, now);
+      } catch (e) { return stop('sanitize', 1, `source_tree_fresh: ${String(e)}`); }
+    }
+    return passed('sanitize', tailOf(r.stdout));
   }
   // 3. real work PASS — catchup (rail permit) → auth → smoke. A test universe may unset the smoke PR: the step
   //    is then recorded as skipped-in-test, not a silent pass (real runs always have a smoke PR via the actuator).
-  if (spot && !smokePr) return incident('smoke', 1, 'spot onboarding requires a real-work smoke target');
-  for (const name of ['catchup', 'auth', 'smoke'] as const) {
-    if (name === 'smoke' && !smokePr) { steps.push({ step: 'smoke', rc: 0, tail: 'no ELANOUS_RES_SMOKE_PR — smoke not run (test universe)' }); continue; }
+  function* work(name: 'catchup' | 'auth' | 'smoke'): StepRun {
+    if (spot && !smokePr) return stop('smoke', 1, 'spot onboarding requires a real-work smoke target');
+    if (name === 'smoke' && !smokePr) return passed('smoke', 'no ELANOUS_RES_SMOKE_PR — smoke not run (test universe)');
     let r = yield [name, h, leaseId];
     // ONBOARD-CATCHUP-DESIRED-CHURN: «desired changed before|during rail» · «rail exit N» (HQ-local) → a fresh catchup (capped) —
     // the next attempt reads the newest desired and the remote's own version first (READY «already current» when it is there)
@@ -273,19 +301,20 @@ function* onboardSteps(root: string, host: string, input: { requester: string; r
       receipt(root, { kind: 'onboard-catchup-retry', host: h, runId, attempt: retry + 1, why }, now);
       r = yield [name, h, leaseId];
     }
-    if (r.status !== 0) return incident(name, r.status ?? 1, r.stderr.trim() || tailOf(r.stdout) || `${name} failed`, tailOf(r.stdout));
+    if (r.status !== 0) return stop(name, r.status ?? 1, r.stderr.trim() || tailOf(r.stdout) || `${name} failed`, tailOf(r.stdout));
     if (spot && name === 'smoke') {
       let task: unknown;
       try { task = (JSON.parse(tailOf(r.stdout)) as { task?: unknown }).task; } catch { /* fail closed */ }
       if (typeof task !== 'string' || !/^SPOT_TASK sha=[0-9a-f]{40} secs=[0-9]+ rc=0$/u.test(task)) {
-        return incident('smoke', 1, 'real-task PASS receipt missing or invalid', tailOf(r.stdout));
+        return stop('smoke', 1, 'real-task PASS receipt missing or invalid', tailOf(r.stdout));
       }
     }
-    steps.push({ step: name, rc: 0, tail: tailOf(r.stdout) });
+    return passed(name, tailOf(r.stdout));
   }
   // 4. register — ready.json + BOARD.md + pregate pool + onboard ledger row (fail-closed: a throw leaves 'failed')
   let prepared = false;
-  const register: OnboardRegister = (prepareOnly = false) => {
+  const write: OnboardRegister = (prepareOnly = false) => {
+    if (!detection) return 'nothing was measured';
     try {
       if (prepareOnly) {
         registryHealth(h, 'ready', `source tree verified · awaiting readiness ${runId}`);
@@ -293,7 +322,7 @@ function* onboardSteps(root: string, host: string, input: { requester: string; r
         return null;
       }
       if (!spot) registryRow(h, declaredPolicyTags(h, deps.policyFile), `onboard passed ${runId}`);
-      markReady(root, h, 'ready', `onboard ${runId} · detect → sanitize → catchup → auth → smoke ok · ${detection.os}/${detection.cpus}c/${detection.ramGiB}G`, now);
+      markReady(root, h, 'ready', `onboard ${runId} · ${steps.map(s => s.step).join(' → ')} ok · ${detection.os}/${detection.cpus}c/${detection.ramGiB}G`, now);
       // registerBurstHost expects a lease row; onboarding synthesizes one (pregate pool membership only — no lease
       // lifecycle: the graph never starts/stops an onboarded machine, so no row is added to leases.json).
       const synthetic: Lease = { id: leaseId, host: h, ttlMin: 24 * 60, budgetUsd: null, reason: input.reason.slice(0, 200) || `onboard ${runId}`, requester: input.requester, state: 'active', requestedAt: now.toISOString(), startedAt: now.toISOString(), endsAt: new Date(now.getTime() + 24 * 60 * 60_000).toISOString() };
@@ -306,15 +335,27 @@ function* onboardSteps(root: string, host: string, input: { requester: string; r
       return `ledger write failed: ${e instanceof Error ? e.message : String(e)}`;
     }
   };
-  if (spot) {
-    // the spot caller publishes its world facts and runs `register` under its fleet lock (onboardHostAsync commitRegister)
-    const publication = yield { detection, register };
-    if (publication.status !== 0) return incident('register', 1, publication.stderr);
-  } else {
-    const error = register();
-    if (error) return incident('register', 1, error);
+  function* register(): StepRun {
+    if (!detection) return stop('register', 1, 'nothing was measured');
+    // the spot caller publishes its world facts and runs `write` under its fleet lock (onboardHostAsync commitRegister)
+    if (spot) { const r = yield { detection, register: write }; return r.status === 0 ? null : stop('register', 1, r.stderr); }
+    const error = write();
+    return error ? stop('register', 1, error) : null;
   }
-  return { outcome: 'registered', host: h, detection, receipt: { ready: true, board: true, pregatePool: true, catalog: true }, steps };
+  const done = (): OnboardOutcome => ({ outcome: 'registered', host: h, detection: detection!, receipt: { ready: true, board: true, pregatePool: true, catalog: true }, steps });
+  const readmit = () => registryHealth(h, 'onboarding', `prepared, not measured yet ${runId}`);
+  return { host: h, detect, sanitize, work, register, incident, done, readmit, detected: () => detection };
+}
+
+function* onboardSteps(root: string, host: string, input: { requester: string; reason: string }, now: Date,
+  smokePr: string | undefined, deps: OnboardSafety = {}, spot = input.requester === 'guardian-spot'): Generator<StepAsk, OnboardOutcome, ActResult> {
+  const p = preparation(root, host, input, now, smokePr, deps, spot);
+  if (!HOST_RE.test(p.host)) return { outcome: 'incident', host, step: 'detect', rc: 2, reason: `host «${host}» is not a plain token (a-z0-9._-)` };
+  for (const step of [p.detect, p.sanitize, () => p.work('catchup'), () => p.work('auth'), () => p.work('smoke'), p.register]) {
+    const stopped = yield* step();
+    if (stopped) return p.incident(stopped);
+  }
+  return p.done();
 }
 
 /** The human line for els/hosts.json (person-edited by contract — code prints it, never writes it). */

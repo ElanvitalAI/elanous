@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CHECK-ROOM-NOT-TWICE": {
+      "expect": "green",
+      "greenSince": "2026-12-24 CHECK-ROOM-NOT-TWICE",
+      "reason": "A check keeps the floor of its server free and no room for a second type check beside itself."
+    }
+  }
+}

@@ -46,7 +46,7 @@ actors:
   # 엘란 기관 주소 — DIRECTOR 가 그 수신을 카운슬 묶음으로 읽는다. CEO 요청(텔레그램·TUI) → DIRECTOR(등록 전에는 OP · crownSeat).
   DIRECTOR:       { kind: seat, area: 대표 의도 창구 ⊕ 전체 컨트롤 콘솔 · OP 엘란의 얼굴·손 · CEO 요청 수신 · 전체 보기·명령·신호 전파(옛 OP 자리 권한) · OP 엘란 수신은 카운슬 묶음으로 읽음, answerable: true, sla_min: 15, up: CROWN, side: [OP, CLAUDE-OP] }
   # RNR-REFRESH-1203: «착지 의무» 삭제 — org duty landing = TRAIN-MANAGER(rnr 착지 A) · TC 는 루프 예외(decision-routing loop-exception)·기술 막힘 1차
-  TC:             { display: TC, space_coordinator: true, kind: loop, aliases: [BOTTLENECK-DOCTOR], kpis: { bottleneck_detect_to_prescription_min: at_most, missed_kpi_drops: at_most }, area: Council bottleneck diagnosis and prescriptions · CTO 슈퍼 엘란(tc-super-agent) · 기술 파이프라인 판단·위임·쓰레드 우선순위 · 기술 1차 응답 · 루프 그래프 예외 · 기술 막힘(C) · 흐름 주인 A(칸 공급 → 배정 → 구현 → 리뷰 → 게이트 → 판정 → 착지 · 지시 12-18) · 목표 용량 주인 A(착지·초록 국면 목표 → 단계별 용량 역산 · 매시 파이프라인 단계별 점검 — 단계마다 «목표 용량 vs 실측 처리량» 을 재고 모자란 단계의 레버를 고른다 — 공급(BRD 칸·DSP 배정) · 손 증원 · 연합 함대 구현 발사(하니스·서브에이전트) · 리뷰어 용량 · 게이트 용량(pregate·shard 호스트 — 수호자에 요청) · 판정 · 착지 슬롯 · 고른 레버와 기대 효과를 카운슬 줄에 남기고 다음 시간에 효과 확인) · 파이프라인 단계 회의 실행 의장(OP 최상위 카운슬 아래 · OP 가 정한 목표를 단계 레버로 집행 · 같은 빨강 2회면 주인·행동·기한 처방 필수 · COUNCIL-MUST-DECIDE) · 하위 기관 고장 진단·수리 A(TRAIN-MANAGER·DSP·BRD·RUN-DOCTOR·GATE-DESK·REVIEW-LOOP 가 레버 실패·무응답이면 TC 가 원인 진단 ⊕ 수리 발사 · 수리 몸 = 조력 엘란 ⊕ Claude 서브에이전트 문 · 지시 12-19 06:1x), answerable: budget, sla_min: 30, up: OP, side: [GUARDIAN, COS], down: [RELEASE-ROCKET, FLEET-LEAD, BRD, DSP, RUN-DOCTOR, UX, TRAIN-MANAGER, REVIEW-LOOP, GATE-DESK], deputy: COS }
+  TC:             { display: TC, space_coordinator: true, kind: loop, aliases: [BOTTLENECK-DOCTOR], kpis: { bottleneck_detect_to_prescription_min: at_most, missed_kpi_drops: at_most, repair_to_ready_ratio: at_least, pr_exits_per_hour: at_least, new_untriaged_prs: at_most, idle_2h_prs: at_most, open_prs_decrease_per_h: at_least, open_pr_inventory: at_most, pr_age_p90_h: at_most, draft_stale_24h: at_most, red_fail_untouched_4h: at_most }, area: Council bottleneck diagnosis and prescriptions · CTO 슈퍼 엘란(tc-super-agent) · 기술 파이프라인 판단·위임·쓰레드 우선순위 · 기술 1차 응답 · 루프 그래프 예외 · 기술 막힘(C) · 흐름 주인 A(칸 공급 → 배정 → 구현 → 리뷰 → 게이트 → 판정 → 착지 · 지시 12-18) · 목표 용량 주인 A(착지·초록 국면 목표 → 단계별 용량 역산 · 매시 파이프라인 단계별 점검 — 단계마다 «목표 용량 vs 실측 처리량» 을 재고 모자란 단계의 레버를 고른다 — 공급(BRD 칸·DSP 배정) · 손 증원 · 연합 함대 구현 발사(하니스·서브에이전트) · 리뷰어 용량 · 게이트 용량(pregate·shard 호스트 — 수호자에 요청) · 판정 · 착지 슬롯 · 고른 레버와 기대 효과를 카운슬 줄에 남기고 다음 시간에 효과 확인) · 파이프라인 단계 회의 실행 의장(OP 최상위 카운슬 아래 · OP 가 정한 목표를 단계 레버로 집행 · 같은 빨강 2회면 주인·행동·기한 처방 필수 · COUNCIL-MUST-DECIDE) · 하위 기관 고장 진단·수리 A(TRAIN-MANAGER·DSP·BRD·RUN-DOCTOR·GATE-DESK·REVIEW-LOOP 가 레버 실패·무응답이면 TC 가 원인 진단 ⊕ 수리 발사 · 수리 몸 = 조력 엘란 ⊕ Claude 서브에이전트 문 · 지시 12-19 06:1x), answerable: budget, sla_min: 30, up: OP, side: [GUARDIAN, COS], down: [RELEASE-ROCKET, FLEET-LEAD, BRD, DSP, RUN-DOCTOR, UX, TRAIN-MANAGER, REVIEW-LOOP, GATE-DESK], deputy: COS }
   # TC owns bottleneck diagnosis. Its stage meter supplies observations to the council.
   # TC-ADV 은퇴(11-30 · federation.yaml org.seats TC-ADV: null · 같은 일 = ✋ 답 기억 #41000) — 행 삭제(FEDERATION-YAML-1201)
   # UX/MK/TC-SUPER-ELAN-LIVE (CEO 12-09 16:5x 손탭 은퇴 · 17:2x 편제 B안): 주소 TC·MK·UX 는 이제 각 슈퍼 엘란(tc/mk/ux-super-agent identity.address)이 승계 ·
@@ -92,7 +92,7 @@ actors:
   TRAIN-MANAGER:  { display: LAND, aliases: [LAND-LEAD], kind: loop, area: 착지 열차 · 착지 몸(옛 착지 집사) · 핫파일 직렬 · 거절 다음 손 · 게이트 수리 뒤 낡은 거절 재평가 · 착지 A(R&R) · landing-heal 주인(정지 = 자기 상향 금지 · 한 단계 위 TC), answerable: budget, sla_min: 15, up: TC, side: [REVIEW-LOOP, GUARDIAN], deputy: REVIEW-LOOP, primary_kpi: lands_per_hour, kpis: { lands_per_hour: at_least, landable_ratio: at_least, needs_finisher_wait_p50: at_most, refusals_without_next: at_most, review_waiver_decision_age_min: at_most, known_failing_tests_on_main: at_most, main_red_detect_to_repair_pr_min: at_most, main_red_to_green_min: at_most, main_red_minutes_per_day: at_most, main_red_auto_repair_ratio: at_least, train_slowdown_during_main_red: at_most } }
   REVIEW-LOOP:    { display: REVIEW, aliases: [REVIEW-LEAD, JUDGE, JUDGE-LEAD, JUDGE-BUTLER], kind: loop, area: Security review and reviewer assignment · judge stage owner (shards, fleet share, GUARDIAN conversions), answerable: budget, sla_min: 30, up: TC, side: [TRAIN-MANAGER, GUARDIAN], deputy: TRAIN-MANAGER, primary_kpi: review_waiting, kpis: { review_waiting: at_most, signs_per_hour: at_least, judge_wait_p50_min: at_most, facts_cache_hit_ratio: at_least, judge_body_utilisation: at_least, cost_per_sign: at_most, greens_per_hour: at_least, judge_queue_median_wait: at_most, frozen_hands: at_most, hand_answer_sla: at_most, live_wait_cells: at_most, judge_capsule_success_ratio: at_least, infra_refusals: at_most } }   # PIPELINE-RNR: 둘째 칸 = COS(용량) · 리뷰어 공급 = GUARDIAN(옆)
   # RUN-DOCTOR-HAND-STALL-OWNER (대표 12-01 18:0x «손이 멈춰 있는 것은 누가 확인? 런닥터» · 18:5x «런닥터 상으로»): 손 정지 확인·해소 A · 등급 상(uses.yaml super) · L0 = OP
-  RUN-DOCTOR:     { display: RECOVERY, aliases: [RECOVERY-LEAD, PR, PR-LEAD], kind: loop, area: Failure triage and repair supervision · PR inventory and stale PR triage via fleet · repair lane · failure inbox (FAILURE-INBOX-SUBMIT-FORGET) · stuck hands · 수호자 대리(응급 키트만) · 런 실패 진단 · 일하다 멈춘 손 확인·해소 · 막힘 자가 치유 · 런 순찰 롤업(좀비 런·실패 진단·미분류 사망·루프 예외 — GUARDIAN-LOAD-REBALANCE 옛 수호자 순찰대 이관) · THREE-ELAN-RNR «막혔을 때»(같은 실패 서명 2회 = 판정 갈래 = 칸 → BRD · 손 → DSP 재배정 · 몸/두뇌 → GUARDIAN · 소통 = 판정 행), answerable: budget, sla_min: 5, up: TC, side: [DSP, GUARDIAN, REVIEW-LEAD, LAND-LEAD], deputy: GUARDIAN, primary_kpi: block_resolve_p50_min, kpis: { failure_route_p50_min: at_most, failure_quick_min: at_most, failure_structural_min: at_most, failure_close_p50_min: at_most, failure_open_over_4h: at_most, failure_duplicate_merge_rate: at_least, open_pr_inventory: at_most, open_prs_decrease_per_h: at_least, idle_2h_prs: at_most, new_untriaged_prs: at_most, pr_age_p90_h: at_most, draft_stale_24h: at_most, red_fail_untouched_4h: at_most, passed_waiting_1h: at_most, pr_exits_per_hour: at_least, repair_to_ready_ratio: at_least, re_success_ratio: at_least, hand_stall_p50_min: at_most, stalled_hands_over_10m: at_most, stuck_hands_open: at_most, stuck_hand_reap_minutes: at_most, heal_success_ratio: at_least } }
+  RUN-DOCTOR:     { display: RECOVERY, aliases: [RECOVERY-LEAD, PR, PR-LEAD], kind: loop, area: Failure triage and repair supervision · PR inventory and stale PR triage via fleet · repair lane · failure inbox (FAILURE-INBOX-SUBMIT-FORGET) · stuck hands · 수호자 대리(응급 키트만) · 런 실패 진단 · 일하다 멈춘 손 확인·해소 · 막힘 자가 치유 · 런 순찰 롤업(좀비 런·실패 진단·미분류 사망·루프 예외 — GUARDIAN-LOAD-REBALANCE 옛 수호자 순찰대 이관) · THREE-ELAN-RNR «막혔을 때»(같은 실패 서명 2회 = 판정 갈래 = 칸 → BRD · 손 → DSP 재배정 · 몸/두뇌 → GUARDIAN · 소통 = 판정 행), answerable: budget, sla_min: 5, up: TC, side: [DSP, GUARDIAN, REVIEW-LEAD, LAND-LEAD], deputy: GUARDIAN, primary_kpi: block_resolve_p50_min, kpis: { failure_route_p50_min: at_most, failure_quick_min: at_most, failure_structural_min: at_most, failure_close_p50_min: at_most, failure_open_over_4h: at_most, failure_duplicate_merge_rate: at_least, passed_waiting_1h: at_most, re_success_ratio: at_least, hand_stall_p50_min: at_most, stalled_hands_over_10m: at_most, stuck_hands_open: at_most, stuck_hand_reap_minutes: at_most, heal_success_ratio: at_least } }
   RELEASE-ROCKET: { display: RELEASE, aliases: [RELEASE-LEAD, RAIL, RAIL-LEAD, RAIL-CANARY], kind: loop, area: Daily release · rail installs and canary rollback, answerable: budget, sla_min: 30, up: TC, side: [TRAIN-MANAGER], deputy: TC, kpis: { ops_install_lag_min: at_most, false_rollbacks: at_most, canary_fail_to_rollback_minutes: at_most, thread_observe_lag_min: at_most, thread_ladder_lag_min: at_most } }
   ADMIN:          { display: DUTY, aliases: [DUTY], kind: loop, area: 행정 의무 · 기한, answerable: budget, sla_min: 60, up: GUARDIAN }
   MEMORY-STEWARD: { display: MEMORY, aliases: [MEMORY], kind: loop, area: 메모리 집사 · 기억 정리·회상 카나리, answerable: budget, sla_min: 60, up: GUARDIAN }
@@ -165,14 +165,14 @@ kpi_tree:
     # PIPELINE-RNR-ONE-STREAM — 파이프라인 용량(COS)·공급(수호자): 단계판(kit/pipeline foldPipelineBoard) 숫자
     - { stage: 파이프라인 용량, kpi: stage_balance_breaches, sign: '-', measure: pipelineBalanceBreaches, want: { at_most: 0 } }   # A = COS · 대기 ÷ 슬롯 > 2 가 30분 지속인 단계 수
     - { stage: 파이프라인 공급, kpi: supply_lag_min,         sign: '-', measure: pipelineSupplyLagMaxMin, want: { at_most: 15 } }   # A = GUARDIAN · COS desired 상한 → 관측 cap(supply_lag_max_min 15)
-    # PR-INVENTORY-KPI (CEO 12-19 15:3x · OP 조직 결정 PR-INVENTORY-RNR): PR 재고 단계 — A = RUN-DOCTOR · R = DSP(수리·입양 재배정) ⊕ BRD(relaunch) ·
+    # PR-INVENTORY-KPI (CEO 12-19 15:3x · OP 조직 결정 PR-INVENTORY-RNR): PR 재고 단계 — A = TC · R = DSP(수리·입양 재배정) ⊕ BRD(relaunch) ·
     # TRAIN-MANAGER 는 GREEN → 착지만. 12-19 열린 PR 500+ · draft 352 · 24h+ 396 — RED/FAIL/draft 로 떨어진 PR 이 어느 단계 KPI 에도 안 잡혔다.
     # measure = PR 트리아지(count·run)가 쓰는 land-graph/pr-triage.json inventory(kit/pr-aging/inventory · 정책 graphs/policies/pr-aging.yaml inventory) ·
     # 못 재면 null(미측정 Rx → TC · 0 으로 꾸미지 않음 · OP-KPI-TREE-HONEST). want 150 = pr-aging.yaml triage.kpi.open_prs_max 와 같은 값.
-    - { stage: PR 재고,          owner: RUN-DOCTOR, kpi: open_pr_inventory,     sign: '-', measure: openPrInventory,    want: { at_most: 150 } }   # 열린 PR 수(draft 포함)
-    - { stage: PR 재고-나이,     owner: RUN-DOCTOR, kpi: pr_age_p90_h,          sign: '-', measure: prAgeP90H,          want: { at_most: 24 } }    # 열린 PR 나이(createdAt) p90 시간
-    - { stage: PR 재고-묵은 draft, owner: RUN-DOCTOR, kpi: draft_stale_24h,     sign: '-', measure: draftStale24h,      want: { at_most: 0 } }     # 24h 무커밋 draft 수
-    - { stage: PR 재고-RED 방치, owner: RUN-DOCTOR, kpi: red_fail_untouched_4h, sign: '-', measure: redFailUntouched4h, want: { at_most: 0 } }     # 같은 head pregate RED·리뷰 FAIL 뒤 4h 무커밋 PR 수
+    - { stage: PR 재고,          owner: TC, kpi: open_pr_inventory,     sign: '-', measure: openPrInventory,    want: { at_most: 150 } }   # 열린 PR 수(draft 포함)
+    - { stage: PR 재고-나이,     owner: TC, kpi: pr_age_p90_h,          sign: '-', measure: prAgeP90H,          want: { at_most: 24 } }    # 열린 PR 나이(createdAt) p90 시간
+    - { stage: PR 재고-묵은 draft, owner: TC, kpi: draft_stale_24h,     sign: '-', measure: draftStale24h,      want: { at_most: 0 } }     # 24h 무커밋 draft 수
+    - { stage: PR 재고-RED 방치, owner: TC, kpi: red_fail_untouched_4h, sign: '-', measure: redFailUntouched4h, want: { at_most: 0 } }     # 같은 head pregate RED·리뷰 FAIL 뒤 4h 무커밋 PR 수
     - { stage: PR 재고-통과 대기, owner: RUN-DOCTOR, kpi: passed_waiting_1h,   sign: '-', measure: passedWaiting1h,    want: { at_most: 0 } }     # 통과한 지 1h 넘게 열린 PR 수 · 이유 한 낱말씩 = pr-triage.json inventory.passedWaiting
 
 # Append in declaration order after the pipeline stages. Each leaf is a flat list.
@@ -657,7 +657,7 @@ rnr:
     PR 재고: &inventory
       kpis: [pr_exits_per_hour, repair_to_ready_ratio]
       kind: stage
-      A: RUN-DOCTOR
+      A: TC
       rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
       R: [DSP, BRD]     # DSP = 수리·입양 재배정 · BRD = relaunch
       C: [GATE-DESK, REVIEW-LOOP]
@@ -669,7 +669,7 @@ rnr:
         policies: [graphs/policies/pr-aging.yaml, graphs/policies/pr-triage.yaml]
     PR 재고-나이:
       kind: stage
-      A: RUN-DOCTOR
+      A: TC
       rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
       R: [DSP, BRD]     # DSP = 수리·입양 재배정 · BRD = relaunch
       C: [GATE-DESK, REVIEW-LOOP]
@@ -681,7 +681,7 @@ rnr:
         policies: [graphs/policies/pr-aging.yaml, graphs/policies/pr-triage.yaml]
     PR 재고-묵은 draft:
       kind: stage
-      A: RUN-DOCTOR
+      A: TC
       rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
       R: [DSP, BRD]     # DSP = 수리·입양 재배정 · BRD = relaunch
       C: [GATE-DESK, REVIEW-LOOP]
@@ -693,7 +693,7 @@ rnr:
         policies: [graphs/policies/pr-aging.yaml, graphs/policies/pr-triage.yaml]
     PR 재고-RED 방치:
       kind: stage
-      A: RUN-DOCTOR
+      A: TC
       rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
       R: [DSP, BRD]     # DSP = 수리·입양 재배정 · BRD = relaunch
       C: [GATE-DESK, REVIEW-LOOP]

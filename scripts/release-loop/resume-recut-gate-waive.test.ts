@@ -240,8 +240,10 @@ test('real process: release resume --dry-run prints the carried sweep, and refus
     const sha256 = (file: string) => createHash('sha256').update(readFileSync(join(repo, 'graphs', 'release', file))).digest('hex');
     const graphSnapshot = { graphSha: sha256('release-loop.yaml'), recipesSha: sha256('recipes.yaml') };
     git(repo, 'init', '-q', '-b', 'release/0.2.19');
+    // CLI startup writes local diagnostic logs when this fixture is nested in a checkout.
+    writeFileSync(join(repo, '.gitignore'), '/log/\n');
     writeFileSync(join(repo, 'cut.txt'), 'cut\n');
-    git(repo, 'add', 'cut.txt', 'graphs/release');
+    git(repo, 'add', '.gitignore', 'cut.txt', 'graphs/release');
     git(repo, 'commit', '-q', '-m', 'release cut');
     const priorCut = git(repo, 'rev-parse', 'HEAD');
     writeFileSync(join(repo, 'skills.md'), '---\nname: fix\n---\n');

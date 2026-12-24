@@ -533,7 +533,8 @@ export function graphSubagentDoor(dispatch: AgentDispatch, grok: import('../llm/
     const diagnostics = [join(req.artifactsDir, `watchdog-${randomUUID()}`)];
     try {
       controller.signal.throwIfAborted();
-      const budget = subagentTimeoutBudget(req.verb ?? (req.focusedTest ? 'verify' : undefined), req.size);
+      const profile = subagentTimeoutBudget(req.verb ?? (req.focusedTest ? 'verify' : undefined), req.size);
+      const budget = { ...profile, wallMs: Math.min(profile.wallMs, req.timeoutMs) };
       const stopped = new Promise<never>((_, reject) => {
         const onAbort = () => reject(controller.signal.reason);
         controller.signal.addEventListener('abort', onAbort, { once: true });

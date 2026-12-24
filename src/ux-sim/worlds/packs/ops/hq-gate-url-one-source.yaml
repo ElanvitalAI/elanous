@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HQ-GATE-URL-ONE-SOURCE
+    module: src/ux-sim/sim-world/ops/hq-gate-url-one-source.ts

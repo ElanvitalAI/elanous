@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RED-SCENES-JUDGE-SIGNS-REST-C1": {
+      "expect": "green",
+      "greenSince": "RED-SCENES-JUDGE-SIGNS-REST-C1",
+      "reason": "Required scene receipts must be green and present."
+    }
+  }
+}

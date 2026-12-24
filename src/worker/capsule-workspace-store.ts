@@ -7,6 +7,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
+import { seenPath } from '../kit/reap/seen-path.js';
 import { openPrescription, prescriptionFile, readPrescriptions } from '../kit/mail-door/cos-prescriptions.js';
 import { logDiagnostic } from '../mss/logging/diagnostic-sink.js';
 import { salvageCapsuleWorktree } from './fleet-child-harness-worktree.js';
@@ -77,7 +78,7 @@ function activeProcessCwds(): Set<string> | null {
     const r = spawnSync('lsof', ['-a', '-d', 'cwd', '-Fn'], { encoding: 'utf8', timeout: 5000 });
     if (r.error || !r.stdout) return null;
     let pid = 0;
-    for (const l of r.stdout.split('\n')) { if (l.startsWith('p')) pid = Number(l.slice(1)); else if (l.startsWith('n') && pid && pid !== process.pid) out.add(canonicalPath(l.slice(1))); }
+    for (const l of r.stdout.split('\n')) { if (l.startsWith('p')) pid = Number(l.slice(1)); else if (l.startsWith('n') && pid && pid !== process.pid) out.add(seenPath(l.slice(1))); }
     return out;
   }
   return null;

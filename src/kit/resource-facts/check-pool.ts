@@ -12,9 +12,6 @@ import type { HostFact } from './types.js';
 export const SHARE_OPS_KEY = 'land-train.yaml#system_share_pct';
 export const CHECK_POOL_OPS_KEY = 'land-train.yaml#check_pool_hosts';
 
-/** The desk counts every minute; a count older than this says nothing about now. */
-const FRESH_MS = 600_000; // not-policy: ten missed counts
-
 export function parseCheckPoolHosts(raw: unknown): string[] {
   if (typeof raw !== 'string') return [];
   const trimmed = raw.trim();
@@ -135,21 +132,50 @@ export function movedGateHostSet(
   return new Set(computed.map((h) => h.toLowerCase()));
 }
 
-/** DESK-SHARES-CHECK-SERVERS: the moved servers the other checks must leave alone now — one for each landing check that waits or runs, and one
- *  more for the next. The rest take whatever check waits. 12-23 20:03: at share 100 all 31 had moved, no landing check waited, and 179 other
- *  checks stood still for an hour and a half. How much waits is the desk's own last count; without a fresh one all moved servers stay barred. */
-export function barredGateHostSet(hosts: readonly PoolHostCandidate[], opts: { stateRoot?: string; nowMs?: number } = {}): Set<string> {
-  const moved = movedGateHostSet(hosts, opts);
-  if (!moved.size) return moved;
-  const wanted = landingChecksNow(opts.stateRoot ?? elanousStateRoot(), opts.nowMs ?? Date.now());
-  return wanted === null ? moved : new Set([...moved].slice(0, Math.ceil(wanted) + 1)); // not-policy: the one for the next landing check
+/** One lane of the desk's own last count (last-scale.json). `hosts` = for each server of the lane, the checks it runs now and the ones it can still take. */
+interface LaneCount { lane: string; jobKind?: string; queued: number; running: number; capRoom?: number | null; hosts?: Record<string, { running: number; free: number }> }
+
+/** DESK-SHARES-CHECK-SERVERS · RECEIPTS-KEEP-A-SERVER: how the moved servers are split between the landing checks and the other checks.
+ *  12-24 02:49Z: share 100, 28 landing checks waited or ran, one server was kept for each, so all 15 were barred: 74 receipts stood still for
+ *  two hours while the running checks sat on 9 servers.
+ *  Kept for landing = checks that run or may start now ÷ what one server takes, rounded up, + 1; servers that run a landing check first; the others keep 2 usable ones while they wait.
+ *  An old count still decides (the last one known). Without any count half of the servers is kept, never all of them. */
+function splitMoved(hosts: readonly PoolHostCandidate[], opts: { stateRoot?: string; nowMs?: number }): { moved: Set<string>; kept: Set<string>; othersWait: boolean } {
+  const moved = movedGateHostSet(hosts, opts), all = [...moved];
+  if (!all.length) return { moved, kept: moved, othersWait: false };
+  const lanes = lastCounts(opts.stateRoot ?? elanousStateRoot());
+  const landing = lanes?.find(l => l.lane === 'cheap-check' && !l.jobKind && Number.isFinite(l.queued + l.running));
+  if (!landing) return { moved, kept: new Set(all.slice(0, Math.ceil(all.length / 2))), othersWait: false }; // not-policy: half, as the rule says
+  const others = lanes!.find(l => l.lane === 'pregate' && !l.jobKind), othersWait = (others?.queued ?? 0) > 0;
+  const seenOn = (l: LaneCount | undefined) => new Map(Object.entries(l?.hosts ?? {}).filter(([, n]) => n.running + n.free > 0).map(([h, n]) => [h.toLowerCase(), n]));
+  const on = seenOn(landing), onOthers = seenOn(others);
+  // A server that neither lane can use now counts for nobody: two servers left to the others must be two that take a check.
+  const usable = all.filter(h => on.has(h) || onOthers.has(h)), pool = usable.length ? usable : all;
+  const serving = pool.flatMap(h => { const n = on.get(h); return n ? [n.running + n.free] : []; });
+  const perServer = serving.length ? serving.reduce((a, b) => a + b, 0) / serving.length : 1;
+  // Not the length of the line but what may start now: 12-24 02:52Z the line jumped to 113 for a lane that runs 16 at once.
+  const mayRun = Math.min(landing.queued + landing.running, landing.running + (landing.capRoom ?? Infinity));
+  const want = Math.ceil(mayRun / perServer) + 1; // not-policy: the one for the next landing check
+  const most = othersWait ? Math.max(1, pool.length - 2) : all.length; // not-policy: two servers stay with the checks that wait
+  const rank = (h: string) => (on.get(h)?.running ?? 0) > 0 ? 0 : usable.includes(h) ? 1 : 2;
+  const order = [...all].sort((a, b) => rank(a) - rank(b));
+  return { moved, kept: new Set(order.slice(0, Math.min(want, most))), othersWait };
 }
 
-function landingChecksNow(stateRoot: string, nowMs: number): number | null {
+/** The moved servers that the other checks must leave alone now. */
+export function barredGateHostSet(hosts: readonly PoolHostCandidate[], opts: { stateRoot?: string; nowMs?: number } = {}): Set<string> {
+  return splitMoved(hosts, opts).kept;
+}
+
+/** The moved servers that take landing checks now: all of them, less the ones left to other checks that wait (a server never runs both). */
+export function landingGateHostSet(hosts: readonly PoolHostCandidate[], opts: { stateRoot?: string; nowMs?: number } = {}): Set<string> {
+  const { moved, kept, othersWait } = splitMoved(hosts, opts);
+  return othersWait ? kept : moved;
+}
+
+function lastCounts(stateRoot: string): LaneCount[] | null {
   try {
-    const scale = JSON.parse(readFileSync(join(stateRoot, 'gate-desk', 'last-scale.json'), 'utf8')) as { at: string; lanes: { lane: string; jobKind?: string; queued: number; running: number }[] };
-    const age = nowMs - Date.parse(scale.at), lane = scale.lanes.find(l => l.lane === 'cheap-check' && !l.jobKind);
-    const n = lane ? lane.queued + lane.running : NaN;
-    return age < FRESH_MS && Number.isFinite(n) ? n : null;
+    const scale = JSON.parse(readFileSync(join(stateRoot, 'gate-desk', 'last-scale.json'), 'utf8')) as { lanes?: LaneCount[] };
+    return Array.isArray(scale.lanes) ? scale.lanes : null;
   } catch { return null; }
 }

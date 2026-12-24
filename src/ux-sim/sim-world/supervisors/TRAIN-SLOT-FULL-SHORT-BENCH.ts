@@ -1,4 +1,4 @@
-import { simWorldScenarios as landed } from '../land/slot-full-short-bench.js';
+import { rowRed, simWorldScenarios as landed } from '../land/slot-full-short-bench.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 // C1 names seven land scenes, not merely whichever subset happens to be registered.
@@ -12,7 +12,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     async run(ctx) {
       const ids = landed.map(scenario => scenario.id);
       if (ids.length !== expected.length || expected.some(id => !ids.includes(id)))
-        return simWorldFailure(`C1 requires all seven land scenes: got ${ids.join(', ')}`);
+        return simWorldFailure(`C1 has the wrong land scenes: expected ${expected.join(', ')}, observed ${ids.join(', ')}.`);
+      for (const row of ['E1-MEMORY', 'E1-UNSAID', 'U1'] as const) {
+        const red = await rowRed(row);
+        if (red) return simWorldFailure(red);
+      }
       for (const scenario of landed) {
         const result = await scenario.run(ctx);
         if (!result.ok) return result;

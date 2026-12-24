@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-53447-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The actual tools/list regression test rejects a hard-coded count when the response changes."
+    }
+  }
+}

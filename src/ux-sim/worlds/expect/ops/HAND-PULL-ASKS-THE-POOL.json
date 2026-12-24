@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HAND-PULL-ASKS-THE-POOL": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A hand's pull respects active_pool while preserving held work and unknown-model fail-open."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CRED-RECIPES": {
+      "expect": "green",
+      "greenSince": "0.4.23 CRED-RECIPES",
+      "reason": "Four setup recipes (grok, Tailscale, GitHub, codex) each store their service value only in the user config directory, and git tracks zero service values."
+    }
+  }
+}

@@ -22,7 +22,7 @@ export function readBunPin(root: string, read: (path: string) => string = (path)
 export function registerDoctorEntry(program: Command, deps: Pick<DoctorCliDeps, 'env' | 'out' | 'setExitCode' | 'platform' | 'arch' | 'repositoryRoot' | 'remedyDeps'> = {}) {
   const out = deps.out ?? { log: (value: string) => writeStdoutJson(`${value}\n`) };
   const setExitCode = deps.setExitCode ?? ((code: number) => { process.exitCode = code; });
-  const doctor = program.command('doctor').helpCommand(false)
+  const doctor = program.command('doctor').helpCommand(true)
     .description('Reports whether credentials resolve and where each resolution comes from')
     .option('--json', 'structured output');
   const nodeModules = doctor.command('node-modules')

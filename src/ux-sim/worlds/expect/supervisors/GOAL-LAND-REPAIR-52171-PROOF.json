@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52171-PROOF": {
+      "expect": "green",
+      "reason": "An idle agent draft with only elanous:keep, proof and same-head GREEN is readied; unknown age stays kept.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

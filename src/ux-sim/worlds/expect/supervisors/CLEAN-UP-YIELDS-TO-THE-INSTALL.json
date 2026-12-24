@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLEAN-UP-YIELDS-TO-THE-INSTALL": {
+      "expect": "green",
+      "reason": "Slow cleanup yields to installs and a killed worker leaves recoverable deletion names.",
+      "greenSince": "2026-12-24 CLEAN-UP-YIELDS-TO-THE-INSTALL"
+    }
+  }
+}

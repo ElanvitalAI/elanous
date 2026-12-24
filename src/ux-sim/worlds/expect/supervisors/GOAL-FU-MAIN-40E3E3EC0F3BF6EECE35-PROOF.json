@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-40E3E3EC0F3BF6EECE35-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-40E3E3EC0F3BF6EECE35",
+      "reason": "The gate stops without execution and the conductor retries and harvests a simulated repair."
+    }
+  }
+}

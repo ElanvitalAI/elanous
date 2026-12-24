@@ -20,6 +20,7 @@ export type OverlayNodeState = 'waiting' | 'running' | 'done' | 'rework' | 'need
 
 /** The run ledger as the overlay reads it (the step projection ⊕ facts the ledger recorded beside it). */
 export interface RunOverlayLedger {
+  readonly graphWarnings?: readonly { readonly path: string; readonly message: string }[];
   readonly runId: string;
   readonly graphId?: string | null;
   /** The graph version the run was pinned to (`RunStepProjection.graph.version`). */
@@ -30,6 +31,7 @@ export interface RunOverlayLedger {
   readonly steps: readonly RunStep[];
   /** Map nodes: the map evidence the node recorded (`doneCount` / `totalItems`). */
   readonly maps?: Readonly<Record<string, { readonly done: number; readonly total: number }>>;
+  readonly roads?: Readonly<Record<string, { readonly road: 'api' | 'browser' | 'screen'; readonly reason: string }>>;
   /** Organ nodes: node id → the stage `foldStage` folded from that organ's organ-event@1 lines (the run's end). */
   readonly organs?: Readonly<Record<string, StageState>>;
   /** Replay: the organ's stage folded up to a ledger seq (the caller folds the organ's own lines by time) — without it a
@@ -70,6 +72,7 @@ export interface OrganBadge {
 }
 
 export interface NodeBadge {
+  readonly road?: { readonly road: 'api' | 'browser' | 'screen'; readonly reason: string };
   readonly node: string;
   readonly state: OverlayNodeState;
   readonly visits: number;
@@ -209,7 +212,7 @@ export function runOverlay(ledger: RunOverlayLedger, opts: { currentVersion?: st
     const map = ledger.maps?.[node] ?? null;
     const stage = whole ? ledger.organs?.[node] : ledger.organAt?.(node, upto) ?? undefined;
     nodes[node] = {
-      node, state, visits: m?.visits ?? 0, retries: m?.retries ?? 0, revisits: Math.max(0, (m?.visits ?? 0) - 1), outcome: m?.outcome ?? null,
+      node, state, ...(whole && ledger.roads?.[node] ? { road: ledger.roads[node] } : {}), visits: m?.visits ?? 0, retries: m?.retries ?? 0, revisits: Math.max(0, (m?.visits ?? 0) - 1), outcome: m?.outcome ?? null,
       enteredAt: m?.enteredAt ?? null, map: map && whole ? { done: map.done, total: map.total } : null,
       appended: appendedBy.get(node) ?? null, organ: stage ? organBadge(stage) : null, skippedReason: m?.skipped ?? null,
       seq: m?.seq ?? appendedBy.get(node)?.seq ?? 0,

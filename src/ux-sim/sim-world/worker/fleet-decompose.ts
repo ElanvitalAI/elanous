@@ -274,9 +274,9 @@ async function smallSkipsDecomposeScene(ctx: SimWorldScenarioContext): Promise<O
 /** a goal listing 4 NEW files (> as is bound) with a big title → decompose → the plan names those new files → verify accepts →
  *  two sub-cells run. Before 12-06 every such plan was rejected «does not exist and neither does src/sim/browser/». */
 async function bigNewFilesSplitScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
-  const files = ['src/sim/browser/a.ts', 'src/sim/browser/a.sim.test.ts', 'src/sim/browser/b.ts', 'src/sim/browser/b.sim.test.ts'];
+  const files = ['src/sim/browser/a.ts', 'src/sim/browser/b.ts', 'src/sim/browser/c.ts', 'src/sim/browser/d.ts'];
   const goal: DecomposeGoal = { id: 'BSIM-PAIR', cellId: 'BSIM-PAIR', files, goal: 'BSIM-PAIR — two browser devices — a, b, c, d, e\n\nDone-when (cell): both sim tests pass' };
-  const plan = { subcells: [sub('BSIM-PAIR-1', files.slice(0, 2)), sub('BSIM-PAIR-2', ['src/sim/browser/b.ts', 'src/sim/browser/c.ts'], ['BSIM-PAIR-1'])] };
+  const plan = { subcells: [sub('BSIM-PAIR-1', files.slice(0, 2)), sub('BSIM-PAIR-2', files.slice(2), ['BSIM-PAIR-1'])] };
   return inWorld({ plans: [plan], random: ctx.random }, goal, (w, out) => first(
     same('terminal', out.terminal, 'decomposed'),
     same('path', out.path, ['size', 'route', 'scout', 'decompose', 'verify-plan', 'register', 'fan-out', 'final-verify', 'decomposed']),

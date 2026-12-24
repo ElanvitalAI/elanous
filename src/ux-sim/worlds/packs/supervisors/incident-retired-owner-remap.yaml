@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: INCIDENT-RETIRED-OWNER-REMAP
+    module: src/ux-sim/sim-world/supervisors/incident-retired-owner-remap.ts

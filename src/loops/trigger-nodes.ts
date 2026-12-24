@@ -55,6 +55,7 @@ import { classifyTurns, turnOutcomeLines } from './op-turn-outcome.js';
 import { enforcePaths, enforceRetroLines } from './op-turn-enforce.js';
 import { readPulseState } from './op-pulse.js';
 import { retroHourStamp, shouldWriteHourlyRetro } from './op-rhythm-one-pulse.js';
+import { startedHere } from '../version/node-script.js';
 
 interface NodeContext { graphId?: string; runId?: string; input?: Partial<TriggerRunInput>; nodeInput?: Record<string, unknown> }
 
@@ -653,7 +654,7 @@ export async function hqStandbyDrill(ctx: NodeContext, deps: { now?: Date; io?: 
     ...(r.result === 'OK' ? {} : { error: `standby switch drill FAIL · ${r.row}` }) };
 }
 
-if (import.meta.main) {
+if (startedHere(import.meta)) {
   const command = process.argv[2];
   try {
     const ctx = readContext();

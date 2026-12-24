@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-PORT-SWITCH": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Partial prerequisites: publishing refuses corrupt snapshots and active stores, and inventory fails on an invalid graph. Suite-gated bulk switch and rollback are not covered."
+    }
+  }
+}

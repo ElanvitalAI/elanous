@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import { judgeSimWorldScenario, lookupSimWorldExpectation, resolveSimWorldExpectation, SIM_WORLD_RED_VERDICTS } from '../expect.js';
 import { readSimWorldExpectTable } from '../expect-load.js';
+import { runSimWorlds } from '../kernel.js';
 import { loadSimWorldPack } from '../pack-loader.js';
 import { simWorldFailure, type SimWorldExpectTable, type SimWorldScenario } from '../types.js';
 import { DEFAULT_SIM_WORLD_PACK_ROOT } from '../world-registry.js';
@@ -79,6 +81,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     cpSync(join(source, 'worker.json'), join(target, 'worker.json'));
     cpSync(join(source, 'worker'), join(target, 'worker'), { recursive: true });
     const table = load();
+    // Exact pre-#48388 snapshots, independently extracted from b7bd281a11cc^.
+    const historic = JSON.parse(readFileSync(join(import.meta.dir, 'HOT-FILE-SPLIT-WORKER-711844-original.json'), 'utf8')) as SimWorldExpectTable;
+    const oldPack = parseYaml(readFileSync(join(import.meta.dir, 'HOT-FILE-SPLIT-WORKER-711844-original-pack.yaml'), 'utf8')) as { scenarios: { id: string }[] };
+    const oldReaders = new Set(oldPack.scenarios.map(row => row.id));
+    for (const [key, expected] of Object.entries(historic.entries)) {
+      const id = key.slice('worker/'.length);
+      if (!key.startsWith('worker/') || !oldReaders.has(id)) return simWorldFailure(`Historical ${key}: expected an original worker pack reader, observed none`);
+      if (!registered.has(id)) return simWorldFailure(`Historical ${key}: expected a current worker pack reader, observed none`);
+      const found = lookupSimWorldExpectation(table, 'worker', id, ctx.engine);
+      const fields = (row: typeof expected) => [row.expect, row.reason, row.greenSince, row.redReason];
+      if (!found || found.key !== key || JSON.stringify(fields(found.entry)) !== JSON.stringify(fields(expected))) {
+        return simWorldFailure(`Historical ${key}: expected ${JSON.stringify(fields(expected))}, observed ${JSON.stringify(found && fields(found.entry))}`);
+      }
+    }
     const rows = [];
     for (const id of Object.values(original).flat().sort()) {
       const found = lookupSimWorldExpectation(table, 'worker', id, ctx.engine);
@@ -91,6 +107,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (rows.length !== 66 || digest !== beforeSplit) return simWorldFailure('Original worker expectations changed');
 
     const moved = 'WORKER-WIRE-ACCEPT';
+    const runMoved = (runId: string) => runSimWorlds({
+      worldId: 'worker', only: moved, seed: ctx.seed, engine: ctx.engine,
+      stateRoot: join(ctx.universeRoot, 'nested'), runId, expectBaseFile: null,
+      expectFile: join(root, 'sim-world-expect.json'), isolate: 'inline',
+    });
+    const executed = await runMoved('moved');
+    const executedRow = executed.scenarios[0];
+    if (executed.scenarios.length !== 1 || executedRow?.scenario !== moved || executedRow.actual !== 'pass' || executedRow.verdict !== 'pass') {
+      return simWorldFailure(`Moved worker/${moved}: expected one actual pass with verdict pass, observed ${executed.scenarios.length} runs, actual ${executedRow?.actual ?? 'missing'}, verdict ${executedRow?.verdict ?? 'missing'}.\n${executedRow?.diffFirstLine ?? ''}`);
+    }
     const wire = join(target, 'worker/wire.json');
     const fragment = JSON.parse(readFileSync(wire, 'utf8'));
     delete fragment.entries[`worker/${moved}`];

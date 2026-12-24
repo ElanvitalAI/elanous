@@ -13,7 +13,7 @@ const demo = 'weave-play-demo';
 const fixture = join(repo, 'src/graph-v2/play/fixtures', demo);
 const receipt = (root: string, playId: string) =>
   JSON.parse(readFileSync(join(playDir(root, playId), 'receipt.json'), 'utf8')) as {
-    playId: string; outputsHash: string;
+    playId: string; outputsHash: string; path: string[];
   };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -35,7 +35,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         new Request('data:,', { method: 'POST', body: JSON.stringify({ yaml, assumptions, ...input }) }), { root: daemonRoot });
       return await response.json() as PlayResponse;
     };
-    const parity = async (input: PlayRequest, flags: string[], status: 'done' | 'paused') => {
+    const parity = async (input: PlayRequest, flags: string[], status: 'needs-human' | 'paused') => {
       const terminal = await cli(cliRoot, ...flags);
       if (terminal.exitCode !== 0) throw new Error(terminal.stderr.trim());
       const actual = JSON.parse(terminal.stdout) as PlayResponse & { outputsHash: string };
@@ -52,19 +52,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           && JSON.stringify(cliStable) === JSON.stringify(daemonStable),
         status: actual.play.status === status && expected.play.status === status,
         result: JSON.stringify(actual.play.outputs) === JSON.stringify(expected.play.outputs)
-          && (status === 'done' ? actual.play.outputs.some(output => output.kind === 'message') : actual.play.pausedAt === input.stopBefore)
+          // No play decides for the person: both ways wait at the approval (#50855), and nothing was sent.
+          && [actual, expected].every(({ play }) => play.pausedAt === input.stopBefore
+            && (status === 'paused' || cliReceipt.path.at(-1) === 'approve-post'))
+          && [...actual.play.outputs, ...expected.play.outputs].every(output => output.kind !== 'message')
           && (input.from === undefined || actual.play.steps[0]?.type === 'node-enter' && actual.play.steps[0].node === input.from),
         edges: actual.edges?.count === input.edges?.count && actual.edges?.seed === input.edges?.seed
           && JSON.stringify(normalizeEdges(actual)) === JSON.stringify(normalizeEdges(expected)),
         outside: actual.play.costUsd + expected.play.costUsd + actual.play.llmCalls.live + expected.play.llmCalls.live,
       };
     };
-    const whole = await parity({}, [], 'done');
+    const whole = await parity({}, [], 'needs-human');
     const alternate = assumptions.sets.find(set => set.name !== assumptions.default);
     if (!alternate) throw new Error('Play demo needs a second assumption set');
     const edges = { count: policy.edges.defaultCount, seed: ctx.seed };
-    const partial = await parity({ set: alternate.name, from: 'worth-posting', stopBefore: 'notify', edges },
-      ['--set', alternate.name, '--from', 'worth-posting', '--stop-before', 'notify', '--edges', String(edges.count), '--seed', String(edges.seed)], 'paused');
+    const partial = await parity({ set: alternate.name, from: 'worth-posting', stopBefore: 'approve-post', edges },
+      ['--set', alternate.name, '--from', 'worth-posting', '--stop-before', 'approve-post', '--edges', String(edges.count), '--seed', String(edges.seed)], 'paused');
 
     const refused = [];
     for (const [flag, value, reason] of [
@@ -76,7 +79,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       mkdirSync(root);
       const result = await cli(root, flag, value);
       const playStarted = existsSync(dirname(playDir(root, demo)));
-      const message = result.stderr.trim();
+      // A server without an operating config says so first; the refusal itself is one line.
+      const message = result.stderr.trim().split('\n').filter(line => !line.startsWith('[test-isolation] ')).join('\n');
       refused.push({
         message,
         ok: result.exitCode === 1 && result.stdout === '' && !message.includes('\n')
@@ -86,7 +90,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const actual = { whole, partial, refused };
     ctx.recorder.event('graph.weave-play-cli', actual);
     const ok = [whole, partial].every(result => result.matches && result.status && result.result && result.edges && result.outside === 0)
-      && whole.hash === '02d841437678a726ca8bae2ec6f11b937738dcd349b8915a12d8e281e2328d5a'
+      && whole.hash === '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945'
       && partial.hash === '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945'
       && refused.every(result => result.ok);
     return ok ? { ok: true } : { ok: false, reason: 'CLI and daemon Play contract failed', diff: JSON.stringify(actual) };

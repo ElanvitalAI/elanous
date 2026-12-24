@@ -18,8 +18,8 @@ const MIN = 60_000; // 출처: #44622 — one minute in ms (the scenario clock u
 const T0 = Date.parse('2026-12-09T03:00:00Z'); // virtual clock origin
 const DESK = 'sim-gate-desk';
 const HOLD = 'sim-land-graph';
-/** Test-owned policy: shared cap 1 · one reserved slot shared by the desk and the land body. */
-const POLICY: RunTimeoutPolicy = { defaultSec: 3600, perGraph: {}, lagWarnSec: 120, deferSec: 30, hqMax: 1,
+/** Two total slots: one ordinary and one reserved for the desk and land body (carve, #44577). */
+const POLICY: RunTimeoutPolicy = { defaultSec: 3600, perGraph: {}, lagWarnSec: 120, deferSec: 30, hqMax: 2,
   reserve: { slots: 1, graphs: [DESK, HOLD], lagMin: 600, shedMax: 1, cardTo: 'SIM-GUARDIAN' } };
 
 function decl(graphId: string, cron: string): TriggerDecl {
@@ -81,6 +81,7 @@ test('reserved desk deferred while its slot is held → the tick right after the
     registerTrigger(w.db, decl(HOLD, '0 * * * *'), { now: new Date(T0 - MIN) });
     registerTrigger(w.db, decl('low-a', '0 * * * *'), { now: new Date(T0 - MIN) });
     await tickTriggers(w.db, w.deps); // the land body takes the one reserved slot · low-a the one shared slot
+    expect(listLaunches(w.db).map(l => l.graphId).sort()).toEqual([HOLD, 'low-a'].sort());
     registerTrigger(w.db, decl(DESK, '* * * * *'), { now: new Date(T0 - MIN) });
     await tickTriggers(w.db, w.deps); // reserve and cap both full · the desk defers
     for (let i = 0; i < 3; i++) { w.advance(MIN); await tickTriggers(w.db, w.deps); }

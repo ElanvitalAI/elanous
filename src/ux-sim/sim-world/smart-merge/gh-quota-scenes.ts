@@ -138,6 +138,7 @@ export const ghQuotaScenarios: readonly SimWorldScenario[] = [
           return { ok: r.status === 0, stdout: r.stdout, held: r.refused === 'cooldown', words: r.stderr.toString() };
         };
         const heldSec = () => { const c = activeCooldown(gov, 'graphql'); return c ? Math.round((c.until - now) / 1000) : 0; };
+        gh(['pr', 'view', '7']);                              // the refusal comes from a GraphQL call; the review itself asks REST
         const review = readAuthorSource(7, gh), first = heldSec();
         const second = readAuthorSource(8, gh);               // GraphQL is resting: not asked, REST answers
         const all = activeCooldown(gov);

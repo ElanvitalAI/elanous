@@ -93,7 +93,10 @@ export function parseSimWorldExpectTable(text: string, opts?: ParseSimWorldExpec
     if (row.expect === 'green' && row.greenSince === undefined) throw new Error(`sim-world expect green row needs greenSince: ${key}`);
     if (row.expect === 'red' && (typeof row.redReason !== 'string' || !row.redReason.trim()))
       throw new Error(`sim-world expect red row needs a literal redReason: ${key}`);
+    if (row.productFiles !== undefined && (!Array.isArray(row.productFiles) || row.productFiles.some(p => typeof p !== 'string' || !p)))
+      throw new Error(`sim-world expect productFiles must be an array of paths: ${key}`);
     entries[key] = { expect: row.expect, reason: row.reason, ...(row.greenSince !== undefined ? { greenSince: row.greenSince } : {}),
+      ...(row.productFiles !== undefined ? { productFiles: row.productFiles } : {}),
       ...(row.expect === 'red' ? { redReason: row.redReason } : {}) };
   }
   return { schema: 1, entries };

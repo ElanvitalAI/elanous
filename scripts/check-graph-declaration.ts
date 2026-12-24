@@ -17,7 +17,7 @@ import { basename, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 
 import { parseGraphTemplateYaml } from '../src/self-implement/graph-yaml.js';
-import { lowerGraphV2 } from '../src/graph-v2/lower.js';
+import { lowerGraphFile } from '../src/graph-v2/graph-document.js';
 import { parseArgv } from './lib/argv.js';
 import { parseGraphOverlayYaml } from '../src/self-implement/graph-overlay-yaml.js';
 
@@ -78,7 +78,7 @@ for (const f of files) {
   // Keep graph.yaml v2's publish-time safety verdict on the same lowering path as MVP-B.
   // The YAML parse above only selects the format; all v2 policy checks live in lowerGraphV2.
   const r = isGraphV2(src)
-    ? lowerGraphV2(src, { label: basename(f) })
+    ? lowerGraphFile(src, f, { label: basename(f), withUnits: true })
     : parseGraphTemplateYaml(src, basename(f));
   const errors = r.errors ?? [];
   const warnings = r.warnings ?? [];
@@ -152,7 +152,7 @@ if (overlayDir !== null) {
   for (const f of files) {
     let src: string; try { src = readFileSync(f, 'utf8'); } catch { continue; }
     const r = isGraphV2(src)
-      ? lowerGraphV2(src, { label: basename(f) })
+      ? lowerGraphFile(src, f, { label: basename(f), withUnits: true })
       : parseGraphTemplateYaml(src, basename(f));
     if (r.template) names.set(r.template.graphId, r.template.nodes.map((n) => n.nodeId));
   }

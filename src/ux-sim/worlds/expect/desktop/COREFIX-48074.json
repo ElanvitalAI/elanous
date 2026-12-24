@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COREFIX-48074": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Installed repair respects a newer signed withdrawal even after caching the part."
+    }
+  }
+}

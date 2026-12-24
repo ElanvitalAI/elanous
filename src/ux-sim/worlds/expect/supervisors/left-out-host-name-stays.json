@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LEFT-OUT-HOST-NAME-STAYS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Both answers name the left-out spot until a named install catches it up."
+    }
+  }
+}

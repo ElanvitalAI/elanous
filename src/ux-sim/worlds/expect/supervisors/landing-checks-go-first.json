@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LANDING-CHECKS-GO-FIRST": {
+      "expect": "green",
+      "reason": "Checks of what has landed take at most a third of the places while a PR waits to land.",
+      "greenSince": "2026-12-24 LANDING-CHECKS-GO-FIRST"
+    }
+  }
+}

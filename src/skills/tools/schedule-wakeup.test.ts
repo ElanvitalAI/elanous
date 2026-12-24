@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startAimockLocal } from '../../../test/ux-sim/aimock-local.js';
+import { TEST_FAKE_LLM_TOOL_CALL_ENV, TEST_FAKE_LLM_CAPTURE_ENV } from '../../ux-sim/fake-llm.js';
 import { buildPtyEnv, identityEnvKeys } from '../../agent/identity-env.js';
 import { createInternalTurnGate, type StartTurnIfIdleOptions, type StartTurnIfIdleResult } from '../../dashboard/input/internal-turn.js';
 import { PluginHost } from '../../plugins/core/host.js';
@@ -857,45 +857,29 @@ describe('LLM 도구', () => {
     if (!ptyAvailable()) throw new Error('PTY unavailable');
     const prompt = 'UX_WAKEUP_ARGS_REPAIR_29142: use ScheduleWakeup exactly as instructed';
     const conflict = { at: 9, delaySeconds: 60, reason: '29142 교정 시험' };
-    const mockSession = await startAimockLocal((mock) => {
-      mock.on({ userMessage: prompt, hasToolResult: false }, {
-        toolCalls: [{ id: 'wakeup-conflict-1', name: 'ScheduleWakeup', arguments: JSON.stringify(conflict) }],
-      });
-      mock.on({ userMessage: prompt, toolCallId: 'wakeup-conflict-1', toolResultContains: 'at 을 빼고 delaySeconds 사용' }, {
-        toolCalls: [{ id: 'wakeup-corrected', name: 'ScheduleWakeup', arguments: JSON.stringify({ delaySeconds: 60, reason: conflict.reason }) }],
-      });
-      mock.on({ userMessage: prompt, toolCallId: 'wakeup-corrected' }, {
-        toolCalls: [{ id: 'wakeup-conflict-duplicate-a', name: 'ScheduleWakeup', arguments: JSON.stringify(conflict) }],
-      });
-      mock.on({ userMessage: prompt, toolCallId: 'wakeup-conflict-duplicate-a' }, {
-        toolCalls: [{ id: 'wakeup-conflict-2', name: 'ScheduleWakeup', arguments: JSON.stringify({ at: 10, delaySeconds: 60, reason: '다른 충돌 2' }) }],
-      });
-      mock.on({ userMessage: prompt, toolCallId: 'wakeup-conflict-2' }, {
-        toolCalls: [{ id: 'wakeup-conflict-duplicate-a-again', name: 'ScheduleWakeup', arguments: JSON.stringify(conflict) }],
-      });
-      mock.on({ userMessage: prompt, toolCallId: 'wakeup-conflict-duplicate-a-again' }, {
-        toolCalls: [{ id: 'wakeup-conflict-3', name: 'ScheduleWakeup', arguments: JSON.stringify({ at: 11, delaySeconds: 60, reason: '다른 충돌 3' }) }],
-      });
-      // 턴 상한 12 — 다른 충돌 6회(4..9)를 더 끼워 13번째 호출이 상한에 걸리게 한다.
-      for (let n = 4; n <= 9; n += 1) {
-        mock.on({ userMessage: prompt, toolCallId: `wakeup-conflict-${n - 1}` }, {
-          toolCalls: [{ id: `wakeup-conflict-${n}`, name: 'ScheduleWakeup', arguments: JSON.stringify({ at: 10 + n, delaySeconds: 60, reason: `다른 충돌 ${n}` }) }],
-        });
-      }
-      mock.on({ userMessage: prompt, toolCallId: 'wakeup-conflict-9' }, {
-        toolCalls: [{ id: 'wakeup-loop-capped', name: 'ScheduleWakeup', arguments: JSON.stringify({ at: 13, delaySeconds: 60, reason: '상한 호출' }) }],
-      });
-      mock.on({ userMessage: prompt, toolCallId: 'wakeup-loop-capped' }, { content: '교정된 예약이 한 번 등록됐고 추가 충돌은 턴 상한에서 멈췄습니다.' });
-    });
+    // #43475: --test always uses the isolated fake provider, including a configured local HTTP provider.
+    // Keep the same sequential conflicts and correction through its supported tool-call transcript.
+    const calls = [
+      conflict,
+      { delaySeconds: 60, reason: conflict.reason },
+      conflict,
+      { at: 10, delaySeconds: 60, reason: '다른 충돌 2' },
+      conflict,
+      { at: 11, delaySeconds: 60, reason: '다른 충돌 3' },
+    ];
+    // 출처: 기존 wakeup fixture — 턴 상한 12 뒤 13번째 호출을 거부한다.
+    for (let n = 4; n <= 9; n += 1) calls.push({ at: 10 + n, delaySeconds: 60, reason: `다른 충돌 ${n}` });
+    calls.push({ at: 13, delaySeconds: 60, reason: '상한 호출' });
 
     const root = mkdtempSync(join(tmpdir(), 'wakeup-tui-29142-'));
     const home = join(root, 'home');
+    const capturePath = join(root, 'requests.jsonl');
     const testRoot = join(root, 'test-state');
     mkdirSync(home, { recursive: true });
     mkdirSync(testRoot, { recursive: true });
     writeFileSync(join(testRoot, 'config.json'), JSON.stringify({
       onboarding: { completed: true },
-      llm: { provider: 'local', model: 'test-model', baseUrl: `${mockSession.mock.url}/v1` },
+      llm: { provider: 'local', model: 'test-model' },
       debug: { level: 'diag', file: true },
     }));
 
@@ -915,7 +899,10 @@ describe('LLM 도구', () => {
         workdir: repoRoot,
         cols: 120,
         rows: 40,
-        env: { PATH: process.env.PATH ?? '', HOME: home, TERM: 'xterm-256color', LANG: 'en', ELANOUS_DEBUG_LEVEL: 'diag' },
+        env: { PATH: process.env.PATH ?? '', HOME: home, TERM: 'xterm-256color', LANG: 'en', ELANOUS_DEBUG_LEVEL: 'diag',
+          [TEST_FAKE_LLM_TOOL_CALL_ENV]: JSON.stringify({ when: prompt, calls: calls.map(args => ({ name: 'ScheduleWakeup', args })) }),
+          [TEST_FAKE_LLM_CAPTURE_ENV]: capturePath,
+        },
         unsetEnv,
       });
       const bootDeadline = Date.now() + 20_000;
@@ -970,17 +957,17 @@ describe('LLM 도구', () => {
         'rejected', 'rejected', 'rejected', 'rejected', 'rejected', 'rejected',
         'loop-capped',
       ]);
-      expect(JSON.stringify(mockSession.mock.getRequests())).toContain('at 을 빼고 delaySeconds 사용');
-      expect(mockSession.mock.getRequests().length).toBeGreaterThanOrEqual(14);
+      const requests = readFileSync(capturePath, 'utf8').trim().split('\n');
+      expect(requests.join('\n')).toContain('at 을 빼고 delaySeconds 사용');
+      expect(requests.length).toBeGreaterThanOrEqual(calls.length + 1);
       process.stdout.write(`[tui.wakeup raw logs]\n${raw}`);
     } catch (error) {
-      throw new Error(`${error instanceof Error ? error.message : String(error)}\nTUI screen:\n${await pty?.renderScreen()}\nAIMock requests=${JSON.stringify(mockSession.mock.getRequests())}`);
+      throw new Error(`${error instanceof Error ? error.message : String(error)}\nTUI screen:\n${await pty?.renderScreen()}`);
     } finally {
       if (pty?.isAlive()) pty.kill('SIGTERM');
       const stopDeadline = Date.now() + 5_000;
       while (pty?.isAlive() && Date.now() < stopDeadline) await new Promise((resolve) => setTimeout(resolve, 50));
       if (pty?.isAlive()) pty.kill('SIGKILL');
-      await mockSession.close();
       rmSync(root, { recursive: true, force: true });
     }
   }, 120_000);

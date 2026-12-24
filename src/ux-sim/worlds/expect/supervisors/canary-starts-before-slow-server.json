@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-STARTS-BEFORE-SLOW-SERVER": {
+      "expect": "green",
+      "greenSince": "2026-12-23 CANARY-STARTS-BEFORE-SLOW-SERVER",
+      "reason": "The real rail starts the gating probe before a slow installation finishes and retains its failure."
+    }
+  }
+}

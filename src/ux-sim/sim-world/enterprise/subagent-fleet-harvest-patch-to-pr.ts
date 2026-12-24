@@ -3,6 +3,7 @@
 // Each proof checks independent literals (one harvest, one PR, PR 123, no-change,
 // retained +after patch) and compares child/subagent outcome envelopes.
 import { join } from 'node:path';
+import { realSubagentHarvest } from './subagent-harvest-real.js';
 import { simWorldScenarios as harvestProofs } from '../elan-organ/GOAL-SUBAGENT-FLEET-HARVEST-PATCH-TO-PR-PROOF.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -26,6 +27,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('subagent-harvest.proof', { id, ...result });
       if (!result.ok) return result;
     }
-    return { ok: true };
+    return realSubagentHarvest({ ...ctx, universeRoot: join(ctx.universeRoot, 'real-subagent') });
   },
 }];

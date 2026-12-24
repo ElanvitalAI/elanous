@@ -65,6 +65,7 @@ hq:
   timeout_sec: 20                              # one fetch / one resume push
   budget_sec: 30                               # no new host fetch past this much of the tick (the rest next minute)
   after_lost_min: 30                           # a host whose batch the conductor lost is still pulled this long (it may answer again)
+  tell_after_failures: 3                       # so many failed pulls of one server in a row: one letter to GUARDIAN and one line in `eln fleet runs`, until a pull works. Placement goes on
   resume_wait_min: 3                           # its goal waits this long for that first pull after the loss before it is placed again
   resume_ref_prefix: refs/elanous-resume/      # <goal id> · pushed by HQ into the next host's fleet checkout
   resume_preface: >-

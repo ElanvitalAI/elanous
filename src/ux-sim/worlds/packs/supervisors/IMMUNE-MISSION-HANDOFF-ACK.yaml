@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: IMMUNE-MISSION-HANDOFF-ACK, module: src/ux-sim/sim-world/supervisors/immune-mission-handoff-ack.ts }

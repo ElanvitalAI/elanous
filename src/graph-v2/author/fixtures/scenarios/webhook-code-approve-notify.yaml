@@ -1,13 +1,16 @@
 apiVersion: elanous.dev/graph/v2
-graph: { id: webhook-code-approve-notify, version: 1.0.0, layer: flow, purpose: Transform a webhook payload, get approval, then notify }
+graph: { id: webhook-code-approve-notify, version: 1.0.0, layer: flow, purpose: "Transform a webhook payload, get approval, then notify" }
 loop:
   root: workflow
   stage: live
   trigger: { events: [webhook.received] }
-policy: { hitl: [approve] }
+policy: { hitl: [allow-code, approve] }
 allow: { capabilities: [notify] }
-entry: transform
+entry: allow-code
 nodes:
+  - id: allow-code
+    type: hitl
+    hitl: { options: [{ key: y, exit: approved }, { key: N, exit: rejected, default: true }] }
   - id: transform
     type: execute
     call: verb-execute@^1
@@ -17,6 +20,7 @@ nodes:
     hitl: { options: [{ key: y, exit: approved }, { key: N, exit: rejected, default: true }] }
   - { id: notify, type: notify, requires: notify.channel@1, with: { text: "$transform.result", kind: notify } }
 edges:
+  - { from: allow-code, on: outcome, map: { approved: transform, rejected: done } }
   - { from: transform, on: outcome, map: { done: approve, rework: transform, needs-human: failed, failed: failed } }
   - { from: approve, on: outcome, map: { approved: notify, rejected: done } }
   - { from: notify, to: done }

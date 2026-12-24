@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-494784": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "TC forwards the RX evidence correction intact"
+    }
+  }
+}

@@ -67,8 +67,8 @@ export function resolveNodeRecipe(
     const choices = node.hitl.options.map(option => `${option.key} → ${option.exit}${option.default ? ' (default)' : ''}`).join(', ');
     const input = node.input && typeof node.input === 'object' && !Array.isArray(node.input)
       ? node.input as Record<string, unknown> : undefined;
-    // 3+ options keep an `approval:` recipe's prompt and command (2-option resolution stays byte-identical).
-    const entry = node.hitl.options.length >= 3 && node.recipe.startsWith('approval:') ? recipes[node.recipe.slice(9)] : undefined;
+    // Preserve a declared approval recipe's question and command for every option count.
+    const entry = node.recipe.startsWith('approval:') ? recipes[node.recipe.slice(9)] : undefined;
     const approvalEntry = entry && 'approval' in entry ? entry : undefined;
     const prompt = typeof input?.approval === 'string' && input.approval.trim() ? input.approval
       : approvalEntry?.approval.trim() ? approvalEntry.approval : 'Choose one graph option:';

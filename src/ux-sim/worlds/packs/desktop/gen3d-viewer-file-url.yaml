@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GEN3D-VIEWER-FILE-URL
+    module: src/ux-sim/sim-world/desktop/gen3d-viewer-file-url.ts
+    packages:
+      - apps/desktop

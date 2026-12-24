@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: UNDO-MEASURES-RUN-BY-THEMSELVES-REST-C0
+    module: src/ux-sim/sim-world/supervisors/undo-measures-run-by-themselves-rest-c0.ts

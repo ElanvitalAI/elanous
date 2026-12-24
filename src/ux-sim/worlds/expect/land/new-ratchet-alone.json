@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/NEW-RATCHET-ALONE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The real carry door, desk store, check program and pass after landing; the repository is given."
+    },
+    "land/NEW-RATCHET-NO-ANSWER": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The real carry door, desk store, check program and pass after landing; the repository is given."
+    },
+    "land/NEW-RATCHET-GUARDED-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The real carry door, desk store, check program and pass after landing; the repository is given."
+    }
+  }
+}

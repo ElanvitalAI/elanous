@@ -74,6 +74,20 @@ test('every reason the code can name has a label and an owner in the shipped pol
   expect([causes.other?.owner, causes['no-record']?.owner]).toEqual([null, null]);
 });
 
+test('judge review precedence and main scene distinction are independent', () => {
+  const why = 'Complete review_core #1@aaaaaaaaaaaa #2@bbbbbbbbbbbb';
+  const reason = (a: string | null, b: string | null) => judgeCause(why, io({ review: pr => pr === 1 ? a : b }));
+  expect(reason('fail', null)).toBe('review-failed');
+  expect(reason('fail', 'unreadable')).toBe('review-failed');
+  expect(reason('unreadable', null)).toBe('review-unclear');
+  expect(reason('pass', null)).toBe('review-pending');
+  const text = (id: string) => `Complete sim — 계약 장면 미등록 supervisors/${id} (착지 PR 이 장면을 쓰지 않음 → 장면 공급)`;
+  const scenes = io({ sceneOnMain: s => s === 'supervisors/EXISTS' });
+  expect(judgeCause(text('EXISTS'), scenes)).toBe('proof-not-accepted');
+  expect(judgeCause(text('ABSENT'), scenes)).toBe('no-proof');
+  expect(loadStageCapacity().causes['proof-not-accepted']).toEqual({ label: '장면이 main 에 있지만 인정되지 않음', owner: 'REVIEW-LOOP' });
+});
+
 test('two reasons of the same size are both named', () => {
   const c = (id: string, n: number, owner: string | null) => ({ id, label: id, n, owner });
   expect(causeLine({ of: 5, top: [c('a', 2, 'X'), c('b', 2, null), c('c', 1, 'Y')] })).toBe('2/5 a → X, 2/5 b → 주인 모름');

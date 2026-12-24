@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-53683-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-53683-REST-REMAINING",
+      "reason": "The existing desk ledger scene passes and synthetic train intake rejects an old head before admitting the current green head once."
+    }
+  }
+}

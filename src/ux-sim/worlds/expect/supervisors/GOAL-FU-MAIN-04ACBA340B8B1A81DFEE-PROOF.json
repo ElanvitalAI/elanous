@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-04ACBA340B8B1A81DFEE-PROOF": {
+      "expect": "green",
+      "reason": "The named test passes and the conductor retries a failed capsule and harvests its open PR.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

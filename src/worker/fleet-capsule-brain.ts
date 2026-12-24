@@ -1,5 +1,6 @@
 import type { LLMProvider } from '../llm.js';
 import { basename, join } from 'node:path';
+import { PAID_FALLBACK_ENV } from '../kit/resource-facts/paid-fallback-env.js';
 import { normRoot, sameInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 
 /** The brain names a batch brain receipt sets on a capsule child (workdir env.keep) · the HQ relay pin's two more (WORKER-UNIFY §20). */
@@ -37,6 +38,11 @@ export function hasLiveCapsuleBrain(env: Record<string, string | undefined>, hom
   const apiRoute = loadLlmCatalog().models.flatMap(model => model.routes).some(route =>
     route.channel === 'api' && route.provider === env.ELANOUS_LLM_PROVIDER
     && (route.model === env.ELANOUS_LLM_MODEL || route.modelId === env.ELANOUS_LLM_MODEL));
+  if (apiRoute && env.ELANOUS_LLM_PROVIDER === 'glm') {
+    // GLM's running provider uses the Z.ai coding-plan key, not the catalog's ZHIPU key.
+    const { zaiStandsBy } = require('../llm/zai-coding-plan.js') as typeof import('../llm/zai-coding-plan.js');
+    return zaiStandsBy();
+  }
   if (apiRoute) {
     const { providerEnvKey } = require('../llm/provider-credentials.js') as typeof import('../llm/provider-credentials.js');
     const key = providerEnvKey(env.ELANOUS_LLM_PROVIDER);
@@ -69,7 +75,8 @@ export function hasLiveCapsuleBrain(env: Record<string, string | undefined>, hom
 
 /** The batch's brain receipt rides the body's env. FLEET-CHILD-RELAY-PIN-LOST: a receipt that IS the HQ relay pin (hq:<backend>) carries
  *  its relay URL and fallback brain down whole (an address and a model id, never a credential — the token is the key-cache lease) · any
- *  other receipt keeps the two brain names only (a relay URL the body inherited is left as it was). */
+ *  other receipt keeps the two brain names only (a relay URL the body inherited is left as it was).
+ *  GIVEN-BRAIN-NEVER-PAYS: the brain on the receipt is the one this body may use. It never moves to a paid one by itself, whichever door sent it. */
 export function rideBrain(env: Record<string, string>, brainEnv: Record<string, unknown>): void {
   const { parseHqRelayRef } = require('../llm/brain-relay/policy.js') as typeof import('../llm/brain-relay/policy.js');
   const relayed = typeof brainEnv.ELANOUS_LLM_MODEL === 'string' && parseHqRelayRef(brainEnv.ELANOUS_LLM_MODEL.trim()) !== null;
@@ -77,6 +84,7 @@ export function rideBrain(env: Record<string, string>, brainEnv: Record<string, 
     const v = brainEnv[k];
     if (typeof v === 'string' && v.trim()) env[k] = v; else delete env[k];
   }
+  env[PAID_FALLBACK_ENV] = '0';
 }
 
 /** Why this model and this provider cannot be one brain, or null. A route ref (hq:claude, agy:...) names its own provider, so a second name

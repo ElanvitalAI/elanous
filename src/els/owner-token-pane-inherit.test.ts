@@ -7,10 +7,11 @@
 // A sentinel var set in the server env tells which path ran: captured env drops it, the process.env fallback keeps it.
 
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { requestEls } from './client.js';
+import { LOOP_VIEW_VISIBILITY_DIR } from './loop-view-visibility.js';
 import { elsSocketPath, startElsServer } from './server.js';
 import { guardElsProcesses, reapElsProcesses } from './test-support/els-process-guard.js';
 
@@ -92,4 +93,32 @@ test('owner token never reaches the pane: fallback (process.env) path, and the p
   const paneToken = /^ELANOUS_ELS_PANE_TOKEN=(.+)$/m.exec(run.env)?.[1];
   expect(paneToken).toBeDefined();                                     // the pane keeps its own credential
   expect(paneToken).not.toBe(run.ownerToken);
+}, LIT_TEST_MS);
+
+// HIDDEN-LOOP-VIEW-RESTS (12-24): the server names the marker folder of a loop view, and the holder's list of allowed names dropped it. The view
+// then saw no folder, took itself for watched, and collected for ever. A scene with its own spawn cannot see this: only the real holder can.
+test('a loop view behind the real holder is told where its visibility marker is; another pane is not', async () => {
+  setEnv('ELANOUS_SKIP_LOGIN_ENV', undefined);
+  setEnv('SHELL', '/bin/sh');
+  const root = mkdtempSync(join(SOCKET_SAFE_TMP, 'els-lvv-'));
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  cleanups.push(async () => { await reapElsProcesses(); });
+  const server = await startElsServer({ stateRoot: root });
+  if ('exitCode' in server) throw new Error(server.message);
+  cleanups.push(() => server.close());
+  const socket = elsSocketPath(root);
+  const eln = join(root, 'eln');
+  writeFileSync(eln, `#!/bin/sh\nout="${root}/$3.out"\nenv > "$out.tmp" && mv "$out.tmp" "$out"\nexec cat\n`, { mode: 0o755 });
+  const told = async (command: string[], name: string) => {
+    const created = await requestEls(socket, { op: 'new', ws: 'OP', cwd: root, command });
+    expect(created.exitCode).toBe(0);
+    const { pane } = JSON.parse(created.message) as { pane: string };
+    cleanups.push(async () => { await requestEls(socket, { op: 'close', pane }); });
+    await until(() => existsSync(join(root, `${name}.out`)));
+    return { pane, dir: new RegExp(`^${LOOP_VIEW_VISIBILITY_DIR}=(.+)$`, 'm').exec(readFileSync(join(root, `${name}.out`), 'utf8'))?.[1] };
+  };
+  const view = await told([eln, 'loop', 'view', 'guardian'], 'guardian');
+  expect(view.dir).toBe(join(root, 'els', 'loop-view-visibility', view.pane));
+  expect(existsSync(view.dir!)).toBe(true);
+  expect((await told([eln, 'other', 'thing', 'plain'], 'plain')).dir).toBeUndefined();
 }, LIT_TEST_MS);

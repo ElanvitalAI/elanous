@@ -95,10 +95,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   },
 }, {
   id: 'GOAL-WORK-LIMITS-REAL-CHILD-PROOF-ON-PURPOSE',
-  title: 'A silence limit a caller or a person sets on purpose is not raised by the floor',
+  title: 'A silence limit from a caller or environment respects the shared floor',
   async run() {
     const env = { [WORK_LIMITS_ENV]: '{"command_silent_sec":7200}' } as unknown as NodeJS.ProcessEnv;
     const got = JSON.stringify([resolveShellStallMs(undefined, env), resolveShellStallMs(5000, env), resolveShellStallMs(undefined, { ...env, ELANOUS_SHELL_STALL_MS: '0' })]);
-    return got === '[7200000,5000,0]' ? { ok: true } : simWorldFailure('a chosen limit changed', got);
+    return got === '[7200000,7200000,7200000]' ? { ok: true } : simWorldFailure('a chosen limit fell below the floor', got);
   },
 }];

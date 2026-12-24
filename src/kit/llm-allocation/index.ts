@@ -116,6 +116,8 @@ export interface LlmAllocationSnapshot {
 
 export interface ComputeLlmAllocationInput {
   readonly llmDecision: LlmAccountDecision;
+  /** Codex accounts the policy names whose login is not here (`openai-codex:<name>`): they give no room and are never the one in use. */
+  readonly noLogin?: ReadonlySet<string>;
   readonly llmPack: LlmAccountPack | null;
   readonly reviewMix: ReviewMixPolicy;
   readonly claudeHands: ClaudeHandsPolicy;
@@ -325,7 +327,7 @@ export function computeLlmAllocation(input: ComputeLlmAllocationInput): LlmAlloc
 
   // 2. Evaluate Codex, OpenRouter, and Grok accounts from Guardian's llmAccountDecision
   const codexAccounts: CodexAccountAllocation[] = llmDecision.accounts
-    .filter((a) => a.provider === 'openai-codex')
+    .filter((a) => a.provider === 'openai-codex' && !input.noLogin?.has(`${a.provider}:${a.account}`))
     .map((a) => ({
       account: a.account,
       level: a.level as CodexLevel,
@@ -337,7 +339,7 @@ export function computeLlmAllocation(input: ComputeLlmAllocationInput): LlmAlloc
       skipped: a.skip.value,
       tierDown: a.tierDown.value,
     }));
-  const codexRoute = llmDecision.route['openai-codex'] ?? [];
+  const codexRoute = (llmDecision.route['openai-codex'] ?? []).filter((name) => !input.noLogin?.has(`openai-codex:${name}`));
   const activeCodexAccount = codexRoute[0] ?? null;
 
   const lowestCodexLevel: CodexLevel | null = codexAccounts.length
@@ -580,7 +582,7 @@ export function readLlmAllocationLedger(
 // ── Read-only consumer projections (0 autonomous selection) ───────────────────────────────────────────────────────
 
 /** REVIEW-LOOP read-only decision directly from Guardian's allocation snapshot (0 autonomous policy/account calculation, 0 GLM). */
-export function decideReviewFromAllocation(snapshot: LlmAllocationSnapshot, pr: number): ReviewDecision {
+export function decideReviewFromAllocation(snapshot: LlmAllocationSnapshot, pr: number, authorFamilies?: readonly string[]): ReviewDecision {
   const rr = snapshot.reviewRouting;
   const policyRows = loadReviewMixPolicy();
   const glmErr = assertNoForbiddenReviewers(rr.forbid, rr, Object.keys(policyRows.reviewers));
@@ -590,6 +592,10 @@ export function decideReviewFromAllocation(snapshot: LlmAllocationSnapshot, pr: 
   const REVIEWERS = Object.keys(policyRows.reviewers);
   const { reviewer: primary, slot, total } = mixSlot(pr, rr.mix, !!rr.supply, REVIEWERS);
   const blocked: Partial<Record<Reviewer, string>> = { ...rr.blocked };
+  if (policyRows.independence && authorFamilies?.length) for (const r of REVIEWERS) {
+    const family = policyRows.independence.reviewerFamily[r];
+    if (family && authorFamilies.includes(family)) blocked[r] ??= `independence: author ${family}`;
+  }
   const weighted: MixReviewer[] = [primary, ...REVIEWERS.filter((r) => r !== primary && weightOf(rr.mix, r) > 0)];
   const order: Reviewer[] = weighted.filter((r) => !blocked[r]);
   if (order.length === 0) {
@@ -611,7 +617,7 @@ export function decideReviewFromAllocation(snapshot: LlmAllocationSnapshot, pr: 
   const fingerprint = reviewerFingerprint(base, policyShim);
   const skips = Object.entries(blocked).map(([r, why]) => `${r} blocked: ${why}`);
   const line = `[llm-alloc@rev:${snapshot.revision}] #${pr} slot ${slot}/${total} -> primary ${primary} -> ${reviewer ?? 'none (waiver path)'}${reviewer && policyRows.reviewers[reviewer]?.accountPool === 'claude' ? ` (account ${claudeAccount})` : ''}${skips.length ? ` · ${skips.join(' · ')}` : ''}`;
-  return { ...base, order: safeOrder, fallback, blocked, env, fingerprint, line };
+  return { ...base, order: safeOrder, fallback, blocked, env, fingerprint, line, ...(authorFamilies !== undefined ? { authorFamilies: [...authorFamilies] } : {}) };
 }
 
 /** DSP read-only hand routing directly from Guardian's allocation snapshot (0 autonomous account/model selection). */

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RED-SCENES-MISSIONS": {
+      "expect": "green",
+      "greenSince": "2026-12-24 RED-SCENES-MISSIONS",
+      "reason": "Both real mission scenes retain their literal deliverable and next-brain checks."
+    }
+  }
+}

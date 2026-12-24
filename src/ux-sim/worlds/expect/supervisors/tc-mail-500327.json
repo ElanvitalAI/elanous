@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-500327": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-500327 partial evidence",
+      "reason": "The requested test and registered proof run; an isolated hand board discovers the test and E4 routes the exact synthetic request and reopens on a new head or supplied scene. Live board registration and downstream mail intake are not established."
+    }
+  }
+}

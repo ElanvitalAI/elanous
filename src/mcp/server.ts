@@ -20,6 +20,7 @@
 // point that pipes to process.stdin / process.stdout.
 
 import type { ToolRuntime, ToolSurface, ToolRunResult } from '../tool-runtime/types.js';
+import { isPaidStudioTool } from '../kit/studio-mcp/paid-policy.js';
 import { dispatchToolByName, listToolRuntimes, getToolRuntime } from '../tool-runtime/registry.js';
 import { findNativeTool } from '../native-tool-catalog.js';
 import { browserGroup, browserNames, desktopBrowserNames, harnessBrowserGroup } from './browser-group.js';
@@ -168,6 +169,9 @@ export async function handleMcpRequest(
         await preloadCoreTools();
         await ensureDefaultMcpToolRuntimes();
         let name = typeof req.params?.name === 'string' ? req.params.name : '';
+        if (isPaidStudioTool(name)) {
+          return { ...base, error: { code: -32001, message: 'Run this command in chat and approve its cost there.' } };
+        }
         if (isMcpTriggerToolName(name)) {
           const triggerArgs = (req.params?.arguments as Record<string, unknown>) ?? {};
           if (!ctx.mcpTrigger) {

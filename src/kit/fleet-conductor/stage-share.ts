@@ -1,3 +1,6 @@
+import type { AskTerms } from './ask-terms.js';
+import { measuresRoster } from './measures.js';
+import { contractFromDocument } from '../goal-contract/index.js';
 import { opsNumber } from '../ops-values/reader.js';
 import type { StageId, StageTable } from '../stage-capacity/index.js';
 
@@ -77,7 +80,25 @@ export const namedFirst = (id: string, first: BoardFirst | undefined): boolean =
 export function missingFirst(first: BoardFirst | undefined, ids: readonly string[]): string[] {
   return (first?.cells ?? []).filter(name => name.endsWith('*') || !ids.includes(name));
 }
+/** ASKS-KEEP-TO-SHARE: an asked goal that counts toward the share of asks. One for a cell the order names is the roster's own work. */
+export const sharedAsk = (g: { readonly askRunId?: string; readonly kind: string; readonly goal?: string; readonly terms?: AskTerms }, first: BoardFirst | undefined): boolean => {
+  if (!g.askRunId || !isNewWork(g.kind) || measuresRoster(g)) return false;
+  const read = first?.cells.length ? contractFromDocument(g.goal ?? '') : null;
+  return !(read && 'value' in read && read.value.goal && namedFirst(read.value.goal, first));
+};
 export const isNewWork = (kind: string): boolean => stage(kind) === 'impl';
+
+/** The least that goals to build hold of the new work (running and ahead in the line) while one of them waits, whatever the others may hold. */
+export function buildFloor<T>(line: readonly T[], min: number, running: { readonly build: number; readonly all: number }, newWork: (x: T) => boolean, build: (x: T) => boolean): T[] {
+  const left = line.filter(newWork);
+  let b = running.build, all = running.all;
+  return line.map(x => {
+    if (!newWork(x)) return x;
+    const next = b < min * (all + 1) ? left.findIndex(build) : -1, take = left.splice(Math.max(next, 0), 1)[0]!;
+    all++; if (build(take)) b++;
+    return take;
+  });
+}
 
 /** Named goals stand first among the new-work places of the line until they hold `share` of the new work (running and ahead in the line);
  *  then the others take turns with them. Every other place keeps its goal, and with one side out of goals the other side goes on. */

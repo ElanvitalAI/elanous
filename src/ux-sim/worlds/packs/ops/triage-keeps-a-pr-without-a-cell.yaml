@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: TRIAGE-KEEPS-A-PR-WITHOUT-A-CELL
+    module: src/ux-sim/sim-world/ops/triage-keeps-a-pr-without-a-cell.ts

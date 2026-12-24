@@ -44,7 +44,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const age = hostDownAging(down, old.rows, [], policy, now)[0];
     const bad = check('os:windows', null, Buffer.from([0xff, 0x81]));
     const refused = check('os:windows', 255, Buffer.from('ssh: connect to host fixture port 22: Connection refused'));
-    const ok = check('platform:windows', 0, Buffer.alloc(0), '8\r\n2.00\r\n4194304\r\n10485760\r\n');
+    const ok = check('platform:windows', 0, Buffer.alloc(0), '8\r\n2.00\r\n4194304\r\n104857600\r\n');
     const argv = ok.calls[0]!;
     const body = Buffer.from(argv[8] ?? '', 'base64').toString('utf16le');
     writeHostFacts(ok.probes, now, ledger);
@@ -63,7 +63,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       E1: failureClassOf(bad.row) === 'unknown' && bad.row.detail === 'class=unknown base64=/4E=' && bad.probes[0]?.rawOutput?.toString('hex') === 'ff81' && failStreak(bad.rows, policy) === 0,
       E2: refused.calls.length === 1 && refused.row.rc === 255 && failStreak(refused.rows, policy) === 1,
       U1: ok.row.ok && facts?.health === 'healthy' && facts.ncpu === 8 && facts.load1 === 2 && facts.memAvailGb === 4
-        && facts.diskFreeMb === 10240 && verdict.transitions[0]?.to === 'ready',
+        && facts.diskFreeMb === 102400 && verdict.transitions[0]?.to === 'ready',
     };
     ctx.recorder.event('windows-lease', { checks, failures: failStreak(history, policy), health: facts?.health, transitions: verdict.transitions });
     return Object.values(checks).every(Boolean) ? { ok: true } : { ok: false, reason: 'Windows lease mismatch', diff: JSON.stringify(checks) };

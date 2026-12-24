@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-NO-PUSH-FOREIGN-PR": {
+      "expect": "green",
+      "greenSince": "FLEET-NO-PUSH-FOREIGN-PR",
+      "reason": "Repair work refuses to push to another owner's PR or a moved head, while the fleet's own PR remains eligible."
+    }
+  }
+}

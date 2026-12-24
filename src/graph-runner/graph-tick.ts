@@ -8,8 +8,8 @@ import { peerEditRunGate } from '../nexus/api/graph-peer-edit.js';
 import { observeModelInputTokens } from '../harness/model-input-observation.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { DecisionLedger } from '../decisions/decision-ledger.js';
-import { latestGraphRun, listGraphRuns, runGraph, type GraphRunOptions, type GraphRunState } from './runner.js';
-import { createDefaultMarketDataRegistry } from './capability-providers/market-data/registry.js';
+import { latestGraphRun, findGraphRuns, runGraph, type GraphRunOptions, type GraphRunState } from './runner.js';
+import { createDesignGenRegistry } from './capability-providers/design-gen-registry.js';
 import { claimGraphTriggerDispatchLease, GRAPH_TRIGGER_DISPATCH_LEASE_MS, GRAPH_TRIGGER_DISPATCH_RENEWAL_DIVISOR,
   getGraphTriggerDispatchBinding, releaseGraphTriggerDispatchLease, renewGraphTriggerDispatchLease,
   isGraphTriggerDispatchLeaseOwnerActive, withGraphTriggerDispatchLeaseFence } from '../loops/graph-trigger-dispatch-lease.js';
@@ -45,8 +45,11 @@ export async function graphTick(path: string, options: GraphTickOptions = {}): P
   const inspect = (): { source: string; graphId: string; ids: string[] } => {
     const source = readFileSync(path, 'utf8');
     const document: unknown = parseYaml(source);
-    const graphId = document && typeof document === 'object' && !Array.isArray(document)
-      ? (document as Record<string, unknown>).graph_id : undefined;
+    const doc = document && typeof document === 'object' && !Array.isArray(document)
+      ? document as Record<string, unknown> : undefined;
+    const head = doc?.apiVersion === 'elanous.dev/graph/v2' && doc.graph && typeof doc.graph === 'object' && !Array.isArray(doc.graph)
+      ? doc.graph as Record<string, unknown> : undefined;
+    const graphId = head ? head.id : doc?.graph_id;
     if (typeof graphId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(graphId) || graphId === '.' || graphId === '..') {
       throw new Error(`invalid graph id: ${String(graphId)}`);
     }
@@ -86,7 +89,7 @@ export async function graphTick(path: string, options: GraphTickOptions = {}): P
   let nodeRefusal: GraphTickResult | null = null;
   const runDeps: GraphRunOptions['deps'] = {
     ...options.deps,
-    capabilityProviders: options.deps?.capabilityProviders ?? createDefaultMarketDataRegistry(),
+    capabilityProviders: options.deps?.capabilityProviders ?? createDesignGenRegistry({ root: options.deps?.root ?? effectiveInstanceRoot() }),
     beforeNode: () => {
       options.deps?.beforeNode?.();
       nodeRefusal = peerRefusal([...new Set([...initial.ids, ...inspect().ids])]);
@@ -103,9 +106,9 @@ export async function graphTick(path: string, options: GraphTickOptions = {}): P
   if (options.deps?.root && priorBinding && resolve(root) !== resolve(priorBinding.stateRoot))
     throw new Error(`graph trigger dispatch binding conflict: ${triggerId}/${dedupeKey}`);
   const observedLatest = priorBinding
-    ? listGraphRuns(boundRoot).runs.find(run => run.graphId === graphId && run.runId === priorBinding.runId) ?? null
+    ? findGraphRuns({ graphId, runId: priorBinding.runId }, boundRoot).runs[0] ?? null
     : options.resumeRunId
-      ? listGraphRuns(boundRoot).runs.find(run => run.graphId === graphId && run.runId === options.resumeRunId) ?? null
+      ? findGraphRuns({ graphId, runId: options.resumeRunId }, boundRoot).runs[0] ?? null
       : latestGraphRun(graphId, boundRoot);
   if (options.resumeRunId && !observedLatest) throw new Error(`graph run not found: ${graphId}/${options.resumeRunId}`);
   const suggestedRunId = priorBinding?.runId ?? (observedLatest && (observedLatest.status === 'running' || observedLatest.status === 'awaiting-approval')
@@ -133,7 +136,7 @@ export async function graphTick(path: string, options: GraphTickOptions = {}): P
     if (current.graphId !== graphId) throw new Error(`graph id changed during tick: ${graphId} -> ${current.graphId}`);
     const latest = leaseClaim.lease.runId === tickId && !priorBinding && !leaseClaim.existingBinding
       ? latestGraphRun(graphId, executionRoot)
-      : listGraphRuns(executionRoot).runs.find(run => run.graphId === graphId && run.runId === leaseClaim.lease.runId) ?? null;
+      : findGraphRuns({ graphId, runId: leaseClaim.lease.runId }, executionRoot).runs[0] ?? null;
     if (options.resumeRunId && !latest) throw new Error(`graph run not found: ${graphId}/${options.resumeRunId}`);
     const legacyApprovalNeedsReissue = latest?.status === 'awaiting-approval' && !!latest.pending &&
       !latest.pending.inputSha256 && !latest.growthPark;
@@ -182,6 +185,20 @@ export async function graphTick(path: string, options: GraphTickOptions = {}): P
       }
     } else {
       result = { action: 'idle' };
+    }
+    // Scheduled v2 weaves must announce completion through the same router as event-started weaves.
+    // Re-announce on a duplicate tick too, so a previously failed downstream delivery can recover.
+    if (current.source && result.status === 'done' && result.runId &&
+        (parseYaml(current.source) as Record<string, unknown>)?.apiVersion === 'elanous.dev/graph/v2') {
+      try {
+        const state = JSON.parse(readFileSync(join(executionRoot, 'graph-runs', graphId, `${result.runId}.json`), 'utf8')) as GraphRunState;
+        const { announceWeaveDone, defaultWeaveSignalDirs } = await import('../loops/weave-organ-trigger.js');
+        const routed = await announceWeaveDone(state, { targetDirs: defaultWeaveSignalDirs(executionRoot), registryRoot, stateRoot: executionRoot });
+        for (const target of routed) if (target.error) debug.log('graph.trigger-router', 'weave-done-target-failed',
+          { graphId, runId: result.runId, target: target.target, error: target.error.slice(0, 300) }, { level: 'warn' });
+      } catch (error) {
+        debug.log('graph.trigger-router', 'weave-done-announce-failed', { graphId, runId: result.runId, error: String(error).slice(0, 300) }, { level: 'warn' });
+      }
     }
     (options.deps?.log ?? ((event: string, data: Record<string, unknown>) => debug.log('graph.runner', event, data)))
       ('tick', { graphId, action: result.action, ...(result.runId ? { runId: result.runId } : {}) });

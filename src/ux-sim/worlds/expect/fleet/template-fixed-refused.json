@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/TEMPLATE-FIXED-REFUSED": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Template contract rejects protected and fixed changes."
+    }
+  }
+}

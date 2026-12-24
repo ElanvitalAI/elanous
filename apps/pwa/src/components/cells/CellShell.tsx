@@ -19,6 +19,11 @@ import { debugLog } from '@/lib/debug';
 import { getPeerId } from '@/lib/peer-id';
 import { ConductorBar } from './ConductorBar';
 import { CanvasCell } from '@/components/workflows/CanvasAgentCatalog';
+import { ScreenCell, screenFrame } from './ScreenCell';
+import { desktopScreens } from '../../../../../src/maturity/desktop-features';
+import { DESKTOP_MENU_TREE } from '@/lib/desktop-menu-tree';
+import { pageFeatureStep, registerPageFeatures } from '@/lib/feature-control';
+import { frameHasUnsavedEdit } from '@/lib/unsaved-edit';
 import {
   chatViewFor, conductorContext, conductorPolicy, conductorTurnMeta, ConductorTurnContext, CONDUCTOR_NOTE_EVENT,
 } from '@/lib/conductor-view';
@@ -140,6 +145,9 @@ function currentProjectId(): string | null {
 
 type TerminalComponent = (props: { sessionId: string; terminalId: string; cwd?: string; startLine?: string }) => ReactNode;
 
+/** How long a close by chat waits for the terminals' newest state; after that the last poll counts. */
+const STATUS_READ_MS = 1_500;
+
 export interface CellShellProps {
   /** The chat (the page's ChatPanel). */
   readonly children: ReactNode;
@@ -212,6 +220,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
   const [folder, setFolder] = useState<string | null>(null);
   const [folderReady, setFolderReady] = useState(false);
   const [box, setBox] = useState({ w: 0, h: 0, windowW: 0 });
+  const screensShown = useRef(false);
   const [statuses, setStatuses] = useState<ReadonlyMap<string, CellPaneStatus>>(new Map());
   /** Each terminal pane's latest lines (the Overview's tail) — the conductor's «last line». */
   const [tails, setTails] = useState<ReadonlyMap<string, readonly string[]>>(new Map());
@@ -343,7 +352,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
     let live = true;
     // One read at a time (a slow answer can never land after a newer one), and a pane the answer leaves out keeps its word.
     const tick = serialPoll(
-      () => client.fetchJson<{ panes?: Array<{ terminalId?: unknown; state?: unknown; reason?: unknown; tail?: unknown }> }>(DESKTOP_OVERVIEW_PATH),
+      () => client.fetchJson<{ panes?: Array<{ terminalId?: unknown; state?: unknown; reason?: unknown; tail?: unknown; commandRunning?: unknown }> }>(DESKTOP_OVERVIEW_PATH),
       (body) => {
         if (!live) return;
         const read = cellPaneStatuses(body.panes);
@@ -760,12 +769,41 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
     target.addEventListener('pointerup', up);
   };
 
+  // CHAT-OPENS-EVERY-SCREEN — the desktop main asks this page to open, close or bring forward a view (the chat's feature_control).
+  useEffect(() => {
+    if (!desktopSpaces) return;
+    return registerPageFeatures(window, async (request) => {
+      // The poll may be seconds old: before a terminal closes, ask the daemon once more whether a command runs in it.
+      let now = statuses;
+      if (request.verb === 'close' && request.args?.confirm !== true && stateRef.current?.cells.some((c) => c.kind === 'terminal' && c.launcher)) {
+        const read = await Promise.race([
+          client.fetchJson<{ panes?: Parameters<typeof cellPaneStatuses>[0] }>(DESKTOP_OVERVIEW_PATH).then((body) => cellPaneStatuses(body.panes), () => null),
+          new Promise<null>((resolve) => { window.setTimeout(() => resolve(null), STATUS_READ_MS); }),
+        ]);
+        if (read) now = mergeCellPaneStatuses(statuses, read);
+      }
+      const s = stateRef.current;
+      if (!s) return { ok: false, code: 'not-ready', message: 'The window is still starting. Try again in a moment.' };
+      const step = pageFeatureStep(s, request, {
+        policy, space: spaceRef.current, screens: desktopScreens(DESKTOP_MENU_TREE), launchers, statuses: now, mint,
+        mintTerminalId: () => newSplitTerminalId(Date.now(), Math.random()),
+        label: (cell) => cellLabel(cell, (id) => launcherLabel(launchers, id)),
+        unsaved: (id) => frameHasUnsavedEdit(screenFrame(id)),
+      });
+      for (const terminalId of step.end ?? []) destroy(terminalId);
+      if (step.next && step.next !== s) commit(step.next);
+      if (step.space && step.space !== spaceRef.current) applyMode(step.space, true);
+      debugLog('desktop.features.step', { feature: request.feature, verb: request.verb, ok: step.result.ok, ...(step.result.ok ? {} : { code: step.result.code }) });
+      return step.result;
+    });
+  }, [applyMode, client, commit, desktopSpaces, destroy, launchers, policy, statuses]);
+
   if (!state && !desktopSpaces) return <div className="relative h-full min-h-0 min-w-0">{children}</div>;
   const dualLeft = layout?.slots.find((slot) => slot.role === 'dual-left') ?? null;
   const chatOpen = state?.cells.some((c) => c.id === CHAT_CELL_ID);
   const atLimit = !!state && state.cells.length >= policy.cells.maxCells;
   // The browser cell's header carries its page title (a folded strip row shows only the header).
-  const label = (cell: CellSpec): string => (cell.kind === 'browser' && nativeTitle ? `Browser · ${nativeTitle}` : cellLabel(cell, (id) => launcherLabel(launchers, id)));
+  const label = (cell: CellSpec): string => (cell.kind === 'browser' && nativeTitle ? `Browser · ${nativeTitle}` : cell.kind === 'screen' ? t(cell.screen?.label ?? '') : cellLabel(cell, (id) => launcherLabel(launchers, id)));
 
   const renderBody = (cell: CellSpec): ReactNode => {
     if (cell.kind === 'chat') return children;
@@ -782,7 +820,8 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
       return <Terminal key={cell.terminalId} sessionId={sessionId} terminalId={cell.terminalId} {...(folder ? { cwd: folder } : {})} {...(startLine ? { startLine } : {})} />;
     }
     if (cell.kind === 'app' && cell.app) return <AppCellFrame app={cell.app} />;
-    if (cell.kind === 'canvas') return <CanvasCell />;
+    if (cell.kind === 'canvas') return <CanvasCell empty={<ScreenCell cellId={cell.id} screen={{ id: 'weave', label: 'Weave canvas', route: '/editor' }} />} />;
+    if (cell.kind === 'screen' && cell.screen) return <ScreenCell cellId={cell.id} screen={cell.screen} />;
     if (cell.kind !== 'browser' && cell.kind !== 'files') return null;
     // The desktop's own view covers this box (main places it from the «rects» line); in the strip the view steps away and
     // the box says what is there.
@@ -801,7 +840,10 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
     : chatOpen ? cells : [...cells, { id: CHAT_CELL_ID, kind: 'chat' } as const];
   // DESKTOP-BROWSER-FULL — every terminal cell stays mounted (hidden, no slot) under the browser that fills the window.
   const fullBrowser = browserFull && state ? browserFullState(state).cells[0]! : null;
-  const areaCells = fullBrowser ? [...displayCells.filter((c) => c.id !== BROWSER_CELL_ID), fullBrowser] : terminalMode ? displayCells : [];
+  // CLOSE-ASKS-WHEN-UNSURE — a screen that was shown stays mounted (hidden) in Chat mode: going there and back must not lose what was typed in it.
+  if (terminalMode) screensShown.current = true;
+  const areaCells = fullBrowser ? [...displayCells.filter((c) => c.id !== BROWSER_CELL_ID), fullBrowser] : terminalMode ? displayCells
+    : screensShown.current ? displayCells.filter((c) => c.kind === 'screen' || c.kind === 'canvas') : [];
   const center = (
       <div ref={areaRef} data-cells={cells.length} data-cells-view={layout?.view ?? 'focus'} data-cells-strip={layout?.stripAs ?? 'none'} className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
         {terminalMode && !browserFull && appRefused && <p role="alert" data-elanous-app-refused className="absolute left-1/2 top-2 z-30 -translate-x-1/2 rounded-md border border-border bg-popover px-3 py-1.5 text-xs shadow">
@@ -901,7 +943,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
           className="rounded px-3 py-1 text-sm hover:bg-muted aria-pressed:bg-muted aria-pressed:font-semibold">{t('Terminal')}</button>
         {!terminalMode && <details className="relative ml-auto">
           <summary aria-label={t('Chat cell options')} className="cursor-pointer list-none rounded px-2 hover:bg-muted">⋯</summary>
-          <button type="button" className="absolute right-0 z-30 rounded border bg-popover px-3 py-1 shadow" onClick={split}>{t('Split')}</button>
+          <button type="button" className="absolute right-0 z-30 whitespace-nowrap rounded border bg-popover px-3 py-1 shadow" onClick={split}>{t('Split')}</button>
         </details>}
         {sideButton('right')}
       </div>

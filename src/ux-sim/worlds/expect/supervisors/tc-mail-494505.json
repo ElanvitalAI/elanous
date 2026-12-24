@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-494505": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-494505",
+      "reason": "The CLEAR hand proof is registered, mail is filed, and E4 resumes."
+    }
+  }
+}

@@ -21,8 +21,8 @@ export async function reportThenMail(report: object, d: ReportThenMail): Promise
   let inbox: object | null;
   try {
     const got = await withTickBudget(time, () => tickRead(Infinity, () => d.mail()));
-    inbox = got && (got.read || got.hands.open || got.fold.seen) ? got : null;
+    inbox = got ?? { skipped: 'unavailable' };
   } catch (e) { inbox = { cut: e instanceof Error ? e.message : String(e) }; }
-  Object.assign(report, { ...(inbox ? { inbox } : {}), cliElapsedMs: clock() - d.startedMs });
+  Object.assign(report, { inbox, cliElapsedMs: clock() - d.startedMs });
   await d.write(report);
 }

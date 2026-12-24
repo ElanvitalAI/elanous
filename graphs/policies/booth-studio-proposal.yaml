@@ -1,0 +1,9 @@
+version: 1
+millimetres_per_metre: 1000
+page_rows: 12
+max_html_bytes: 40000000
+title_max_length: 72
+client_max_length: 120
+concept_max_length: 300
+notes_max_length: 500
+label_chars_per_line: 24

@@ -95,8 +95,9 @@ describe('non-Pod path (defaultApiReview): every attempt unavailable at call tim
   test('the real fallback runner throws the structured error; the marked message skips the repair and carries no call text', async () => {
     const attempt = (label: string, model: string) => ({ label, model, provider: { name: label } as never });
     let called = 0;
+    // #43703: GLM is rejected before availability; use a permitted reviewer to exercise exhaustion.
     const error = await runReviewWithFallback(
-      [attempt('grok', 'grok-4.6'), attempt('openrouter', 'openrouter/z-ai/glm-5.3')],
+      [attempt('grok', 'grok-4.6'), attempt('openrouter', 'openrouter/openai/gpt-6-luna')],
       async () => { called++; return 'VERDICT: PASS'; }, () => {},
       { skipUnavailable: (a) => ({ label: a.label, model: a.model, provider: a.label, why: 'no-credential' as const }) },
     ).catch((e: unknown) => e);

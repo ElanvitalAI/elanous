@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
+import { messagesEn as text } from '../../../../../src/expression/i18n/messages.en';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { chatCardLabel } from '../../../../../src/domains/chat-card';
 import type { FleetViewModel } from '../../../../../src/domains/fleet-view';
@@ -10,6 +11,7 @@ export function FleetUtility() {
   const [model, setModel] = useState<FleetViewModel | null>(null);
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [stopped, setStopped] = useState<string[]>([]);
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -33,8 +35,11 @@ export function FleetUtility() {
         resolveRun={() => null}
         resolveFleet={() => model}
         fleetClient={client}
-        onFleetCapsuleStopped={() => setRetry(n => n + 1)}
+        onFleetCapsuleStopped={id => { setStopped(rows => rows.includes(id) ? rows : [...rows, id]); setRetry(n => n + 1); }}
       /> :
       <p role="status">{chatCardLabel('view.fleet.loading')}</p>}
+    {stopped.length > 0 && <table aria-label="Stopped capsules"><tbody>
+      {stopped.map(id => <tr key={id} data-fleet-stopped={id}><td>{id}</td><td>{text.capsuleStopped}</td></tr>)}
+    </tbody></table>}
   </div>;
 }

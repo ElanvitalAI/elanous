@@ -12,7 +12,7 @@ import { parse as parseYaml } from 'yaml';
 import { simWorldScenarios } from '../../ux-sim/sim-world/supervisors/COORD-OP-REQUEST-NO-REPLY.js';
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
 import { join } from 'node:path';
-import { fanoutDoor, fanoutOwners, overdueAsks, readPrescriptionMailPolicy, requestDuty } from './prescription-mail.js';
+import { fanoutDoor, fanoutOwners, overdueAsks, readPrescriptionMailPolicy, requestDuty, unansweredRows } from './prescription-mail.js';
 
 test('coordinator request scene executes its registered shard and records replies, KPI and L0 card', async () => {
   const slug = 'COORD-OP-REQUEST-NO-REPLY';
@@ -35,6 +35,20 @@ test('coordinator request scene executes its registered shard and records replie
 const policy = readPrescriptionMailPolicy()!;
 const now = new Date('2026-12-11T03:00:00.000Z');
 const known = new Set(['OP', 'COS', 'DSP', 'GUARDIAN', 'TRAIN-MANAGER', 'GATE-DESK', 'BRD']);
+
+test('only assign kind with the seat assignment prefix routes to the assigner', () => {
+  const base = { from: 'OP', to: 'GUARDIAN', deadlineAt: '2026-12-11T02:00:00.000Z', createdAt: '2026-12-11T01:00:00.000Z' };
+  const rows = unansweredRows([
+    { ...base, id: 1, kind: 'assign', body: 'ordinary assignment' },
+    { ...base, id: 2, kind: 'request', body: '[SEAT-ASSIGN] ordinary request' },
+    { ...base, id: 3, from: 'DSP', kind: 'assign', body: '[SEAT-ASSIGN] real assignment' },
+  ], policy, 'COS', now);
+  expect(rows.map(r => ({ to: r.to, refs: r.refs }))).toEqual([
+    { to: 'DSP', refs: ['cos:unanswered', 'cos:unanswered:assign', 'msg:3', 'owner:GUARDIAN'] },
+    { to: 'OP', refs: ['cos:unanswered', 'msg:1', 'owner:GUARDIAN'] },
+    { to: 'OP', refs: ['cos:unanswered', 'msg:2', 'owner:GUARDIAN'] },
+  ]);
+});
 
 test('accepted receipt without a reply remains an overdue coordinator request', () => {
   const db = new Database(':memory:');
@@ -85,6 +99,8 @@ test('judge-butler answers a deadline request before a body that exhausts the ti
   const store = new MsgStore(':memory:', { now: () => now, addressBook: null, cosDoor: null, batonDir: null, incidentStateRoot: null });
   try {
     const request = store.post({ from: 'OP', to: 'JUDGE-BUTLER', kind: 'request', intent: 'request', needsAck: true, deadlineAt: '2026-12-11T04:00:00.000Z', body: 'request' }, { dedupe: false });
+    expect(request.to).toBe('REVIEW-LOOP');
+    expect(request.refs).toContain('voice:judge-butler');
     let clock = 0;
     const events: string[] = [];
     const memory = fileMemory(stateRoot);
@@ -99,15 +115,36 @@ test('judge-butler answers a deadline request before a body that exhausts the ti
       inboxPass: async () => {
         events.push('inbox');
         const llm = { complete: async () => ({ text: JSON.stringify({ reply: '못 함: 바쁨', actions: [] }), model: 'test' }) };
-        await answerOwnInbox({ address: 'JUDGE-BUTLER', store, l0: 'OP', now, voice: m => voiceOnce({ view: { version: '', now, cells: [], prFacts: new Map(), hands: [], holds: [], blocks: [] }, ports, llm }, m) });
+        await answerOwnInbox({ address: 'REVIEW-LOOP', store, l0: 'OP', now, voice: m => voiceOnce({ view: { version: '', now, cells: [], prFacts: new Map(), hands: [], holds: [], blocks: [] }, ports, llm }, m) });
         return null;
       },
     };
     await judgeButlerTickWith(io)({ stateRoot, nowMs: now.getTime() });
     expect(events).toEqual(['inbox', 'body']);
-    const replies = store.listThread(request.id).filter(m => m.replyTo === request.id && m.from === 'JUDGE-BUTLER' && m.to === 'OP');
+    const replies = store.listThread(request.id).filter(m => m.replyTo === request.id && m.from === 'REVIEW-LOOP' && m.to === 'OP');
     expect(replies).toHaveLength(1);
     expect(replies[0]!.body).toContain('못 함');
+  } finally { store.close(); }
+});
+
+test('butler reads only tagged shared-mailbox requests and retries a failed voice without duplicating replies', async () => {
+  const store = new MsgStore(':memory:', { now: () => now, addressBook: null, cosDoor: null, batonDir: null, incidentStateRoot: null });
+  try {
+    const request = store.post({ from: 'OP', to: 'JUDGE-BUTLER', kind: 'request', intent: 'request', body: 'butler request' }, { dedupe: false });
+    const other = store.post({ from: 'OP', to: 'REVIEW-LOOP', kind: 'request', intent: 'request', body: 'review request' }, { dedupe: false });
+    expect(request.to).toBe('REVIEW-LOOP');
+    expect(request.refs).toContain('voice:judge-butler');
+    expect(pendingOwnMail(store, 'JUDGE-BUTLER', now.getTime()).map(m => m.id)).toEqual([request.id]);
+    expect(pendingOwnMail(store, 'JUDGE-BUTLER', now.getTime(), 10, { afterId: 0 }).map(m => m.id)).toEqual([request.id]);
+    const failed = await answerOwnInbox({ address: 'JUDGE-BUTLER', store, l0: 'OP', now, answerAfterId: true, voice: async () => { throw new Error('offline'); } });
+    expect(failed.failed).toEqual([request.id]);
+    expect(pendingOwnMail(store, 'JUDGE-BUTLER', now.getTime()).map(m => m.id)).toEqual([request.id]);
+    const answer = () => answerOwnInbox({ address: 'JUDGE-BUTLER', store, l0: 'OP', now, voice: async () => ({ reply: 'Busy', refs: [], folded: false }) });
+    expect((await answer()).answered).toBe(1);
+    expect((await answer()).answered).toBe(0);
+    expect(store.listThread(request.id).filter(m => m.replyTo === request.id).map(m => m.from)).toEqual(['REVIEW-LOOP']);
+    expect(store.listThread(other.id).filter(m => m.replyTo === other.id)).toEqual([]);
+    expect(pendingOwnMail(store, 'JUDGE-BUTLER', now.getTime())).toEqual([]);
   } finally { store.close(); }
 });
 

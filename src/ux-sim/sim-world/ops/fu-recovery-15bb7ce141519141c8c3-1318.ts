@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { failures, sweepFailures } from '../../../kit/failure-inbox/index.js';
-import { ledgerPath, loadFleetConductorPolicy, nodeHarvest, nodePlace, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { loadFleetConductorPolicy, nodeAutopsy, nodeCards, nodeHarvest, nodePlace, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { loadPipelineCheckPolicy } from '../../../kit/pipeline-check/index.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -21,10 +21,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await sweep();
     const first = readLedger({ dir });
     assert.equal(first.goals[id]?.status, 'verified');
-    Object.assign(first.goals[id]!, { status: 'failed', host: 'hand-a', triedHosts: ['hand-a'], attempts: 1 });
-    writeFileSync(ledgerPath({ dir }), JSON.stringify(first));
-    await sweep();
-    await sweep();
     const launches: string[] = [];
     const ports: ConductorPorts = {
       boards: () => [], boardSet: () => false, throughput: () => ({ lands: null, target: null }),
@@ -33,14 +29,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       hosts: (_purpose, placement) => placement?.candidates.slice().sort((a, b) => Number(a.tried) - Number(b.tried)).map(c => c.host) ?? ['hand-a', 'hand-b'],
       accountPin: () => ({ account: null, why: 'sim' }),
       launch: (host) => { launches.push(host); return { ok: true, detail: 'launched' }; },
-      readBatch: () => JSON.stringify({ envelopes: [{ id, state: 'done', summary: 'CHILD_RESULT FU-RECOVERY-15BB7CE141519141C8C3-1318 pr=321 head=abcdef1' }] }),
+      readBatch: () => JSON.stringify({ envelopes: [{ id, state: launches.length === 1 ? 'failed' : 'done', summary: launches.length === 1 ? 'error TS2345' : 'CHILD_RESULT FU-RECOVERY-15BB7CE141519141C8C3-1318 pr=321 head=abcdef1' }] }),
       prView: () => ({ state: 'OPEN', isDraft: true, head: 'abcdef1' }), crossStatus: () => new Map(),
       boardList: () => [], mainSubjectsRead: () => [],
     };
     const d = { dir, now, ports, policy: loadFleetConductorPolicy(), runId: 'retry' };
     nodePlace(d);
+    nodeHarvest(d);
+    nodeAutopsy(d);
+    nodeCards(d);
+    assert.equal(readLedger(d).goals[id]?.host, 'hand-a');
+    await sweep();
+    await sweep();
     assert.deepEqual(readLedger(d).goals[id]?.triedHosts, ['hand-a']);
-    assert.deepEqual(launches, ['hand-b']);
+    nodePlace(d);
+    assert.deepEqual(launches, ['hand-a', 'hand-b']);
     assert.equal(readLedger(d).goals[id]?.host, 'hand-b');
     nodeHarvest(d);
     await sweep();

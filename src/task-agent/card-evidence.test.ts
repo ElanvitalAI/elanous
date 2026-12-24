@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { Command } from 'commander';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerTasksCommands } from '../cli/tasks-cli.js';
@@ -68,7 +69,7 @@ test('live hand: 발사기가 받은 런 id 를 카드에 한 번 적고 env 로
     expect(contexts).toHaveLength(1);
     const ctx = contexts[0]!;
     expect(ctx.runId).toMatch(/^run-[0-9a-f-]{36}$/);
-    expect(ctx.env).toEqual({ ELANOUS_RUN_ID: ctx.runId, ELANOUS_TASK_CARD_ID: card.id, ELANOUS_POD_DISTRIBUTOR_ENTRY: 'tasks-hand' });
+    expect(ctx.env).toEqual({ ELANOUS_RUN_ID: ctx.runId, ELANOUS_TASK_CARD_ID: card.id, ELANOUS_TASK_STATE_PATH: path, ELANOUS_POD_DISTRIBUTOR_ENTRY: 'tasks-hand' });
     expect(ctx.launchId).toMatch(/^tl-[0-9a-f]{12}$/);
     const disk = readTaskCard(card.id, path)!;
     expect(disk).toMatchObject({ status: 'launched', runId: ctx.runId, launchId: ctx.launchId });
@@ -747,12 +748,17 @@ test('TA-WIRING-CHECK ⑤ 카드 런 원장에 ok 기록이 있으면 liveRunRec
 });
 
 test('TA-WIRING-CHECK ⑤b 기본 원장 경로(주입 없음) — 기본 writer 로 남긴 ok 기록을 기본 loader 가 읽는다', async () => {
-  const card = { id: 'ta-wire-default', runId: `${RUN}-wiring-default` };
+  const card = { id: 'ta-wire-default', runId: `run-${randomUUID()}` };
   const prDiff = () => diffOf('bin/x.mjs', 'a');
-  expect(await collectWiringEvidence(91, { card, prDiff })).toEqual({ required: true, liveRunRecorded: false, unknown: false });
-  expect(recordWiringLiveVerified(card, { pr: 91, ref: 'ran it', ok: true })).toMatchObject({ written: true });
-  expect(readFileSync(runLedgerPath(card.runId, runLedgerDir()), 'utf8')).toContain('"event":"live-verified"');
-  expect(await collectWiringEvidence(91, { card, prDiff })).toEqual({ required: true, liveRunRecorded: true, unknown: false });
+  const ledgerPath = runLedgerPath(card.runId, runLedgerDir());
+  try {
+    expect(await collectWiringEvidence(91, { card, prDiff })).toEqual({ required: true, liveRunRecorded: false, unknown: false });
+    expect(recordWiringLiveVerified(card, { pr: 91, ref: 'ran it', ok: true })).toMatchObject({ written: true });
+    expect(readFileSync(ledgerPath, 'utf8')).toContain('"event":"live-verified"');
+    expect(await collectWiringEvidence(91, { card, prDiff })).toEqual({ required: true, liveRunRecorded: true, unknown: false });
+  } finally {
+    rmSync(ledgerPath, { force: true });
+  }
 });
 
 test('TA-WIRING-CHECK ② tasks live-verified: 카드 런 원장에 한 줄 · --fail 은 ok=false · 빈 근거·없는 카드는 exit 1', async () => {

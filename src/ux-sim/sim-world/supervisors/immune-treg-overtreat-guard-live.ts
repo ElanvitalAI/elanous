@@ -37,7 +37,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const result = runQueueImmunePatrol({
         stateRoot, queueFile, trainLedger, now: new Date(ms), by: 'GUARDIAN', supervisor: 'OP',
         verifyReplay: sha => sha === simReplaySha,
-        alert: (_, owner) => { alerts.push(owner); },
+        alert: (_, owner) => { alerts.push(owner); return 1; },
       });
       for (const row of convergeEvents(readQueueTreatmentEvents(stateRoot), readMemory(stateRoot))) recordMemory(row, stateRoot);
       return result;

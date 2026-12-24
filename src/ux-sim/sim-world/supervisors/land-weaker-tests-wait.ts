@@ -3,7 +3,8 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { createLiveReviewHold, loadReviewHoldPolicy, writeReviewWaiver } from '../../../land-graph/review-hold.js';
+import { gitAt } from '../../../git-fs/smart-run.js';
+import { createLiveReviewHold, expectChanges, loadReviewHoldPolicy, writeReviewWaiver } from '../../../land-graph/review-hold.js';
 import { trainReviewVerdict } from '../../../land-graph/train/review-dispatch.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
@@ -62,6 +63,22 @@ const scenario: SimWorldScenario = {
       writeFileSync(join(product, 'service.ts'), "export const example = 'test.skip(';\n");
       git('add', '-A'); git('commit', '-qm', 'product'); const productHead = git('rev-parse', 'HEAD'); receiptFor(productHead);
       assert.equal(gate().admission({ number: pr, head: productHead, title: 'product', files: ['src/tests/service.ts'] }, receipt, null).admit, true);
+      // LESS-TESTS-MEANS-FEWER-CHECKS: the same change beside a file of the product, and in a scene of the simulator.
+      const beside = (path: string, text: string) => {
+        git('checkout', '-q', '--detach', 'origin/main'); mkdirSync(join(repo, 'src/ux-sim'), { recursive: true }); mkdirSync(product, { recursive: true });
+        writeFileSync(join(product, 'service.ts'), `export const example = '${text.length}';\n`); writeFileSync(join(repo, path), text);
+        git('add', '-A'); git('commit', '-qm', 'beside'); const head = git('rev-parse', 'HEAD'); receiptFor(head);
+        const r = gate().admission({ number: pr, head, title: 'product', files: ['src/tests/service.ts', path] }, receipt, null); return r.admit ? 'admitted' : r.why.replace(/^LAND-WEAKER-TESTS-WAIT: | —.*$/g, '');
+      };
+      const scene = 'src/ux-sim/scene.ts', checks = 'assert.equal(a, 1);\nassert.equal(b, 2);\n';
+      git('checkout', '-q', '--detach', 'origin/main'); mkdirSync(join(repo, 'src/ux-sim'), { recursive: true }); writeFileSync(join(repo, scene), checks);
+      git('add', '-A'); git('commit', '-qm', 'scene on main'); git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+      assert.deepEqual([beside('sample.test.ts', original.replace('  expect(2).toBe(2);\n', '')), beside('sample.test.ts', original.replace('toBe(2)', 'toEqual(2)')), beside('sample.test.ts', original.replace('toBe(2)', 'toBeTruthy()')),
+        beside(scene, 'assert.equal(a, 1);\n'), beside(scene, 'assert.deepEqual([a, b], [1, 2]);\nassert.equal(b, 2);\n'), beside(scene, checks.replace('assert.equal(b, 2)', 'assert.ok(b)'))],
+      ['fewer test checks', 'admitted', 'looser test checks', 'fewer test checks', 'admitted', 'looser test checks']);
+      const expected = 'src/ux-sim/worlds/expect/land/ONE.json'; mkdirSync(join(repo, expected, '..'), { recursive: true }); writeFileSync(join(repo, expected), '{\n  "expect": "green",\n  "count": 5\n}\n');
+      git('add', '-A'); git('commit', '-qm', 'expected on main'); const base = git('rev-parse', 'HEAD'); writeFileSync(join(repo, expected), '{\n  "expect": "green",\n  "count": 3\n}\n'); git('commit', '-qam', 'fewer');
+      assert.deepEqual(expectChanges(gitAt(repo), git('rev-parse', 'HEAD'), base), [expected]);
       git('checkout', '-qb', 'dir-test', 'origin/main');
       writeFileSync(dirTestFile, "test.skip('one', () => {\n  expect(1).toBe(1);\n});\n");
       git('add', '-A'); git('commit', '-qm', 'weaken dir test'); const dirTestSkipHead = git('rev-parse', 'HEAD'); receiptFor(dirTestSkipHead);

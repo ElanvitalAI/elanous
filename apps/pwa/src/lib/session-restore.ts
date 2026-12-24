@@ -1,6 +1,7 @@
 import type { ChatBlock, ChatMessage } from './chat-runtime';
 // ⛔⭐ 라이브와 «같은» 이미지 추출기를 쓴다 — 새로 쓰면 두 자리가 갈린다(위 `toolTraceBlocks` 머리말).
-import { mcpResultImages, pushToolCards } from './chat-runtime';
+import { mcpResultImages, pushScheduleBlock, pushToolCards } from './chat-runtime';
+import { TOOL_FAILURE_WORDS, toolFailure, type ToolFailure } from '../../../../src/acp/tool-outcome';
 
 /** ⛔⭐⭐⭐ **저장된 세션을 «화면에 그릴» 메시지로 옮긴다.**
  *
@@ -33,12 +34,14 @@ interface StoredSessionMessage {
   readonly role: string;
   readonly content?: unknown;
   readonly ts?: unknown;
+  readonly halfAnswer?: { turnId: string; tools: Array<{ id: string; name: string; state: string }> };
   /** ⭐ `role:'tool'` 일 때 `session/chat.ts` 의 `buildToolTraceMessage` 가 싣는 칸들.
    *  ⛔📏 1차판 타입에는 이 셋이 «없었다» — 그래서 시험이 실제 저장 모양을 넘기자
    *  타입 자가 잡았다(`toolName does not exist`). ***타입이 실제보다 좁았던 것이다.*** */
   readonly toolName?: unknown;
   readonly toolArgs?: unknown;
   readonly toolResult?: unknown;
+  readonly toolFailure?: unknown;
 }
 
 /** LLM 재현용 자리표시자 «한 줄».
@@ -104,6 +107,8 @@ function toolTraceBlocks(trace: StoredSessionMessage, id: string): ChatBlock[] {
   // REL9p — the same card extraction as the live paths (`pushToolCards`); a truncated record just yields no card.
   const cards: ChatBlock[] = [];
   pushToolCards(cards, parsed ?? trace.toolResult);
+  // The schedule card comes back too: its Stop and «Start again» are the only way to that automation from the chat.
+  pushScheduleBlock(cards, String(trace.toolName ?? ''), parsed ?? trace.toolResult);
   return [...images, primary, ...cards];
 }
 
@@ -137,12 +142,15 @@ function toolTraceBlock(trace: StoredSessionMessage, id: string): ChatBlock {
       ...(parsed !== undefined ? { toolResult: parsed } : {}),
     };
   }
-  // 화면을 안 가진 툴은 «알약»으로. ⛔ 상태는 `done` 이다 — 저장된 것은 «끝난» 호출뿐이다.
+  // 화면을 안 가진 툴은 «알약»으로. 저장된 것은 «끝난» 호출뿐이다 — 잘 끝났는지는 툴의 답이 말한다.
+  const stored = String(trace.toolFailure ?? '');
+  const failure = stored in TOOL_FAILURE_WORDS ? stored as ToolFailure : toolFailure(parsed);
   return {
     kind: 'tool_use',
     id,
     name,
-    status: 'done',
+    status: failure ? 'error' : 'done',
+    ...(failure ? { failure } : {}),
     ...(rec !== undefined && trace.toolArgs !== undefined
       ? { args: { raw: String(trace.toolArgs) } } : {}),
   };
@@ -256,6 +264,7 @@ export function restorableChatMessages(
       id: `restore-${out.length}`,
       role,
       text,
+      ...(m.halfAnswer ? { incomplete: true, halfAnswer: m.halfAnswer } : {}),
       ...(blocks !== undefined ? { blocks } : {}),
       timestamp,
     });

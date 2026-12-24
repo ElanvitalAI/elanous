@@ -24,6 +24,7 @@
 
 import { useIsBareWebChat } from '@/lib/use-bare-webchat';
 import { useIsDesktopEmbed } from '@/components/work/DesktopArtifactActions';
+import { useInScreenCell } from '@/components/cells/ScreenCell';
 import { useIsStageEmbed } from '@/components/chat/use-stage-link';
 import { useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
@@ -41,6 +42,7 @@ import { useShellActivity } from './use-shell-activity';
 import { InstallBanner } from '@/components/install-banner';
 import { AuthRequiredBanner } from './AuthRequiredBanner';
 import { SkillProblemsBanner } from './SkillProblemsBanner';
+import { StudioSwitcher } from './StudioSwitcher';
 import { useNavVisitLog } from './use-nav-visit-log';
 import { isPwaRoute } from '@/lib/route-path';
 
@@ -63,7 +65,8 @@ function AppShellContent({
   // DESKTOP-ELAN-STAGE — the Work board the stage keeps beside its tiles (?embed=stage) is bare the same way.
   const inDesktopPane = useIsDesktopEmbed();
   const inStagePane = useIsStageEmbed();
-  const desktopEmbed = inDesktopPane || inStagePane;
+  const inScreenCell = useInScreenCell();
+  const desktopEmbed = inDesktopPane || inStagePane || inScreenCell;
   const wakeControl = useTopBarWakeLock();
   const polled = useShellActivity();
   const activity = activityOverride ?? polled;
@@ -108,6 +111,7 @@ function AppShellContent({
         {/* On the chat the connect card says the same (WEB-CHAT-ACTIVITY-ERROR); other screens keep the banner. */}
         {!isPwaRoute(pathname, '/chat') && <AuthRequiredBanner />}
         {!mobileChat && <SkillProblemsBanner />}
+        <StudioSwitcher />
         {!mobileChat && (compact
           ? <CompactTopBar onToggleSidebar={toggleSidebar} sidebarOpen={sidebarOpen} activity={activity} setWide={setWide} wakeControl={wakeControl} />
           : <TopBar onToggleSidebar={toggleSidebar} sidebarOpen={sidebarOpen} activity={activity} onCompactView={() => setWide(false)} wakeControl={wakeControl} />)}

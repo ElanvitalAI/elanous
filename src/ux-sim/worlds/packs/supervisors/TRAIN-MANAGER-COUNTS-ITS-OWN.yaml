@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: TRAIN-MANAGER-COUNTS-ITS-OWN, module: src/ux-sim/sim-world/supervisors/TRAIN-MANAGER-COUNTS-ITS-OWN.ts }

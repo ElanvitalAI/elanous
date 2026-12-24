@@ -3,6 +3,7 @@ import { atLeast, workLimits, type WorkLimits } from './work-limits.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { workerFleetPolicyPath } from './fleet.js';
+import { withOpsValuesText } from '../kit/ops-values/live.js';
 
 // ---------- policy (graphs/policies/worker-fleet.yaml `batch:`) ----------
 
@@ -13,6 +14,9 @@ export interface FleetBatchPolicy {
   readonly testPeakMb: number;
   /** RAM kept for the OS and the parent (MiB) — never handed to capsules. */
   readonly osReserveMb: number;
+  /** Shared server-level body slice limits; absent in older fixture policies. */
+  readonly bodyServerRoomMb?: number;
+  readonly bodyServerTasksMax?: number;
   /** CPU cores one capsule needs. */
   readonly cpuPerCapsule: number;
   /** FLEET-GATE-RESERVE: on a host with at least `minCpus` cores, `cpus` cores no capsule may take — the gates' (pregate · ratchet ·
@@ -60,6 +64,8 @@ export function parseFleetBatchPolicy(text: string): { policy: FleetBatchPolicy 
     capsuleRssMb: need('capsule_rss_mb', posInt(raw.capsule_rss_mb), 'a positive integer is required'),
     testPeakMb: need('test_peak_mb', nonNeg(raw.test_peak_mb), 'a number ≥ 0 is required'),
     osReserveMb: need('os_reserve_mb', nonNeg(raw.os_reserve_mb), 'a number ≥ 0 is required'),
+    ...(raw.body_server_room_mb === undefined ? {} : { bodyServerRoomMb: need('body_server_room_mb', posInt(raw.body_server_room_mb), 'a positive integer is required') }),
+    ...(raw.body_server_tasks_max === undefined ? {} : { bodyServerTasksMax: need('body_server_tasks_max', posInt(raw.body_server_tasks_max), 'a positive integer is required') }),
     cpuPerCapsule: need('cpu_per_capsule', typeof raw.cpu_per_capsule === 'number' && raw.cpu_per_capsule > 0 ? raw.cpu_per_capsule : null, 'a number > 0 is required'),
     ...(raw.gate_reserve === undefined ? {} : (() => {
       const g = (raw.gate_reserve ?? {}) as Record<string, unknown>;
@@ -124,7 +130,7 @@ export function probeBatchPolicy(policy: FleetBatchPolicy, goals: readonly { rea
 
 export function loadFleetBatchPolicy(path = workerFleetPolicyPath()): FleetBatchPolicy {
   if (!existsSync(path)) throw new Error(`worker-fleet policy missing: ${path}`);
-  const parsed = parseFleetBatchPolicy(readFileSync(path, 'utf8'));
+  const parsed = parseFleetBatchPolicy(withOpsValuesText('worker-fleet.yaml', readFileSync(path, 'utf8')));
   if (!parsed.policy) throw new Error(parsed.errors.join('; '));
   const { room, goalTimeoutMin: own } = parsed.policy;
   return { ...parsed.policy, goalTimeoutMin: atLeast(own, 'body_wall_min'), ownTimeoutMin: own, ...(room ? { room: batchRoomPolicy(room) } : {}) };

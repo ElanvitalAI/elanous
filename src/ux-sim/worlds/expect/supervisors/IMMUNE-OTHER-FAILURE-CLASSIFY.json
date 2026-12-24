@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/IMMUNE-CLASSIFICATION-LIFECYCLE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Inferred failures reduce other and one repeated failure is handed off, retried and closed on landing."
+    }
+  }
+}

@@ -1,0 +1,57 @@
+locales:
+  en:
+    shelf.title: Furniture
+    shelf.reception-counter: Reception counter
+    shelf.display-pedestal: Display pedestal
+    shelf.product-stand: Product place
+    shelf.productHere: Product here
+    shelf.display-pedestal-low: Low pedestal
+    shelf.display-pedestal-high: Tall pedestal
+    shelf.brochure-stand: Brochure stand
+    shelf.lounge-chair: Lounge chair
+    shelf.meeting-table: Meeting table
+    shelf.bar-stool: Bar stool
+    shelf.wall-shelf: Wall shelf
+    shelf.screen-stand: Screen on stand
+    shelf.hanging-sign: Hanging sign
+    shelf.potted-plant: Potted plant
+    shelf.banner-stand: Banner stand
+    shelf.rope-barrier: Rope barrier
+    shelf.export: Export booth as GLB
+    shelf.exported: The 3D file was saved to Downloads › Atelier · Pavilion.
+    shelf.notSaved: The 3D file was not saved. It was cancelled, or the folder could not be written.
+    shelf.exportFailed: The booth could not be exported. Please try again.
+    shelf.color: Furniture colour
+    shelf.picture: Add a picture to selected furniture…
+    shelf.pictureFailed: Choose a valid PNG, JPEG or WebP picture.
+    shelf.full: No room for this furniture.
+    shelf.fixedSize: This furniture has a fixed default size.
+    shelf.unknown: Available furniture
+  ko:
+    shelf.title: 가구
+    shelf.reception-counter: 안내 데스크
+    shelf.display-pedestal: 전시 받침대
+    shelf.product-stand: 제품 자리
+    shelf.productHere: 여기에 제품
+    shelf.display-pedestal-low: 낮은 받침대
+    shelf.display-pedestal-high: 높은 받침대
+    shelf.brochure-stand: 안내 책자 거치대
+    shelf.lounge-chair: 라운지 의자
+    shelf.meeting-table: 회의 테이블
+    shelf.bar-stool: 바 의자
+    shelf.wall-shelf: 벽 선반
+    shelf.screen-stand: 스크린 거치대
+    shelf.hanging-sign: 매달린 간판
+    shelf.potted-plant: 화분
+    shelf.banner-stand: 배너 거치대
+    shelf.rope-barrier: 로프 차단봉
+    shelf.export: 부스를 GLB로 내보내기
+    shelf.exported: 다운로드 › 아뜰리에 · 파빌리온 에 3D 파일을 저장했어요.
+    shelf.notSaved: 3D 파일을 저장하지 못했어요. 취소했거나 폴더에 쓸 수 없었어요.
+    shelf.exportFailed: 부스를 내보내지 못했습니다. 다시 시도해 주세요.
+    shelf.color: 가구 색상
+    shelf.picture: 선택한 가구에 사진 넣기…
+    shelf.pictureFailed: 올바른 PNG, JPEG 또는 WebP 사진을 선택해 주세요.
+    shelf.full: 이 가구를 놓을 공간이 없습니다.
+    shelf.fixedSize: 이 가구는 기본 크기로 배치됩니다.
+    shelf.unknown: 사용할 수 있는 가구

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-481356": {
+      "expect": "green",
+      "reason": "Partial evidence only: the generated proof reference resolves and runs, and an isolated checklist is empty; live goal registration and the original mail remain unmeasured.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -24,15 +24,19 @@ import { loadTscRadiusPolicy } from '../tsc-radius/live.js';
 import { projectRail, readRailRows, spotsLeftBehind } from '../stage-ledger/rail.js';
 import { liveStateRoot } from '../stage-ledger/rail-live.js';
 import type { HostFact } from '../resource-facts/types.js';
+import { NOT_READY } from '../resource-facts/host-tags.js';
+import type { WorldActor } from '../../resource-ledger/world-types.js';
 import { capabilityGaps, handoffGaps, loadGapPolicy, type CapabilityGap } from './gap-loop.js';
 import { healBundleView, healMeasurements, measuredTags } from './capability.js';
 import {
-  hostKindOf, judgeReadiness, parseProbe, probeScript, readinessCurrent, readinessRowOf,
-  type CheckResult, type ReadinessPolicy, type ReadinessRow,
+  hostKindOf, judgeReadiness, notReadyNote, withDiskLine, loadReadinessPolicy, parseProbe, probeScript, readinessCurrent, readinessRowOf,
+  type CheckResult, type ReadinessMoment, type ReadinessPolicy, type ReadinessRow,
 } from './index.js';
+import { behindMain, liveMainLine, mainCopyDue, type MainLine } from './main-copy.js';
 
 export interface SshResult { readonly status: number | null; readonly stdout: string; readonly stderr: string; readonly startMs: number; readonly endMs: number }
-export type SshPort = (host: string, script: string, timeoutMs: number) => Promise<SshResult>;
+/** input = what the script reads: a remote command is one argument, and Linux takes 128 KB of it. */
+export type SshPort = (host: string, script: string, timeoutMs: number, input?: string) => Promise<SshResult>;
 
 export function originTipEpoch(policy: ReadinessPolicy): number | null {
   try {
@@ -45,13 +49,15 @@ export function originTipEpoch(policy: ReadinessPolicy): number | null {
 }
 
 /** RESOURCE-READINESS-CONTRACT: what the role probes compare against — the HQ's installed elanous ⊕ the contract's patch lag. */
-export interface RoleCtx { readonly hqVersion: string | null; readonly maxPatchLag: number; readonly missedBuilds?: ReadonlyMap<string, string> }
+export interface RoleCtx { readonly hqVersion: string | null; readonly maxPatchLag: number; readonly main?: MainLine | null; readonly mostFresh?: boolean; readonly missedBuilds?: ReadonlyMap<string, string> }
 export function liveRoleCtx(stateRoot = liveStateRoot()): RoleCtx {
   let maxPatchLag = 0; let hqVersion: string | null = null;
   try { maxPatchLag = (require('./contract.js') as typeof import('./contract.js')).loadReadinessContract().maxPatchLag; } catch { /* lag 0 = strictest */ }
   // the sweep runs from the HQ's installed package — its own package.json IS the HQ version (no child elanous spawn)
   try { const v = (JSON.parse(readFileSync(resolve(import.meta.dir, '../../../package.json'), 'utf8')) as { version?: unknown }).version; if (typeof v === 'string' && v) hqVersion = v; } catch { /* unmeasured */ }
-  return { hqVersion, maxPatchLag, missedBuilds: spotsLeftBehind(projectRail(readRailRows(stateRoot))) };
+  let main: MainLine | null = null;
+  try { main = liveMainLine(loadReadinessPolicy().sweep.probeTimeoutS * 1000); } catch { /* unmeasured: the age of a copy is not judged */ }
+  return { hqVersion, maxPatchLag, main, missedBuilds: spotsLeftBehind(projectRail(readRailRows(stateRoot))) };
 }
 
 export interface SweepDeps {
@@ -69,6 +75,8 @@ export interface SweepDeps {
   readonly addresses?: ServerAddresses;
   readonly tabRoots?: { root: string; seatRoot: string };
   readonly tipEpoch?: number | null;
+  /** Absent = the running sweep. A new worker is asked more: `start`. */
+  readonly moment?: ReadinessMoment;
   readonly policy: ReadinessPolicy;
   readonly done: OnboardDone | null;
   readonly hosts: readonly HostFact[];
@@ -90,6 +98,8 @@ export interface HostSweepResult {
   /** Selected mirror only; this does not establish that it matches the native login. */
   readonly brainLease?: 'ready' | 'none' | 'unverified';
   readonly brainAuth?: 'ok' | 'missing';
+  /** Its copy of main is due to be brought up to date. */
+  readonly mainOld?: boolean;
   readonly actions?: string[];
   readonly diskPercent?: number;
   readonly host: string;
@@ -194,7 +204,7 @@ function liveSshSync(host: string, script: string, timeout: number): SshResult {
   return { status: r.status, stdout: decodeProbeOutput(r.stdout ?? Buffer.alloc(0)) ?? '', stderr: r.error?.message ?? decodeProbeOutput(r.stderr ?? Buffer.alloc(0)) ?? '', startMs, endMs: Date.now() };
 }
 
-function judgeHost(d: Pick<SweepDeps, 'policy' | 'done' | 'tipEpoch' | 'role' | 'addresses'>, h: HostFact, measuredAt: string, r: SshResult): HostSweepResult {
+function judgeHost(d: Pick<SweepDeps, 'moment' | 'policy' | 'done' | 'tipEpoch' | 'role' | 'addresses'>, h: HostFact, measuredAt: string, r: SshResult): HostSweepResult {
   try { debug.log('codex-credit-source', 'probe', { host: h.host, at: measuredAt, accounts: transport(r) ? null : JSON.parse(parseProbe(r.stdout).codex_cli_accounts || '[]'), autoPaid: h.hq ? {} : transport(r) ? null : JSON.parse(parseProbe(r.stdout).auto_paid || '{}') }); } catch { /* unavailable observation */ }
   const kind = d.done ? onboardKindOf(h, d.done).kind : (usesRelay(h) ? 'relay' : 'permanent');
   if (transport(r)) return { host: h.host, kind, measuredAt, outcome: 'unreachable', failed: [], checks: [], why: `ssh ${r.status === null ? 'timeout' : 'rc=255'}: ${r.stderr.trim().split('\n').pop()?.slice(0, 160) ?? ''}` };
@@ -202,7 +212,8 @@ function judgeHost(d: Pick<SweepDeps, 'policy' | 'done' | 'tipEpoch' | 'role' | 
   const tagged = (role: 'gate' | 'hand') => (h.tags?.length ? h.tags.includes('role:' + role) : h.roles.includes(role)) ? 'ok' : 'missing';
   lines.gate_role = tagged('gate');
   lines.impl_role = tagged('hand');
-  lines.unheld = h.health === 'reserved' && h.registryHealth !== 'onboarding' ? 'held' : 'ok';
+  // Its own earlier verdict is not a hold: the host could never pass again.
+  lines.unheld = h.health === 'reserved' && h.registryHealth !== 'onboarding' && !h.note?.includes(NOT_READY) ? 'held' : 'ok';
   lines.worker_identity = !h.hq && !h.tags?.includes('role:hq') && lines.remote_peer === 'ok' ? 'ok' : 'unverified';
   lines.tailnet_name = tailnetIdentity(d.addresses?.get(h.host), lines.tailnet_name, lines.tailnet_addrs);
   lines.relay_status = (usesRelay(h) ? lines.brain_auth : lines.relay_session) === 'ok' ? 'ok' : 'missing';
@@ -213,8 +224,8 @@ function judgeHost(d: Pick<SweepDeps, 'policy' | 'done' | 'tipEpoch' | 'role' | 
   // gate spot with role:hand but no gh read «not-ready» and the land train had 0 hosts).
   const qualified = Object.keys(authChecks).filter(id => id.includes(':') && lines[id] === 'ok');
   lines.platform_tag = isWindowsHost(h.tags) ? 'ok' : 'missing';
-  const policy = (isWindowsHost(h.tags) || lines.os === 'Windows') && d.policy.windows ? { ...d.policy, required: d.policy.windows.required } : d.policy;
-  const j = judgeReadiness(lines, policy, skewS, d.tipEpoch, { ...(d.role ?? { hqVersion: null, maxPatchLag: 0 }), missedBuild: d.role?.missedBuilds?.get(h.host) });
+  const policy = withDiskLine((isWindowsHost(h.tags) || lines.os === 'Windows') && d.policy.windows ? { ...d.policy, required: d.policy.windows.required } : d.policy, h);
+  const j = judgeReadiness(lines, policy, skewS, d.tipEpoch, { ...(d.role ?? { hqVersion: null, maxPatchLag: 0 }), missedBuild: d.role?.missedBuilds?.get(h.host) }, d.moment);
   j.passed.push(...qualified);
   const status = lines.brain_mirror;
   // Relay workers authenticate through HQ; an unused local mirror cannot invalidate that session.
@@ -224,7 +235,8 @@ function judgeHost(d: Pick<SweepDeps, 'policy' | 'done' | 'tipEpoch' | 'role' | 
   const brainAuth = mirrorFailure ? 'missing' : lines.brain_auth;
   const kb = Number(lines.mission_scratch_kb);
   const overLimit = Number.isSafeInteger(kb) && kb > d.policy.scratchMaxMiB * 1024;
-  return { host: h.host, kind, measuredAt, ...(lines.tsc_lock && { tscLock: lines.tsc_lock }), ...(overLimit && { staleMissionScratchKiB: kb }), ...(mirrorFailure && { mirrorFailure }), ...(brainCopyWatch && { brainCopyWatch, brainLease, ...(lines.brain_copy_used && { brainCopyUsed: lines.brain_copy_used }) }), ...(brainAuth === 'ok' || brainAuth === 'missing' ? { brainAuth } : {}), diskPercent: Number(lines.disk_percent), outcome: j.verdict, repoLagH: j.repoLagH, failed: j.failed, passed: brainAuth === 'ok' ? [...j.passed, 'brain_auth'] : j.passed, checks: j.checks, why: j.verdict === 'ready' ? 'all required checks passed' : `failed: ${j.failed.join(',')}` };
+  const mainOld = mainCopyDue(behindMain(lines, d.role?.main), d.policy.mainCopy);
+  return { host: h.host, kind, measuredAt, ...(mainOld && { mainOld }), ...(lines.tsc_lock && { tscLock: lines.tsc_lock }), ...(overLimit && { staleMissionScratchKiB: kb }), ...(mirrorFailure && { mirrorFailure }), ...(brainCopyWatch && { brainCopyWatch, brainLease, ...(lines.brain_copy_used && { brainCopyUsed: lines.brain_copy_used }) }), ...(brainAuth === 'ok' || brainAuth === 'missing' ? { brainAuth } : {}), diskPercent: Number(lines.disk_percent), outcome: j.verdict, repoLagH: j.repoLagH, failed: j.failed, passed: brainAuth === 'ok' ? [...j.passed, 'brain_auth'] : j.passed, checks: j.checks, why: j.verdict === 'ready' ? 'all required checks passed' : `failed: ${j.failed.join(',')}` };
 }
 
 // Renew on the last scheduled probe at or before half-life. If the window is shorter
@@ -276,7 +288,9 @@ export async function sweepReadiness(d: SweepDeps): Promise<SweepReport> {
   // being read: each ssh gets only the time that is left, and a server cut short is «left» too, not called unreachable.
   const began = Date.now(), spent = () => Date.now() - began, endMs = d.policy.sweep.endsWithinS * 1000;
   const inTime = () => spent() < Math.min(d.policy.sweep.startWithinS * 1000, endMs), probeMs = d.policy.sweep.probeTimeoutS * 1000;
-  const timed: SweepDeps = { ...d, ssh: async (host, script, ms) => { const leftMs = endMs - spent();
+  const lags = d.hosts.flatMap(h => { const lag = readinessCurrent(h)?.repoLagH; return lag === undefined ? [] : [lag]; }), stopH = (d.policy.mainCopy?.stopMin ?? Infinity) / 60;
+  const mostFresh = lags.filter(lag => lag > stopH).length * 2 <= lags.length;
+  const timed: SweepDeps = { ...d, ...(d.role && { role: { mostFresh, ...d.role } }), ssh: async (host, script, ms) => { const leftMs = endMs - spent();
     if (leftMs <= 0) throw Error('the sweep is over');
     const answer = await d.ssh(host, script, Math.min(ms, leftMs));
     // The report has already said «left»: a late answer goes nowhere. No tab, verdict, sign-in, failure or row is written from it.
@@ -324,9 +338,10 @@ export async function sweepReadiness(d: SweepDeps): Promise<SweepReport> {
       if (r.staleMissionScratchKiB) recordFailure('Stale mission scratch exceeds policy. Verify ownership before cleanup.',
         { ...report, by: 'HEAL', evidence: `${r.staleMissionScratchKiB} KiB older than ${d.policy.scratchHours} h, limit ${d.policy.scratchMaxMiB} MiB` }, d.inboxRoot, now);
       if (stuck) recordFailure('Type-check slot lock is stuck. Every type check on this host fails until its holder ends.', { ...report, by: 'HEAL', evidence: stuck }, d.inboxRoot, now);
-      if (r.mirrorFailure) recordFailure('Codex CLI mirror ' + r.mirrorFailure + '. Renew on the owner host.', report, d.inboxRoot, now);
+      if (r.mirrorFailure) recordFailure('Codex CLI mirror ' + r.mirrorFailure + '. Renew on the owner host.',
+        { ...report, signature: 'mirror-' + r.mirrorFailure }, d.inboxRoot, now); // its own row: an expired mirror is not one more «WATCH»
       if (r.brainCopyWatch) recordFailure(watchLine,
-        { ...report, handoff: 'resource-lease', evidence: `Selected Codex mirror lease: ${r.brainLease ?? 'unverified'} (local check only); native account equivalence and active users not verified.${r.brainCopyUsed ? ` Kept: ${r.brainCopyUsed}.` : ''}` },
+        { ...report, signature: 'brain-copy-watch', handoff: 'resource-lease', evidence: `Selected Codex mirror lease: ${r.brainLease ?? 'unverified'} (local check only); native account equivalence and active users not verified.${r.brainCopyUsed ? ` Kept: ${r.brainCopyUsed}.` : ''}` },
         d.inboxRoot, now, r.brainCopyUsed ? 'observe' : 'occurrence'); // kept on purpose: one open row, not a new failure each sweep
     } catch { writeFailed.push(r.host + ': failure inbox unavailable'); }
     const tags = [...h.tags ?? []].sort();
@@ -373,6 +388,24 @@ export async function sweepReadiness(d: SweepDeps): Promise<SweepReport> {
   }
   clearTimeout(end);
   const results = started.filter(r => r != null), left = targets.filter((_, i) => i >= started.length || started[i] === undefined).map(h => h.host);
+  // Report a shared newly failing required check separately from host-specific gaps.
+  // Count against the entire previously ready fleet, not just the hosts that answered.
+  const previouslyReady = targets.filter(h => readinessCurrent(h)?.verdict === 'ready');
+  const shared = new Map<string, string[]>();
+  for (const r of results) {
+    const previous = previouslyReady.find(h => h.host === r.host);
+    if (!previous || r.outcome !== 'not-ready' || r.failed.length !== 1 || !readinessCurrent(previous)?.passed?.includes(r.failed[0]!)) continue;
+    const hosts = shared.get(r.failed[0]!) ?? [];
+    hosts.push(r.host); shared.set(r.failed[0]!, hosts);
+  }
+  if (d.inboxRoot) for (const [check, hosts] of shared) {
+    if (hosts.length < 3 || hosts.length * 2 < previouslyReady.length) continue;
+    try {
+      const { recordFailure } = await import('../failure-inbox/index.js');
+      recordFailure('A readiness check newly failed across the fleet. Investigate the check and remeasure affected hosts.',
+        { kind: 'loop', ref: `host-readiness:${check}`, by: 'GUARDIAN', evidence: `Check ${check}; affected: ${hosts.join(', ')}` }, d.inboxRoot, now, 'observe');
+    } catch { writeFailed.push(`shared check ${check}: failure inbox unavailable`); }
+  }
   const capabilityTagDrift = results.filter(r => {
     const tags = [...targets.find(h => h.host === r.host)?.tags ?? []].sort();
     return r.passed && !changed.includes(r.host) && JSON.stringify(tags) !== JSON.stringify(measuredTags(tags, r.passed));
@@ -385,14 +418,15 @@ export async function sweepReadiness(d: SweepDeps): Promise<SweepReport> {
 // ── live ports ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 const LATE_MS = 250; // not-policy: more than timer jitter
 /** One ssh (BatchMode · the remote user's own shell runs the script, as the pregate does). Never throws. */
-export const liveSsh: SshPort = (host, script, timeoutMs) => new Promise(res => { runSsh(host, script, timeoutMs, res); });
+export const liveSsh: SshPort = (host, script, timeoutMs, input) => new Promise(res => { runSsh(host, script, timeoutMs, res, input); });
 
-function runSsh(host: string, script: string, timeoutMs: number, res: (r: Awaited<ReturnType<SshPort>>) => void): void {
+function runSsh(host: string, script: string, timeoutMs: number, res: (r: Awaited<ReturnType<SshPort>>) => void, input?: string): void {
   const startMs = Date.now();
   const failed = () => res({ status: null, stdout: '', stderr: 'Gateway unavailable', startMs, endMs: Date.now() });
   try {
     const job = queueRecipe(host, script, timeoutMs);
     if (job) {
+      if (input !== undefined) { failed(); return; }   // the gateway carries a script only
       void job.wait().then(job.outcome).then(r => res({ status: r.rc, stdout: decodeProbeOutput(r.stdout) ?? '',
         stderr: decodeProbeOutput(r.stderr) ?? '', startMs, endMs: Date.now() })).catch(failed);
       return;
@@ -406,7 +440,11 @@ function runSsh(host: string, script: string, timeoutMs: number, res: (r: Awaite
   const args = sshArgs(host, script);
   const limitS = (timeoutMs + TERMINATE_TREE_KILL_WAIT_MS) / 1000;
   if (watchdog) args.unshift('--signal=KILL', String(limitS), 'ssh');
-  const child = spawn(watchdog ?? 'ssh', args, { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = input === undefined
+    ? spawn(watchdog ?? 'ssh', args, { detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    : spawn(watchdog ?? 'ssh', args, { detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  child.stdin?.on('error', () => { /* the machine hung up: its exit code says so */ });
+  child.stdin?.end(input);
   // One check ends here, however long its server stays silent.
   let t = setTimeout(expire, timeoutMs);
   let due = startMs + timeoutMs, waited = false;
@@ -429,6 +467,13 @@ function runSsh(host: string, script: string, timeoutMs: number, res: (r: Awaite
     res({ status: signal ? null : code, ...decoded(), ...(signal ? { stderr: `${decoded().stderr}\ntimeout ${timeoutMs} ms (ended by ${signal})` } : {}), startMs, endMs: Date.now() }); } });
 }
 
+/** The health word of the same row follows the verdict at once. A hold of another kind keeps its own word and note. */
+function healthBy(meta: WorldActor['meta'] | undefined, readiness: ReadinessRow): Record<string, unknown> {
+  const note = notReadyNote({ ...meta, readiness }), mine = String(meta?.healthNote ?? '').startsWith(NOT_READY);
+  if (note) return meta?.health === 'healthy' || (meta?.health === 'reserved' && mine) ? { health: 'reserved', healthNote: note } : {};
+  return meta?.health === 'reserved' && mine ? { health: 'healthy', healthNote: null } : {};
+}
+
 /** The readiness rows onto the live world registry (owner rows · meta merge · one lock). */
 export function liveWriteRows(rows: readonly { host: string; row: ReadinessRow }[], ledgerPath?: string, now = new Date()): number {
   const r = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
@@ -449,7 +494,7 @@ export function liveWriteRows(rows: readonly { host: string; row: ReadinessRow }
       const kind = (a?.kind ?? (row.kind === 'relay' ? 'vm' : 'host')) as 'host' | 'vm';
       const tags = Array.isArray(a?.meta.tags) ? a.meta.tags.filter((t): t is string => typeof t === 'string') : [];
       return { event: 'world-actor' as const, at: now.toISOString(), by: 'loop:heal/readiness',
-        actor: { id: a?.id ?? `${kind}:${host}`, kind, mode: 'owner' as const, host, meta: { readiness: row, ...(row.passed && { tags: measuredTags(tags, row.passed), capability: healMeasurements(row, a?.meta.capability) }) } } };
+        actor: { id: a?.id ?? `${kind}:${host}`, kind, mode: 'owner' as const, host, meta: { readiness: row, ...healthBy(a?.meta, row), ...(row.passed && { tags: measuredTags(tags, row.passed), capability: healMeasurements(row, a?.meta.capability) }) } } };
     });
   });
 }

@@ -18,7 +18,8 @@ import {
   type ClaudeDesktopProbeDeps,
   type ClaudeDesktopProbeResult,
 } from '../onboarding/claude-desktop-probe.js';
-import { optionalToolsLine, windowsDoctorText, windowsRgInstalled } from './doctor-onboarding.js';
+import { liveOnboardingDeps, optionalToolsLine, windowsDoctorText, windowsRgInstalled } from './doctor-onboarding.js';
+import { windowsRustDoctorRow } from '../platform/win-rust.js';
 import {
   checkReadiness,
   servicePathRefs,
@@ -2036,10 +2037,14 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
       report.nodeLts = await doctorNodeLts(deps);
       if (!opts.fix && !opts.advise) {
         const nativeCaps = doctorWinNativeCaps(deps);
-        const output = nativeCaps?.error !== undefined
-          ? { ...report, ok: false, winNativeCapsError: nativeCaps.error }
-          : nativeCaps ? { ...report, winNativeCaps: nativeCaps.rows } : report;
-        const human = () => [formatDoctorReport(report, { credentials: opts.credentials }), nativeCaps?.line].filter(Boolean).join('\n');
+        const platform = deps.onboardingDeps?.platform ?? deps.platform ?? process.platform;
+        const rust = platform === 'win32' ? (() => {
+          const onboarding = deps.onboardingDeps ?? liveOnboardingDeps();
+          return windowsRustDoctorRow(onboarding);
+        })() : undefined;
+        const output = { ...report, ...(nativeCaps?.error !== undefined ? { ok: false, winNativeCapsError: nativeCaps.error }
+          : nativeCaps ? { winNativeCaps: nativeCaps.rows } : {}), ...(rust ? { rust } : {}) };
+        const human = () => [formatDoctorReport(report, { credentials: opts.credentials }), nativeCaps?.line, rust?.summary].filter(Boolean).join('\n');
         await out.log(opts.json ? JSON.stringify(output, null, 2) : human());
         if (nativeCaps?.error !== undefined || report.requiredMissing?.length) setExitCode(1);
         return;

@@ -275,7 +275,7 @@ export class BrowserContract {
       const code = String(out.code ?? 'failed');
       tried.push({ body: bodyId, code, detail: String(out.output ?? out.error ?? code) });
       // A handed-off tab or a refused step is an answer, not a body fault: never retry it on another body.
-      if (code === 'refused' || code === 'handed-off' || code === 'bad-request' || code === 'consent-required' || code === 'consent-denied' || code === 'not-shared') {
+      if (code === 'refused' || code === 'handed-off' || code === 'bad-request' || code === 'consent-required' || code === 'consent-denied' || code === 'consent-timeout' || code === 'not-shared') {
         this.flush(tried, action);
         return { ...out, body: bodyId, why, tried };
       }

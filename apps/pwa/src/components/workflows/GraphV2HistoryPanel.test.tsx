@@ -78,7 +78,7 @@ test('rows newest first · «되돌리기» undoes a row · «이 판으로» ac
 
 test('a refused rollback shows the reason and leaves the editor where it was', async () => {
   const daemon = fakeDaemon();
-  daemon.client.rollbackGraphV2 = async () => { throw new Error('nexus 404: version_unknown'); };
+  daemon.client.rollbackGraphV2 = async () => { throw Object.assign(new Error('nexus 404: version_unknown'), { status: 404, body: { error: 'version_unknown' } }); };
   const restored: V2Session[] = [];
   let renderer!: ReturnType<typeof create>;
   await act(async () => {
@@ -88,7 +88,7 @@ test('a refused rollback shows the reason and leaves the editor where it was', a
   const undo = renderer.root.findAllByType('button').find((b) => text(b) === '되돌리기')!;
   await act(async () => { undo.props.onClick(); });
   await flush();
-  expect(text(renderer.root.findByProps({ role: 'alert' }))).toContain('version_unknown');
+  expect(text(renderer.root.findByProps({ role: 'alert' }))).toContain('no longer kept');
   expect(restored).toEqual([]);
   await act(async () => renderer.unmount());
 });
@@ -162,4 +162,28 @@ test('a reply that arrives after the panel closed does not rewrite the editor', 
   await new Promise((resolve) => setTimeout(resolve, 0));
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(restored).toEqual([]);
+});
+
+// WEAVE-UNDO-SAYS — 12-24 Mac app: «되돌리기» answered «nexus 403 on /v1/graphs/…/rollback: {"error":"forbidden"}».
+test('where the undo door is closed the history has no undo buttons; a refusal is one plain sentence', async () => {
+  const daemon = fakeDaemon();
+  const draw = async (client: GraphV2Client) => {
+    let renderer!: ReturnType<typeof create>;
+    await act(async () => { renderer = create(<GraphV2HistoryPanel id="g" client={client} activeHash="h2" onRestored={() => {}} onClose={() => {}} />); });
+    await flush();
+    return renderer;
+  };
+  const closed = await draw({ ...daemon.client, getGraphV2History: async () => ({ ...(await daemon.client.getGraphV2History()), undo: false }) });
+  expect(closed.root.findAllByType('li')).toHaveLength(2);
+  expect(closed.root.findAllByType('button').map(text).filter(Boolean)).toEqual([]);
+
+  const refuse = (body: object) => async () => { throw Object.assign(new Error('nexus 403 on /v1/graphs/g/v2/rollback: {"error":"forbidden"}'), { status: 403, body }); };
+  for (const [body, said] of [[{ error: 'forbidden' }, 'Elanous did not accept it'], [{ error: 'version_unknown' }, 'no longer kept']] as const) {
+    const panel = await draw({ ...daemon.client, rollbackGraphV2: refuse(body) });
+    await act(async () => { panel.root.findAllByType('button').find((b) => text(b) === '되돌리기')!.props.onClick(); });
+    await flush();
+    const alert = text(panel.root.findByProps({ role: 'alert' }));
+    expect(alert).toContain(said);
+    expect(alert).not.toMatch(/nexus|v1|[{}]/);
+  }
 });

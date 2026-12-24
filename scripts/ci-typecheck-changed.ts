@@ -1,6 +1,6 @@
 /** Changed-file tsc gate with a visible ratchet for pre-existing test-only debt. */
 import { execFileSync, execSync, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import ts from 'typescript';
@@ -995,13 +995,14 @@ function lookupCachedBaseline(key: string, command: string, cwd: string, cacheIo
   return { diagnostics: rebaseWorktreePaths(lookup.diagnostics, ROOT_PLACEHOLDER, cwd) };
 }
 
-export function readMergeBaseDiagnostics(base: string, command: string, cwd = process.cwd(), run = runTsc, cacheIo: BaselineCacheIo = {}): BaselineDiagnostics {
+export function readMergeBaseDiagnostics(base: string, command: string, cwd = process.cwd(), run = runTsc, cacheIo: BaselineCacheIo = {}, wait: 'required' | 0 = 'required'): BaselineDiagnostics {
   const pwaCheck = command.includes('apps/pwa/tsconfig.json');
   // Older PWA baselines were measured without app-local dependencies.
   // 마커는 반드시 «따옴표 한 단어»여야 한다: normalizeCommand 는 인용되지 않은 metachar(`[`·`]` 등)를 만나면
   // 커맨드 전체를 원문 그대로 돌려보내므로, 워크트리 절대 경로가 키에 그대로 남아 같은 base·다른 트리에서
   // hit 가 0 이 된다(적중 0/150 · 실측 2026-12-08). 따옴표는 파서만 위한 것이고 exec 되지 않는다.
-  const cacheCommand = pwaCheck ? `${command} '[with PWA dependencies]'` : command;
+  const pwaInstalled = existsSync(join(cwd, 'apps/pwa/node_modules'));
+  const cacheCommand = `${command} '[matching PWA dependencies v2: ${pwaInstalled ? 'present' : 'absent'}]'`;
   const cacheKey = baselineCacheEnabled(cacheIo.env ?? process.env) ? computeBaselineCacheKey(base, cacheCommand, cwd, cacheIo) : undefined;
   const installKey = cacheKey ? workingTreeInstallKey(cwd, cacheIo) : undefined;
   if (cacheKey) {
@@ -1023,10 +1024,12 @@ export function readMergeBaseDiagnostics(base: string, command: string, cwd = pr
     const modules = join(cwd, 'node_modules');
     if (!existsSync(modules)) return { unavailable: `기준 worktree 의존성을 재사용할 수 없다(${modules} 없음)` };
     symlinkSync(modules, join(worktree, 'node_modules'));
-    if (pwaCheck) {
-      const pwaModules = join(cwd, 'apps/pwa/node_modules');
-      if (!existsSync(pwaModules)) return { unavailable: 'PWA dependencies are missing from the target checkout' };
+    const pwaModules = join(cwd, 'apps/pwa/node_modules');
+    if (existsSync(pwaModules)) {
+      if (!existsSync(join(worktree, 'apps/pwa'))) return { unavailable: 'Baseline measurement mismatch: PWA directory is missing from the base worktree' };
       symlinkSync(pwaModules, join(worktree, 'apps/pwa/node_modules'));
+    } else if (pwaCheck) {
+      return { unavailable: 'PWA dependencies are missing from the target checkout' };
     }
     const baselineExec = ((cmd: string, options?: Parameters<typeof execSync>[1]) =>
       // ⛔ maxBuffer 를 명시한다 — 기본 1MB 는 이 저장소의 전체 진단(1,300건 넘음)을 못 담아
@@ -1037,7 +1040,7 @@ export function readMergeBaseDiagnostics(base: string, command: string, cwd = pr
     const kind: SlotKind = pwaCheck || command.includes('tsconfig.pwa-env.json') ? 'pwa-env' : 'gate-full';
     const compiler: SlotCompiler = /(?:^|[/\\])bun-check\.ts(?:['"\s]|$)/.test(command) ? 'bun' : /(?:^|[/\\])tsgo(?:['"\s]|$)/.test(command) ? 'tsgo' : 'tsc';
     const measuredRun = run === runTsc
-      ? withTscSlot(kind, `pregate-base:${base.slice(0, 12)}`, () => run(command, baselineExec), cacheIo.log, compiler)
+      ? withTscSlot(kind, `pregate-base:${base.slice(0, 12)}`, () => run(command, baselineExec), cacheIo.log, compiler, wait)
       : run(command, baselineExec);
     const result: TscRun = 'refused' in measuredRun
       ? { ran: false, out: '', why: `baseline compiler slot 없음 — ${measuredRun.refused}` }
@@ -1125,7 +1128,7 @@ function inspectTscResult(tsc: TscRun, changed: ReadonlySet<string>, baseline: R
     )
     : undefined;
   if (wholeRepository && promotionBaseline && 'unavailable' in promotionBaseline) {
-    warn(`[tsc-gate] ⚠ 기준 진단을 얻지 못했다 — ${promotionBaseline.unavailable} (관측만 · 비차단; 현재 진단은 면제하지 않는다).`);
+    warn(`[tsc-gate] ⚠ Baseline measurement mismatch: 기준 진단을 얻지 못했다 — ${promotionBaseline.unavailable} (관측만 · 비차단; 현재 진단은 면제하지 않는다). Diagnostics cannot be classified as new regressions.`);
   }
   // A baseline-cache miss still measures the merge base (readMergeBaseDiagnostics). An
   // untouched importer-neighbor test whose errors are already on that base — or a neighbor
@@ -1229,6 +1232,23 @@ export function missingCheckoutTypeDependencies(cwd: string, needsPwa = false, p
   return missing;
 }
 
+/** A killed check leaves its one-use configs behind, and a file git ignores keeps a finished folder from being removed. The next check takes away
+ *  only such files: this script's own names, the process in the name gone, and an hour old, since a check in a container has a process number unknown here. */
+export function clearDeadConfigs(cwd: string, now = Date.now()): string[] {
+  const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === 'ESRCH'; } };
+  const cleared: string[] = [];
+  let names: string[] = [];
+  try { names = readdirSync(cwd); } catch { /* the folder cannot be read: the check itself will say so */ }
+  for (const name of names) {
+    const pid = Number(/^tsconfig\.(?:gate-roots|gate-desktop|gate-source|pwa-env-roots)\.(\d+)\.\d+\.json$/u.exec(name)?.[1]);
+    try {
+      if (!pid || now - statSync(join(cwd, name)).mtimeMs < 3_600_000 || !gone(pid)) continue;
+      rmSync(join(cwd, name)); cleared.push(name);
+    } catch { /* another check took this one first, or it cannot be removed: the others still go */ }
+  }
+  return cleared;
+}
+
 export function runGate(io: Partial<GateIo> = {}): void {
   const cwd = io.cwd ?? process.cwd();
   const targetGit: GitRunner = (command, args, options) => execFileSync(command, args, { ...options, cwd, env: gitEnv() });
@@ -1242,7 +1262,7 @@ export function runGate(io: Partial<GateIo> = {}): void {
     ((command, options) => execSync(command, { ...options, cwd, env: tscExecEnv(options?.env) })) as typeof execSync,
     headOutput && tsgoBin && cmd.includes(tsgoBin) ? headOutput + '.tsgo' : headOutput);
   const { changedTsFiles: getChanged = defaultChanged, runTscCmd = defaultRunTsc, log = (message: string) => console.log(message), warn = (message: string) => console.warn(message), error = (message: string) => console.error(message), exit = ((code: number) => process.exit(code)) as GateIo['exit'] } = io;
-  const readBaselineDiagnostics = io.readBaselineDiagnostics ?? ((base: string, command: string) => readMergeBaseDiagnostics(base, command, cwd, runTsc, { log }));
+  const readBaselineDiagnostics = io.readBaselineDiagnostics ?? ((base: string, command: string) => readMergeBaseDiagnostics(base, command, cwd, runTsc, { log }, slotRefused ? 0 : 'required'));
   // Set 주입은 기존 테스트 심이며 기준 revision이 없다. 실제 ChangedTsFiles 경로만 Git 관측을 요구한다.
   const requiredExportFields = io.requiredExportFields ?? ((changed: ReadonlySet<string>, base: string) => base === 'injected test seam'
     ? { fields: [], removedSymbols: [], parameterIncreases: [] }
@@ -1265,6 +1285,8 @@ export function runGate(io: Partial<GateIo> = {}): void {
     exit(1);
     return;
   }
+  const dead = clearDeadConfigs(cwd);
+  if (dead.length) log(`[tsc-gate] 끝나지 못한 검사의 임시 설정 ${dead.length}개를 치웠다.`);
   if (changed.size === 0) {
     if (!(changedResult instanceof Set) && (!head || diffCount === undefined || diffTsCount === undefined || diffTsCount > 0)) {
       error(`[tsc-gate] FAIL — 변경 파일 수집 불일치: 전체 diff 파일 ${diffCount ?? 'unknown'}개 · diff .ts ${diffTsCount ?? 'unknown'}개 · 수집 .ts 0개 (못 셌음 ≠ 0).`);
@@ -1479,30 +1501,40 @@ export function runGate(io: Partial<GateIo> = {}): void {
       rmSync(headOutput, { force: true });
       rmSync(headOutput + '.tsgo', { force: true });
     }
-    const fullScope = promotion !== undefined, isBun = tsgoScript?.endsWith('bun-check.ts') === true;
+    // An affected run has a base too, and its errors outside the changed files are still not this PR's (the last verdict below drops them).
+    const fullScope = promotion !== undefined && promotion !== affectedBase, isBun = tsgoScript?.endsWith('bun-check.ts') === true;
     let bunRed: JudgedRun | undefined;
+    // BASE-ONLY-WHEN-RED (12-24: a scene of two files waited 15 minutes for the 27 GB check of the whole base, and its own check had no error): the
+    // base only takes errors away, so a head that passes without it passes with it. It is measured when an error of the head is left.
+    const judged = (run: TscRun, readBase: () => BaselineDiagnostics | undefined): { passed: boolean; promotionBaseline?: BaselineDiagnostics; said: string[] } => {
+      const said: string[] = [];
+      const passes = (base?: BaselineDiagnostics) => { said.length = 0; return inspectTscResult(run, scope, baseline, (m) => said.push(m.trim()), () => {}, fullScope, excluded, included, base, excludeTests, installedCompilerCanMeasure, changed); };
+      if (!run.ran || passes()) return { passed: run.ran, said };
+      const promotionBaseline = readBase();
+      return { passed: promotionBaseline ? passes(promotionBaseline) : false, promotionBaseline, said };
+    };
     if (tsgoBin && command.includes(tscBin)) {
       const fastCommand = command.replace(tscBin, tsgoBin);
       const fast = io.runTscCmd && !io.withSlot ? runTscCmd(fastCommand) : (() => {
         const r = inSlot(config, fastCommand, isBun ? 'bun' : 'tsgo');
         return 'refused' in r ? { out: '', ran: false, why: `tsgo slot 없음 — ${r.refused}` } as TscRun : r;
       })();
-      const fastBaseline = fast.ran ? promotion?.(tsgoBin) : undefined;
-      if (fast.ran && inspectTscResult(fast, scope, baseline, () => {}, () => {}, fullScope, excluded, included, fastBaseline, excludeTests, installedCompilerCanMeasure, changed)) {
+      const { passed: fastPassed, promotionBaseline: fastBaseline, said } = judged(fast, () => promotion?.(tsgoBin));
+      if (fastPassed) {
         log(`[tsc-gate] 판정 = tsgo PASS (${config})`);
         return { ...fast, promotionBaseline: fastBaseline };
       }
       if (isBun && fast.ran) bunRed = { ...fast, promotionBaseline: fastBaseline };
+      for (const line of said.filter((m) => /error TS\d+/.test(m)).slice(0, 3)) log(`[tsc-gate] tsgo 진단: ${line.slice(0, 240)}`);
       log(`[tsc-gate] tsgo ${fast.ran ? 'FAIL' : `못 잼(${fast.why ?? '?'})`} (${config}) → tsc 로 확정한다.`);
     }
-    const promotionBaseline = promotion?.(tscBin);
-    const measured = checkedTscOnly(command, config, scope, excluded, included, fullScope, promotionBaseline, excludeTests);
+    const measured = checkedTscOnly(command, config, scope, excluded, included, fullScope, undefined, excludeTests);
     // No room for tsc (27 GB where `bun check` took 4): the lines `bun check` gave are the answer. «Not measured» would block the same push and
     // tell nobody what to repair. Over ten commits of main it missed nothing tsc said.
     if (bunRed && !measured.ran && measured.why?.startsWith('tsc slot 없음')) { log(`[tsc-gate] tsc 자리 없음 → bun check 의 진단으로 판정한다 (${config})`); return bunRed; }
     // An injected runner returns before the caller can attach the baseline, so the verdict
     // below would otherwise judge the head diagnostics with no merge-base comparison.
-    return { ...measured, promotionBaseline };
+    return { ...measured, promotionBaseline: judged(measured, () => promotion?.(tscBin)).promotionBaseline };
   };
   const checkedTscOnly = (command: string, config: string, scope: ReadonlySet<string>, excluded: readonly string[], included: readonly string[], fullScope: boolean, promotionBaseline?: BaselineDiagnostics, excludeTests = false): TscRun => {
     if (!cacheEnabled || config.startsWith('tsconfig.gate-source.')) return slottedRun(config)(command);

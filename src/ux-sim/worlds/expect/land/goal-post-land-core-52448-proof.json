@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-52448-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "OP-only activation leaves TC unarmed, while a default-active TC opens even when OP is disabled."
+    }
+  }
+}

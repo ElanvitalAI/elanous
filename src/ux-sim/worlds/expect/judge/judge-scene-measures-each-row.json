@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-SCENE-MEASURES-EACH-ROW": {
+      "expect": "green",
+      "greenSince": "JUDGE-SCENE-MEASURES-EACH-ROW",
+      "reason": "A scene receipt cannot settle an unreviewed core, edge, or universe row."
+    }
+  }
+}

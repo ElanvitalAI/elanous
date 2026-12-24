@@ -85,6 +85,24 @@ test('dispatchOnce places tool-requiring jobs only on capable hosts and leaves o
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('desk waiting reason names a fully reserved slot pool but not an ineligible or resource-limited host', () => {
+  for (const variant of ['full', 'tag', 'resource'] as const) {
+    const dir = mkdtempSync(join(tmpdir(), 'desk-full-reason-'));
+    try {
+      const now = 1_700_000_000_000, kinds = loadJobKinds(), store = fileDeskStore(dir, () => now);
+      for (let i = 0; i < 4; i++) {
+        const job = submit(store, kinds, { kind: 'e4-evidence', by: 'test', params: { cell: `C${i}`, version: 'sim', build: 'sim' } }, now).job;
+        store.write({ ...job, status: 'running', host: 'host-a', startedAt: new Date(now).toISOString() });
+      }
+      const queued = submit(store, kinds, { kind: 'e4-evidence', by: 'test', params: { cell: 'waiting', version: 'sim', build: 'sim' } }, now).job;
+      const host: RoomHost = { host: 'host-a', free: variant === 'resource' ? 0 : 4, slotCap: 4, tags: variant === 'tag' ? [] : ['capability:userns'] };
+      const result = dispatchOnce(store, kinds, { nowMs: now, runnerHost: 'hq', room: () => [host], registryHosts: () => new Set(['host-a']), launch: () => 1, alive: () => true, kill: () => {} });
+      const why = result.waiting?.find(w => w.key === queued.key)?.why;
+      expect(why).toBe(variant === 'full' ? 'room-0, host-a busy (4 slots)' : 'room-0');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
 test('missing or unreadable spawned binary ends as infra naming the tool, while file ENOENT stays RED', () => {
   expect(missingToolWhy("ENOENT: no such file or directory, posix_spawn 'ffmpeg'")).toContain('ffmpeg');
   expect(missingToolWhy("/usr/bin/env: 'node': No such file or directory")).toContain('node');

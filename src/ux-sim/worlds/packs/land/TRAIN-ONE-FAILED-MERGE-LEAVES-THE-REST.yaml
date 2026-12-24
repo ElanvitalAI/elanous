@@ -1,0 +1,8 @@
+schema: 1
+world: land
+scenarios:
+  - { id: TRAIN-ONE-FAILED-MERGE-LEAVES-THE-REST, module: src/ux-sim/sim-world/land/train-one-failed-merge.ts }
+  - { id: TRAIN-SECOND-FAILED-MERGE-STOPS, module: src/ux-sim/sim-world/land/train-one-failed-merge.ts }
+  - { id: TRAIN-REST-RED-LANDS-NOTHING, module: src/ux-sim/sim-world/land/train-one-failed-merge.ts }
+  - { id: TRAIN-MERGE-HOLD-STOPS, module: src/ux-sim/sim-world/land/train-one-failed-merge.ts }
+  - { id: TRAIN-FAILED-MERGE-SAYS-WHY, module: src/ux-sim/sim-world/land/train-one-failed-merge.ts }

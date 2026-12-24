@@ -1,6 +1,6 @@
 // DESKTOP-NEW-PROJECT — the page flow of «+ New project» / «Move to project» against a scripted daemon.
 import { expect, test } from 'bun:test';
-import { DESKTOP_NEW_PROJECT, createProjectByName, moveChatToProject, openFolderAsProject, openPickedFolder, startInProject } from './new-project';
+import { DESKTOP_NEW_PROJECT, createProjectByName, moveChatToProject, projectNameForLine, openFolderAsProject, openPickedFolder, startInProject } from './new-project';
 
 function scripted(answers: Record<string, { status: number; body: unknown }>) {
   const asked: string[] = [];
@@ -60,4 +60,12 @@ test('move a chat: PATCH projectId · null = No project · 404 is one line', asy
   expect(await moveChatToProject(s.client, 'c1', null)).toEqual({ ok: true, message: '' });
   expect(s.asked).toEqual(['PATCH /v1/sessions/store/c1 {"projectId":"p1"}', 'PATCH /v1/sessions/store/c1 {"projectId":null}']);
   expect(await moveChatToProject(s.client, 'gone', 'p1')).toEqual({ ok: false, message: 'That project or chat no longer exists. The list is refreshed.' });
+});
+
+test('a folder name for a request typed in the chat', () => {
+  for (const [line, name] of [
+    ['동네 빵집 홈페이지 만들어 줘', '동네 빵집 홈페이지'], ['홈페이지 만들어줘', '홈페이지'], ['우리 가게 메뉴판 하나 만들어 주세요!', '우리 가게 메뉴판'],
+    ['Make me a home page', 'Make me a home page'], ['만들어 줘', '만들어 줘'], ['../../etc: "x"?', 'etc x'], ['...', 'Elanous project'],
+    ['a'.repeat(200), 'a'.repeat(40)],
+  ] as const) expect(projectNameForLine(line)).toBe(name);
 });

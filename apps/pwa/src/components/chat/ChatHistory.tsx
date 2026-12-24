@@ -21,15 +21,18 @@ interface Props {
   messages: ChatMessage[];
   pending: boolean;
   mobileSimple?: boolean;
+  onWeaveDraft?: (messageId: string, choice: import('../../../../../src/graph-v2/author/chat-weave-types').WeaveCardChoice, draft: import('../../../../../src/graph-v2/author/chat-weave-types').WeaveDraftCard) => void;
+  onContinue?: (message: ChatMessage) => void;
+  onBackToMessage?: (index: number) => void;
 }
 
 const SCROLL_PERSIST_DEBOUNCE_MS = 250;
 
-/** 컴포저(입력창)가 마지막 줄을 덮지 않도록 두는 바닥 여백.
- *  📏 실측 2026-08-21: 컴포저 83px · 스크롤러 paddingBottom «0px» ⇒ 마지막 줄이 입력창에 붙었다. */
-const COMPOSER_CLEARANCE = 'pb-24';
+/** Space between the last line and the message box (the box is below this list, it never lies over it).
+ *  CHAT-INPUT-ALWAYS-IN-VIEW: with 96 px the last answer was out of view beside a terminal, where the list is about 110 px high. */
+const COMPOSER_CLEARANCE = 'pb-6';
 
-export function ChatHistory({ messages, pending, mobileSimple = false }: Props) {
+export function ChatHistory({ messages, pending, mobileSimple = false, onWeaveDraft, onContinue, onBackToMessage }: Props) {
   const t = useWords();
   const endRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -248,14 +251,20 @@ export function ChatHistory({ messages, pending, mobileSimple = false }: Props) 
     );
   }
 
+  // «Go on» belongs to the answer the chat stopped at: once anything was said after it, pressing again would ask the same twice.
+  const lastSaid = messages.filter((m) => m.role !== 'meta').at(-1)?.id;
+
   return (
     <div ref={viewportRef} className="relative flex-1 min-h-0">
       {/* Pinned over the history (not inside the scroll): seen wherever the reader is scrolled. */}
       {authRequired && <div className="absolute inset-x-0 top-0 z-10 px-4 py-2"><DeviceConnectCard /></div>}
       <ScrollArea className="h-full">
         <div className={`flex flex-col gap-1 pt-2 ${COMPOSER_CLEARANCE}`}>
-          {messages.map((m) => (
-            <ChatMessageView key={m.id} message={m} mobileSimple={mobileSimple} minimal />
+          {messages.map((m, index) => (
+            <div key={m.id}>
+              <ChatMessageView message={m} mobileSimple={mobileSimple} minimal onWeaveDraft={onWeaveDraft ? (choice, draft) => onWeaveDraft(m.id, choice, draft) : undefined} onContinue={onContinue && !pending && m.id === lastSaid ? () => onContinue(m) : undefined} />
+              {m.role === 'user' && onBackToMessage && <button type="button" disabled={pending} onClick={() => onBackToMessage(index)} className="ml-auto mr-4 block text-xs text-muted-foreground hover:underline">{t('Edit and restart from here')}</button>}
+            </div>
           ))}
           {!mobileSimple && <ChatPendingDecision />}
           <div ref={endRef} />

@@ -27,6 +27,7 @@ import {
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import { parse } from 'yaml';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 
 type Dict = Record<string, unknown>;
 const isObj = (v: unknown): v is Dict => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -126,7 +127,7 @@ function collectAgents(repo: string, onto: Ontology): Unit[] {
 function collectGraphs(repo: string, onto: Ontology, recipes: Map<string, string>): Unit[] {
   const out: Unit[] = [];
   for (const f of walk(join(repo, 'graphs')).filter(p => p.endsWith('.yaml') && !p.includes('/loop-agents/') && !p.includes('/policies/') && basename(p) !== 'recipes.yaml')) {
-    let d: unknown; try { d = parse(readFileSync(f, 'utf8')); } catch { continue; }
+    let d: unknown; try { d = readGraphFile(f); } catch { continue; }
     if (!isObj(d) || typeof d.graph_id !== 'string' || !isObj(d.loop)) continue;
     const loop = d.loop; const gid = d.graph_id;
     const u = blank(`graph:${gid}`, loop.from_agent ? 'shim' : 'graph', gid, relative(repo, f));

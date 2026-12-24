@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-882585188F18F335E6C0-PROOF": {
+      "expect": "green",
+      "reason": "The old receipt root fails in an isolated scene and the named real test passes in the checkout; main deployment remains independently verified by HQ.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

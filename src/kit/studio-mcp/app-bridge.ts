@@ -12,11 +12,13 @@ import type { StudioLocale, StudioText } from './connect.js';
 
 type BridgeRefusal =
   | 'atelier-not-installed' | 'app-timeout' | 'app-busy' | 'unknown-command' | 'bad-path' | 'bad-arguments'
-  | 'panel-not-placed' | 'engine-missing' | 'engine-integrity' | 'engine-unavailable' | 'input' | 'cli' | 'verify' | 'save';
+  | 'panel-not-placed' | 'engine-missing' | 'engine-integrity' | 'engine-unavailable' | 'input' | 'cli' | 'verify' | 'save'
+  | 'project-save' | 'project-open';
 
 export const appPolicy = policy.app_bridge as {
   request_folder: string;
   timeout_ms: number;
+  window_timeout_ms: number;
   poll_ms: number;
   max_message_bytes: number;
   max_text_length: number;
@@ -25,7 +27,8 @@ export const appPolicy = policy.app_bridge as {
   walls: string[];
   panels: string[];
   psd: { command: string; extension: string; max_name_length: number; max_collision_attempts: number };
-  titles: Record<'open' | 'place' | 'panel' | 'render' | 'psd', StudioText>;
+  edit_max_steps: number;
+  titles: Record<'open' | 'place' | 'edit' | 'state' | 'panel' | 'render' | 'psd', StudioText>;
   refusals: Record<BridgeRefusal, StudioText>;
 };
 export const commandFlag = '--studio-command';
@@ -37,6 +40,8 @@ export interface AppRequest {
   args: Record<string, unknown>;
   locale: StudioLocale;
   cwd?: string;
+  /** The chat of Elanous asked: nothing may be sent out to answer it. */
+  chat?: boolean;
 }
 
 export interface AppBridgeOptions {
@@ -151,10 +156,11 @@ export async function callStudioApp(request: AppRequest, signal?: AbortSignal, o
   return appRefusal('app-timeout', request.locale);
 }
 
-export type AppSchema =
+export type AppSchema = { description?: string } & (
   | { type: 'string'; maxLength?: number; enum?: readonly string[] }
   | { type: 'number' }
-  | { type: 'object'; properties: Record<string, AppSchema>; required?: string[] };
+  | { type: 'array'; items: AppSchema; minItems?: number; maxItems?: number }
+  | { type: 'object'; properties: Record<string, AppSchema>; required?: readonly string[]; additionalProperties?: boolean });
 
 function matches(value: unknown, schema: AppSchema): boolean {
   switch (schema.type) {
@@ -164,10 +170,14 @@ function matches(value: unknown, schema: AppSchema): boolean {
         && (schema.enum === undefined || schema.enum.includes(value));
     case 'number':
       return typeof value === 'number' && Number.isFinite(value);
+    case 'array':
+      return Array.isArray(value) && (schema.minItems === undefined || value.length >= schema.minItems)
+        && (schema.maxItems === undefined || value.length <= schema.maxItems)
+        && value.every(item => schema.items.type === 'object' && schema.items.additionalProperties === true ? true : matches(item, schema.items));
     case 'object':
       return isStudioRecord(value)
         && (schema.required ?? []).every(key => Object.hasOwn(value, key))
-        && Object.entries(value).every(([key, entry]) => Object.hasOwn(schema.properties, key) && matches(entry, schema.properties[key]));
+        && Object.entries(value).every(([key, entry]) => Object.hasOwn(schema.properties, key) ? matches(entry, schema.properties[key]!) : schema.additionalProperties === true);
   }
 }
 
@@ -193,7 +203,7 @@ export function defineAppCommand(definition: {
     run(ctx, args) {
       const locale = ctx.locale ?? 'en';
       if (!validate(args)) return Promise.resolve(appRefusal('bad-arguments', locale));
-      return callStudioApp({ id, args: resolvePaths?.(ctx.cwd, args) ?? args, locale, cwd: ctx.cwd }, ctx.signal, ctx.appBridge);
+      return callStudioApp({ id, args: resolvePaths?.(ctx.cwd, args) ?? args, locale, cwd: ctx.cwd, ...(ctx.chat ? { chat: true } : {}) }, ctx.signal, { timeoutMs: appPolicy.window_timeout_ms, ...ctx.appBridge });
     },
   };
 }

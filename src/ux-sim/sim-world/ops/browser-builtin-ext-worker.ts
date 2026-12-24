@@ -1,7 +1,7 @@
 // BROWSER-BUILTIN-EXT-WORKER — Built-in extension service worker starts without chrome.debugger in macOS and Windows apps.
 // Drives the real apps/browser-extension/service-worker.js and core.js against synthetic Electron chrome.* objects
 // (macOS and Windows user agents, without chrome.debugger / sidePanel / tabGroups / windows) and full Chrome.
-import { cpSync } from 'node:fs';
+import { cpSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { SimWorldScenario } from '../types.js';
@@ -66,6 +66,7 @@ function makeElectronChrome(opts: { withDebugger?: boolean } = {}) {
 
 async function bootWorker(
   universeRoot: string,
+  worker: string,
   userAgent: string,
   opts: { withDebugger?: boolean } = {},
   exercise?: (env: ReturnType<typeof makeElectronChrome>) => Promise<void>,
@@ -77,7 +78,8 @@ async function bootWorker(
   const hadChrome = 'chrome' in g;
   const hadNav = 'navigator' in g;
   const copyDir = join(universeRoot, `ext-${++importSeq}`);
-  cpSync(EXT_DIR, copyDir, { recursive: true });
+  cpSync(EXT_DIR, copyDir, { recursive: true, filter: source => !source.endsWith('/service-worker.js') });
+  writeFileSync(join(copyDir, 'service-worker.js'), worker);
   const workerUrl = pathToFileURL(join(copyDir, 'service-worker.js')).href;
 
   try {
@@ -109,6 +111,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id: 'BROWSER-BUILTIN-EXT-WORKER',
     title: 'Built-in extension service worker starts without chrome.debugger in macOS and Windows apps',
     async run(ctx) {
+      const worker = ctx.readProduct('apps/browser-extension/service-worker.js');
       const failures: string[] = [];
       const check = (name: string, pass: boolean, detail?: string) => {
         ctx.recorder.event('browser.ext.worker', { name, pass, ...(detail ? { detail } : {}) });
@@ -118,7 +121,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const macUa = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Elanous/0.4.24 Chrome/142.0.0.0 Electron/39.0.0 Safari/537.36';
       const winUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Elanous/0.4.24 Chrome/142.0.0.0 Electron/39.0.0 Safari/537.36';
 
-      const macBoot = await bootWorker(ctx.universeRoot, macUa, {}, async (env) => {
+      const macBoot = await bootWorker(ctx.universeRoot, worker, macUa, {}, async (env) => {
         const reply = await sendRuntimeMessage(env, { cmd: 'noop' });
         check('macOS worker responds to status noop', reply.ok === true && (reply.status as { browser?: string })?.browser === 'Chrome');
         env.actionClickListeners.forEach((fn) => fn());
@@ -126,13 +129,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       });
       check('macOS built-in browser starts service-worker.js with zero errors', macBoot.ok, macBoot.ok ? undefined : macBoot.error);
 
-      const winBoot = await bootWorker(ctx.universeRoot, winUa, {}, async (env) => {
+      const winBoot = await bootWorker(ctx.universeRoot, worker, winUa, {}, async (env) => {
         const reply = await sendRuntimeMessage(env, { cmd: 'noop' });
         check('Windows worker responds to status noop', reply.ok === true && (reply.status as { browser?: string })?.browser === 'Chrome');
       });
       check('Windows built-in browser starts service-worker.js with zero errors', winBoot.ok, winBoot.ok ? undefined : winBoot.error);
 
-      const chromeBoot = await bootWorker(ctx.universeRoot, macUa, { withDebugger: true });
+      const chromeBoot = await bootWorker(ctx.universeRoot, worker, macUa, { withDebugger: true });
       check('Chrome with chrome.debugger and sidePanel registers detach and sidePanel listeners', chromeBoot.ok && chromeBoot.env.detachListeners.length === 1 && chromeBoot.env.isSidePanelConfigured());
 
       ctx.recorder.event('simkit.metric', { tasks: 3, completed: failures.length === 0 ? 3 : 0, hints: 0, calls: 3, costUsd: 0, timeMs: 1 });

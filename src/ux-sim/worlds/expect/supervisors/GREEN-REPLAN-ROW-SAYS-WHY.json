@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GREEN-REPLAN-ROW-SAYS-WHY": {
+      "expect": "green",
+      "reason": "The real recipe entry records fixed handoff codes in both rows, without private screen or planner text; a successful replan has no code.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

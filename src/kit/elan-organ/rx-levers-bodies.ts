@@ -60,8 +60,10 @@ const isTrainChurn = (r: LandRow, churnClasses: readonly string[]): boolean =>
 /** Pure: the heads to (re)wake and the hour's refusal classes. */
 export function landRepairPlan(p: Pick<LandRepairPorts, 'churnClasses'> & { ledger: readonly LandRow[]; train?: readonly LandRow[]; repairs: readonly RepairFact[]; excluded: ReadonlyMap<string, string>; wake: readonly WakeEntry[]; conflicts?: readonly RepairFact[] }, nowMs: number):
   { heads: Array<{ pr: number; head: string; since: string; again: boolean }>; classes: Array<[string, number]>; skipped: { excluded: number; taken: number; held: number }; prune: string[] } {
-  const rows = p.ledger.filter(r => !r.synthetic && !r.persist);
-  const trainAll = (p.train ?? []).filter(r => !r.synthetic && !r.persist);
+  // Future or malformed events cannot establish the current head, a hold, or a landing at this tick.
+  const observed = (r: LandRow) => !r.synthetic && !r.persist && Number.isFinite(Date.parse(r.at)) && Date.parse(r.at) <= nowMs;
+  const rows = p.ledger.filter(observed);
+  const trainAll = (p.train ?? []).filter(observed);
   const current = new Map<number, string>(); const landed = new Set<number>();
   // r1 m0: the PR's newest verdict row (decision · refused) — a hold (GitHub draft · queue drop · [hold] · review / security hold) or a
   // security-finding refusal puts that head off the land line for the lane too: never (re)woken · and pruned from the wake already there
@@ -106,7 +108,7 @@ export function landRepairPlan(p: Pick<LandRepairPorts, 'churnClasses'> & { ledg
     if (heldOff(h.pr, h.head)) { held += 1; continue; }
     const woke = wakeAt.get(k);
     // the lane already took this head after its wake (a repair row of any result on it) — its outcome is the lane's, not a re-wake
-    if (p.repairs.some(r => r.pr === h.pr && r.head === h.head && Date.parse(r.at) >= Date.parse(woke ?? h.since))) { taken += 1; continue; }
+    if (p.repairs.some(r => r.pr === h.pr && r.head === h.head && Date.parse(r.at) >= Date.parse(woke ?? h.since) && Date.parse(r.at) <= nowMs)) { taken += 1; continue; }
     heads.push({ ...h, again: woke !== undefined });
   }
   heads.sort((a, b) => Date.parse(a.since) - Date.parse(b.since) || a.pr - b.pr);

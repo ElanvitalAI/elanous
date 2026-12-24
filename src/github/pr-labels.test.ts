@@ -9,7 +9,7 @@ describe('PR label registry', () => {
       'elanous:running', 'elanous:stalled', 'elanous:idea-approval', 'elanous:superseded',
     ]);
     expect(labelsForAxis('addon').map(({ name }) => name)).toEqual([
-      'elanous:keep', 'elanous:release-hold', 'elanous:idea-stale', 'elanous:needs-rebase', 'elanous:bench', 'elanous:harvestable',
+      'elanous:keep', 'elanous:fleet', 'elanous:release-hold', 'elanous:idea-stale', 'elanous:needs-rebase', 'elanous:bench', 'elanous:harvestable',
     ]);
     expect(labelsForAxis('origin').map(({ name }) => name)).toEqual([
       'elanous:from-harness', 'elanous:from-intake', 'elanous:from-linear',
@@ -35,6 +35,7 @@ describe('PR label registry', () => {
     expect(PR_LABELS.find(({ name }) => name === 'elanous:idea-stale')?.sweep).toEqual({ action: 'notify', afterDays: 7 });
     expect(PR_LABELS.find(({ name }) => name === 'elanous:idea-approval')?.sweep).toEqual({ action: 'none' });
     expect(PR_LABELS.find(({ name }) => name === 'elanous:keep')?.sweep).toEqual({ action: 'exclude' });
+    expect(PR_LABELS.find(({ name }) => name === 'elanous:fleet')).toMatchObject({ axis: 'addon', appliedBy: ['harness'], sweep: { action: 'none' } });
   });
 
   test('accepts one state and origin, optional addons and risk, and ignores unrelated labels', () => {

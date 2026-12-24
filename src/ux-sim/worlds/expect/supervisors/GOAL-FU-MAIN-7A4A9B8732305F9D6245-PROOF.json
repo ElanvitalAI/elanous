@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-7A4A9B8732305F9D6245-PROOF": {
+      "expect": "green",
+      "reason": "The named readiness manual test must actually run and pass on the current checkout; no historical repair or mutation is implied.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

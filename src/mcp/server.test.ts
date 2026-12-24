@@ -235,10 +235,23 @@ describe('MCP native runtime exposure', () => {
       expect(log?.data).toMatchObject({
         surface: 'mcp',
         origin: 'mcp-http',
-        totalToolCount: 62,
+        totalToolCount: tools.length,
         nativeToolCount: 54,
         proxyToolCount: 8,
       });
+
+      registerToolRuntime({
+        id: 'remote.extra',
+        spec: { name: 'remote.extra', description: 'Another proxy', parameters: { type: 'object', properties: {} } },
+        surfaces: ['mcp'],
+        run: async () => ({ output: 'extra result' }),
+      });
+      const second = await handleMcpRequest({ jsonrpc: '2.0', id: 12, method: 'tools/list' }, { origin: 'mcp-http' });
+      const secondTools = (second.result as { tools: Array<{ name: string }> }).tools;
+      const logs = records.filter(record => record.category === 'mcp.tools-list' && record.event === 'responded');
+      expect(secondTools.length).toBe(tools.length + 1);
+      expect(secondTools.map(tool => tool.name)).toContain('remote.extra');
+      expect(logs.at(-1)?.data).toMatchObject({ totalToolCount: secondTools.length, nativeToolCount: 54, proxyToolCount: 9 });
     } finally {
       off();
     }

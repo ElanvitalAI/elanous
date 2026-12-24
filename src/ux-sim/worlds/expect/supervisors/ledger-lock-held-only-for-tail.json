@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LEDGER-LOCK-HELD-ONLY-FOR-TAIL": {
+      "expect": "green",
+      "reason": "A real host write on a 116 MiB synthetic ledger holds the lock below 1000 ms; interleaved writers observe one another's rows.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

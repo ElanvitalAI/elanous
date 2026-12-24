@@ -12,6 +12,7 @@ import { loadPipelineCheckPolicy } from '../../../kit/pipeline-check/index.js';
 import { inbox, reportMission } from '../../../land-graph/train/known-tests.js';
 import { openMsgStore } from '../../../msg/msg-store.js';
 import { simCellContract } from '../fleet/cell-contract.js';
+import { reproduceCell } from './fu-main-005dedf5f05ff1af5ab9-reproduction.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const CELL_ID = 'FU-MAIN-005DEDF5F05FF1AF5AB9';
@@ -25,6 +26,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id: CELL_ID,
     title: 'RECOVERY test failure 701200C055185D650972-1839: lost capsule reaches RUN-DOCTOR and pinned retry delivers PR',
     async run(ctx) {
+      const reproduction = await reproduceCell(ctx);
+      if (!reproduction.ok) return reproduction;
       // C1: Green test run raises no land report, and a lost capsule routes to RUN-DOCTOR without creating a RECOVERY cell.
       const doctorRoot = join(ctx.universeRoot, 'lost-capsule');
       const nowMs = Date.parse('2026-12-22T00:00:00Z');
@@ -119,19 +122,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       nodeHarvest(deps);
       nodeAutopsy(deps);
       if (readLedger(deps).goals[CELL_ID]?.status !== 'routed') {
-        return simWorldFailure('retry not routed', `status=${readLedger(deps).goals[CELL_ID]?.status}`);
+        return simWorldFailure(`E1 expected retry status routed, observed ${readLedger(deps).goals[CELL_ID]?.status}`, 'failed capsule must be routed for retry');
       }
       await nodeWrite(deps);
       nodeVerify(deps);
       const placed = nodePlace(deps);
       if (placed.outcome !== 'placed' || sent.length !== 1 || sent[0]!.files?.[0] !== PINNED_FILE) {
-        return simWorldFailure('pinned retry placement mismatch', JSON.stringify({ outcome: placed.outcome, files: sent[0]?.files }));
+        return simWorldFailure(`E1 expected placed retry with one goal and file ${PINNED_FILE}, observed outcome=${placed.outcome} goals=${sent.length} file=${sent[0]?.files?.[0]}`, JSON.stringify({ outcome: placed.outcome, files: sent[0]?.files }));
       }
       const harvested = nodeHarvest(deps);
       const queued = Array.isArray(harvested.queued) ? harvested.queued : [];
       const finalGoal = readLedger(deps).goals[CELL_ID];
       if (queued.length !== 1 || queued[0] !== PR_NUMBER || finalGoal?.pr !== PR_NUMBER) {
-        return simWorldFailure('PR harvest mismatch', JSON.stringify({ queued, pr: finalGoal?.pr }));
+        return simWorldFailure(`U1 expected queued PR ${PR_NUMBER} and recorded PR ${PR_NUMBER}, observed queued=${JSON.stringify(queued)} pr=${finalGoal?.pr}`, JSON.stringify({ queued, pr: finalGoal?.pr }));
       }
       ctx.recorder.event('pinned-retry-harvested', { host: finalGoal.host, pr: finalGoal.pr });
       return { ok: true };

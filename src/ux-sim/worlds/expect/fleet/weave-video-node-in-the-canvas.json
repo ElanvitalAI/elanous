@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-VIDEO-NODE-IN-THE-CANVAS": {
+      "expect": "green",
+      "reason": "Partial cell: an empty provider file is refused and a retry fetches the same job without submitting twice.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

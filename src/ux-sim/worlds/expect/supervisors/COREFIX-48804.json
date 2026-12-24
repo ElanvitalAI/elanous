@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/COREFIX-48804":{"expect":"green","greenSince":"2026-12-20","reason":"Owner fallback and independent cron overload incidents use the shipped registry and tick."}}}

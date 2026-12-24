@@ -95,6 +95,39 @@ describe('GRAPH-PUBLISH-ROLLBACK (src/graph-runner/graph-publish.ts)', () => {
     }
   });
 
+  test('refuses to republish a corrupted existing snapshot', () => {
+    const root = mkdtempSync(join(tmpdir(), 'graph-pub-integrity-'));
+    try {
+      const file = join(root, 'graph.yaml');
+      writeFileSync(file, sampleGraphYaml('integrity-flow', '1.0.0', 'original'));
+      const first = publishGraphVersion({ graphFile: file, root });
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      writeFileSync(first.active.snapshotPath, 'corrupted');
+      const retry = publishGraphVersion({ graphFile: file, root });
+      expect(retry.ok).toBe(false);
+      if (!retry.ok) expect(retry.error).toBe('snapshot_integrity_mismatch');
+      expect(readGraphPublishLedger(root, 'integrity-flow')).toHaveLength(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('fails closed when the active store is not an object', () => {
+    const root = mkdtempSync(join(tmpdir(), 'graph-pub-bad-store-'));
+    try {
+      const file = join(root, 'graph.yaml');
+      writeFileSync(file, sampleGraphYaml('integrity-flow', '1.0.0', 'original'));
+      expect(publishGraphVersion({ graphFile: file, root }).ok).toBe(true);
+      writeFileSync(join(root, 'graph-publish', loadGraphPublishPolicy().activeFile), '[]\n');
+      expect(() => getActiveGraphVersion('integrity-flow', root)).toThrow('invalid graph active store');
+      expect(() => publishGraphVersion({ graphFile: file, root })).toThrow('invalid graph active store');
+      expect(() => rollbackGraphVersion({ graphId: 'integrity-flow', root })).toThrow('invalid graph active store');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('wires publish, rollback, and active commands on registerGraphCommands', () => {
     const program = new Command();
     registerGraphCommands(program, { root: join(tmpdir(), 'graph-cli-wiring-test') });

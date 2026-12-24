@@ -1,0 +1,18 @@
+import { expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import type { SimWorldScenarioContext } from '../types.js';
+import { simWorldScenarios } from './urgent-two-callers.js';
+
+test('urgent requests survive concurrent writers and bind to a head', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'urgent-scene-'));
+  try {
+    const scene = simWorldScenarios[0]!;
+    const repo = resolve(import.meta.dir, '../../../..');
+    expect(readFileSync(join(repo, 'src/ux-sim/worlds/packs/land/urgent-two-callers.yaml'), 'utf8')).toContain(scene.id);
+    expect(JSON.parse(readFileSync(join(repo, 'src/ux-sim/worlds/expect/land/urgent-two-callers.json'), 'utf8')).entries[`land/${scene.id}`].expect).toBe('green');
+    const result = await scene.run({ universeRoot: root, recorder: { event() {} } } as unknown as SimWorldScenarioContext);
+    expect(result.ok ? 'ok' : JSON.stringify(result)).toBe('ok');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

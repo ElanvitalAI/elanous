@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HQ-BACKUP-CHAIN-EDGE-HARDEN-PROOF": {
+      "expect": "green",
+      "reason": "The HQ backup edge scenario exercises the real chain with injected failures.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

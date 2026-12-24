@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { parseFailureAttempts } from '../../../scripts/review-pregate-parser.js';
-import { SETUP_STEPS } from '../../land-graph/red-receipt.js';
+import { isTransientPregateInfraFailure, SETUP_STEPS } from '../../land-graph/red-receipt.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
 
@@ -31,14 +31,20 @@ interface RedRow { failure?: string; steps?: { name: string; exit?: number; miss
 /** The gate's own server failed before any check of the pull request ran: the code did not come, or the gate program itself broke. */
 export function hostFault(row: RedRow): boolean {
   const bad = (row.steps ?? []).filter(s => s.exit !== undefined && s.exit !== 0);
-  return bad.length ? bad.every(s => SETUP_STEPS.has(s.name)) : /^(?:[A-Z][A-Za-z]*(?:Error|Exception)|TimeoutExpired)$/u.test(row.failure ?? '');
+  return bad.length ? bad.every(s => SETUP_STEPS.has(s.name)) : isTransientPregateInfraFailure(row.failure) || /^(?:[A-Z][A-Za-z]*(?:Error|Exception)|TimeoutExpired)$/u.test(row.failure ?? '');
 }
+
+/** The install of a pull request that changes no dependency failed (pregate.py calls the step `install` then, else `frozen-install`). */
+export const installFailed = (row: RedRow): boolean => hostFault(row) && !!row.steps?.some(s => s.name === 'install' && !!s.exit);
 
 const TEXT_MAX = 12_000, TAIL_LINES = 40;   // not-policy: the names come first, so the end of a long log is what is cut
 /** What a repairing body reads of a red receipt, which lies on another server: the failed steps, what fails there and not on main, and how each log ends. */
 export function redText(receipt: string, raw: (step: string) => string | null): string {
   const row = JSON.parse(receipt) as RedRow;
-  if (hostFault(row)) return `No check of the pull request ran: the gate's own server failed (${redCause(receipt)}). There may be nothing to repair in the code. Merge origin/main and commit the merge: a new head gets a new gate.`;
+  if (hostFault(row)) {
+    const log = installFailed(row) ? plain(raw('install') ?? '').trimEnd().split('\n').slice(-TAIL_LINES).join('\n') : '';
+    return `No check of the pull request ran: the gate's own server failed (${redCause(receipt)}). There may be nothing to repair in the code. Merge origin/main and commit the merge: a new head gets a new gate.${log ? `\nThe install failed on two servers. End of install:\n${log}` : ''}`.slice(0, TEXT_MAX);
+  }
   const onMain = new Set(['baseline-focused', 'baseline-ratchets'].flatMap(s => testNames(raw(s) ?? '')));
   const bad = (row.steps ?? []).filter(s => s.exit && !s.name.startsWith('baseline-')), logs = bad.map(s => ({ ...s, text: plain(raw(s.name) ?? '') }));
   const names = logs.flatMap(s => [...testNames(s.text).filter(n => !onMain.has(n)), ...typeErrors(s.text), ...(s.missing ?? []).map(f => `${s.name}: missing ${f}`)]);

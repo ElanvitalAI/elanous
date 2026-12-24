@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { browserSceneSchema } from '../../browser-shared/browser-run-scene.js';
 import { parseRecipe, recordRecipeStep, type RecipeStep } from '../../decide/recipe.js';
-import { createComputerUseProvider } from '../../graph-runner/capability-providers/computer-use.js';
+import { createBrowserRecipeProvider } from '../../graph-runner/capability-providers/browser-recipe.js';
+import { ledgeredComputerUse } from '../../rtcu/run-cost-ledger.js';
 import type { SimWorldScenarioOutcome } from '../sim-world/types.js';
 
 /** Replay only against a scripted site. Each accepted action advances one page
@@ -22,7 +23,7 @@ export async function replayBrowserScene(path: string, candidate?: string): Prom
   }));
   let index = 0;
   let fallback = false;
-  const invoke = createComputerUseProvider({
+  const invoke = ledgeredComputerUse(createBrowserRecipeProvider({
     recipe,
     async click(target) {
       const step = expected[index];
@@ -43,7 +44,7 @@ export async function replayBrowserScene(path: string, candidate?: string): Prom
       index++;
       return 'done';
     },
-  });
+  }));
   const result = await invoke({ graphId: browserSceneSchema, nodeId: recipe.name, runId: randomUUID(),
     input: { recipe: recipe.name }, outputs: {} });
   return result.outcome === 'done' && index === expected.length && !fallback

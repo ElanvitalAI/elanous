@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCALE-PASS-SAYS-WHY-NOTHING": {
+      "expect": "green",
+      "reason": "Completed scale passes explain no work and errors.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

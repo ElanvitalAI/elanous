@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/LANDED-TEXT-READ-AGAIN": {
+      "expect": "green",
+      "greenSince": "SC-1537",
+      "reason": "Corrected landed text is read on a bounded schedule and changes binding and refusal inputs."
+    }
+  }
+}

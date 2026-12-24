@@ -39,7 +39,7 @@ describe('scene sets cached per scene registry', () => {
     expect(s.reads()).toBe(1);
     const row = JSON.parse(readFileSync(join(s.cacheDir, 'pr-meta.json'), 'utf8'))['44562'];
     expect(row.diffScenesIndex).toMatch(/^\d+:[0-9a-f]+$/);
-    const again = setup({ diffScenes: [SCENE], diffScenesHead: H, diffScenesScoped: true, diffScenesIndex: row.diffScenesIndex });
+    const again = setup({ diffScenes: [SCENE], diffScenesHead: H, diffScenesScoped: true, diffScenesIndex: row.diffScenesIndex, diffScenesPolicy: row.diffScenesPolicy });
     expect(collectPrFacts([44562], again.deps).get(44562)!.diffScenes).toEqual([SCENE]);
     expect(again.reads()).toBe(0);
   });

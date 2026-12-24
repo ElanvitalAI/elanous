@@ -12,7 +12,7 @@ import { simWorldFailure, type SimWorldScenario } from '../types.js';
 const PRS = [49462, 49425, 49321, 49455, 49343, 48921, 49403, 49400] as const;
 const sha = (n: number) => n.toString(16).padStart(40, '0');
 
-async function runCase(root: string, mode: 'unmeasured' | 'main-red') {
+async function runCase(root: string, mode: 'unmeasured' | 'main-red' | 'held') {
   const dir = join(root, mode);
   mkdirSync(join(dir, 'land-graph/train'), { recursive: true });
   const queuePath = join(dir, 'land-graph/train/hq-lane.queue');
@@ -41,10 +41,13 @@ async function runCase(root: string, mode: 'unmeasured' | 'main-red') {
     build: async (main, cars) => ({ commit: main + cars.map((c) => c.head).join(''), merged: [...cars], conflicts: [] }),
     check: async (_commit, _main, cars) => mode === 'unmeasured'
       ? { verdict: 'unmeasured', detail: 'synthetic host unmeasured' }
+      : mode === 'held' ? { verdict: 'green', detail: 'ok' }
       : { verdict: 'red', detail: 'main ratchet failed', signature: '["ratchet",1,["shared"]]', failingFiles: cars.length ? [] : [] },
-    land: async () => ({ landed: false, detail: 'unexpected land call' }),
+    land: async (car) => mode === 'held' && car.pr === PRS[0]
+      ? { landed: false, held: true, stopTrain: true, detail: 'held: first PR needs review' }
+      : { landed: true, detail: 'landed', mergeSha: sha(car.pr) },
   };
-  const result = await serveQueue({
+  const serve = () => serveQueue({
     queue,
     ledger,
     now: () => now,
@@ -58,12 +61,21 @@ async function runCase(root: string, mode: 'unmeasured' | 'main-red') {
     wait: async () => {},
     stop: () => true,
   }, policy);
+  const result = await serve();
+  const firstRows = rows.length;
+  if (mode !== 'held') {
+    // Re-enter the same incident through the exported serveQueue, not a shadow classifier.
+    lines = PRS.map((pr) => ({ pr, note: 'green' }));
+    flush();
+  }
+  const repeated = mode === 'held' ? undefined : await serve();
+  const repeatedDone = rows.slice(firstRows).find((r) => r.event === 'train.serve-done');
 
   writeJsonAtomic(join(dir, 'land-rail/main-status.json'), {
     checkedAt: new Date(now).toISOString(), head: mainHead, status: 'green',
   });
   const batchAlerts: string[][] = [];
-  catchTick(dir, now + 60_000, {
+  const tick = catchTick(dir, now + 60_000, {
     snapshot: { at: now + 60_000, count: PRS.length },
     decisions: [],
     hosts: () => ['host-a', 'host-b'],
@@ -74,7 +86,7 @@ async function runCase(root: string, mode: 'unmeasured' | 'main-red') {
     },
   });
   const doneRow = rows.find((r) => r.event === 'train.serve-done');
-  return { result, doneRow, batchAlerts };
+  return { result, doneRow, batchAlerts, repeated, repeatedDone, active: tick.result.active, rows };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
@@ -84,7 +96,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     async run(ctx) {
       const sortedPrs = [...PRS].sort((a, b) => a - b);
       for (const mode of ['unmeasured', 'main-red'] as const) {
-        const { result, doneRow, batchAlerts } = await runCase(ctx.universeRoot, mode);
+        const { result, doneRow, batchAlerts, repeated, repeatedDone, active, rows } = await runCase(ctx.universeRoot, mode);
         ctx.recorder.event('case', {
           mode,
           parked: result.parked,
@@ -92,20 +104,48 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           doneRequeued: doneRow?.requeued,
           batchAlerts: batchAlerts.length,
         });
-        if (JSON.stringify([...result.parked].sort((a, b) => a - b)) !== JSON.stringify(sortedPrs)) {
-          return simWorldFailure(JSON.stringify(sortedPrs), `${mode}: expected all 8 cars parked, got ${JSON.stringify(result.parked)}`);
+        if (!repeated || repeated.trains !== 1 || !repeatedDone || JSON.stringify(repeatedDone.requeued) !== '[]' || repeated.requeued.length !== 0) {
+          return simWorldFailure(`${mode}: expected the repeated input to pass through one serveQueue train with requeued [], got ${JSON.stringify({ repeated, repeatedDone })}`);
+        }
+        const repeatedOutcome = mode === 'unmeasured' ? repeated.landed : repeated.parked;
+        if (JSON.stringify([...repeatedOutcome].sort((a, b) => a - b)) !== JSON.stringify(sortedPrs)) {
+          return simWorldFailure(`${mode}: expected repeat outcome ${JSON.stringify(sortedPrs)}, got ${JSON.stringify(repeatedOutcome)}`);
+        }
+        const actual = mode === 'unmeasured' ? result.landed : result.parked;
+        if (JSON.stringify([...actual].sort((a, b) => a - b)) !== JSON.stringify(sortedPrs)) {
+          return simWorldFailure(`${mode}: expected all 8 cars ${mode === 'unmeasured' ? 'landed' : 'parked'} ${JSON.stringify(sortedPrs)}, got ${JSON.stringify(actual)}`);
         }
         if (result.requeued.length !== 0) {
-          return simWorldFailure('[]', `${mode}: expected 0 requeued cars, got ${JSON.stringify(result.requeued)}`);
+          return simWorldFailure(`${mode}: expected requeued [], got ${JSON.stringify(result.requeued)}`);
         }
         if (!doneRow || !Array.isArray(doneRow.requeued) || doneRow.requeued.length !== 0) {
-          return simWorldFailure('train.serve-done requeued=[]', `${mode}: unexpected train.serve-done ${JSON.stringify(doneRow)}`);
+          return simWorldFailure(`${mode}: expected train.serve-done requeued [], got ${JSON.stringify(doneRow?.requeued)}`);
         }
         if (batchAlerts.length !== 0) {
-          return simWorldFailure('0 Batch requeue alerts', `${mode}: FED-AUDITOR emitted Batch requeue: ${JSON.stringify(batchAlerts)}`);
+          return simWorldFailure(`${mode}: expected 0 Batch requeue alerts, got ${batchAlerts.length}: ${JSON.stringify(batchAlerts)}`);
+        }
+        if (mode === 'unmeasured' && rows.filter(r => r.event === 'train.unmeasured-lands').length !== 2) {
+          return simWorldFailure(`unmeasured: expected 2 recorded unmeasured landings across both trains, got ${rows.filter(r => r.event === 'train.unmeasured-lands').length}`);
+        }
+        if (active.some(k => k.startsWith('Batch requeue:'))) {
+          return simWorldFailure(`${mode}: expected catchTick active Batch requeue count 0, got ${JSON.stringify(active.filter(k => k.startsWith('Batch requeue:')))}`);
         }
       }
-      ctx.recorder.event('simkit.metric', { tasks: 2, completed: 2, hints: 0 });
+      const edge = await runCase(ctx.universeRoot, 'held');
+      const expectedBack = [...PRS.slice(1)].sort((a, b) => a - b);
+      if (JSON.stringify([...edge.result.requeued].sort((a, b) => a - b)) !== JSON.stringify(expectedBack)) {
+        return simWorldFailure(`held transport: expected remaining cars requeued ${JSON.stringify(expectedBack)}, got ${JSON.stringify(edge.result.requeued)}`);
+      }
+      if (!Array.isArray(edge.doneRow?.requeued) || JSON.stringify([...edge.doneRow.requeued].sort((a, b) => a - b)) !== JSON.stringify(expectedBack)) {
+        return simWorldFailure(`held transport: expected serve-done requeued ${JSON.stringify(expectedBack)}, got ${JSON.stringify(edge.doneRow?.requeued)}`);
+      }
+      if (JSON.stringify([...edge.result.landed].sort((a, b) => a - b)) !== JSON.stringify(expectedBack)) {
+        return simWorldFailure(`held review: expected remaining cars landed ${JSON.stringify(expectedBack)}, got ${JSON.stringify(edge.result.landed)}`);
+      }
+      if (!edge.active.some(k => k.startsWith('Batch requeue:'))) {
+        return simWorldFailure(`held review: expected catchTick to detect the 7-car Batch requeue, got ${JSON.stringify(edge.active)}`);
+      }
+      ctx.recorder.event('simkit.metric', { tasks: 5, completed: 5, hints: 0 });
       return { ok: true };
     },
   },

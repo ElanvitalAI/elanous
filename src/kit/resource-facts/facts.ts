@@ -11,7 +11,7 @@ import { isBodyRoom } from '../fleet-conductor/body-room.js';
 import { DEFAULT_ACCOUNT_NAMES, DEFAULT_CAPS, DEFAULT_EXPIRIES, DEFAULT_HOSTS, DEFAULT_RETRY_HOSTS, DEFAULT_REVIEW, DEFAULT_LLM, DEFAULT_WARM_POOL_QUOTAS } from './defaults.js';
 import { KNOB, knobOf } from './cap-knobs.js';
 import { billingTier } from './spot-fact.js';
-import { effectiveTags, registryHealthOf, tryHostTagSchema, REGISTRY_STATES, type RegistryState } from './host-tags.js';
+import { effectiveTags, holdsItself, registryHealthOf, tryHostTagSchema, REGISTRY_STATES, type RegistryState } from './host-tags.js';
 import { HOST_HEALTH, HOST_ROLES, type Caps, type FactSource, type HostFact, type HostHealth, type HostRole, type LlmAccountFact, type LlmRouteFact, type LlmRouting, type LlmUseFact, type PolicyFile, type ResourceFacts, type ReviewPolicy } from './types.js';
 
 export const FACTS_TTL_MS = 30_000;
@@ -69,6 +69,11 @@ export interface ResolveInput {
 /** World-row meta keys only GUARDIAN writes (host-registry.yaml guardian_only_fields · src/resource-ledger/host-registry.ts). */
 export const GUARDIAN_META_KEYS = ['lastHeartbeatAt', 'lastHeartbeatSource', 'lastSanitizeAt', 'sanitizeVerdict', 'goldenImage', 'capacity'] as const;
 
+/** The row is reserved, and the low disk is the only reason it gives. A window someone else opened wins. */
+const reservedForDisk = (m: Readonly<Record<string, unknown>>): boolean => {
+  const w = m.maintenance as { phase?: unknown; by?: unknown; note?: unknown } | null | undefined;
+  return m.health === 'reserved' && (w ? w.phase === 'maintenance' && w.by === 'homeostasis' && /^homeostasis:disk/u.test(String(w.note)) : isObj(m.diskHold));
+};
 const isRole = (v: unknown): v is HostRole => typeof v === 'string' && (HOST_ROLES as readonly string[]).includes(v);
 const isHealth = (v: unknown): v is HostHealth => typeof v === 'string' && (HOST_HEALTH as readonly string[]).includes(v);
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -254,6 +259,7 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
       ...(rowActor.get(name) === a && typeof m.registryHealthAt === 'string' ? { registryHealthAt: m.registryHealthAt } : {}),
       ...(rowActor.get(name) === a && typeof m.registryHealthRevision === 'number' ? { registryHealthRevision: m.registryHealthRevision } : {}),
       ...(rowActor.get(name) === a && a.createdAt ? { registeredAt: a.createdAt } : {}),
+      heldForDisk: health === 'reserved' && pol?.health !== 'reserved' && reservedForDisk(m) ? true : undefined,
       health, note, source: 'ledger',
     });
     sources.add('ledger');
@@ -361,7 +367,7 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
     const roles = tags.filter(tag => tag.startsWith('role:')).map(tag => tag.slice('role:'.length)).filter(isRole);
     const f: HostFact = { ...h, ...used, health, note, tags, roles, state,
       ...(tier ? { paid: tier !== 'local', preemptible: tier === 'spot' } : {}),
-      registryHealth: registryHealthOf(explicit, health, schema), ...(g ? { guardian: g } : {}) };
+      registryHealth: registryHealthOf(explicit, holdsItself({ health, note }) ? 'healthy' : health, schema), ...(g ? { guardian: g } : {}) };
     (state === 'active' ? active : retired).push(f);
   }
   return {

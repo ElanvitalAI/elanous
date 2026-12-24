@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-STUCK-ASKS-A-REPAIR": {
+      "expect": "green",
+      "reason": "Two new machines of one kind that stop at the same step for the same reason make one repair goal; a machine that passes the step ends it.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

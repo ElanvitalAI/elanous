@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-AECC266BCBFDC34CEBF3-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-AECC266BCBFDC34CEBF3",
+      "reason": "The named landing audit test fails on recorded main and passes when the repaired scenario is applied."
+    }
+  }
+}

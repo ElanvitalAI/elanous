@@ -3,14 +3,15 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { canaryLedger } from '../../../worker/fleet-canary-ledger.js';
 import { decisions, receipts } from '../../../loops/rail-landing.js';
-import { scene } from './GOAL-RAIL-EVENT-DRIVEN-INSTALL-PROOF.test.js';
+import { mainCheck, scene } from './GOAL-RAIL-EVENT-DRIVEN-INSTALL-PROOF.test.js';
 
-function setup(state: string) {
-  const s = scene(1);
+function setup(state: string, verified = true) {
+  const s = scene(1, verified);
   s.info.installedAt = '2026-12-19T00:00:00Z';
   const dir = join(s.dir, 'cos/council');
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'minutes.jsonl'), JSON.stringify({ table: [{ id: 'claim', state, red: ['stuck_hands_open', 'idle_with_work', 'assign_starvation'] }] }) + '\n');
+  if (!verified) { s.land(9); mainCheck(s.dir, 'green', s.main()); }
   s.land(10, 'src/loops/trigger-registry.ts');
   return s;
 }
@@ -61,4 +62,18 @@ test('a bulk hold waits for the batch, then asks for a card (RAIL-WAITS-FOR-GREE
   expect(await s.tick(70)).toBe(0);
   expect(s.calls).toEqual([]);
   expect(s.ledger.list({ status: 'open' })).toHaveLength(1);
+}, 60000);
+
+// 12-25 00:36: the install before had ended short of the urgent commit, and the approved next install was dropped as already asked for.
+test('an install that ended before the urgent commit does not swallow the next one (SAME-LEVERAGE-NEXT-INSTALL)', async () => {
+  const s = setup('red', false), base = s.info.commit, urgent = s.main();
+  expect(await s.tick(30)).toBe(1);
+  const first = s.calls[0]!.sha;
+  expect(first).not.toBe(urgent);
+  Object.assign(s.info, { commit: first, installedAt: new Date(Date.UTC(2026, 11, 19, 0, 30)).toISOString() });
+  mainCheck(s.dir, 'green', urgent);
+  for (const m of [62, 64]) await s.tick(m);
+  expect(s.calls.at(-1)!.sha).toBe(urgent);
+  // one ask for each installed build, however often the condition is looked at
+  expect(s.events().map(e => e.id.split('-from-')[1].slice(0, 12))).toEqual([base.slice(0, 12), first.slice(0, 12)]);
 }, 60000);

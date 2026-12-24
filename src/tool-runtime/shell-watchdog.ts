@@ -36,16 +36,14 @@ export const SHELL_SNAPSHOT_REPLY_TIMEOUT_MS = 5_000;
 
 export const SHELL_STALL_ENV = 'ELANOUS_SHELL_STALL_MS';
 
-/** Effective stall line: explicit option › env override › product constant. Non-positive disables. */
-// A number given on purpose (the caller's option, a person's environment; 0 = off) stays as given; the shared floor raises only the built-in one.
+/** Option › environment › default, subject to the configured shared silence floor. */
 export function resolveShellStallMs(explicit?: number, env: NodeJS.ProcessEnv = process.env): number {
-  if (typeof explicit === 'number' && Number.isFinite(explicit)) return explicit;
   const raw = env[SHELL_STALL_ENV];
-  if (raw !== undefined && raw.trim() !== '') {
-    const parsed = Number(raw);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return Math.max(SHELL_STALL_NO_OUTPUT_MS, (workLimits(env).command_silent_sec ?? 0) * 1000);
+  const parsed = raw !== undefined && raw.trim() !== '' ? Number(raw) : NaN;
+  const chosen = typeof explicit === 'number' && Number.isFinite(explicit) ? explicit
+    : Number.isFinite(parsed) ? parsed : SHELL_STALL_NO_OUTPUT_MS;
+  const floor = workLimits(env).command_silent_sec;
+  return floor === undefined ? chosen : Math.max(chosen, floor * 1000);
 }
 
 /** The default and the most one shell command gets here: the product numbers, raised by the shared floors (work-limits.yaml). */

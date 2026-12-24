@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
-  "properties": {"apiVersion": {"const": "elanous/v1"}, "kind": {"const": "Union"}, "metadata": {"type": "object", "additionalProperties": false, "properties": {"name": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"}, "cell": {"type": "string", "minLength": 1}}, "required": ["name"]}, "spec": {"$ref": "#/$defs/spec"}, "status": {"type": "object", "additionalProperties": false, "properties": {}}},
+  "properties": {"apiVersion": {"const": "elanous/v1"}, "kind": {"const": "Union"}, "metadata": {"type": "object", "additionalProperties": false, "properties": {"version": {"type": "integer", "minimum": 1}, "open": {"type": "array", "items": {"type": "string"}}, "fixed": {"type": "array", "items": {"type": "string"}}, "name": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"}, "cell": {"type": "string", "minLength": 1}}, "required": ["name"]}, "spec": {"$ref": "#/$defs/spec"}, "status": {"type": "object", "additionalProperties": false, "properties": {}}},
   "required": ["apiVersion", "kind", "metadata", "spec"],
   "$defs": {
     "text": {"type": "string", "minLength": 1},

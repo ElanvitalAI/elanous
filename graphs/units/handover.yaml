@@ -1,0 +1,49 @@
+# HANDOVER@1 (HANDOVER-ONE-SUBGRAPH). A body that leaves in the middle of its work hands it to the next one. A graph that starts bodies includes this unit:
+#   { node_id: handover, kind: subgraph, recipe: none, call: handover@1, max_visits: 3, budget: { inner_steps: 12 },
+#     contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [result, evidence] },
+#     input: { work: '$pick.result.work', saved: '$pick.result.saved', leaving: '$pick.result.leaving', turn: '$pick.result.turn' } }
+#
+# IN   work     the name of the piece of work: letters, digits, `-`, `_`, `.`
+#      saved    where it stands: { base, head, turn, at, stopped?, note? }, or null when nothing was kept
+#      leaving  { why, since (ms), secondsLeft?, moves? }   moves = how often it was handed over before
+#      turn     the turn that has the work now: the epoch of its lease
+# OUT  result   { mine, turn, from, resumed, ms, why }
+#      moved    the next body runs, from `from`. mine: false = another run had already taken it. Do nothing more.
+#      waits    nothing started: the old body may still work, HQ has no commit yet, no place is free, or a payment or a deletion is under way. Ask again.
+#      fresh    nothing to go on from. The old body is over and the turn is ours; the caller starts it as it starts any work.
+#      person   handed over too often, it waited too long, or nobody knows whether the next body started
+#
+#   notice → save → receive (HQ has the commit) → ended (the old body is really over) → place → own (a newer turn) → start (from that commit) → close
+# The old body is over and the new turn is ours before anything starts, so one piece of work never has two bodies. `close` gives an unused place back
+# and leaves one row, whatever the end was. The inside is the same for every caller: what differs is behind the ports (src/kit/handover/index.ts).
+# Sim: eln sim run fleet/HANDOVER-ONE-SUBGRAPH.
+graph_id: handover
+version: 1
+entry_node: notice
+terminal_nodes: [moved, waits, fresh, person]
+unit:
+  inputs: [work, saved, leaving, turn]
+  outputs: [result, evidence]
+  exits: [moved, waits, fresh, person]
+nodes:
+  - { node_id: notice, kind: agent, recipe: 'handler:handover-notice', max_visits: 1, input: { moves_max: 3, wait_hours_max: 6 }, contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [outcome, result, evidence] } }
+  - { node_id: save, kind: agent, recipe: 'handler:handover-save', max_visits: 1, contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [outcome, result, evidence] } }
+  - { node_id: receive, kind: agent, recipe: 'handler:handover-receive', max_visits: 1, contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [outcome, result, evidence] } }
+  - { node_id: ended, kind: agent, recipe: 'handler:handover-ended', max_visits: 1, contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [outcome, result, evidence] } }
+  - { node_id: place, kind: agent, recipe: 'handler:handover-place', max_visits: 1, contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [outcome, result, evidence] } }
+  - { node_id: own, kind: agent, recipe: 'handler:handover-own', max_visits: 1, contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [outcome, result, evidence] } }
+  - { node_id: start, kind: agent, recipe: 'handler:handover-start', max_visits: 1, contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [outcome, result, evidence] } }
+  - { node_id: close, kind: agent, recipe: 'handler:handover-close', max_visits: 1, contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [outcome, result, evidence] } }
+  - { node_id: moved, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: waits, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: fresh, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: person, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: notice, on: outcome, map: { ok: save, end: close } }
+  - { from: save, on: outcome, map: { ok: receive, none: ended, end: close } }
+  - { from: receive, on: outcome, map: { ok: ended, end: close } }
+  - { from: ended, on: outcome, map: { ok: place, none: own, end: close } }
+  - { from: place, on: outcome, map: { ok: own, end: close } }
+  - { from: own, on: outcome, map: { ok: start, none: close, end: close } }
+  - { from: start, on: outcome, map: { ok: close, end: close } }
+  - { from: close, on: outcome, map: { moved: moved, waits: waits, fresh: fresh, person: person } }

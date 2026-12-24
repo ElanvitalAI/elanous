@@ -121,12 +121,12 @@ export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
     describe: 'judge-butler body tick + voice (src/judge-butler/agent.ts wakeButler) — goal numbers still read from goal.yaml (cards.ts)',
     needsKpis: ['greens_per_hour', 'judge_queue_median_wait', 'frozen_hands', 'hand_answer_sla'],
     optionalPolicies: [
-      'collect_budget_sec', 'collect_hard_budget_sec', 'collect_carry_max_min',
+      'collect_budget_sec', 'collect_hard_budget_sec', 'collect_carry_max_min', 'main_receipt_budget_sec', 'main_receipt_reads_keep_days',
       'tick_wall_budget_sec', 'tick_tail_reserve_sec', 'tick_sign_min_sec', 'tick_sign_facts_sec', 'elan_kpi_max_age_min',
       // MAIN-BASELINE-SMART-TEST-TICK-REFS: the judge tick reads these through its early/phase budget (kind-runners judgeButlerTickWith ·
       // judge-butler/body.ts pv) — declared so the lint sees the reads (smart.test «never referenced» was main baseline RED)
       'refusal_cache_max_age_min', 'door_hold_min', 'tick_finish_reserve_sec', 'tick_other_reserve_sec', 'tick_prelude_budget_sec', 'tick_report_reserve_sec', 'tick_wake_reserve_sec', 'tick_inbox_budget_sec', 'tick_inbox_fold_max', 'tick_inbox_reply_max', 'tick_inbox_db_busy_ms', 'tick_progress_interval_sec', 'tick_watchdog_grace_sec', 'tick_watchdog_write_reserve_sec', 'tick_collect_stage_min_sec', 'tick_setup_min_sec', 'tick_body_min_sec', 'tick_inbox_min_sec', 'tick_recovery_sign_max_sec',
-      'pr_meta_parallel', 'receipt_remeasure_max',
+      'pr_meta_parallel', 'receipt_remeasure_max', 'main_receipt_ask_max',
     ],
     // sign-green (judgeCell ⊕ criterion kit · never security-4 / JUD verdict / a HOLD naming the cell) · its undo = JUD's veto
     // (set back → lesson · no re-sign on the same evidence) · run-evidence / run-sim write only test-universe receipts

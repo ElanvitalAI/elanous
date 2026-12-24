@@ -99,12 +99,29 @@ test('list and status skip ledgers whose saved identity disagrees with the path 
     const status = await cli(base, ['runs', 'status', id, '--json']);
     expect(status.exit).toBe(1);
     expect(status.err).toContain(`no run: ${id}`);
-    expect(status.err).toContain('⚠ 못 읽은 원장 4');
+    expect(status.err.filter((line) => line.startsWith('⚠ 못 읽은 원장'))).toEqual(id === 'run-impersonated' ? [] : ['⚠ 못 읽은 원장 1']);
   }
   const prefix = await cli(base, ['runs', 'status', 'run-', '--json']);
   expect(prefix.exit).toBe(0);
   expect(JSON.parse(prefix.out[0]!)).toMatchObject({ runId: 'run-valid' });
   expect([valid, wrongGraph, wrongRun, missingRun, disguised].map((path) => readFileSync(path, 'utf8'))).toEqual(before);
+});
+
+test('named status counts only examined corrupt ledgers and refuses ambiguous prefixes', async () => {
+  const base = root();
+  save(base, 'g1', 'one', '2026-10-01T00:00:00.000Z');
+  save(base, 'g1', 'prefix-a', '2026-10-01T00:00:00.000Z');
+  save(base, 'g2', 'prefix-b', '2026-10-01T00:00:00.000Z');
+  writeFileSync(join(base, 'graph-runs', 'g1', 'bad.json'), '{');
+  writeFileSync(join(base, 'graph-runs', 'g2', 'other.json'), '{');
+  const exact = await cli(base, ['runs', 'status', 'one', '--json']);
+  expect(exact.exit).toBe(0);
+  expect(exact.err).toEqual([]);
+  const bad = await cli(base, ['runs', 'status', 'bad', '--json']);
+  expect(bad.err).toContain('⚠ 못 읽은 원장 1');
+  const ambiguous = await cli(base, ['runs', 'status', 'prefix', '--json']);
+  expect(ambiguous.exit).toBe(1);
+  expect(ambiguous.err.join('\n')).toContain('ambiguous run id: prefix');
 });
 
 test('pid 1 uses the same start-time check as any other live pid', () => {

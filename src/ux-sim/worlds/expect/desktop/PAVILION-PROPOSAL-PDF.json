@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PAVILION-PROPOSAL-PDF": { "expect": "green", "reason": "Booth proposal PDF reflects current measurements and prices, and paginates long lists.", "greenSince": "2026-12-24" }
+  }
+}

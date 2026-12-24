@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GREEN-SEAT-GOAL-CONTINUE-SWITCH-ISOLATION": {
+      "expect": "green",
+      "reason": "The disabled seat stays idle and each enabled peer continues as before.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

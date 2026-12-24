@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-0AC0452E51A1EB5BC87E-PROOF": {
+      "expect": "green",
+      "reason": "The named test must run and pass; the already-green recovery path implies no repair or mutation.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

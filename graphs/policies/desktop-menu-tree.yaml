@@ -32,18 +32,23 @@ default_route: /chat
 #   inside   <top item id> — an older destination kept INSIDE a rail item (Figma E): listed under that item, never its
 #            own rail row. Overview·Work·Copilot → Home · Project → Chat · Agents → Apps · Space → Settings · Files →
 #            Utilities (the Utilities registry, graphs/policies/desktop-utilities.yaml, lists under Utilities).
+#   by_words true = hidden from the rail, but a person can still open it by asking in the chat (CHAT-OPENS-EVERY-SCREEN).
+#            Every visible screen can be opened that way without this field.
+#   edits    what a close from the chat could lose there (CLOSE-ASKS-WHEN-UNSURE): text = only text a person typed, which every
+#            screen reports by itself · own = more than text (a canvas, a board), and the screen says so with useUnsavedEdit.
+#            A screen without this field is not known, so closing it from the chat always asks first.
 rail:
-  - { id: home, label: Home, route: /home, emoji: "🏠", visible: true, requires: [] }
-  - { id: overview, label: Overview, route: /overview, inside: home, visible: true, requires: [] }
+  - { id: home, label: Home, route: /home, emoji: "🏠", visible: true, requires: [], edits: text }
+  - { id: overview, label: Overview, route: /overview, inside: home, visible: true, requires: [], edits: text }
   # DESKTOP-HITL-CARD (대표 12-04 05:37): Work (board · Needs you · shelf) for everyone — its rail badge counts the open
   # decisions that earn one (graphs/policies/desktop-hitl-card.yaml tiers.*.badge).
-  - { id: work, label: Work, route: /work, inside: home, visible: true, requires: [] }
+  - { id: work, label: Work, route: /work, inside: home, visible: true, requires: [], edits: text }
   # DESKTOP-COPILOT-VIEW (대표 12-04 10:17 · 10:53): one goal → the conductor drives the bodies until the done-when holds.
-  - { id: copilot, label: Copilot, route: /copilot, inside: home, visible: true, requires: [] }
+  - { id: copilot, label: Copilot, route: /copilot, inside: home, visible: true, requires: [], edits: text }
   # ⌘K command palette — DESKTOP-COMMAND-K (0.4.6) builds the screen; until then there is no route to show.
   - { id: search, label: Search, route: /search, visible: false, requires: [advanced] }
   - { id: chats, label: Chat, route: /chat, emoji: "💬", visible: true, requires: [] }
-  - { id: project, label: Project, route: /project, inside: chats, visible: true, requires: [] }
+  - { id: project, label: Project, route: /project, inside: chats, visible: true, requires: [], edits: own }
   - { id: runs, label: Runs, route: /live-run, visible: false, requires: [advanced] }
   - { id: board, label: Board, route: /board, visible: false, requires: [advanced] }
   # DESKTOP-TERMINAL-UNHIDE (DESKTOP-SHELL-REDESIGN §5 ③ · after DESKTOP-TERM-SPLIT): the terminal is back for everyone —
@@ -56,26 +61,26 @@ rail:
   - { id: browser, label: Browser, route: /chat, action: open-browser, icon: globe, emoji: "🌐", shortcut: "⌘⇧B", visible: true, requires: [] }
   # DESIGN-RAIL-HOME (대표 12-12 · ELANOUS-DESIGN §2 · Figma xq2JyLt9 ED1 24:2): 🎨 Design opens the Design home (/design ·
   # start in words · start cards · recent projects). The craft/direction check is formally INSIDE it as the «Check» tab.
-  - { id: design, label: Design, route: /design, emoji: "🎨", visible: true, requires: [] }
-  - { id: design-check, label: Check, route: /design-check, inside: design, visible: true, requires: [] }
+  - { id: design, label: Design, route: /design, emoji: "🎨", visible: true, requires: [], edits: own }
+  - { id: design-check, label: Check, route: /design-check, inside: design, visible: true, requires: [], edits: text }
   # ROOMS-PWA-VIEW (대표 12-03 23:02 · 23:19 · 23:59): Slack-style rooms. On the rail it is shown but disabled for the polish goal
   # cut (DESKTOP-RAIL-EMOJI-MENU) — the /rooms screen itself is unchanged.
   - { id: rooms, label: Rooms, route: /rooms, emoji: "🏢", disabled: true, visible: true, requires: [] }
-  - { id: graph, label: Graph, route: /editor, visible: false, requires: [advanced] }
+  - { id: graph, label: Graph, route: /editor, visible: false, requires: [advanced], by_words: true, edits: own }
   # DESKTOP-APPS-FIND-RUN (대표 12-06 18:3x · DESKTOP-SHELL-REDESIGN §5h): Apps for everyone — one search over My apps ·
   # From your space · Marketplace · Run opens the app in a cell · the last 3 run are pinned under it. One item, no separate
   # Plugins/Marketplace entry (the App studio is a button inside, advanced).
-  - { id: apps, label: Apps, route: /apps, emoji: "🧩", visible: true, requires: [] }
-  - { id: agents, label: Agents, route: /agents, inside: apps, visible: true, requires: [] }
+  - { id: apps, label: Apps, route: /apps, emoji: "🧩", visible: true, requires: [], edits: text }
+  - { id: agents, label: Agents, route: /agents, inside: apps, visible: true, requires: [], edits: text }
   # DESKTOP-UTILITIES-MENU: the rail item opens the first shown utility; every utility of the registry lists under it.
-  - { id: utilities, label: Utilities, route: /utility, emoji: "🗂️", visible: true, requires: [] }
+  - { id: utilities, label: Utilities, route: /utility, emoji: "🗂️", visible: true, requires: [], edits: own }
   # Automations (user term · 대표 12-07 21:3x · internal = nexus triggers): the schedules list (GET /v1/schedules).
-  - { id: automations, label: Automations, route: /automations, emoji: "⏰", visible: true, requires: [] }
-  - { id: vault, label: Notes, route: /vault, visible: false, requires: [advanced] }
-  - { id: voice-notes, label: Voice notes, route: /voice-notes, visible: false, requires: [advanced] }
-  - { id: credentials, label: Credentials, route: /credentials, visible: false, requires: [advanced] }
-  - { id: settings, label: Settings, route: /settings, emoji: "🔧", visible: true, requires: [], position: bottom }
-  - { id: space, label: Space, route: /space, inside: settings, visible: true, requires: [] }
+  - { id: automations, label: Automations, route: /automations, emoji: "⏰", visible: true, requires: [], edits: text }
+  - { id: vault, label: Notes, route: /vault, visible: false, requires: [advanced], by_words: true, edits: own }
+  - { id: voice-notes, label: Voice notes, route: /voice-notes, visible: false, requires: [advanced], by_words: true, edits: text }
+  - { id: credentials, label: Credentials, route: /credentials, visible: false, requires: [advanced], by_words: true, edits: text }
+  - { id: settings, label: Settings, route: /settings, emoji: "🔧", visible: true, requires: [], position: bottom, edits: own }
+  - { id: space, label: Space, route: /space, inside: settings, visible: true, requires: [], edits: text }
 
 # The Electron application menu (Elanous menu). Shortcuts are fixed per entry; hiding one never renumbers another.
 menu:
@@ -124,6 +129,8 @@ chats:
       - '^너는 손 자리 HAND-'
       - '^\[우편 깨움\]'
       - '^\[retro\] HAND-'
+      # The part a goal's body works on (src/copilot/graph.ts partBrief): the person has the goal's own card and its project.
+      - '^Goal: .+ Your part \([^)]+\): '
 
 # Home settings are loaded from the bundled Home policy.
 home: bundled

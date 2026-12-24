@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49480": {
+      "expect": "green",
+      "reason": "The adapt tick writes a durable Rx after three ineffective knob adjustments.",
+      "greenSince": "SC-1720"
+    }
+  }
+}

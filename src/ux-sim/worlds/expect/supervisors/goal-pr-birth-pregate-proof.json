@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PR-BIRTH-PREGATE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "PR creation and hand turns enqueue current heads; the land tick supplies ten missing receipts without duplicate launches."
+    }
+  }
+}

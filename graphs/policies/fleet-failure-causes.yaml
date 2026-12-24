@@ -17,7 +17,9 @@ causes:
   - { cause: checkout-race, way: again, match: 'cannot lock ref|could not move to origin/main|invalid reference: FETCH_HEAD', owner: DSP, action: 'One job at a time moves a host''s repository; place the goal again' }
   - { cause: repository-incomplete, way: again, match: 'not our ref|from promisor remote|refusing to merge unrelated histories|pinned base/history unavailable|^Error: git merge-base:\s*$', owner: GUARDIAN, action: 'Give the host a full repository; place the goal on another host' }
   - { cause: disk-full, way: again, match: 'No space left on device|ENOSPC', owner: GUARDIAN, action: 'Free or grow the disk before the host takes work again' }
-  - { cause: host-lost, way: again, classes: [lost, environment], match: 'host lost before envelope|remote batch exit \d+ without a usable outcome', owner: GUARDIAN, action: 'Find why the host or its batch ended; the goal is placed again' }
+  - { cause: body-resource-limit-or-sigkill, way: again, match: 'ELN_BODY_RESOURCE_LIMIT_OR_SIGKILL', owner: GUARDIAN, action: 'The line says which limit it was: memory, processes, or a stop from outside. Place the goal again; many of them = fewer bodies on that server' }
+  # «lost» without such words has no known cause (12-24: a server's own keeper had ended the bodies): it stays unnamed, and its owner is asked.
+  - { cause: host-lost, way: again, classes: [environment], match: '^prelaunch|host lost before envelope|remote batch exit \d+ without a usable outcome', owner: GUARDIAN, action: 'Find why the host or its batch ended; the goal is placed again' }
   - { cause: slots-refused, way: again, classes: [slots-refused], match: 'slot-timeout: no memory seat|no-free-slot: ', owner: DSP, action: 'Place the goal where there is room' }
   # HQ and GitHub
   - { cause: merge-conflict, way: again, match: 'Automatic merge failed', owner: TC, action: 'Give the repair the conflict list: it resolves the files and commits the merge' }
@@ -28,6 +30,7 @@ causes:
   - { cause: hq-not-known, way: again, match: 'expected one HQ in world facts, found 0', owner: GUARDIAN, action: 'Give the host the world facts that name HQ; place the goal again' }
   - { cause: split-not-placed, way: prerequisite, match: 'Conductor wait expired', owner: DSP, action: 'The pieces are on the board and no body took them: place them' }
   # work that is finished, or that nobody needs
+  - { cause: scene-read-as-command, way: again, match: 'scene (?:eln|elanous|bun) [^\n]*? is missing', owner: RUN-DOCTOR, action: 'The check of the rows read a command as the name of a scene: place the goal again with the repaired check' }
   - { cause: read-only-body, way: again, match: '읽기 전용 스냅샷|(?i)no exec/write tools|(?i)read-only (session|snapshot)', owner: DSP, action: 'Send work that changes files to a body that can write' }
   - { cause: main-already-green, way: done, match: 'No commits between main and|test-green [a-f0-9]{40}|pr=none already-on-main |(?i)already (green|passes|implements)|(?i)could not reproduce|(?i)no failure reproduced|(?i)(named )?tests? (already )?pass(es|ed)? on (the )?(clean )?(local )?.?origin/main', owner: BRD, action: 'Close the cell with this receipt; check main before a repair is launched' }
   - { cause: test-not-on-main, way: prerequisite, match: '(?i)(test|scene|file)[^\n]{0,200}(do(es)? not exist|(is|are) absent|absent (from|on))|(?i)lacks the named (scene|test)|(?i)(none of the|neither) [^\n]{0,20}named tests? exists?|did not match any test files', owner: BRD, action: 'Point the cell at the PR that brings the test, or close it' }
@@ -36,7 +39,7 @@ causes:
   - { cause: security-file-refused, match: 'subagent result not exported', owner: TC, action: 'See whether the body changed those files itself. If it did, give the goal to a child harness; if not, its folder was behind main: place it again' }
   # brains
   - { cause: brain-key-refused, way: again, match: 'is not signed in on this machine|LLM API 401|401 Unauthorized|HTTP 451|Could not parse your authentication token', owner: GUARDIAN, action: 'Take the brain out until its login works; keep the branch' }
-  - { cause: brain-broke-off, way: again, match: 'stream-broken|brain relay unreachable|brain-call-failed|implement-abort=fake-llm', owner: GUARDIAN, action: 'Place the goal again on another brain' }
+  - { cause: brain-broke-off, way: again, match: 'stream-broken|brain relay (unreachable|draining|relay-down)|brain-relay-away|brain-call-failed|implement-abort=fake-llm', owner: GUARDIAN, action: 'Place the goal again on another brain' }
   - { cause: brain-busy, way: again, match: 'brain relay saturated|no brain supplied for', owner: GUARDIAN, action: 'Place the goal again when a brain has room' }
   - { cause: relay-no-answer, way: again, match: 'HQ relay returned no final answer', owner: TC, action: 'Ask again in the same folder through the relay' }
   - { cause: no-answer, way: again, match: '(?i)ended the turn without text|without a verified final reply|empty envelope summary|no final (answer|reply)', owner: RUN-DOCTOR, action: 'Ask the same body again in the same folder' }

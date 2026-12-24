@@ -58,6 +58,7 @@ drivers:
     collect_tail_lines: 40
     cost: { rss_mb: 350, minutes: null, source: 'eln hand tab ~350MB · codex ~100MB (measured 12-02 · TA-POD-MEMORY-DIET)' }
   child-harness:
+    capsule_outer_checks_only: true # Fleet pregate repeats the post-graph rules and batch pregate.
     label: child harness (one process in its own worktree over the shared object store)
     contract_kind: pane-agent
     receives: [cli]
@@ -304,6 +305,8 @@ batch:
   capsule_rss_mb: 450        # child harness process (12-02 measured · WORKER-UNIFY §19-1)
   test_peak_mb: 3100         # one capsule's bun test peak on top of the process
   os_reserve_mb: 4096        # OS ⊕ the parent eln — never handed to capsules
+  body_server_room_mb: 8192  # keep memory for the server and services when bodies grow together
+  body_server_tasks_max: 8192 # keep process capacity for the server when a body forks
   # FLEET-BATCH-SLOT-WAIT-REMEASURE (0.4.12 · 12-11): measured 12-11 — one capsule loads ~6–7 cores (minim5: 6 capsules → load
   # 41 on 18 cores · msb1 the same shape), so 1 under-counts a capsule's CPU. The value is not changed here: the local-room signal
   # cell of the resource ladder owns it; this note is the evidence.

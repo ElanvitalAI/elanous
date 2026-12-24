@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREPARE-SAME-ERROR-STOPS": {
+      "expect": "green",
+      "reason": "Repeated errors stop while transient and different failures continue.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

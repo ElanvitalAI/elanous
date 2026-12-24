@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GREEN-GRID-LAST-MINUTE-COUNTS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A checked and saved result with a kept head counts at chunk end."
+    }
+  }
+}

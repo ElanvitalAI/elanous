@@ -54,6 +54,7 @@ export const liveFuelPhasePorts: BuildFuelPhasePorts = (stateRoot, memory, now, 
     },
     policyReach: (({ readReachRecord, startPolicyReachPush }) => ({ record: () => readReachRecord(stateRoot), send: () => { startPolicyReachPush(); } }))(require('../resource-facts/policy-reach.js') as typeof import('../resource-facts/policy-reach.js')),
     now, day: j.dayKey(now, tz), sent, mark,
+    noLogin: () => (require('../../oauth/codex-account-store.js') as typeof import('../../oauth/codex-account-store.js')).codexAccountsWithoutLogin(),
     usage: () => {
       try {
         const u = require('../../statusline/sources/llm-usage.js') as typeof import('../../statusline/sources/llm-usage.js');

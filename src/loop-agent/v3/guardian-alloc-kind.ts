@@ -42,13 +42,14 @@ export function publishLiveLlmAllocation(stateRoot: string, now = new Date()): P
     const { loadLlmAccountPack } = require('../../kit/resource-facts/llm-accounts.js') as typeof import('../../kit/resource-facts/llm-accounts.js');
     const { loadReviewMixPolicy } = require('../../kit/review-mix/index.js') as typeof import('../../kit/review-mix/index.js');
     const { loadClaudeHandsPolicy } = require('../../kit/claude-hands/index.js') as typeof import('../../kit/claude-hands/index.js');
+    const { codexAccountsWithoutLogin } = require('../../oauth/codex-account-store.js') as typeof import('../../oauth/codex-account-store.js');
     const live = require('../../kit/review-mix/live.js') as typeof import('../../kit/review-mix/live.js');
     /* eslint-enable @typescript-eslint/no-require-imports */
     const reviewMix = loadReviewMixPolicy();
     const claudeHands = loadClaudeHandsPolicy();
     const nowMs = now.getTime();
     return publishGuardianLlmAllocation(stateRoot, {
-      llmDecision: llmAccountDecision('guardian-alloc', now), llmPack: loadLlmAccountPack().pack, reviewMix, claudeHands,
+      llmDecision: llmAccountDecision('guardian-alloc', now), llmPack: loadLlmAccountPack().pack, noLogin: codexAccountsWithoutLogin(), reviewMix, claudeHands,
       claudeAccounts: live.liveClaudeAccounts({ stateRoot }, reviewMix, claudeHands, nowMs),
       ...((io) => ({ grokUsable: live.liveGrokUsable(reviewMix.grokCapPercent, io, nowMs),
         weeklyUsableAt: live.liveWeeklyUsableAt(io, nowMs) }))(live.snapshotGrokQuotaIo(live.liveGrokQuotaIo(stateRoot))),

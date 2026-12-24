@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-SOLVED-ELSEWHERE": {
+      "expect": "green",
+      "reason": "A pinned, verified clash is solved away from loaded HQ and pushed without overwriting an advanced head",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

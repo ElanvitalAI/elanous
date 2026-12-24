@@ -1,0 +1,18 @@
+# WEAVE-OWNER-WINDOW — which words a weave may hold when it is saved from this PC's own Elanous window
+# (src/graph-v2/author/owner-save-check.ts). Only what is written here passes; a new word is closed until it is added.
+# The HQ operator door does not read this file: its own checks stay as they are.
+version: 1
+top_fields: [apiVersion, graph, entry, nodes, edges, terminal, cap, loop, policy, allow, observe]
+node_fields: [id, type, call, cap, requires, uses, with, memory, map, post, contract, budget, max_visits, hitl, input]
+# Not here on purpose: git, observe, subgraph, capability, execute, cloud-resource, hand-mission, hand-handoff.
+node_types: [agent, decision, gate, judge, hitl, prompt, classify, memory, memory.read, memory.write,
+  research, watch, decide, make, remember, verify,
+  store, extract, stt, ocr, market-data, notify, app-publish, llm-judge, computer-use]
+# `requires` — exactly these handlers. A new one is closed until it is written here.
+requires: [store.read@1, store.write@1, extract.item@1, extract.structured@1, extract.url@1, stt.transcribe@1, ocr.extract@1,
+  market-data.quote@1, notify.channel@1, app-publish.action@1, computer-use.run@1]
+# `call: verb-<verb>@…` — these verbs only, never another unit, organ or loop.
+call_verbs: [research, watch, decide, make, remember, verify]
+uses: [llm-judge]
+# A key with one of these names is refused at any depth.
+refused_keys: [command, cmd, argv, exec, shell, script, code, handler, recipe, env]

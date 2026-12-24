@@ -12,6 +12,9 @@
 #    A listed test the checkout lacks = RED ratchet-missing (on_missing: fail) — never a GREEN that skipped a ratchet the train runs.
 #    No ratchet block = the old three steps.
 schema: 1
+birth:
+  repository: joosung80/elanous-agent
+  identity_keep: 2000 # bounded identity history, matching receipt supply
 receipt_probe: { max_age_seconds: 900, timeout_seconds: 90, retry_seconds: 60, read_seconds: 3 } # read: how often the probe's own process looks for its receipt
 detached_ssh_seconds: 15 # Short launch or receipt read, independent of the supervisor wall clock.
 detached_launch_grace_seconds: 90 # Allow an unacknowledged launch to acquire its lease.

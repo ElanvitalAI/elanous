@@ -83,6 +83,8 @@ export interface SimWorldScenario {
   run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome>;
 }
 export interface SimWorldScenarioContext extends SimWorldDeviceContext {
+  /** Read a checkout product file and record its identity and content hash. */
+  readProduct(path: string): string;
   /** Same seed + scenario id + engine ⇒ same sequence. Never Math.random in a scenario. */
   readonly random: () => number;
   /** Instance created by a device listed in `devices`. Throws on an unlisted id. */
@@ -196,6 +198,7 @@ export interface SimWorldExpectEntry {
   readonly reason: string;
   /** Required on red rows: today's literal red reason. A red failing for another reason is `wrong-reason-red`. */
   readonly redReason?: string;
+  readonly productFiles?: readonly string[];
 }
 export interface SimWorldExpectTable {
   readonly schema: 1;

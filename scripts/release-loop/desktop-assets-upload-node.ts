@@ -4,9 +4,11 @@ import { parse } from 'yaml';
 import { isStableVersion } from './release-version.js';
 import { desktopDigest, desktopCommand, desktopReleaseManifest, desktopReleasePolicy } from './desktop-build-node.js';
 import { resolveDesktopUploadPlan, windowsPendingPath } from './desktop-win-sign-node.js';
+import { loadFeedPolicy } from './desktop-feed-publish.js';
+import { verifyInstaller, type Verifier } from './desktop-win-feed-stage.js';
 import { nodeOutput, errorResult, finishNode, readGraphContext, runCommand, type GraphContext } from './node-verdict.js';
 
-export async function runDesktopAssetsUpload(context: GraphContext, run = runCommand) {
+export async function runDesktopAssetsUpload(context: GraphContext, run = runCommand, verifier: Verifier = {}) {
   if (context.nodeId !== 'desktop-assets-upload') throw new Error('Wrong desktop-assets-upload graph visit');
   const policy = desktopReleasePolicy();
   const manifest = desktopReleaseManifest(context, policy);
@@ -57,6 +59,9 @@ export async function runDesktopAssetsUpload(context: GraphContext, run = runCom
   for (const metadata of [false, true]) {
     const batch = missing.filter(asset => (asset.name === yaml) === metadata);
     if (!batch.length) continue;
+    // UNSIGNED-WINDOWS-NEVER-OUT: the file itself is asked again right before it goes out, not the receipt of the signing step.
+    for (const asset of batch.filter(asset => /\.exe/i.test(asset.name)))
+      verifyInstaller(join(asset.dir, asset.name), String((context.outputs['desktop-win-sign']?.verification as { publisherCn?: unknown } | undefined)?.publisherCn), asset.sha256.toLowerCase(), loadFeedPolicy(), verifier);
     const files = batch.map(asset => join(asset.dir, asset.name));
     desktopCommand(run, 'gh', ['release', 'upload', manifest.tag, ...files, '--repo', manifest.publicRepo],
       undefined, policy.upload_timeout_ms);

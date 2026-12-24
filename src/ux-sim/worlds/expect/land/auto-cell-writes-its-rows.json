@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/AUTO-CELL-WRITES-ITS-ROWS": {
+      "expect": "green",
+      "reason": "Merged cells get their own rows or wait and retry without duplicates.",
+      "greenSince": "AUTO-CELL-WRITES-ITS-ROWS"
+    }
+  }
+}

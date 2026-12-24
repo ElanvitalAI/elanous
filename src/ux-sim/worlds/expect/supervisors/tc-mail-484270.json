@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-484270": {
+      "expect": "green",
+      "reason": "The decision identifies supported stale and restart scenes and explicitly limits write-failure coverage.",
+      "greenSince": "2026-12-24 TC-MAIL-484270"
+    }
+  }
+}

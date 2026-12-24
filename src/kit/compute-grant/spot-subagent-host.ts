@@ -26,23 +26,27 @@ export function remoteSubagentHost(base: string, token: string,
   let stopped = false;
   const execute: typeof runAssignment = async (job, signal, post, hooks) => {
     if (job.kind !== 'review' || job.bundle_url || job.risk || !job.brainToken || !hooks) throw Error('Expected L0 review');
-    const { prompt, backend } = job.steps[0] as { prompt: string; backend: string };
-    if (!prompt || backend !== placement.backend) throw Error('Missing review input');
-    const provider = makeHqRelayProvider(backend, { capsuleBase: () => REVIEW_RELAY_CAPSULE_PREFIX + job.id,
-      token: () => job.brainToken, url: () => base + '/v1/spot/brain', fetch: ((url, init) => send(String(url), init ?? {})) as typeof fetch,
-      fallback: async () => null });
-    signal.throwIfAborted();
-    const { task, events } = registry.spawn({ definition: { name: 'review', systemPrompt: 'Review the supplied material.', tools: [] },
-      // The transport is already bound to this lease; a routing ref would rebuild it without that binding.
-      prompt, provider: { ...provider, defaultModel: backend }, tools: [], dispatchTool: async () => { throw Error('L0 review has no tools'); } });
-    const abort = () => task.controller.abort();
-    signal.addEventListener('abort', abort, { once: true });
-    try {
-      for await (const _ of events) { /* AgentRegistry records lifecycle and output. */ }
+    const steps: { rc: number; stdout: string; stderr: string }[] = [];
+    for (const step of job.steps) {
+      const { prompt, backend } = step as { prompt: string; backend: string };
+      if (!prompt || backend !== placement.backend) throw Error('Missing review input');
+      const provider = makeHqRelayProvider(backend, { capsuleBase: () => REVIEW_RELAY_CAPSULE_PREFIX + job.id,
+        token: () => job.brainToken, url: () => base + '/v1/spot/brain', fetch: ((url, init) => send(String(url), init ?? {})) as typeof fetch,
+        fallback: async () => null });
       signal.throwIfAborted();
-      if (task.state !== 'done' || !task.result) throw Error('Subagent review incomplete');
-      await post({ receipt: { id: job.id, head: job.head, steps: [{ rc: 0, stdout: task.result ?? '', stderr: '' }] } });
-    } finally { signal.removeEventListener('abort', abort); registry.prune(0); }
+      const { task, events } = registry.spawn({ definition: { name: 'review', systemPrompt: 'Review the supplied material.', tools: [] },
+        // The transport is already bound to this lease; a routing ref would rebuild it without that binding.
+        prompt, provider: { ...provider, defaultModel: backend }, tools: [], dispatchTool: async () => { throw Error('L0 review has no tools'); } });
+      const abort = () => task.controller.abort();
+      signal.addEventListener('abort', abort, { once: true });
+      try {
+        for await (const _ of events) { /* AgentRegistry records lifecycle and output. */ }
+        signal.throwIfAborted();
+        if (task.state !== 'done' || !task.result) throw Error('Subagent review incomplete');
+        steps.push({ rc: 0, stdout: task.result, stderr: '' });
+      } finally { signal.removeEventListener('abort', abort); registry.prune(0); }
+    }
+    await post({ receipt: { id: job.id, head: job.head, steps } });
   };
   return {
     retired: () => stopped,

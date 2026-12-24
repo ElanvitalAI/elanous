@@ -16,7 +16,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     let loseLoginDuringProbe = false;
     const tick = (at: number) => {
       liveAdaptivePolicy(policy, root, at, {
-        hands, door: null, loggedIn: () => true, codexLevel: () => 'L0', grokUsable: () => true,
+        hands, door: null, loggedIn: () => true, loginBan: () => null, codexLevel: () => 'L0', grokUsable: () => true,
         failing: () => ({}), geminiBlocked: () => null, paceRows: () => [],
         identity: () => readable ? { email: 'fixture@example.test', orgId: String(ctx.seed) } : null,
         probe: account => {

@@ -1,0 +1,27 @@
+# BODY-HANDOVER@1 (HANDOVER-STOPPED-BODY). A server is being taken back, and its subagents have stopped and saved. Each of them goes on in one next body.
+#   pick (the stopped goal, with its saved commit) --next--> handover@1, the unit of every body that is cut --any exit--> pick · --done--> done
+# One run for each goal, all at the same time: a slow or failed one does not hold the others.
+# Exits: done. A goal that `waits` stays with its old batch in the ledger, and the ledger's turn puts it first in line.
+# Code: src/kit/fleet-conductor/spot-move.ts startBeside. Sim: eln sim run fleet/HANDOVER-STOPPED-BODY.
+graph_id: body-handover
+version: 1
+entry_node: pick
+terminal_nodes: [done]
+unit:
+  inputs: [ask, context, prior]
+  outputs: [result, evidence]
+  exits: [done]
+nodes:
+  - { node_id: pick, kind: agent, recipe: 'handler:fleet-handover-pick', max_visits: 4, contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] } }
+  - node_id: handover
+    kind: subgraph
+    recipe: none
+    call: handover@1
+    max_visits: 3
+    budget: { inner_steps: 12 }
+    contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [result, evidence] }
+    input: { work: '$pick.result.work', saved: '$pick.result.saved', leaving: '$pick.result.leaving', turn: '$pick.result.turn' }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+edges:
+  - { from: pick, on: outcome, map: { next: handover, done: done } }
+  - { from: handover, on: outcome, map: { moved: pick, waits: pick, fresh: pick, person: pick } }

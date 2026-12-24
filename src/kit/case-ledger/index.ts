@@ -92,7 +92,8 @@ export function foldCases(rows: readonly CaseRow[]): Case[] {
 export function readCases(stateRoot: string, domain: string, limit = 5000, backupSuffixes: readonly string[] = []): Case[] {
   const path = casePath(stateRoot, domain);
   const backups = backupSuffixes.slice().reverse().map(suffix => path + suffix).filter(existsSync);
-  if (backups.length === 0) return foldCases(readAuditTail<CaseRow>(path, limit));
+  // A caller requesting rotation recovery needs the entire current file even before the first rotation.
+  if (backupSuffixes.length === 0) return foldCases(readAuditTail<CaseRow>(path, limit));
   const readRows = (file: string): CaseRow[] => {
     let text: string;
     try { text = readFileSync(file, 'utf8'); }

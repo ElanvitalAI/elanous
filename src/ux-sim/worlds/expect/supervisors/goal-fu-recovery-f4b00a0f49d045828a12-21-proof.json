@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-F4B00A0F49D045828A12-21-PROOF": {
+      "expect": "green",
+      "reason": "Outstanding judge evidence and the re-placed recovery item are harvested.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

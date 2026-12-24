@@ -9,11 +9,12 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { parseSecurity4Policy, security4Hits, security4PolicyPath } from '../judge-butler/done-when.js';
 
-const REFUSED = 'workspace-requires-child-harness: subagent result not exported';
+export const REFUSED = 'workspace-requires-child-harness: subagent result not exported';
 
 /** Every path that differs from `base`: committed (both names of a rename, deletions) and, unless `commitOnly`, uncommitted and untracked. */
 export function changedSince(cwd: string, base: string, head = 'HEAD', commitOnly = false): string[] {
-  const git = (...args: string[]) => execFileSync('git', ['--no-replace-objects', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  const git = (...args: string[]) => execFileSync('git', ['--no-replace-objects', '--shallow-file', '', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000,
+    env: { ...process.env, GIT_GRAFT_FILE: '/dev/null' } })
     .split('\0').filter(Boolean);
   const diff = ['diff', '--no-renames', '--no-ext-diff', '--ignore-submodules=none', '--name-only', '-z', base];
   return [...new Set([...git(...diff, head, '--'),
@@ -53,12 +54,16 @@ export function exportedBranches(cwd: string, base: string, remote: string): str
 /** One line when this result must not leave the capsule, else null. The policy is read strictly here: the shared loader falls back to a
  *  built-in table, and a result judged by a guess would leave. An unreadable policy or an unmeasured change is a refusal. */
 export function securityResultRefusal(cwd: string, base: string, head?: string,
-  options: { readonly commitOnly?: boolean; readonly policyPath?: string | undefined; readonly mainUrl?: string | undefined } = {}): string | null {
+  options: { readonly commitOnly?: boolean; readonly policyPath?: string | undefined; readonly mainUrl?: string | undefined; readonly exactMain?: string | undefined } = {}): string | null {
   try {
     const table = parseSecurity4Policy(readFileSync(options.policyPath ?? security4PolicyPath(), 'utf8'));
     const changed = changedSince(cwd, base, head, options.commitOnly);
     let hits = security4Hits(changed, table);
-    if (hits.length && options.mainUrl) hits = security4Hits(notOnMain(cwd, changed, options.mainUrl, head, options.commitOnly), table);
+    if (options.exactMain !== undefined) {
+      if (!options.commitOnly || !head || !/^[a-f0-9]{40}$/.test(options.exactMain) || !/^[a-f0-9]{40}$/.test(head)) throw Error('exact main requires pinned commits');
+      const differs = new Set(changedSince(cwd, options.exactMain, head, true));
+      hits = security4Hits(changed.filter(path => differs.has(path)), table);
+    } else if (hits.length && options.mainUrl) hits = security4Hits(notOnMain(cwd, changed, options.mainUrl, head, options.commitOnly), table);
     return hits.length ? `${REFUSED}, security files changed: ${hits.slice(0, 5).join(', ')}${hits.length > 5 ? ` and ${hits.length - 5} more` : ''}` : null;
   } catch (error) {
     return `${REFUSED}, changed files could not be judged: ${String(error).split('\n')[0]!.slice(0, 200)}`;

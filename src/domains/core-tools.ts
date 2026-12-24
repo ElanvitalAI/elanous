@@ -229,6 +229,7 @@ export function buildCoreTools(recallSearch?: RecallSearch): CoreTools {
       const h = CORE_TOOL_HANDLERS[name];
       if (!h && name !== 'release_change' && name !== 'ops_seats' && name !== 'decisions_pending' && name !== 'proact_meter') return { error: `unknown core tool: ${name}` };
       if (name === 'watch_promise') return dispatchChatWatch(args, context?.sessionId);
+      if (name === 'propose_schedule') return proposeSchedule({ ...args, conversation: context?.sessionId });
       if (name === 'firecrawl') return runFirecrawl(args, context);
       if (name === 'release_change') return dispatchReleaseChange(args, context);
       if (name === 'ops_seats') return dispatchOpsSeats(args, context);

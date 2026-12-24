@@ -179,7 +179,8 @@ export async function tune(root: string, now: number, period: number, add = regi
       if (!result.ok) throw Error(result.error);
       delete s.pending;
       log(keep ? 'keep' : 'revert', { ...t, observed, guardAfter: guard, expired });
-      if (expired) return kpi('expired');
+      // A trial whose time ran out unread says nothing. One that was read and did not better the number failed, late or not.
+      if (expired && (observed == null || observed > t.baseline)) return kpi('expired');
       s.checked++;
       if (keep) {
         s.kept++;

@@ -3,12 +3,13 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { median, MINUTE_MS as min, displayRound } from '../kit/kpi/index.js';
 import { capabilityView } from '../kit/host-readiness/capability.js';
-import { readinessRowOf } from '../kit/host-readiness/index.js';
+import { liveReadinessGate, readinessRowOf } from '../kit/host-readiness/index.js';
 import { resourceFacts } from '../kit/resource-facts/facts.js';
 import { billingTier } from '../kit/resource-facts/spot-fact.js';
 import { activeHostSlots } from '../kit/stage-slots/live.js';
 import { capabilityKpiPolicy, launchBundle, readCapabilityDemand } from '../kit/stage-capacity/capability-demand.js';
 import { tailSince } from '../kit/stage-capacity/live.js';
+import { rowsWithMoved } from '../resource-ledger/compact.js';
 import { readRoomLedgerView } from '../resource-ledger/room-view.js';
 import { latestSlotCapacityPolicy, resourceLedgerPath, slotLeaseRecords } from '../resource-ledger/resource-ledger.js';
 import { leasesPath, loadLeasesStrict, resRoot } from '../res-graphs/burst.js';
@@ -93,7 +94,16 @@ export function capabilityKpi(root: string, seatState: string, start: number, no
   }
   const gaps = new Map<string, number>(), ages: number[] = [], cold: number[] = [];
   const resolved = new Set<typeof actions[number]>();
-  const history = windowRows(ledger);
+  // LEDGER-MEASURES-TWO-HOURS: repeated host measurements leave the live ledger after some hours; the window is those that left and those that stay.
+  // Read whole, not from the end: the last 16 MB of this file are a few hours, so a day was never measured (12-24). A row seen twice counts once below.
+  const seen = read('host measurements', () => existsSync(ledger) ? rowsWithMoved(ledger, start, '"loop:heal/readiness"').filter(r => at(r) <= now) : null);
+  // KPI-READS-POLICY-ONCE: the sweep writes every few minutes. An hour with no measurement (a ledger that begins inside the window, a lost archive) is a
+  // part of the window nobody saw, so its numbers are unknown, not small.
+  const times = [start, ...(seen ?? []).map(at), now];
+  const history = times.every((t, i) => !i || t - times[i - 1]! <= 60 * min) ? seen : null;
+  if (seen && !history) warnings.push('host measurements missing for part of the window');
+  // One contract for the whole window: asked per measurement it read four policy files again for each past minute (10 of the 12 CPU seconds, 12-24).
+  const { contract } = liveReadinessGate(now);
   for (const r of history ?? []) {
     if (r.event !== 'world-actor' || r.by !== 'loop:heal/readiness' || r.checkpointCreatedAt) continue;
     const actor = r.actor as { host?: string; mode?: string; meta?: Row };
@@ -103,7 +113,7 @@ export function capabilityKpi(root: string, seatState: string, start: number, no
     const t = Date.parse(readiness.at);
     if (!(t >= start && t <= now)) continue;
     const v = capabilityView({ roles: [], tags: h.tags, paid: h.paid, preemptible: h.preemptible,
-      readiness, capability: actor.meta.capability }, t);
+      readiness, capability: actor.meta.capability }, t, contract);
     const launch = launches.get(h.host);
     if (launch && t >= launch.at && v.bundles.includes(launch.bundle)) {
       cold.push((t - launch.at) / min);

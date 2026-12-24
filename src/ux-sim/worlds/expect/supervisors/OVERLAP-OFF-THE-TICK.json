@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OVERLAP-OFF-THE-TICK": {
+      "expect": "green",
+      "greenSince": "2026-12-23 OVERLAP-OFF-THE-TICK",
+      "reason": "A detached overlap worker cannot block a train manager round."
+    }
+  }
+}

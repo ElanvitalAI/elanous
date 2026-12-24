@@ -1,0 +1,6 @@
+schema: 1
+world: design
+scenarios:
+  - id: REVISION-AFTER-DEVICE-EDIT
+    module: src/ux-sim/sim-world/design/revision-after-device-edit.ts
+    packages: [apps/pwa]

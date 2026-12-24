@@ -87,6 +87,36 @@ test('TRAIN-DRAIN-RELEASE · a draining serve gives back finished trains and due
   expect(lines.filter((q) => q.pr === 2)).toHaveLength(1);
 });
 
+// DRAIN-LEAVES-THE-READ, 12-24 11:34: the read of the parked cars hung for its whole 600 s while the new worker stood ready.
+test('a worker that is asked to go leaves a hanging read of the parked cars, loses none of them and boards nothing new', async () => {
+  const policy = parseLandTrainPolicy(readFileSync(join(import.meta.dir, '../../../graphs/policies/land-train.yaml'), 'utf8'));
+  policy.intake = { ...policy.intake, workers: 1, idleSec: 0.01, holdBackoffSec: 0.05 };
+  let lines: QueueLine[] = parseQueue('1|p1\n2|p1\n'), hanging = false, asked = false, released = 0, restarted = false;
+  const rows: Record<string, unknown>[] = [];
+  let wakeUp!: () => void; const wake = new Promise<void>(r => { wakeUp = r; });
+  const served = serveQueue({
+    ledger: r => rows.push(r), wait: ms => Bun.sleep(ms),
+    queue: { read: () => lines, take: prs => { lines = lines.filter(q => !prs.includes(q.pr)); }, requeue: items => { lines = [...items, ...lines]; } },
+    resolve: async prs => {
+      if (rows.some(r => r.event === 'train.serve-done')) { hanging = true; await new Promise<void>(() => {}); }
+      return { cars: prs.map(car), skipped: [] };
+    },
+    runTrain: async () => ({ ...emptyTrainResult(), status: 'done', landed: [{ pr: 1, head, train: 1 }], culprits: [], refused: [],
+      sentBack: [{ pr: 2, why: 'red that is not clearly the car (classify-red hold) — HOLD', park: { head, backoff: true } }] }),
+    handoff: { reserve: () => ({ files: [], prs: [] }), release: async () => { released++; return true; }, update: () => {}, intake: () => {}, composed: () => {}, wake },
+    upgrade: { pending: () => asked ? { from: 'old', to: 'new' } : null, restart: () => { restarted = true; } },
+  }, { ...policy, train: { ...policy.train, maxCars: 2, minCars: 2 } });
+  for (let i = 0; i < 400 && !hanging; i++) await Bun.sleep(5);
+  expect(hanging).toBe(true);
+  lines = [...lines, ...parseQueue('3|p1\n')];
+  asked = true; wakeUp();
+  expect(await Promise.race([served.then(() => 'left'), Bun.sleep(3_000).then(() => 'still reads')])).toBe('left');
+  expect([released, restarted]).toEqual([1, true]);
+  expect(lines.map(q => q.pr).sort()).toEqual([2, 3]);
+  expect(rows.filter(r => r.event === 'train.take')).toHaveLength(1);
+  expect(rows.some(r => r.event === 'train.drain-left-read')).toBe(true);
+});
+
 test('TRAIN-DRAIN-RELEASE · the successor reads the live reservation (only ever smaller than the transfer) · anything else = the transfer', () => {
   const dir = mkdtempSync(join(tmpdir(), 'drain-release-'));
   const file = join(dir, 'queue.handoff.json');

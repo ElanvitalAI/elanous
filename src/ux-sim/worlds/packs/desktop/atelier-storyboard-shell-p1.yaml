@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: ATELIER-STORYBOARD-SHELL-P1
+    module: src/ux-sim/sim-world/desktop/atelier-storyboard-shell-p1.ts
+    packages: [apps/desktop]

@@ -309,6 +309,140 @@ describe.skipIf(!tools)('DR-CREDENTIAL-VAULT snapshot → restore (synthetic · 
   });
 });
 
+describe.skipIf(!tools)('DR-VAULT-TRIGGER-FULL-BUNDLE partial snapshot', () => {
+  test('an approved no-upload removal cannot weaken the published baseline', () => {
+    const { home, state } = setup();
+    const { path } = stubBin();
+    const gcs = mk('dr-dry-removal-gcs-');
+    const env = { HOME: home, CRED_STATE_DIR: state, PATH: path, STUB_GCS: gcs, CRED_BUCKETS: 'gs://vault' };
+    expect(run('cred-snapshot.sh', ['--class', 'cred', '--force'], env).code).toBe(0);
+    const latest = join(gcs, 'vault/cred/LATEST.json');
+    const before = readFileSync(latest, 'utf8');
+    const baseline = join(state, 'cred-state/last-cred.manifest.json');
+    const baselineBefore = readFileSync(baseline, 'utf8');
+    rmSync(join(home, '.config/gh/hosts.yml'));
+    const approval = join(state, 'cred-state/approved-removals.json');
+    writeFileSync(approval, JSON.stringify({ baseline_id: JSON.parse(before).id, removals: [{ entry: 'gh', path: '.config/gh/hosts.yml', reason: 'account retired' }] }));
+    expect(run('cred-snapshot.sh', ['--class', 'cred', '--force', '--no-upload'], env).code).toBe(0);
+    expect(readFileSync(baseline, 'utf8')).toBe(baselineBefore);
+    rmSync(approval);
+    const partial = run('cred-snapshot.sh', ['--class', 'cred', '--force'], env);
+    expect(partial.code).toBe(9);
+    expect(readFileSync(latest, 'utf8')).toBe(before);
+  });
+  test('a concurrent writer cannot snapshot or move LATEST', () => {
+    const { home, state } = setup();
+    const { path } = stubBin();
+    const gcs = mk('dr-lock-gcs-');
+    const env = { HOME: home, CRED_STATE_DIR: state, PATH: path, STUB_GCS: gcs, CRED_BUCKETS: 'gs://vault' };
+    expect(run('cred-snapshot.sh', ['--class', 'cred', '--force'], env).code).toBe(0);
+    const latest = join(gcs, 'vault/cred/LATEST.json');
+    const before = readFileSync(latest, 'utf8');
+    mkdirSync(join(state, 'cred-state/snapshot.lock'));
+    const next = run('cred-snapshot.sh', ['--class', 'cred', '--force'], env);
+    expect(next.code).toBe(10);
+    expect(next.out).toContain('snapshot-busy');
+    expect(readFileSync(latest, 'utf8')).toBe(before);
+    expect(next.out + next.err).not.toContain(CANARY);
+  });
+  test('a named removal with a reason is recorded and may advance LATEST', () => {
+    const { home, state } = setup();
+    const { path } = stubBin();
+    const gcs = mk('dr-removal-gcs-');
+    const env = { HOME: home, CRED_STATE_DIR: state, PATH: path, STUB_GCS: gcs, CRED_BUCKETS: 'gs://vault' };
+    expect(run('cred-snapshot.sh', ['--class', 'cred', '--force'], env).code).toBe(0);
+    const latest = join(gcs, 'vault/cred/LATEST.json');
+    const previous = JSON.parse(readFileSync(latest, 'utf8')).id;
+    rmSync(join(home, '.config/gh/hosts.yml'));
+    writeFileSync(join(state, 'cred-state/approved-removals.json'), JSON.stringify({ baseline_id: previous, removals: [{ entry: 'gh', path: '.config/gh/hosts.yml', reason: 'account retired' }] }));
+    const next = run('cred-snapshot.sh', ['--class', 'cred', '--force'], env);
+    expect(next.code).toBe(0);
+    const id = JSON.parse(readFileSync(latest, 'utf8')).id;
+    expect(id).not.toBe(previous);
+    const manifest = JSON.parse(readFileSync(join(gcs, 'vault/cred', id, 'MANIFEST.json'), 'utf8'));
+    expect(manifest.removals).toEqual([{ entry: 'gh', path: '.config/gh/hosts.yml', reason: 'account retired' }]);
+    expect(next.out + next.err + readFileSync(join(state, 'cred-ledger.tsv'), 'utf8')).not.toContain(CANARY);
+  });
+  test('keychain 3 to 0 preserves LATEST and 3 to 3 advances it', () => {
+    const { home, state } = setup();
+    const { bin, path } = stubBin();
+    const gcs = mk('dr-keychain-flow-gcs-');
+    writeFileSync(join(bin, 'uname'), '#!/bin/bash\necho Darwin\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'launchctl'), '#!/bin/bash\n[ "$1" = asuser ] && [ "$2" = "$(id -u)" ] || exit 1\nshift 2\nexport STUB_GUI_SESSION=1\nexec "$@"\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'security'), `#!/bin/bash
+[ "\${STUB_GUI_SESSION:-}" = 1 ] || exit 1
+if [ "$1" = dump-keychain ]; then
+  if [ "\${STUB_KEYCHAIN:-3}" = 3 ]; then
+    for i in 1 2 3; do printf 'keychain: test\\n    "svce"<blob>="Claude Code-credentials-%s"\\n    "acct"<blob>="test"\\n' "$i"; done
+  fi
+elif [ "$1" = find-generic-password ]; then printf '%s\\n' "$STUB_SECRET"; else exit 1; fi
+`, { mode: 0o755 });
+    writeFileSync(join(bin, 'stat'), '#!/bin/bash\nif [ "$1" = -f ] && [ "$2" = %z ]; then exec /usr/bin/stat -c %s "$3"; fi\nexec /usr/bin/stat "$@"\n', { mode: 0o755 });
+    const env = { HOME: home, CRED_STATE_DIR: state, PATH: path, STUB_GCS: gcs, CRED_BUCKETS: 'gs://vault', CRED_NO_KEYCHAIN: '', STUB_SECRET: CANARY };
+    const first = run('cred-snapshot.sh', ['--class', 'cred', '--force'], env);
+    expect(first.code).toBe(0);
+    const latest = join(gcs, 'vault/cred/LATEST.json');
+    const before = readFileSync(latest, 'utf8');
+    const firstId = JSON.parse(before).id;
+    const baseline = JSON.parse(readFileSync(join(gcs, 'vault/cred', firstId, 'MANIFEST.json'), 'utf8'));
+    expect(baseline.files.filter((row: { path: string }) => row.path.startsWith('.dr-keychain/')).length).toBe(3);
+    writeFileSync(join(state, 'cred-state/last-config.epoch'), String(Math.floor(Date.now() / 1000)));
+    writeFileSync(join(home, '.config/gh/hosts.yml'), `updated: ${CANARY}\n`);
+    const missing = run('cred-watch.sh', [], { ...env, STUB_KEYCHAIN: '0' });
+    expect(missing.code).toBe(1);
+    expect(missing.last.cred_rc).toBe(9);
+    expect(readFileSync(latest, 'utf8')).toBe(before);
+    const recovered = run('cred-watch.sh', [], env);
+    expect(recovered.code).toBe(0);
+    expect(recovered.last.cred_rc).toBe(0);
+    const after = JSON.parse(readFileSync(latest, 'utf8')).id;
+    expect(after).not.toBe(firstId);
+    const nextManifest = JSON.parse(readFileSync(join(gcs, 'vault/cred', after, 'MANIFEST.json'), 'utf8'));
+    expect(nextManifest.files.filter((row: { path: string }) => row.path.startsWith('.dr-keychain/')).length).toBe(3);
+    expect(first.out + first.err + missing.out + missing.err + recovered.out + recovered.err + readFileSync(join(state, 'cred-ledger.tsv'), 'utf8')).not.toContain(CANARY);
+  });
+  test('keychain 3 to 0 is rejected even if other files keep the entry count', () => {
+    const { home, state } = setup();
+    const { path } = stubBin();
+    const gcs = mk('dr-keychain-gcs-');
+    const env = { HOME: home, CRED_STATE_DIR: state, PATH: path, STUB_GCS: gcs, CRED_BUCKETS: 'gs://vault' };
+    writeFileSync(join(state, 'cred-spec.tsv'), 'claude-default\tclaude\tcred\tbundle\t.config/gh/hosts.yml|.codex/auth.json|.ssh/id_ed25519\n');
+    const first = run('cred-snapshot.sh', ['--class', 'cred', '--force'], env);
+    expect(first.code).toBe(0);
+    const baseline = join(state, 'cred-state/last-cred.manifest.json');
+    const manifest = JSON.parse(readFileSync(baseline, 'utf8'));
+    manifest.files = ['one', 'two', 'three'].map((name) => ({ entry: 'claude-default', path: `.dr-keychain/${name}.json` }));
+    writeFileSync(baseline, JSON.stringify(manifest));
+    const latest = join(gcs, 'vault/cred/LATEST.json');
+    const before = readFileSync(latest, 'utf8');
+    const partial = run('cred-snapshot.sh', ['--class', 'cred', '--force'], env);
+    expect(partial.code).toBe(9);
+    expect(partial.out).toContain('partial-bundle');
+    expect(readFileSync(latest, 'utf8')).toBe(before);
+    expect(partial.out + partial.err).not.toContain(CANARY);
+  });
+  test('a missing entry cannot replace either LATEST', () => {
+    const { home, state } = setup();
+    const { path } = stubBin();
+    const gcs = mk('dr-partial-gcs-');
+    const remote = mk('dr-partial-remote-');
+    const env = { HOME: home, CRED_STATE_DIR: state, PATH: path, STUB_PATH: path, STUB_GCS: gcs, STUB_REMOTE_HOME: remote, CRED_BUCKETS: 'gs://vault', CRED_MIRROR_HOST: 'stub', CRED_MIRROR_RETRY_SEC: '0' };
+    const first = run('cred-snapshot.sh', ['--class', 'cred', '--force'], env);
+    expect(first.code).toBe(0);
+    const gLatest = join(gcs, 'vault/cred/LATEST.json');
+    const mLatest = join(remote, '.elanous-cred-vault/cred/LATEST');
+    const beforeG = readFileSync(gLatest, 'utf8');
+    const beforeM = readFileSync(mLatest, 'utf8');
+    rmSync(join(home, '.config/gh/hosts.yml'));
+    const partial = run('cred-snapshot.sh', ['--class', 'cred', '--force'], env);
+    expect(partial.code).toBe(9);
+    expect(partial.out).toContain('partial-bundle');
+    expect(readFileSync(gLatest, 'utf8')).toBe(beforeG);
+    expect(readFileSync(mLatest, 'utf8')).toBe(beforeM);
+    expect(partial.out + partial.err + readFileSync(join(state, 'cred-ledger.tsv'), 'utf8')).not.toContain(CANARY);
+  });
+});
+
 describe.skipIf(!tools)('POST-LAND-CORE-45959 mirror failure is a failure (snapshot)', () => {
   const { home, state } = tools ? setup() : { home: '', state: '' };
   const { path } = tools ? stubBin() : { path: '' };

@@ -11,6 +11,7 @@ anyOf:
   - required: [edges_none_reason]
 properties:
   contract: { const: goal-contract@1 }
+  red_test: { $ref: '#/$defs/text' }
   goal: { $ref: '#/$defs/text' }   # stable goal id (cell id · goal doc id · mission id) — the goal life ledger key · core/edge ids are unique inside it
   sim:
     type: object

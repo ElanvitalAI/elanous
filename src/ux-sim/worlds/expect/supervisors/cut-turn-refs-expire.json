@@ -4,7 +4,7 @@
     "supervisors/CUT-TURN-REFS-EXPIRE": {
       "expect": "green",
       "greenSince": "2026-12-23",
-      "reason": "CUT-TURN-REFS-EXPIRE: expired cut-turn refs are listed with unmerged status, unreadable refs report could not read without blocking others, and delete switch defaults to false."
+      "reason": "CUT-TURN-REFS-EXPIRE: expired cut-turn refs are listed with unmerged status, unreadable refs report could not read without blocking others, and nothing goes where no forge keeps the commit."
     }
   }
 }

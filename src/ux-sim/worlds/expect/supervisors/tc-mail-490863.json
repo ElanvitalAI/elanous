@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-490863": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-MAIL-490863",
+      "reason": "CLEAR proof is discoverable, E4 resumes and review mail is filed once."
+    }
+  }
+}

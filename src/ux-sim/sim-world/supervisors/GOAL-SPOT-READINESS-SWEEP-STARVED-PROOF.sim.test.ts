@@ -38,6 +38,8 @@ function answer(native = 'ok') {
   ].join('\n') };
 }
 
+const THINK_CHILDREN = 6;
+
 function clock(root: string, start: () => void) {
   const db = openTriggerRegistry(root);
   cleanup.push(() => db.close());
@@ -55,6 +57,7 @@ function clock(root: string, start: () => void) {
     },
   } }, root, repo);
   deps.vars.seatState = root;
+  if (deps.tickShort) deps.tickShort = { ...deps.tickShort, max: THINK_CHILDREN, busyMax: THINK_CHILDREN };
   async function fire(graphId = decl.graphId, lane: 'think' | 'reflex' | undefined = decl.lane) {
     registerTrigger(db, { ...decl, graphId, lane: lane === 'think' ? undefined : lane }, { now, packageRoot: repo });
     requestFire(db, graphId, now);
@@ -63,7 +66,7 @@ function clock(root: string, start: () => void) {
   return { fire, stopped, cap: timeouts.reflex!.runTimeoutSec,
     advance(s: number) { now = new Date(now.getTime() + s * 1000); },
     async saturate() {
-      for (let i = 0; i < 6; i++) {
+      for (let i = 0; i < THINK_CHILDREN; i++) {
         const events = await fire('think-' + i, 'think');
         expect(events.some(e => e.event === 'launched')).toBe(true);
       }
@@ -108,7 +111,10 @@ async function scene(off: boolean, native = 'ok') {
 test('6/6 think children: reflex sweep launches and a later onboarding enters pregate in the same pass', async () => {
   const s = await scene(false);
   expect(s.events.some(e => e.event === 'launched')).toBe(true);
-  expect(s.observed).toEqual([s.host, 'ready', 'spot-held-readiness']);
+  expect(s.observed).toEqual([
+    s.host, 'ready', 'spot-held-readiness',
+    s.host, 'ready', 'spot-held-readiness',
+  ]);
   expect(s.row?.verdict).toBe('ready');
   expect(s.placement.ok).toBe(true);
   // A slower periodic probe started during onboarding must not supersede the current verdict.
@@ -123,7 +129,7 @@ test('mutation: think sweep and no onboard probe leave the same worker unmeasure
   // deferred by 6/6 think children — the periodic snapshot still predates the worker, so without the onboard probe it stays unmeasured.
   expect(s.events.some(e => e.event === 'deferred')).toBe(false);
   expect(s.row).toBeUndefined();
-  expect(s.placement.why).toContain('readiness unmeasured');
+  expect(s.placement.why).toBe('readiness spot-shard unmeasured');
   expect(s.refusal.cls).toBe('spot-held-readiness');
 });
 

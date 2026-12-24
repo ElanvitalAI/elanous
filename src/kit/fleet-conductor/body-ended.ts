@@ -14,13 +14,17 @@ export const BODY_ENDED_TOPIC = 'fleet.body-ended';
 export interface PlacedBody { readonly id: string; readonly host: string; readonly state: string; readonly missionId?: string | null; readonly executionPath?: string; readonly gateway?: unknown; readonly adopted?: { readonly endedAt?: string } }
 
 /** One shell read per host: prints the id of every listed batch that left its end mark, and how many seconds old the mark is by that host's
- *  own clock (a launch that died without one has no age). A mission whose number HQ does not know yet is
+ *  own clock (a body or a launch that died without one has no age). A mission whose number HQ does not know yet is
  *  named by its receipt; with no receipt either, a launch whose process is gone has ended (the rule readMission applies). */
 export function endedScript(rows: readonly PlacedBody[], workOf: (id: string) => string): string {
   return rows.map(b => {
     const w = workOf(b.id), old = (file: string) => `$(( $(date +%s) - $(date -r ${file} +%s) ))`;
     // A supervisor's mission the conductor took over has no execution path in its row, only its number.
-    if (b.executionPath !== 'mission' && !b.missionId && !b.adopted) return `if [ -f ${w}/batch.rc ]; then echo ${b.id} ${old(`${w}/batch.rc`)}; fi`;
+    // The end mark is written before its process goes, so a process that is gone without one was ended from outside. It waited for the clock
+    // before (12-24: a server's keeper ended bodies there, and nothing said so).
+    if (b.executionPath !== 'mission' && !b.missionId && !b.adopted) return `if [ -f ${w}/batch.rc ]; then echo ${b.id} ${old(`${w}/batch.rc`)}
+elif [ -s ${w}/batch.pid ]; then p=$(cat ${w}/batch.pid); case "$p" in *[!0-9]*|'') ;; *) kill -0 "$p" 2>/dev/null || [ -f ${w}/batch.rc ] || echo ${b.id} ;; esac
+fi`;
     return `m='${b.missionId ?? ''}'; e=; [ -n "$m" ] || m=$(sed -n 's/.*"missionId": *"\\([0-9a-fA-F-]*\\)".*/\\1/p' ${w}/receipt.json 2>/dev/null | head -n 1)
 if [ -e ${w}/failed ]; then e=${old(`${w}/failed`)}
 elif [ -n "$m" ]; then grep -Eq '"status": *"(done|completed|cancelled|failed)"' "$HOME/.elanous/agent-missions/$m.json" 2>/dev/null && e=${old('"$HOME/.elanous/agent-missions/$m.json"')}

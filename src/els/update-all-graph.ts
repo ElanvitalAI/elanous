@@ -13,7 +13,7 @@
 import type { UpdateAllIncidentDoor } from './update-all-incident.js';
 import { recordRemoteBuildLagIncidents, recordRemoteUpdateIncidents, recordUnidentifiedTabIncidents, updateAllIncidentOwner, updateAllRunIncidentKey,
   UPDATE_ALL_INCIDENT_DETECTOR } from './update-all-incident.js';
-import { inferredPaneSeat, livePaneRows, isTriggersMonitor, railUpdateSummaryLine, updateAllElsTabs, updateAllReasonText, updateInstallProgress, updateRemoteHost, updateResultsTable, updateSummary,
+import { buildCountsLine, countTabBuilds, inferredPaneSeat, livePaneRows, isTriggersMonitor, railUpdateSummaryLine, updateAllElsTabs, updateAllReasonText, updateInstallProgress, updateRemoteHost, updateResultsTable, updateSummary,
   type UpdateAllDeps, type UpdateResultRow } from './update-all.js';
 import { heldByOther, newWave, type UpdateWave, type WaveIo } from './update-all-wave.js';
 import { seatUpdateHoldLine, type SeatUpdateHold } from './seat-update-hold.js';
@@ -55,6 +55,7 @@ export interface UpdateAllGraphInput {
 export interface RailPort {
   open(actor: { actor: string; basis: string } | null, target: string | null): { ok: true; id: string } | { ok: false; reason: string; incidentKey: string | null };
   close(id: string, actor: string, r: { rc: number; outcome: 'ok' | 'failed'; detail: string; target: string | null }): void;
+  recoverInterrupted?(id: string, actor: string): boolean;
 }
 
 export interface UpdateAllGraphPorts {
@@ -158,11 +159,26 @@ function failWave(w: UpdateWave, p: UpdateAllGraphPorts, reason: string): StepRe
   return { outcome: 'fail', detail: reason };
 }
 
+function waitForInstall(w: UpdateWave, p: UpdateAllGraphPorts, desired: string | null | undefined): StepResult {
+  if (!w.backgroundId || !desired || !SHA.test(desired)) return failWave(w, p, 'desired-build-not-installed');
+  const now = p.now();
+  if (w.installWait?.desired !== desired) w.installWait = { desired, since: now.toISOString() };
+  if (now.getTime() - Date.parse(w.installWait.since) >= 20 * 60_000) {
+    delete w.installWait;
+    return failWave(w, p, 'desired-build-not-installed');
+  }
+  p.wave.write(touch(w, p));
+  return { outcome: 'fail', detail: 'waiting for desired build installation' };
+}
+
 function senderOf(w: UpdateWave): () => string | null { return () => w.sender; }
 
 function engineDeps(w: UpdateWave, p: UpdateAllGraphPorts): UpdateAllDeps {
-  return p.deps(senderOf(w), { approved: p.input.approved === true, expectedDesired: p.input.expectedDesired ?? (w.backgroundId ? w.desired ?? undefined : undefined),
-    onInstall: status => { w.install = status; } });
+  const onInstall = (status: string): void => { w.install = status; };
+  const options = { approved: p.input.approved === true, expectedDesired: p.input.expectedDesired ?? w.expectedDesired, onInstall };
+  const deps = p.deps(senderOf(w), options);
+  return w.backgroundId && !options.expectedDesired
+    ? p.deps(senderOf(w), { ...options, expectedDesired: deps.target().desired }) : deps;
 }
 
 function recordPendingWait(p: UpdateAllGraphPorts, id: string, why: string): void {
@@ -171,7 +187,7 @@ function recordPendingWait(p: UpdateAllGraphPorts, id: string, why: string): voi
 }
 
 /** One step against the wave ledger. Never throws for an expected refusal — the outcome names it. */
-export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPorts): Promise<StepResult> {
+export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPorts, priorityTabs: readonly string[] = []): Promise<StepResult> {
   const launch = p.input.launch ?? 'tick';
   const prior = p.wave.read();
   if (step === 'actor') {
@@ -180,6 +196,12 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
       const why = `wave held by run ${prior!.lock!.runId}`;
       if (queued) recordPendingWait(p, queued.id, `waiting: ${why}`);
       return { outcome: 'busy', detail: why };
+    }
+    // The last run may have died before report. Recover its result before replacing its wave identity.
+    if (prior?.phase === 'running' && prior.lock && prior.lock.runId !== p.runId && prior.railRequestId && prior.actor) {
+      if (!p.rail.recoverInterrupted?.(prior.railRequestId, prior.actor)) {
+        return { outcome: 'busy', detail: 'interrupted rail result could not be recorded' };
+      }
     }
     const hold = queued ? p.hold?.() : null;
     if (queued && hold) {
@@ -209,7 +231,10 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
     }
     const actor = p.input.actor ? { actor: p.input.actor, basis: p.input.actorBasis ?? 'caller' }
       : launch === 'tick' && w.actor ? { actor: w.actor, basis: 'wave' } : p.liveActor();
-    if (launch === 'cli') w.sender = p.input.sender ?? null;
+    if (launch === 'cli') {
+      w.sender = p.input.sender ?? null;
+      if (p.input.expectedDesired) w.expectedDesired = p.input.expectedDesired;
+    }
     const req = p.rail.open(actor, p.input.expectedDesired ?? w.desired);
     if (!req.ok) {
       // RAIL-ACTOR-LEDGER: the door refused (rail-actor-missing incident to the rail owner) — nothing installs, nothing moves.
@@ -228,13 +253,27 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
   if (!prior || prior.lock?.runId !== p.runId) return { outcome: 'fail', detail: 'wave not held by this run (actor node did not run)' };
   const w = prior;
   if (step === 'install') {
-    if (w.launch === 'tick' || !isOpFaceSeat(w.sender)) return { outcome: 'ok', detail: w.launch === 'tick' ? 'tick: install done by the launch' : 'not OP: install verified by its owner' };
-    try {
+    if (w.expectedDesired && engineDeps(w, p).target().desired?.toLowerCase() !== w.expectedDesired.toLowerCase())
+      return failWave(w, p, 'approved-desired-changed');
+    if (w.launch === 'tick' && w.backgroundId && w.installWait) {
       const deps = engineDeps(w, p);
-      if (w.backgroundId && deps.target().desired !== w.desired) return failWave(w, p, 'approved-desired-changed');
-      await deps.prepare?.();
+      const target = deps.target();
+      if (!target.desired || !target.installed || target.desired.toLowerCase() !== target.installed.toLowerCase())
+        return waitForInstall(w, p, target.desired);
+      try { await deps.prepare?.(); } catch (error) { return failWave(w, p, error instanceof Error ? error.message : String(error)); }
+    } else if (w.launch === 'tick' || !isOpFaceSeat(w.sender)) {
+      return { outcome: 'ok', detail: w.launch === 'tick' ? 'tick: install done by the launch' : 'not OP: install verified by its owner' };
+    } else {
+      const deps = engineDeps(w, p);
+      try { await deps.prepare?.(); }
+      catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const target = deps.target();
+        if (w.backgroundId && message.includes('standing approval covers migration only after') && target.desired !== target.installed)
+          return waitForInstall(w, p, target.desired);
+        return failWave(w, p, message);
+      }
     }
-    catch (error) { return failWave(w, p, error instanceof Error ? error.message : String(error)); }
     p.wave.write(touch(w, p));
     return { outcome: 'ok', detail: w.install ?? 'installed' };
   }
@@ -243,10 +282,10 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
     const sender = w.sender;
     if (!isOpFaceSeat(sender) && sender !== 'RES-INFRA') return failWave(w, p, 'operator-seat-required');
     const { desired, installed } = deps.target();
-    if (w.backgroundId && desired !== w.desired) return failWave(w, p, 'approved-desired-changed');
-    if (p.input.expectedDesired && w.launch === 'cli' && desired?.toLowerCase() !== p.input.expectedDesired.toLowerCase()) return failWave(w, p, 'approved-desired-changed');
+    if (w.expectedDesired && desired?.toLowerCase() !== w.expectedDesired.toLowerCase()) return failWave(w, p, 'approved-desired-changed');
     if (!desired || !installed || !SHA.test(desired) || !SHA.test(installed) || desired.toLowerCase() !== installed.toLowerCase())
-      return failWave(w, p, 'desired-build-not-installed');
+      return waitForInstall(w, p, desired);
+    delete w.installWait;
     let listing: Awaited<ReturnType<UpdateAllDeps['list']>>;
     try { listing = await deps.list(); }
     catch { return failWave(w, p, 'els-list-unavailable'); }
@@ -255,6 +294,7 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
     if (!listing.hosts.some(host => host.reach === 'local')) return failWave(w, p, 'local-els-owner-unavailable');
     if (w.desired && w.desired.toLowerCase() !== desired.toLowerCase()) { w.waits = {}; w.remote = {}; w.rows = []; }
     w.desired = desired; w.installed = installed;
+    w.startBuildCounts ??= countTabBuilds(listing.panes, desired, listing.hosts.map(h => h.name));
     const retired = p.retiredSeats?.();
     let seats: ReturnType<UpdateAllDeps['seats']> | undefined;
     const live = listing.panes.filter(pane => {
@@ -363,9 +403,28 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
     const hold = p.hold?.();
     if (hold) return { outcome: 'waiting', detail: `0 row(s) moved · ${seatUpdateHoldLine(hold)}` };
     const deps = engineDeps(w, p);
+    /** A standing wave goes on with the build that is wanted now: count the tabs again and move them there. */
+    const follow = async (first: readonly string[]): Promise<StepResult> => {
+      const target = deps.target();
+      if (!target.desired || !target.installed || target.desired.toLowerCase() !== target.installed.toLowerCase()) return waitForInstall(w, p, target.desired);
+      const nextDeps = engineDeps(w, p);
+      try { await nextDeps.prepare?.(); } catch (error) { return failWave(w, p, error instanceof Error ? error.message : String(error)); }
+      for (const again of ['enumerate', 'remote'] as const) {
+        const done = await runUpdateAllStep(again, p);
+        if (done.outcome !== 'ok') return done;
+      }
+      return runUpdateAllStep('migrate', p, first);
+    };
+    const nobodyAsked = () => Object.values(w.waits).every(wait => wait.unrequested);
+    // The wanted build can also change between the count and this step.
+    if (w.backgroundId && !w.expectedDesired && w.desired && nobodyAsked() && deps.target().desired?.toLowerCase() !== w.desired.toLowerCase()) return follow(priorityTabs);
     const remote = Object.values(w.remote);
+    const priority = new Set(priorityTabs);
     const result = await updateAllElsTabs({
-      ...deps, retiredSeats: p.retiredSeats ?? deps.retiredSeats, prepare: undefined, expectedDesired: w.desired ?? undefined,
+      ...deps, ...(priority.size ? { list: async () => {
+        const listing = await deps.list();
+        return { ...listing, panes: [...listing.panes].sort((a, b) => Number(priority.has(b.address)) - Number(priority.has(a.address))) };
+      } } : {}), retiredSeats: p.retiredSeats ?? deps.retiredSeats, prepare: undefined, expectedDesired: w.desired ?? undefined,
       remoteRows: { rows: remote.flatMap(h => h.rows), ...(remote.every(h => h.requested !== undefined) ? { requested: remote.reduce((n, h) => n + h.requested!, 0) } : {}) },
       carried: w.waits, deferBusy: !!w.backgroundId,
       onWaits: waits => { w.waits = waits; if (Object.keys(waits).length) w.phase = 'waiting'; p.wave.write(touch(w, p)); },
@@ -376,6 +435,8 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
     if (result.reason && !(result.reason === 'no-tabs' && (Object.keys(w.waits).length || result.ok))) w.reason = result.reason;
     p.wave.write(touch(w, p));
     const waiting = Object.keys(w.waits).length;
+    if (result.followUpCatchUp && w.expectedDesired) return failWave(w, p, 'approved-desired-changed');
+    if (result.followUpCatchUp && w.backgroundId && nobodyAsked()) return follow(result.rows.filter(row => row.cause === 'follow-up-catch-up-pending').map(row => row.tab));
     return { outcome: waiting ? 'waiting' : 'ok', detail: `${result.rows.length} row(s)${waiting ? ` · ${waiting} seat(s) carried to the next tick` : ''}` };
   }
   if (step === 'baton') return batonStep(w, p);
@@ -449,7 +510,17 @@ function classifyUpdateRows(w: UpdateWave, p: UpdateAllGraphPorts): void {
   }
 }
 
-function report(w: UpdateWave, p: UpdateAllGraphPorts): StepResult {
+async function report(w: UpdateWave, p: UpdateAllGraphPorts): Promise<StepResult> {
+  if (w.startBuildCounts) {
+    try {
+      const deps = engineDeps(w, p);
+      const listing = await deps.list();
+      w.endBuildCounts = countTabBuilds(listing.panes, deps.target().desired, listing.hosts.map(h => h.name));
+    } catch (error) {
+      delete w.endBuildCounts;
+      p.log?.(`build counts unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   const ownerOf = p.ownerOf ?? updateAllIncidentOwner;
   const now = p.now();
   classifyUpdateRows(w, p);
@@ -476,8 +547,8 @@ function report(w: UpdateWave, p: UpdateAllGraphPorts): StepResult {
   // RAIL-UPDATE-RC-SEMANTICS + RAIL-UPDATE-RC-NON-ELN: carried turn-boundary waits and all-skipped waves (non-eln / exited /
   // loop-view) stay rc 0, while empty zero-tab hosts (no rows and no carried waits) fail closed with reason='no-tabs' / rc 1.
   const allSkipped = w.rows.length > 0 && w.rows.every(row => row.result === 'skipped' || row.result === 'skipped-unreachable');
-  const progressed = w.rows.some(row => row.result === 'updated' || row.cause === 'turn-boundary-deferred') || waiting > 0 || remotePending || allSkipped;
-  if (!w.reason && !w.rows.length && !waiting && w.desired) w.reason = 'no-tabs';
+  const progressed = w.rows.some(row => row.result === 'updated' || row.cause === 'turn-boundary-deferred') || waiting > 0 || remotePending || allSkipped || !!w.installWait;
+  if (!w.reason && !w.rows.length && !waiting && w.desired && !w.installWait) w.reason = 'no-tabs';
   // A returned pane failure is a migration failure even in a minority. Transport placeholders still use partialHostsVerdict.
   const migrationFailed = w.rows.some(r => r.result === 'failed' && r.seat && !r.tab.endsWith(':*')
     && (!r.cause || !w.remote[hostOfTab(r.tab)]?.rows.some(h => h.tab.endsWith(':*') && h.cause === r.cause)));
@@ -524,10 +595,10 @@ function report(w: UpdateWave, p: UpdateAllGraphPorts): StepResult {
     } else if (!failed && p.incidents?.resolve(key, { by: UPDATE_ALL_INCIDENT_DETECTOR, why: 'els update-all wave completed' }, now)) lines.push(`incident ${key} resolved`);
   }
   const exhausted = w.reason === 'turn-boundary-wait-exhausted';
-  w.phase = (waiting || remotePending) && !exhausted ? 'waiting' : failed ? 'failed' : 'done';
+  w.phase = (waiting || remotePending || w.installWait) && !exhausted && !w.reason ? 'waiting' : failed ? 'failed' : 'done';
   w.rc = failed ? 1 : 0;
   const summaryLine = railUpdateSummaryLine(w.rows, waiting);
-  const railDetail = `${summaryLine} · ${w.phase}${w.reason ? ` · ${w.reason}` : ''}${hostVerdict.why ? ` · ${hostVerdict.why}${hostVerdict.isolated.length ? ` (${hostVerdict.isolated.join(', ')})` : ''}` : ''}`;
+  const railDetail = `${summaryLine} · ${w.phase}${w.reason ? ` · ${w.reason}` : ''}${hostVerdict.why ? ` · ${hostVerdict.why}${hostVerdict.isolated.length ? ` (${hostVerdict.isolated.join(', ')})` : ''}` : ''}${w.startBuildCounts ? ` · start ${buildCountsLine(w.startBuildCounts)}` : ''}${w.endBuildCounts ? ` · end ${buildCountsLine(w.endBuildCounts)}` : ''}`;
   if (w.railRequestId && w.actor) {
     try { p.rail.close(w.railRequestId, w.actor, { rc: w.rc, outcome: failed ? 'failed' : 'ok', detail: railDetail, target: w.desired }); }
     catch { /* the wave ledger is the record */ }
@@ -546,7 +617,12 @@ export const UPDATE_ALL_IN_PROGRESS_RC = 75; // EX_TEMPFAIL
 
 export function renderUpdateAllWave(w: UpdateWave | null, actorOutcome: StepResult | null, cwd: string): { stdout: string; stderr: string; rc: number } {
   // A second door while a wave runs: that wave owns the migration — in progress, not a failure (12-10 11:40 rail read it as rc 1).
-  if (actorOutcome?.outcome === 'busy') return { stdout: '', stderr: `els update-all: in-progress — another update-all run holds the wave (${actorOutcome.detail ?? ''}) — it continues there\n`, rc: UPDATE_ALL_IN_PROGRESS_RC };
+  if (actorOutcome?.outcome === 'busy') {
+    const rows = w?.rows ?? [];
+    const summary = railUpdateSummaryLine(rows, Object.keys(w?.waits ?? {}).length);
+    const failedZero = rows.some(row => row.result === 'failed') ? '' : ' · failed 0';
+    return { stdout: '', stderr: `els update-all: in-progress — another update-all run holds the wave (${actorOutcome.detail ?? ''}) — it continues there\nbusy 1 · ${summary}${failedZero}\n`, rc: UPDATE_ALL_IN_PROGRESS_RC };
+  }
   if (actorOutcome?.outcome === 'refused') return { stdout: '', stderr: `els update-all: rail ledger refused: ${actorOutcome.detail ?? ''}\n`, rc: 1 };
   if (!w) return { stdout: '', stderr: 'els update-all: graph produced no wave ledger\n', rc: 1 };
   const waiting = Object.entries(w.waits);

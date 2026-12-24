@@ -10,6 +10,7 @@ import { appendJsonl, readJson, writeJsonAtomic } from '../homeostasis/ledger.js
 import { readTailRows } from '../pipeline-check/probes.js';
 import { installedRunner, type ActRunner } from '../landing-audit/live.js';
 import { acquireTickLock } from '../tick-lock/index.js';
+import { openTriggerRegistry, listTriggers } from '../../loops/trigger-registry.js';
 import { liveTrainRepo } from '../host-paths/live.js';
 import { readOpenPrSnapshotFile } from '../gh-governor/open-pr-snapshot.js';
 
@@ -39,8 +40,8 @@ type Ports = {
   decisions: { id: string; category: string; refs?: string[] }[];
 };
 
-function organPeriods(): Record<string, number> {
-  const periods: Record<string, number> = {};
+function organPeriods(): Record<string, { minutes: number; graph: string }> {
+  const periods: Record<string, { minutes: number; graph: string }> = {};
   for (const id of ['op-landing-auditor', 'op-ceo-tick', 'pipeline-council', 'capacity-council', 'stage-meter']) {
     const { goal, trigger, failure } = yaml('../triggers/' + id).loop;
     const step = /^(?:\*\/(\d+)|\d+) \* \* \* \*$/.exec(trigger.cron);
@@ -48,12 +49,12 @@ function organPeriods(): Record<string, number> {
     const cronMin = Number(step[1] ?? 60);
     const deadlineMin = typeof failure?.goal_deadline_min === 'number' && Number.isFinite(failure.goal_deadline_min)
       ? failure.goal_deadline_min : 0;
-    periods[goal.path.replace('{stateRoot}/', '')] = Math.max(cronMin, deadlineMin);
+    periods[goal.path.replace('{stateRoot}/', '')] = { minutes: Math.max(cronMin, deadlineMin), graph: id };
   }
-  for (const id of ['steward-mail']) {
-    const agent = yaml('../loop-agents/' + id + '/agent');
-    periods[`loop-agents/${id}/last-tick.json`] = agent.policies?.heartbeat_every_min ?? Number(agent.wake.trigger.cron.split(' ')[0].slice(2));
-  }
+    for (const id of ['steward-mail']) {
+      const agent = yaml('../loop-agents/' + id + '/agent');
+      periods[`loop-agents/${id}/last-tick.json`] = { minutes: agent.policies?.heartbeat_every_min ?? Number(agent.wake.trigger.cron.split(' ')[0].slice(2)), graph: '' };
+    }
   return periods;
 }
 
@@ -182,9 +183,16 @@ export function catchTick(root: string, now: number, io: Ports) {
     // A trigger can change its goal while the watcher is running. Only count
     // time spent watching this path, dropping retired goals on each pass.
     const organStarted: Record<string, number> = {};
-    for (const [path, minutes] of Object.entries(organPeriods())) {
-      const stamp = statSync(join(root, path), { throwIfNoEntry: false })?.mtimeMs;
+    for (const [path, organ] of Object.entries(organPeriods())) {
+      // FU-RECOVERY-ED73E9CB7F4D3799AC1C-14: the declarations name organs the registry has never operated on this root
+      // (x15 on an old instance, 0 traces anywhere now). A declared-but-never-run organ is not a dead loop — only a
+      // registry-operated organ (stage ≠ retired) can go stale; that death stays detected exactly as before.
+      const graph = 'graph' in organ ? organ.graph : '';
+      const minutes = 'minutes' in organ ? organ.minutes : Number(organ);
+      const operated = !graph || (() => { const db = openTriggerRegistry(root); try { return listTriggers(db).some(r => r.graphId === graph && r.stage !== 'retired'); } finally { db.close(); } })();
+      const stamp = operated ? statSync(join(root, path), { throwIfNoEntry: false })?.mtimeMs : undefined;
       organStarted[path] = state.organStarted?.[path] ?? now;
+      if (!operated) continue;
       if (!stamp) missing.push(path);
       if (now - (stamp ?? organStarted[path]) > minutes * multiple * minute)
         hit('Organ tick stale', path, stamp ? 'last=' + new Date(stamp).toISOString() : 'No tick since watcher start');
@@ -224,7 +232,7 @@ export function catchTick(root: string, now: number, io: Ports) {
       if (hits.has(h.line + ':' + h.ref)) return false;
       if (h.line === 'Organ tick stale') {
         const stamp = statSync(join(root, h.ref), { throwIfNoEntry: false })?.mtimeMs;
-        const period = organPeriods()[h.ref];
+        const period = organPeriods()[h.ref]?.minutes;
         return stamp && period ? now >= stamp && now - stamp <= period * multiple * minute : null;
       }
       const n = axes.numbers;
@@ -233,6 +241,8 @@ export function catchTick(root: string, now: number, io: Ports) {
       if (h.line === 'Fleet wave paused') return n.outcome_fail_ratio_1h === null ? null : n.outcome_fail_ratio_1h! <= p('outcome_fail_ratio_1h');
       if (h.line === 'Train wakes nobody') return asides ? true : null; // the train has not said who waits: not healed, unknown
       if (h.ref === 'dispatch') return n.stale_owned_cells === null ? null : n.stale_owned_cells! <= p('stale_owned_cells');
+      if (h.line === 'PR inventory below target' && n.open_prs !== 0 &&
+          (n.open_prs_decrease_per_h === null || n.idle_2h_prs === null || n.new_untriaged_prs === null)) return null;
       if (h.line === 'Open PR growth' && decrease === null) return null;
       if (h.line === 'Main RED' && [...hits.values()].some(f => f.line === 'Main status stale' || f.line === 'Main RED')) return null;
       const unread = READS[h.line];

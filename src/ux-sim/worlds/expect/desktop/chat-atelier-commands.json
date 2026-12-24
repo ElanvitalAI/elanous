@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-ATELIER-COMMANDS": {
+      "expect": "green",
+      "reason": "New connections expose every Studio registry command through Nexus chat proxies.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

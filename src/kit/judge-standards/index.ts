@@ -2,9 +2,9 @@
 // lookup: criteria change · HOLD (veto) · objections (findings) · must-unmet returns · out-of-policy → ONE L0 (OP) card.
 // Vocabulary and routing = graphs/policies/judge-standards.yaml (S·C·Q·A there). The judge butler body executes the decisions
 // (src/judge-butler/body.ts) — this file reads no state and writes nothing.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { parse } from 'yaml';
+import { readPolicy } from '../pr-facts/rule-reads.js';
 
 export const JUDGE_STANDARDS_POLICY_FILE = resolve(import.meta.dir, '../../../graphs/policies/judge-standards.yaml');
 
@@ -119,7 +119,7 @@ export function parseJudgeStandards(doc: unknown): JudgeStandardsPolicy {
 /** The ONE policy file, read once per tick — unreadable = a thrown error (the butler keeps its built-in L0 and says why). */
 export function loadJudgeStandards(file = JUDGE_STANDARDS_POLICY_FILE): JudgeStandardsPolicy {
   if (!existsSync(file)) fail(`no ${file}`);
-  return parseJudgeStandards(parse(readFileSync(file, 'utf8')) as unknown);
+  return parseJudgeStandards(readPolicy('judge-standards.yaml', file));
 }
 
 // ── cases → decisions ──────────────────────────────────────────────────────────────────────────────────────────────────

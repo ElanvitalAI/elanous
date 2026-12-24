@@ -1,4 +1,5 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
+import { readResourceLedger, recordHostReadinessHeartbeat } from '../../../resource-ledger/resource-ledger.js';
 import { join } from 'node:path';
 import { loadRights, type RightsPorts } from '../../../kit/agent-rights/index.js';
 import { loadCard } from '../../../loop-agent/card.js';
@@ -24,6 +25,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id: 'BUILD-SIM-DEVICE',
     title: 'ops sim device · BRD-SUPPLY-PULL-HONEST-KPI flow KPI and next-board pull',
     async run(ctx) {
+      // Retried identical readiness observations are one ledger fact, even across independent calls.
+      const ledgerDir = join(ctx.universeRoot, 'readiness');
+      rmSync(ledgerDir, { recursive: true, force: true });
+      const ledger = join(ledgerDir, 'events.jsonl');
+      const heartbeat = { host: 'sim-host', at: '2026-12-10T00:00:00.000Z', sshAvailable: true,
+        maintenance: false, gateProtected: false, tools: { bun: true } };
+      recordHostReadinessHeartbeat(heartbeat, ledger);
+      recordHostReadinessHeartbeat(heartbeat, ledger);
+      if (readResourceLedger(ledger).length !== 1) return { ok: false, diff: `identical readiness retry must write one row; got ${readResourceLedger(ledger).length}` };
+      recordHostReadinessHeartbeat({ ...heartbeat, maintenance: true }, ledger);
+      if (readResourceLedger(ledger).length !== 2) return { ok: false, diff: 'readiness change must write immediately' };
       const stateRoot = join(ctx.universeRoot, 'brd-state');
       mkdirSync(stateRoot, { recursive: true });
       const card = flowPolicyCard(loadCard('brd'));

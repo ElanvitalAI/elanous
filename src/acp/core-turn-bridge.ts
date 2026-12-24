@@ -1,3 +1,4 @@
+import { rememberConversationAttachments } from '../browser-shared/browser-file-authority.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 // UI-Core arc Phase U3b Step 2 — ACP server ↔ runCoreTurn bridge.
 //
@@ -54,7 +55,9 @@ import { getUserConfig } from '../user-config/reader.js';
 import { getModelFamily } from '../models/prompts.js';
 import { resolveModelContextWindow } from '../models/context-window.js';
 import type { AcpServerOptions, AcpTurnContext } from './server.js';
-import { acpToolDenialResult } from './tool-approval.js';
+import { acpToolDenialResult, type AcpToolApprovalResult } from './tool-approval.js';
+import { isPaidStudioTool } from '../kit/studio-mcp/paid-policy.js';
+import { withMcpCallApproval } from '../mcp/call-approval.js';
 import { readOriginSessionMeta } from './origin-session-meta.js';
 import { isFactQuestion } from './fact-question.js';
 import { resolveSessionSurfaceProfile } from '../session-runtime/index.js';
@@ -197,18 +200,27 @@ export function acpApprovalGatedDispatch(
   dispatchTool: CoreTurnDispatchTool,
   signal: AbortSignal,
 ): CoreTurnDispatchTool {
-  const approveTool = turnCtx.approveTool;
-  if (!approveTool) return dispatchTool;
+  if (!turnCtx.approveTool && !turnCtx.approvePaidTool && typeof turnCtx.requestApproval !== 'function') return dispatchTool;
+  // The desktop chat sends no input source: a turn is a person's unless it says it was scheduled or started by a tool.
+  const interactive = coreTurnOriginOfInputSource(readInputSourceMeta(turnCtx.promptMeta as Record<string, unknown> | undefined)?.kind) !== 'machine';
+  if (interactive) rememberConversationAttachments(turnCtx.sessionId, turnCtx.promptBlocks ?? []);
   return async (name, args, dispatchCtx) => {
+    const paid = isPaidStudioTool(name);
+    const approveTool = turnCtx.approveTool ?? (paid ? turnCtx.approvePaidTool : undefined);
     if (signal.aborted || turnCtx.isAborted()) return acpToolDenialResult(name, 'cancelled');
-    const approval = await approveTool({
-      toolCallId: dispatchCtx?.callId ?? `${name}-${Date.now().toString(36)}`,
-      toolName: name,
-      toolArgs: args,
-    });
+    const callId = dispatchCtx?.callId ?? crypto.randomUUID();
+    const approval: AcpToolApprovalResult = approveTool
+      ? await approveTool({ toolCallId: callId, toolName: name, toolArgs: args })
+      : { allowed: true };
     if (!approval.allowed) return acpToolDenialResult(name, approval.reason);
     if (signal.aborted || turnCtx.isAborted()) return acpToolDenialResult(name, 'cancelled');
-    return dispatchTool(name, args, dispatchCtx);
+    const dispatch = () => paid && approveTool
+      ? withMcpCallApproval(name, callId, () => dispatchTool(name, args, dispatchCtx))
+      : dispatchTool(name, args, dispatchCtx);
+    if (typeof turnCtx.requestApproval !== 'function') return dispatch();
+    const { browserChatApproval } = await import('../browser-shared/browser-chat-approval.js');
+    return browserChatApproval.run({ request: turnCtx.requestApproval, signal, stopped: () => turnCtx.isAborted(),
+      session: turnCtx.sessionId, interactive }, dispatch);
   };
 }
 

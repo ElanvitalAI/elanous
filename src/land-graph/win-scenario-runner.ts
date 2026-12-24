@@ -471,7 +471,6 @@ export async function runScenario(o: Input): Promise<ScenarioResult> {
         lastFrame = undefined;
       }
     }
-    if (rows.at(-1)?.result === 'needs-human') return { result: 'needs-human', reason: 'uac' };
     if (skipped.length && reason === 'pass') reason = 'skip';
     const result = reason === 'pass' ? 'pass' : 'fail';
     const summary = rows.map(r => [r.id, r.result, r.sha256?.slice(0, cfg.hash_prefix) ?? '-', r.ms + 'ms',
@@ -481,6 +480,7 @@ export async function runScenario(o: Input): Promise<ScenarioResult> {
     const details = { reason, summary, recording, log: join(relative, 'steps.json'),
       lastFrame: lastFrame && join(relative, lastFrame),
       ...(video ? { video: join(relative, 'capture.mp4') } : {}) };
+    if (rows.at(-1)?.result === 'needs-human') return { result: 'needs-human', reason: 'uac' };
     if (skipped.length) return { result: 'partial', skipped, ...details };
     const passed = rows.filter(r => r.result === 'pass').length;
     // winStore accepts counts only. Its logSha256 binds the full step summary to this receipt.

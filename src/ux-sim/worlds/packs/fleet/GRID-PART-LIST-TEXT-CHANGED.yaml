@@ -1,0 +1,4 @@
+schema: 1
+world: fleet
+scenarios:
+  - { id: GRID-PART-LIST-TEXT-CHANGED, module: src/ux-sim/sim-world/green-grid/GRID-PART-LIST-TEXT-CHANGED.ts }

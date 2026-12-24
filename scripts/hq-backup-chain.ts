@@ -40,6 +40,7 @@ export interface ChainPolicy {
   encryption: { recipientFile: string; identityVaultIds: string[] };
   sets: {
     graph: string;
+    boxedFiles: string[];
     extra: { tier1Sqlite: string[]; tier1Paths: string[]; tier2Sqlite: string[]; tier2Paths: string[] };
     boardDirs: boolean;
     seatState: { root: string; maxAgeDays: number; keepMaxMb: number; keep: { dir: string; ext: string[] }[] };
@@ -94,6 +95,7 @@ export function parseChainPolicy(text: string): ChainPolicy {
     encryption: { recipientFile: rel(str(e.recipient_file, 'encryption.recipient_file'), 'encryption.recipient_file'), identityVaultIds: strs(e.identity_vault_ids, 'encryption.identity_vault_ids') },
     sets: {
       graph: rel(str(sets.graph, 'sets.graph'), 'sets.graph'),
+      boxedFiles: strs(sets.boxed_files, 'sets.boxed_files').map((p) => rel(p, 'sets.boxed_files')),
       extra: {
         tier1Sqlite: strs(x.tier1_sqlite, 'sets.extra.tier1_sqlite').map((p) => rel(p, 'sets.extra')),
         tier1Paths: strs(x.tier1_paths, 'sets.extra.tier1_paths').map((p) => rel(p, 'sets.extra')),
@@ -181,6 +183,7 @@ export interface Manifest {
   sqlite: Array<{ path: string; rows_hint: number | null; quick_check: string }>;
   msg_last_id: number | null; features_rows: number | null;
   ledgers: LedgerStamp[];
+  missing_boxed_files?: string[];
   archive: string | null; bytes: number; sha256: string | null;
   /** tail only: the tier-1 roots it snapshots and every file it holds (restore removes what the HQ deleted since). */
   t1_roots?: string[]; t1_files?: string[];
@@ -815,6 +818,37 @@ function leaseInfo(): { holder: string | null; gen: number | null } {
   return { holder: l.holder ?? null, gen: typeof l.generation === 'number' ? l.generation : null };
 }
 
+// Box names do not match *.key or *.age, and live outside the rsynced state tree.
+const boxPath = (p: string) => `boxed/${Buffer.from(p).toString('hex')}.box`;
+function syncBoxes(policy: ChainPolicy, changed: string[], deleted: string[]): string[] {
+  const missing: string[] = [];
+  const hashesFile = join(STATE, 'boxed-hashes.json');
+  const hashes = readJson<Record<string, string>>(hashesFile, {});
+  const recipient = join(SRC, policy.encryption.recipientFile);
+  for (const p of policy.sets.boxedFiles) {
+    const relBox = boxPath(p), dst = join(STAGE, relBox);
+    try {
+      const data = readFileSync(join(SRC, p));
+      const hash = createHash('sha256').update(data).update(readFileSync(recipient)).digest('hex');
+      if (hash === hashes[p] && existsSync(dst)) continue;
+      const result = spawnSync('age', ['-R', recipient], { input: data, maxBuffer: 16 * 1024 * 1024 });
+      if (result.status !== 0 || !result.stdout?.length) throw new Error('boxing failed');
+      mkdirSync(dirname(dst), { recursive: true, mode: 0o700 });
+      writeFileSync(dst + '.tmp', result.stdout, { mode: 0o600 });
+      renameSync(dst + '.tmp', dst);
+      hashes[p] = hash;
+      changed.push(relBox);
+    } catch {
+      missing.push(p);
+      delete hashes[p];
+      rmSync(dst + '.tmp', { force: true });
+      if (existsSync(dst)) { rmSync(dst, { force: true }); deleted.push(relBox); }
+    }
+  }
+  writeJson(hashesFile, hashes);
+  return missing;
+}
+
 async function writeLink(asked: LinkKind) {
   const policy = loadPolicy(); const rec = recordDest(policy); const unlock = await lock(asked === 'tail' ? 0 : policy.lockRetryMin); const t0 = Date.now();
   const latestFile = join(STATE, 'latest.json');
@@ -836,6 +870,7 @@ async function writeLink(asked: LinkKind) {
     writeJson(join(STATE, 'last-id.json'), id);
     const all = items(policy);
     let root = STAGE; let list: string[]; let deleted: string[] = []; let set = all;
+    let missingBoxes: string[] = [];
     if (kind === 'tail') {
       set = all.filter((i) => i.tier === 't1'); root = tailDir; rmSync(tailDir, { recursive: true, force: true });
       if (latest.tail_at && t0 - Date.parse(latest.tail_at) < policy.chain.tailMinIntervalMin * 60000) { ledgerRow('tail', '-', latest.full ?? '-', 0, 0, 'SKIP-INTERVAL', null, `last ${latest.tail}`); console.log('tail SKIP (interval)'); retryCopies(policy, rec, latest); return; }
@@ -862,6 +897,7 @@ async function writeLink(asked: LinkKind) {
         if (part) writeJson(pendingFile, mergePending(readJson(pendingFile, { changed: [], deleted: [] }), part.changed, part.deleted));
         throw e;
       }
+      missingBoxes = syncBoxes(policy, d.changed, d.deleted);
       const pending = mergePending(readJson(pendingFile, { changed: [], deleted: [] }), d.changed, d.deleted);
       writeJson(pendingFile, pending); // survives a failed upload — the next link carries it
       list = kind === 'full' ? walk(STAGE) : pending.changed.filter((p) => existsSync(join(STAGE, p)));
@@ -900,6 +936,7 @@ async function writeLink(asked: LinkKind) {
       createdAt: new Date(nowMs).toISOString(), created_kst: kstText(nowMs), host: hostname().split('.')[0], hq_holder: lease.holder, lease_gen: lease.gen,
       files: list.length, changed: kind === 'incr' ? list : [], deleted, sqlite, msg_last_id: msgLast, features_rows: featuresRows, ledgers,
       archive: list.length ? archiveName : null, bytes, sha256: sha,
+      ...(kind !== 'tail' ? { missing_boxed_files: missingBoxes } : {}),
       ...(kind === 'tail' ? { t1_roots: set.map((i) => `elanous/${i.path}`), t1_files: list } : {}),
     };
     writeJson(mf, manifest);
@@ -1044,6 +1081,7 @@ async function restore(a: Map<string, string>, flags: Set<string>) {
   const ident = identityFile(policy, a.get('--identity-file') ?? process.env.HQ_CHAIN_IDENTITY_FILE, target);
   const inc = `${target}.incoming-${process.pid}`; rmSync(inc, { recursive: true, force: true }); mkdirSync(inc, { recursive: true });
   const timings: Array<{ id: string; sec: number; bytes: number }> = [];
+  const unboxed = new Map<string, Buffer>();
   try {
     for (const [kind, m] of [['full', plan.full] as const, ...plan.incr.map((m) => ['incr', m] as const), ...(plan.tail ? [['tail', plan.tail] as const] : [])]) {
       const s = Date.now();
@@ -1070,7 +1108,7 @@ async function restore(a: Map<string, string>, flags: Set<string>) {
         }
       }
       for (const p of m.deleted) {
-        if (!/^(?:(?:elanous|hq|memory)\/.+|seat-state(?:\/.*)?)$/.test(p) || p.split('/').some((seg) => seg === '.' || seg === '..' || !seg)) {
+        if (!/^(?:(?:elanous|hq|memory|boxed)\/.+|seat-state(?:\/.*)?)$/.test(p) || p.split('/').some((seg) => seg === '.' || seg === '..' || !seg)) {
           throw new Error(`invalid manifest deletion: ${p}`);
         }
         rmSync(join(inc, p), { recursive: true, force: true });
@@ -1086,6 +1124,13 @@ async function restore(a: Map<string, string>, flags: Set<string>) {
         for (const p of tailPrune(walk(inc), m.t1_roots, m.t1_files)) rmSync(join(inc, p), { force: true });
       }
       timings.push({ id: m.id, sec: Math.round((Date.now() - s) / 1000), bytes: m.bytes });
+    }
+    for (const p of policy.sets.boxedFiles) {
+      const box = join(inc, boxPath(p));
+      if (!existsSync(box)) continue;
+      const r = spawnSync('age', ['-d', '-i', ident.file, box], { maxBuffer: 16 * 1024 * 1024 });
+      if (r.status !== 0 || !r.stdout) throw new Error(`restore: cannot open boxed file ${p}`);
+      unboxed.set(p, r.stdout);
     }
   } catch (e) {
     rmSync(inc, { recursive: true, force: true });
@@ -1144,9 +1189,16 @@ async function restore(a: Map<string, string>, flags: Set<string>) {
     } else if (p === 'seat-state' || p.startsWith('seat-state/')) {
       const excludes = [...policy.sets.excludeGlobs, ...policy.sets.seatStateExcludeGlobs];
       if (!excludedBy(p, excludes)) mirrorRoot(join(inc, p), join(seatTo, p.slice('seat-state'.length)), excludes);
-    } else if (!excludedBy(p, policy.sets.excludeGlobs)) {
+    } else if (!p.startsWith('boxed/') && !excludedBy(p, policy.sets.excludeGlobs)) {
       mirrorRoot(join(inc, p), join(target, '.restored', p), policy.sets.excludeGlobs);
     }
+  }
+  for (const [p, data] of unboxed) {
+    const dst = join(target, p);
+    mkdirSync(dirname(dst), { recursive: true, mode: 0o700 });
+    // Replace any existing file to enforce mode even when it was previously broader.
+    rmSync(dst, { force: true });
+    writeFileSync(dst, data, { mode: 0o600, flag: 'wx' });
   }
   rmSync(inc, { recursive: true, force: true });
   const lint = existsSync(join(target, 'federation.yaml')) ? sh('eln', ['federation', 'lint', '--file', join(target, 'federation.yaml')], { allowFail: true }) : null;

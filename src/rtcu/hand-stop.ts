@@ -11,4 +11,4 @@ export function watchHandStop(_stateRoot: string, _app: string, _onStop: () => v
   throw refusal();
 }
 
-export function activeHandRun(_stateRoot: string): { app: string } | null { return null; }
+export function activeHandRun(_stateRoot: string, _strict = false): { app: string } | null { return null; }

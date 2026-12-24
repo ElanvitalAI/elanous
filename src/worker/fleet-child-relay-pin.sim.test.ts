@@ -165,9 +165,9 @@ describe('FLEET-CHILD-RELAY-PIN-LOST — no pin (or a pin that cannot be used) =
     expect(env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL).toBeUndefined();
   });
 
-  test('E2 a pin is not kept without a token · without a fallback · without a URL · with the body policy off', () => {
+  test('E2 a pin is not kept without a token · with another relay brain as its fallback · without a URL · with the body policy off', () => {
     expect(inheritedRelayPin(PIN_ENV, policy, KINDS, false).env).toBeNull();
-    expect(inheritedRelayPin({ ...PIN_ENV, ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: '' }, policy, KINDS, true).env).toBeNull();
+    expect(inheritedRelayPin({ ...PIN_ENV, ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: '' }, policy, KINDS, true).env).not.toHaveProperty('ELANOUS_BRAIN_RELAY_FALLBACK_MODEL');
     expect(inheritedRelayPin({ ...PIN_ENV, ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: `hq:${backend}` }, policy, KINDS, true).env).toBeNull();
     expect(inheritedRelayPin({ ...PIN_ENV, ELANOUS_BRAIN_RELAY_URL: '' }, policy, KINDS, true).env).toBeNull();
     expect(inheritedRelayPin(PIN_ENV, RELAY_OFF, KINDS, true).env).toBeNull();

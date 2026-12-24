@@ -54,7 +54,7 @@ export interface WorldRowsPolicy {
   /** LAUNCH-ON-LIVE-SUPPLY: a body receipt's life and the load a handed-out host may carry */
   readonly bodyReceipt: { readonly ttlMin: number; readonly loadPerCpuMax: number };
   /** WORKTREE-CHURN-FSEVENTS: the trees of one repo (count over count_max = worktree-reclaim) */
-  readonly worktrees: { readonly repoGit: string; readonly originMain: string; readonly countMax: number; readonly minAgeH: number; readonly maxPerRun: number; readonly keepPrefixes: readonly string[] };
+  readonly worktrees: { readonly repoGit: string; readonly originMain: string; readonly countMax: number; readonly minAgeH: number; readonly maxPerRun: number; readonly keepPrefixes: readonly string[]; readonly load1Max?: number; readonly maxRunSec?: number };
   readonly bodies: { readonly kinds: readonly string[]; readonly zombieMax: number; readonly unregisteredMax: number; readonly noOwnerMax: number; readonly sweepMaxAgeMin: number };
 }
 /** One cause to suspect: a read-only check (argv · the substring that confirms it) and the act that follows a confirmation. */
@@ -112,6 +112,7 @@ export function parseWorldRowsPolicy(text: string, vars: Readonly<Record<string,
   const wj = isObj(j.worktrees) ? j.worktrees : {};
   const expand = (v: unknown): string => (typeof v === 'string' ? v.replace(/\{(\w+)\}/gu, (m, k: string) => vars[k] ?? m) : '');
   const worktrees = { repoGit: expand(wj.repo_git), originMain: typeof wj.origin_main === 'string' ? wj.origin_main : '', countMax: num(wj.count_max, 0), minAgeH: num(wj.min_age_h, 0), maxPerRun: num(wj.max_per_run, 0),
+    ...(num(wj.load1_max, 0) > 0 ? { load1Max: num(wj.load1_max, 0) } : {}), ...(num(wj.max_run_sec, 0) > 0 ? { maxRunSec: num(wj.max_run_sec, 0) } : {}),
     keepPrefixes: (Array.isArray(wj.keep_prefixes) ? wj.keep_prefixes : []).map(expand).filter(Boolean) };
   if (!worktrees.repoGit || /\{\w+\}/u.test(worktrees.repoGit) || !worktrees.originMain || !worktrees.countMax || !worktrees.minAgeH || !worktrees.maxPerRun) errors.push('worktrees: repo_git · origin_main · count_max · min_age_h · max_per_run required');
   const lj = isObj(j.learn) ? j.learn : {};

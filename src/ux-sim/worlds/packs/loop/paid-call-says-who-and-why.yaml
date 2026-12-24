@@ -1,0 +1,5 @@
+schema: 1
+world: loop
+scenarios:
+  - id: PAID-CALL-SAYS-WHO-AND-WHY
+    module: src/ux-sim/sim-world/loop/paid-call-says-who-and-why.ts

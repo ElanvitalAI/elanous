@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: WAKE-RESTART-FROM-THE-REAL-START, module: src/ux-sim/sim-world/supervisors/WAKE-RESTART-FROM-THE-REAL-START.ts }

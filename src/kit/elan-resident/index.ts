@@ -273,9 +273,11 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
       if (!ctx.state) return obs;
       // Without an elan_contract policy keep the original idle table and "not built" records.
       const ladderPort = deps.contract?.ladder?.hasPolicy === false ? undefined : deps.contract?.ladder;
+      // Existing rows still need verification and handoff after the policy is removed; do not open new rows.
+      const existingPort = ladderPort ?? (deps.contract?.ladder && { ...deps.contract.ladder, open: () => null });
       if (!f && !spec.contract) {
         // no facet, no contract: the organ pass does not run — but a card KPI with no value still opens its «관측 결함» row (review r1c)
-        const port = ladderPort;
+        const port = existingPort;
         if (!port) return obs;
         let st0: StageContractPort | null = null;
         try { st0 = deps.stageContract?.(ctx.now) ?? null; } catch { st0 = null; }
@@ -297,7 +299,7 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
       try { stage = deps.stageContract?.(ctx.now) ?? null; } catch { stage = null; }
       if (f && (f.kpi ? f.kpi.value : obs.kpi) === null && !spec.contract && !stage?.breaches.length) {
         // ELAN-BODYLESS-ORGAN-RUNTIME ②: an Elan without a contract whose KPI has no value still opens its «관측 결함» row (review r1)
-        const port = ladderPort;
+        const port = existingPort;
         if (!port) return obs;
         const list = contractlessKpis(ctx.card, observed, f, stage);
         const lines: string[] = [];
@@ -351,8 +353,10 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
       if (f && value !== null) {
         const met = kpiOk(target, value) === true;
         const demandMet = kpiOk(target, f.demand) !== false;
-        if (met && demandMet) delete marks[MARK_SINCE];
+        if (met && demandMet) { delete marks[MARK_SINCE]; delete marks['elan:since-kpi']; }
         else {
+          if (marks['elan:since-kpi'] !== undefined && marks['elan:since-kpi'] !== kpiName) delete marks[MARK_SINCE];
+          marks['elan:since-kpi'] = kpiName;
           marks[MARK_SINCE] ??= at;
           const since = Date.parse(marks[MARK_SINCE]!); const ageMin = (nowMs - since) / 60_000;
           // acted = one of the body's own actions ran OK since the contradiction began AND within the last after_min (a cooldown
@@ -390,45 +394,45 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
       // a stage line this Elan owns that is broken rides the ladder before the brain turn (a contract or not — RUN-DOCTOR has none) ·
       // the brain sees the row (owner · due) instead of naming the stage as a missing organ (12-19 «implement» · «conductor_feature_queue»)
       const laddered: string[] = [];
-      if (ladderPort && stage) for (const r of stage.rows) {
+      if (existingPort && stage) for (const r of stage.rows) {
         // a stage KPI the contract maps to an organ this body runs is that organ's (review r1) — only an organless line rides the ladder
         if ((spec.contract?.organs[r.kpi.name] ?? []).some(o => !bodyless.has(o))) continue;
         try {
-          if (r.breached === true) {
+          if (r.breached === true && ladderPort) {
             const row = ladderPort.open({ kind: 'bodyless', agent: deps.agentId, kpi: r.kpi.name, actor: ctx.card.address, dir: r.kpi.dir, target: r.kpi.target,
               symptom: `${r.kpi.name} ${readingLine(r.kpi.reading)} (목표 ${r.kpi.dir === 'at_most' ? '≤' : '≥'} ${r.kpi.target}) — 단계 계약 줄 · 이 KPI 를 움직일 기관이 이 몸에 없다` }, ctx.now);
             if (row) { laddered.push(`${r.kpi.name} → ${row.actor} (${row.id})`); if (row.fresh) facts.push(`처방 사다리 — ${r.kpi.name} → ${row.actor} (${row.id})`); }
-          } else if (r.breached === false) ladderPort.close(deps.agentId, 'bodyless', r.kpi.name, `${r.kpi.name} ${readingLine(r.kpi.reading)} meets the stage contract`, ctx.now);
+          } else if (r.breached === false) existingPort.close(deps.agentId, 'bodyless', r.kpi.name, `${r.kpi.name} ${readingLine(r.kpi.reading)} meets the stage contract`, ctx.now);
         } catch { /* the ledger is observation */ }
       }
       // an Elan without a contract (no ⑤ pass) sweeps its rows here — the climb never waits on a contract it does not have
       const clKpis = !spec.contract ? contractlessKpis(ctx.card, observed, f, stage) : [];
-      if (ladderPort && !spec.contract) {
+      if (existingPort && !spec.contract) {
         try {
           const valueOf = sweepRead(clKpis);
           const clBlind = new Set(blindEntries(clKpis, k => k.reading === null || (k.reading.kind === 'unobservable' && (k.observationDefect === true || k.src === 'card' || k.src === 'facet'))).filter(e => e.blind).map(e => e.k.name));
-          for (const st of ladderPort.sweep(deps.agentId, valueOf, ctx.now, clBlind)) facts.push(`처방 사다리 ${st.to === 'verified' ? '확인' : st.to === 'handoff' ? `상향 → ${st.actor}` : st.to} — ${st.id}`);
+          for (const st of existingPort.sweep(deps.agentId, valueOf, ctx.now, clBlind)) facts.push(`처방 사다리 ${st.to === 'verified' ? '확인' : st.to === 'handoff' ? `상향 → ${st.actor}` : st.to} — ${st.id}`);
         } catch { /* the ledger is observation */ }
       }
       /** the blind pass over a KPI list: null · a broken source · the primary KPI unobservable = blind (a typed, known absence is not) */
       // grouped by name (blindEntries): a name blind in any source is blind — a later value of the same name never closes its row
       const blindPass = (list: readonly ContractKpi[]): string[] => {
-        if (!ladderPort) return [];
+        if (!existingPort) return [];
         const out: string[] = [];
         for (const e of blindEntries(list, k => k.reading === null || (k.reading.kind === 'unobservable' && (k.observationDefect === true || k.name === ctx.card.kpi.name)))) {
           let owner: string | null = null;
           if (e.blind) { try { owner = deps.contract?.measureOwner?.(e.k.name) ?? null; } catch { owner = null; } }
-          try { out.push(...blindKpiStep(ladderPort, marks, { agent: deps.agentId, kpi: e.k.name, dir: e.k.dir, target: e.k.target, blind: e.blind, value: e.value, owner, why: readingLine(e.k.reading) }, ctx.now)); }
+          try { out.push(...blindKpiStep(existingPort, marks, { agent: deps.agentId, kpi: e.k.name, dir: e.k.dir, target: e.k.target, blind: e.blind, value: e.value, owner, why: readingLine(e.k.reading) }, ctx.now)); }
           catch { /* the ledger is observation */ }
         }
         return out;
       };
       // an Elan without a contract (no ⑤ pass) runs the blind pass on its own KPI ⊕ facet KPIs ⊕ stage lines here
-      if (ladderPort && !spec.contract) {
+      if (existingPort && !spec.contract) {
         const isBlind = (k: ContractKpi & { src?: string }) => k.reading === null || (k.reading.kind === 'unobservable' && (k.observationDefect === true || k.src === 'card' || k.src === 'facet'));
         for (const e of blindEntries(clKpis, isBlind)) {
           let owner: string | null = null; if (e.blind) { try { owner = deps.contract?.measureOwner?.(e.k.name) ?? null; } catch { owner = null; } }
-          try { facts.push(...blindKpiStep(ladderPort, marks, { agent: deps.agentId, kpi: e.k.name, dir: e.k.dir, target: e.k.target, blind: e.blind, value: e.value, owner, why: readingLine(e.k.reading) }, ctx.now)); }
+          try { facts.push(...blindKpiStep(existingPort, marks, { agent: deps.agentId, kpi: e.k.name, dir: e.k.dir, target: e.k.target, blind: e.blind, value: e.value, owner, why: readingLine(e.k.reading) }, ctx.now)); }
           catch { /* the ledger is observation */ }
         }
       }
@@ -576,12 +580,12 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
         // (no ladder port in this runtime = the old contract: the organ is named missing «not built» — honest, never silently dropped)
         const ladder = ladderPort;
         // this Elan's own ladder rows, swept on this tick's readings: verify holds → verified · due passed → the next rung
-        if (ladder) {
+        if (existingPort) {
           try {
             // the last source of that name with a value (the stage lines come last — a stage row verifies on the stage value)
             const valueOf = (name: string): number | null => { const r = [...kpis].reverse().find(x => x.name === name && x.reading?.kind === 'value')?.reading; return r?.kind === 'value' ? r.value : null; };
             const blindNow = new Set(blindEntries(kpis.filter(k => k.name !== ELAN_BUILD_KPI), k => k.reading === null || (k.reading.kind === 'unobservable' && (k.observationDefect === true || k.name === ctx.card.kpi.name))).filter(e => e.blind).map(e => e.k.name));
-            for (const st of ladder.sweep(deps.agentId, valueOf, ctx.now, blindNow)) facts.push(`처방 사다리 ${st.to === 'verified' ? '확인' : st.to === 'handoff' ? `상향 → ${st.actor}` : st.to} — ${st.id}`);
+            for (const st of existingPort.sweep(deps.agentId, valueOf, ctx.now, blindNow)) facts.push(`처방 사다리 ${st.to === 'verified' ? '확인' : st.to === 'handoff' ? `상향 → ${st.actor}` : st.to} — ${st.id}`);
           } catch { /* the ledger is observation */ }
         }
         const routed: { organs: Record<string, readonly string[]>; routed: string[] } = ladder ? routeBodyless(c.organs, bodyless) : { organs: { ...c.organs }, routed: [] };
@@ -609,7 +613,7 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
         }
         // ELAN-BODYLESS-ORGAN-RUNTIME ②: a KPI with no value never ends the tick quietly — one «관측 결함» row to its measure producer
         // (ownerless → policy) · blind N ticks → one rung up (retried until it lands) · a value again → the row closes
-        if (ladder) facts.push(...blindPass(kpis.filter(k => k.name !== ELAN_BUILD_KPI)));
+        if (existingPort) facts.push(...blindPass(kpis.filter(k => k.name !== ELAN_BUILD_KPI)));
         // an organ whose every candidate left the table after no effect = excluded (it moves nothing now)
         const excludedOrgans: Record<string, string> = {};
         for (const [k, why] of excluded) { const o = k.slice(0, k.indexOf(':')); if (!choices.some(x => x.action === o)) excludedOrgans[o] = why; }

@@ -212,13 +212,15 @@ export interface NexusClient {
   approveRunGraph(id: string, version: string): Promise<{ id: string; approved: true; version: string }>;
   /** WEAVE-PLAY — sim-universe Play of a weave (src/nexus/api/weave-play-wire.ts · routes WEAVE_PLAY_ROUTES). Optional: an older daemon has no Play door. */
   playWeave?(id: string, body: PlayRequest): Promise<PlayResponse>;
+  compareWeavePlayAb?(id: string, body: PlayAbRequest): Promise<PlayAbResponse>;
   getWeavePlay?(id: string, playId: string): Promise<PlayResponse>;
   getWeavePlayAssumptions?(id: string): Promise<PlayAssumptionsDoc>;
   putWeavePlayAssumptions?(id: string, doc: PlayAssumptionsDoc): Promise<{ ok: true }>;
   /** CANVAS-EDIT-DIFF — the graph.yaml v2 door (src/nexus/api/graphs-v2-api.ts). */
   listGraphsV2(): Promise<{ graphs: Array<{ id: string; hash: string }> }>;
   getGraphV2(id: string): Promise<GraphV2Version>;
-  getGraphV2History(id: string): Promise<{ id: string; rows: GraphV2HistoryRow[] }>;
+  /** `undo: false` = this window may look, but its undo door is closed. */
+  getGraphV2History(id: string): Promise<{ id: string; rows: GraphV2HistoryRow[]; undo?: boolean }>;
   applyGraphV2(id: string, body: { baseYaml: string; nextYaml: string; why?: string }): Promise<GraphV2ApplyResponse>;
   /** The v2 apply checks without applying (schema ⊕ lowering) — the canvas's live validation for a v2 draft. */
   checkGraphV2(id: string, body: { nextYaml: string; baseYaml?: string }): Promise<GraphV2CheckResponse>;
@@ -430,7 +432,7 @@ export type WeaveFreezeDoorResponse =
   | { ok: true; choice: 'discard'; tombstones: number }
   | { ok: true; choice: 'freeze'; proposal: import('../../../../src/graph-v2/author/weave-freeze-types').FreezeProposal }
   | { ok: true; choice: 'apply'; hash: string; seq: number; why: string };
-import { WEAVE_PLAY_ROUTES, type PlayAssumptionsDoc, type PlayRequest, type PlayResponse } from '../../../../src/nexus/api/weave-play-wire';
+import { WEAVE_PLAY_ROUTES, type PlayAbRequest, type PlayAbResponse, type PlayAssumptionsDoc, type PlayRequest, type PlayResponse } from '../../../../src/nexus/api/weave-play-wire';
 
 export interface GraphKindEntry {
   graph: 'workflow' | 'harness';
@@ -1109,9 +1111,11 @@ export type HarnessGraphEventWire =
 /** CANVAS-RUN-OVERLAY feed wire (src/nexus/api/graph-run-feed.ts). */
 export interface GraphRunFeedSummaryWire { runId: string; status: string; startedAt: string | null; finishedAt: string | null; graphVersion: string | null }
 export interface GraphRunFeedLedgerWire {
+  graphWarnings?: readonly { readonly path: string; readonly message: string }[];
   runId: string; graphId: string; graphVersion: string | null; status: string; startedAt: string | null;
   steps: RunStep[];
   maps: Record<string, { done: number; total: number }>;
+  roads?: Record<string, { road: 'api' | 'browser' | 'screen'; reason: string }>;
   organRefs: Record<string, { organ: string; gen: number }>;
   eventsUnreadable: boolean;
 }
@@ -1555,6 +1559,7 @@ export function createNexusClient(opts: NexusClientOpts): NexusClient {
     approveRunGraph: (id, version) => request('POST', `/v1/graphs/${encodeURIComponent(id)}/approve`, { version }),
     // A Play with edge scenarios runs N sim Plays on the fake clock — give it longer than the 8 s default.
     playWeave: (id, body) => request('POST', WEAVE_PLAY_ROUTES.play(id), body, { timeoutMs: 120_000 }),
+    compareWeavePlayAb: (id, body) => request('POST', WEAVE_PLAY_ROUTES.compareAb(id), body, { timeoutMs: 120_000 }),
     getWeavePlay: (id, playId) => request('GET', WEAVE_PLAY_ROUTES.get(id, playId)),
     getWeavePlayAssumptions: (id) => request('GET', WEAVE_PLAY_ROUTES.assumptions(id)),
     putWeavePlayAssumptions: (id, doc) => request('PUT', WEAVE_PLAY_ROUTES.assumptions(id), doc),

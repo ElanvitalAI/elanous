@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-UNION-TEMPLATES": {
+      "expect": "green",
+      "greenSince": "2026-12-24 WEAVE-UNION-TEMPLATES",
+      "reason": "The three patterns of a Union document run as shipped graphs, and a failed member ends in a person or in no quorum."
+    }
+  }
+}

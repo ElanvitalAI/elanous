@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PAVILION-LOOKS-REAL
+    module: src/ux-sim/sim-world/desktop/pavilion-looks-real.ts

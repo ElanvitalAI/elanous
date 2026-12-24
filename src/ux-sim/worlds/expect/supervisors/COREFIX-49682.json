@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49682": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Distinct cards, recovery across liaison changes, and fail-open audit retry through the live audit."
+    }
+  }
+}

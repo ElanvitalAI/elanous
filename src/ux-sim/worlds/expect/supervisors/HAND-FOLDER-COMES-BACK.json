@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-FOLDER-COMES-BACK": {
+      "expect": "green",
+      "reason": "A hand folder with unsaved work goes only when what was saved gives the same files and commits back.",
+      "greenSince": "2026-12-24 HAND-FOLDER-COMES-BACK"
+    }
+  }
+}

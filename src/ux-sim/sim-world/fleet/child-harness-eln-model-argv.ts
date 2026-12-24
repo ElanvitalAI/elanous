@@ -41,12 +41,17 @@ export async function runModelArgvSeeds(ctx: SimWorldScenarioContext, seeds: See
       rssBytes: () => null,
     });
     const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
+    const launches: typeof starts = [];
     for (const seed of [alpha, beta]) {
       ctx.recorder.step(`spawn:${seed.model}`);
-      await driver.spawn({ owner: 'sim', goal: seed.goal, params: { repo, runtime: 'eln-model', model: seed.model } }, policy, () => {});
+      const before = starts.length;
+      const spawned = await driver.spawn({ owner: 'sim', goal: seed.goal, params: { repo, runtime: 'eln-model', model: seed.model } }, policy, () => {});
+      launches.push(starts[before]!);
+      // Drain continuations before attributing any later start to the refused request.
+      await driver.cleanup!(spawned.ref, policy);
     }
-    ctx.recorder.event('child-harness.starts', { starts });
-    const first = starts[0]; const second = starts[1];
+    ctx.recorder.event('child-harness.starts', { starts: launches });
+    const first = launches[0]; const second = launches[1];
     // the fleet appends the verify_how block to the goal text — the goal the child sees starts with the requested goal
     const argvTail = (s: { argv: string[] } | undefined) => s ? [s.argv.slice(-3)[0], s.argv.slice(-3)[1], s.argv.slice(-3)[2] ?? ''] : [];
     const goalOk = (s: { argv: string[] } | undefined, goal: string) => {
@@ -68,11 +73,12 @@ export async function runModelArgvSeeds(ctx: SimWorldScenarioContext, seeds: See
       const edgeStore = new WorkerRegistryStore(join(edgeDir, 'registry.sqlite'));
       try {
         const edgeFleet = createWorkerFleet({ store: edgeStore, drivers: [driver] });
+        const startsBeforeRefusal = starts.length;
         const refused = await edgeFleet.spawn({ target: 'child-harness', owner: 'sim-edge', goal: 'fix the widget',
           params: { repo, runtime: 'eln-model', model: 'not a model!' } });
         if (refused.ok) return { ok: false, diff: 'provider rejection edge: a bad model id started a child', reason: 'provider rejection edge: a bad model id started a child' };
         refusedLine = refused.ok === false && 'refused' in refused ? refused.refused : null;
-        if (starts.length !== 2) return { ok: false, diff: 'provider rejection edge: a refused spawn still started a child process', reason: 'provider rejection edge: a refused spawn still started a child process' };
+        if (starts.length !== startsBeforeRefusal) return { ok: false, diff: 'provider rejection edge: a refused spawn still started a child process', reason: 'provider rejection edge: a refused spawn still started a child process' };
       } finally { edgeStore.close(); }
     } finally { rmSync(edgeDir, { recursive: true, force: true }); }
     ctx.recorder.event('child-harness.provider-rejection', { refused: refusedLine });

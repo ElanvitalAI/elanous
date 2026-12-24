@@ -6,13 +6,14 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { liveDeskStore } from '../../../kit/gate-desk/live.js';
 import { localGitLatestPath, type LocalGitLatestState } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import { setOpsValue } from '../../../kit/ops-values/door.js';
 import { setHold, type LandDeps, type PrInfo } from '../../../land-graph/land-graph.js';
 import { createReviewIndex, loadReviewHoldPolicy, reviewAdmission } from '../../../land-graph/review-hold.js';
 import { individualLane } from '../../../land-graph/train/individual.js';
 import { runLandTrain, type CheckResult, type TrainPorts } from '../../../land-graph/train/body.js';
-import { livePorts, loadLandTrainPolicyFile, resolveCars, systemLandings, trainPolicyReader, type LivePaths } from '../../../land-graph/train/live.js';
+import { readNow, systemTakes, livePorts, loadLandTrainPolicyFile, resolveCars, systemLandings, trainPolicyReader, type LivePaths } from '../../../land-graph/train/live.js';
 import { systemOwns } from '../../../land-graph/train/system-share.js';
 import { parseLandTrainPolicy, type Car } from '../../../land-graph/train/plan.js';
 import { OpsValueStore } from '../../../kit/ops-values/store.js';
@@ -24,6 +25,8 @@ import { fileQueueStore, serveQueue, type ServeDeps } from '../../../land-graph/
 import { mainRedStatePath } from '../../../kit/silence-sources/index.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
+/** Two tests; the PR that takes one away checks less (a lost line alone is no longer enough). */
+export const CHECKS = "import { expect, test } from 'bun:test';\ntest('one', () => { expect(1).toBe(1); });\ntest('two', () => { expect(2).toBe(2); });\n";
 const DOC = 50504, TEST = 50505, CODE = 50506, FEWER = 50507, HAND = 50510; // 04..07 are inside the 10 % share, 10 is not
 const PRS: Record<number, string> = { [DOC]: 'docs/notes/one.md', [TEST]: 'src/sim/two.test.ts', [CODE]: 'src/sim/three.ts', [FEWER]: 'src/sim/old.test.ts', [HAND]: 'docs/notes/four.md' };
 const GREEN: CheckResult = { verdict: 'green', detail: 'ok' };
@@ -37,21 +40,22 @@ export async function world(root: string, count = '100', more: Record<number, st
   for (const d of [repo, join(configRoot, 'review-results'), join(stateRoot, 'land-graph', 'train-receipts')]) mkdirSync(d, { recursive: true });
   const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=Sim', '-c', 'user.email=sim@example.invalid', ...a], { cwd: repo, encoding: 'utf8' }).trim();
   git('init', '-q'); git('config', 'user.name', 'Sim'); git('config', 'user.email', 'sim@example.invalid'); // the train writes merge commits here
-  mkdirSync(join(repo, 'src/sim'), { recursive: true }); writeFileSync(join(repo, FILES[FEWER]!), 'one\ntwo\n'); git('add', '.'); git('commit', '-qm', 'main');
+  mkdirSync(join(repo, 'src/sim'), { recursive: true }); writeFileSync(join(repo, FILES[FEWER]!), CHECKS); git('add', '.'); git('commit', '-qm', 'main');
   let main = git('rev-parse', 'HEAD'); const base = main, heads = new Map<number, string>();
   git('update-ref', 'refs/remotes/origin/main', main); git('update-ref', 'refs/heads/main', main); git('remote', 'add', 'origin', repo);
   const push = (pr: number, text: string) => {
     git('checkout', '-q', '-f', '--detach', base); mkdirSync(join(repo, dirname(FILES[pr]!)), { recursive: true }); writeFileSync(join(repo, FILES[pr]!), text);
-    git('add', '.'); git('commit', '-qm', `PR ${pr} ${text.length}`); const h = git('rev-parse', 'HEAD'); git('update-ref', `refs/pull/${pr}/head`, h); heads.set(pr, h);
+    git('add', FILES[pr]!); git('commit', '-qm', `PR ${pr} ${text.length}`); const h = git('rev-parse', 'HEAD'); git('update-ref', `refs/pull/${pr}/head`, h); heads.set(pr, h);
     const slug = /[:/]([^/:]+\/[^/]+?)(?:\.git)?$/.exec(repo)?.[1] ?? null, now = Date.now(), at = localGitLatestPath(stateRoot, { slug, cwd: repo });
     const snapshot: LocalGitLatestState = { v: 1, slug, repo, mainRef: 'refs/remotes/origin/main', mainSha: main, prRefPrefix: 'refs/remotes/origin/pr', prHeads: Object.fromEntries(heads), lastOkAt: now, lastTryAt: now, lastError: null, lastFailure: null, lastRecovery: null, refreshes: 1, failures: 0 };
     mkdirSync(dirname(at), { recursive: true }); writeFileSync(at, JSON.stringify(snapshot));
   };
-  for (const pr of Object.keys(FILES).map(Number)) push(pr, pr === FEWER ? 'one\n' : `PR ${pr}\n`);
+  for (const pr of Object.keys(FILES).map(Number)) push(pr, pr === FEWER ? CHECKS.replace(/.*two.*\n/, '') : `PR ${pr}\n`);
   /** main takes another text for the file of this PR, so git cannot merge the two */
-  const clash = (pr: number) => {
-    git('checkout', '-q', '-f', '--detach', main); mkdirSync(join(repo, dirname(FILES[pr]!)), { recursive: true }); writeFileSync(join(repo, FILES[pr]!), 'main wrote this\n');
-    git('add', FILES[pr]!); git('commit', '-qm', 'main moves'); main = git('rev-parse', 'HEAD'); git('update-ref', 'refs/remotes/origin/main', main); git('update-ref', 'refs/heads/main', main);
+  const clash = (pr: number, /** main takes its line away again */ over = false, /** the text of the PR itself = the file is shared and git can merge the two */ text = 'main wrote this\n') => {
+    git('checkout', '-q', '-f', '--detach', main); mkdirSync(join(repo, dirname(FILES[pr]!)), { recursive: true }); writeFileSync(join(repo, FILES[pr]!), text);
+    if (over) rmSync(join(repo, FILES[pr]!));
+    git('add', '-A', FILES[pr]!); git('commit', '-qm', 'main moves'); main = git('rev-parse', 'HEAD'); git('update-ref', 'refs/remotes/origin/main', main); git('update-ref', 'refs/heads/main', main);
   };
   const did = join(dir, 'merged'), say = join(dir, 'say'), overlap = join(dir, 'overlap'); writeFileSync(did, '');
   // The land command: refuses a PR that is merged, then does what the scene says once (`say`), and notes a second one running beside it.
@@ -59,7 +63,9 @@ export async function world(root: string, count = '100', more: Record<number, st
     + `elif [ -f ${say} ]; then w=$(cat ${say}); rm ${say}; [ "$w" = after ] && echo "$1" >> ${did}; echo 'HTTP 502: Bad Gateway (https://api.github.com/graphql)'; echo 'STOP merge rc=1'; rc=7\nelse echo "$1" >> ${did}; echo "$2" >> ${did}.heads; echo 'OK batch-preflight'; rc=0; fi\nrmdir ${dir}/busy 2>/dev/null\nexit $rc\n`);
   const merged = () => readFileSync(did, 'utf8').split('\n').filter(Boolean).map(Number);
   writeFileSync(join(repo, 'direct.sh'), `exec zsh ${join(repo, 'op-direct-land-v2.sh')} "$2" "$4"\n`);
-  const paths: LivePaths = { landDirect: ['sh', join(repo, 'direct.sh')], seatState: stateRoot, stateRoot, repo, tools: repo, ledgerFile: join(stateRoot, 'train.jsonl'), landLock: join(stateRoot, 'land.lock'), predictorFile: join(stateRoot, 'predictor.json'), knowhowFile: join(stateRoot, 'knowhow.md') };
+  const told: string[] = [], mute = { on: false };
+  const paths: LivePaths = { landDirect: ['sh', join(repo, 'direct.sh')], seatState: stateRoot, stateRoot, repo, tools: repo, ledgerFile: join(stateRoot, 'train.jsonl'), landLock: join(stateRoot, 'land.lock'), predictorFile: join(stateRoot, 'predictor.json'), knowhowFile: join(stateRoot, 'knowhow.md'),
+    tell: (key, to, body) => { told.push(`${to} ${key.split(':').at(-1)} ${body}`); if (mute.on) throw Error('the message store is damaged'); } };
   const reviews = loadReviewHoldPolicy();
   const review = (pr: number, verdict: 'pass' | 'fail') => writeFileSync(join(configRoot, 'review-results', `pr-${pr}-${heads.get(pr)!.slice(0, 12)}.json`), JSON.stringify({ pr: String(pr), model: 'sim', verdict, securityFindings: [], shouldFix: [],
     findings: verdict === 'fail' ? [{ text: 'The refusal path is never exercised.', class: 'core' }] : [], mustFix: verdict === 'fail' ? ['The refusal path is never exercised.'] : [], reviewed: true, invalid: false, headCommit: heads.get(pr), at: new Date().toISOString() }));
@@ -75,14 +81,14 @@ export async function world(root: string, count = '100', more: Record<number, st
   for (const [pr, head] of heads) { const at = join(stateRoot, 'green', `${pr}-${head.slice(0, 12)}-sim`); mkdirSync(at, { recursive: true }); writeFileSync(join(at, 'receipt.json'), JSON.stringify({ pr, head, status: 'GATES_PASS_REVIEW_REQUIRED' })); }
   const mainIs = (status: 'red' | 'green', fixPr?: number, ageMin = 0) => { const at = mainRedStatePath(stateRoot); mkdirSync(dirname(at), { recursive: true });
     writeFileSync(at, JSON.stringify({ status, head: main, checkedAt: new Date(Date.now() - ageMin * 60_000).toISOString(), failingChecks: status === 'red' ? ['["ratchet",1,["RATCHET_TEST (fail) a test of main"]]'] : [], ...(status === 'red' ? { ratchetNames: ['a test of main'], fixPr } : {}) })); };
-  return { dir, mainIs, setNow, main: () => main, clash, paths, deps, heads, push, review, set, merged, took: () => existsSync(`${did}.heads`) ? readFileSync(`${did}.heads`, 'utf8').split('\n') : [], overlapped: () => existsSync(overlap), say: (w: 'before' | 'after') => writeFileSync(say, w) };
+  return { dir, told, mute, mainIs, setNow, main: () => main, clash, paths, deps, heads, push, review, set, merged, took: () => existsSync(`${did}.heads`) ? readFileSync(`${did}.heads`, 'utf8').split('\n') : [], overlapped: () => existsSync(overlap), say: (w: 'before' | 'after') => writeFileSync(say, w) };
 }
 type World = Awaited<ReturnType<typeof world>>;
 
-interface Scene { check?: (cars: readonly number[]) => CheckResult; during?: (w: World) => void | Promise<void>; atLock?: (w: World) => void; afterLand?: (w: World) => void; conflict?: number; dies?: 'before' | 'after'; again?: boolean; line?: string; broken?: boolean; opens?: boolean; opensOn?: string; /** true = opened */ open?: () => boolean; lane?: 'fast' | 'individual' }
+interface Scene { /** more of the look's own doors */ doors?: Partial<ServeDeps>; /** PRs one look reads */ window?: number; /** the resolve writes its rows and asks for repairs */ repair?: boolean; /** the share is asked before the check, as in the live line */ asks?: boolean; check?: (cars: readonly number[]) => CheckResult; during?: (w: World) => void | Promise<void>; atLock?: (w: World) => void; afterLand?: (w: World) => void; conflict?: number; dies?: 'before' | 'after'; again?: boolean; line?: string; broken?: boolean; opens?: boolean; opensOn?: string; /** true = opened */ open?: () => boolean; lane?: 'fast' | 'individual' | /** the live desk check, too */ 'desk' }
 /** One life of the serve loop over these PRs. */
 export async function serve(w: World, prs: readonly number[], s: Scene = {}) {
-  const read = trainPolicyReader(w.paths.stateRoot), policy = read(), live = livePorts({ ...policy, intake: { ...policy.intake, idleSec: 1 } }, w.paths, () => {}, w.deps), events: Record<string, unknown>[] = [];
+  const live0 = trainPolicyReader(w.paths.stateRoot), read = () => { const p = live0(); return s.window ? { ...p, intake: { ...p.intake, window: s.window } } : p; }, policy = read(), live = livePorts({ ...policy, intake: { ...policy.intake, idleSec: 1 } }, w.paths, () => {}, w.deps), events: Record<string, unknown>[] = [];
   const file = join(w.dir, `queue${s.line ?? ''}`), left = () => queue.read().map(l => l.pr).sort().join();
   if (!s.again) writeFileSync(file, '');
   const queue = fileQueueStore(file);
@@ -103,10 +109,10 @@ export async function serve(w: World, prs: readonly number[], s: Scene = {}) {
       return r;
     },
   };
-  if (s.lane) { ports.fast = { cut: () => false, post: async () => undefined, check: async (_c, _m, cars) => { checks.push(...cars.map(c => c.pr)); return GREEN; } }; ports.history = () => s.lane === 'individual' ? [{ event: 'individual.open', at: new Date(0).toISOString() }] : []; }
+  if (s.lane) { ports.fast = { cut: () => false, post: async () => undefined, check: async (_c, _m, cars) => { checks.push(...cars.map(c => c.pr)); return GREEN; } }; if (s.lane === 'desk') Object.assign(ports, { fast: { ...live.fast!, cut: () => false, post: async () => undefined }, headVerdict: live.headVerdict, deskTicket: live.deskTicket, covers: live.covers }); ports.history = () => s.lane !== 'fast' ? [{ event: 'individual.open', at: new Date(0).toISOString() }] : []; }
   const checks: number[] = [], opened = async () => { if (s.opens && events.some(e => e.event === (s.opensOn ?? 'train.none-left'))) { s.opens = s.open ? !s.open() : false; if (!s.open) await w.set('system_lands.left', '1'); } };
-  const deps: ServeDeps = { queue, currentPolicy: read, ...(s.lane === 'individual' ? { individual: individualLane(ports, w.paths.stateRoot) } : {}),
-    resolve: numbers => resolveCars(numbers, w.paths, w.deps, undefined, () => null), runTrain: (cars, hooks) => runLandTrain(cars, ports, read(), { root: mkdtempSync(join(w.dir, 'run-')), ...(hooks?.onCarLeft ? { onCarLeft: hooks.onCarLeft } : {}) }),
+  const deps: ServeDeps = { queue, ...s.doors, ...(s.lane === 'desk' ? { cheapPending: (key: string) => ['queued', 'running'].includes(liveDeskStore(w.paths.stateRoot).read(key)?.status ?? '') } : {}), currentPolicy: read, readNow: car => readNow(w.paths, car), ...(s.asks ? { notOurs: car => systemTakes(w.paths, car.pr, car.head) } : {}), ...(s.lane === 'individual' || s.lane === 'desk' ? { individual: individualLane(ports, w.paths.stateRoot) } : {}),
+    resolve: numbers => resolveCars(numbers, w.paths, w.deps, undefined, () => null, s.repair ? { ledger } : undefined), runTrain: (cars, hooks) => runLandTrain(cars, ports, read(), { root: mkdtempSync(join(w.dir, 'run-')), ...(hooks?.onCarLeft ? { onCarLeft: hooks.onCarLeft } : {}) }),
     breaker: createLoopBreaker(() => parseNoSpinPolicy(readFileSync(NO_SPIN_POLICY_FILE, 'utf8')).loop), card: to => { events.push({ event: 'card', to }); },
     ledger, now: () => t, wait: async ms => { ticks++; t += ms; if (ticks > 3) await opened(); await new Promise(done => setTimeout(done, 50)); }, stop: () => ticks > 40 || ++looks > 200 || !queue.read().length };
   await serveQueue(deps, read()).catch(e => { events.push({ event: 'died', why: String(e) }); });
@@ -181,6 +187,12 @@ const CASES: Record<string, (root: string) => Promise<unknown>> = {
     const ask = async () => { said.length = 0; await cli.parseAsync(['train', 'share', ...[...w.heads].map(([pr, head]) => `${pr}@${head}`)], { from: 'user' }); return said.map(x => x.split(' ').slice(0, 2).join(' ')).sort().join(); };
     const all = (system: number[]) => [...w.heads.keys()].map(pr => `${pr} ${system.includes(pr) ? 'system' : 'hand'}`).sort().join();
     const before = await ask(), r = await serve(w, [CODE, FEWER, DOC]), after = await ask(); return (before === all([DOC, TEST, HAND]) && r.merged === `${DOC}` && after === all([DOC])) || { before, after, r }; },
+  // 12-24 17:06: the 100 opened landings were used up, the system stood 38 minutes and nobody was told. The owner of landing hears it below the warn line and at none,
+  // each once a count; a new count starts silent, 0 percent is silent, and a message store that fails costs no landing
+  'RUNS-LOW': async root => { const w = await world(root, '2'); await w.set('system_lands.warn_left_pct', '60'); const first = await serve(w, [DOC, TEST]), said = w.told.map(t => t.split(' ').slice(0, 6).join(' ')), row = first.events.filter(e => e.event === 'train.landings-low').map(e => [e.left, e.of]);
+    const b = await world(root, '1'); b.mute.on = true; const damaged = await serve(b, [DOC]), c = await world(root, '1'); await c.set('system_lands.warn_left_pct', '0'); const off = await serve(c, [DOC]), d = await world(root, '100'), plenty = await serve(d, [DOC, TEST]);
+    return (first.merged === both && JSON.stringify(said) === JSON.stringify(['TRAIN-MANAGER low The system may land', 'TRAIN-MANAGER none The system has used']) && JSON.stringify(row) === '[[1,2],[0,2]]'
+      && damaged.merged === `${DOC}` && b.told.length === 1 && off.merged === `${DOC}` && !c.told.length && plenty.merged === both && !d.told.length) || { said, row, first, damaged, off, plenty }; },
   // the operator turns it off while a train is on its way: nothing more is merged
   'TURNED-OFF': async root => { const w = await world(root), r = await serve(w, [DOC, TEST], { during: x => x.set('system_share_pct', '0') }); return (r.merged === '' && r.has('train.shadow-verdict', DOC)) || r; },
 };

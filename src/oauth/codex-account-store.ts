@@ -853,6 +853,15 @@ function insteadOfDefault(storePath: string): string[] {
   return home && !pinnedAccountExhausted(home, 'default') ? [] : others;
 }
 
+/** The codex accounts the policy names and this store holds no login for (`openai-codex:<name>`). An empty or unreadable store proves nothing: none. */
+export function codexAccountsWithoutLogin(storePath: string = codexAccountReadStorePath(authStorePath()),
+  names: readonly string[] = Object.keys(loadLlmAccountPack().pack?.providers['openai-codex']?.accounts ?? {})): ReadonlySet<string> {
+  let here: string[] = [];
+  try { here = listProviders(storePath).filter(isCodexStoreKey).map(accountNameFromStoreKey); } catch { /* unreadable */ }
+  if (!here.length) return new Set();
+  return new Set(names.filter(n => !here.includes(n)).map(n => `openai-codex:${n}`));
+}
+
 /** Every codex account this host may run on, as measured now, with the line each one stops at (no network, nothing recorded). An account
  *  the decided order leaves out stops at 0: no new conversation, and one that runs there ends as its window allows. `default` only where
  *  its login may be used. */

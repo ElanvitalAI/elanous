@@ -34,6 +34,30 @@ function tempDir(prefix: string): string {
 }
 
 describe('REVIEW-STAGE-ONE-LEDGER policy & lifecycle', () => {
+  test('train can request one rereview of an unknown-count FAIL without duplicating its request', () => {
+    const store = memoryReviewLedgerStore();
+    const io: ReviewIo = { store, policy: loadReviewStagePolicy().policy! };
+    const args = { pr: 709, head: H1, actor: 'TRAIN', via: 'land-train' as const };
+    expect(requestReview(io, args, new Date(T0)).ok).toBe(true);
+    expect(recordReviewResult(io, { ...args, reviewer: 'terra', reviewed: true, verdict: 'fail', must: ['PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱).'], securityFindings: [] }, new Date(T0 + ONE_MINUTE)).ok).toBe(true);
+    const first = requestReview(io, args, new Date(T0 + 2 * ONE_MINUTE));
+    expect(first.ok && first.deduped).not.toBe(true);
+    const again = requestReview(io, args, new Date(T0 + 3 * ONE_MINUTE));
+    expect(again.ok && again.deduped).toBe(true);
+    expect(recordReviewResult(io, { ...args, reviewer: 'terra', reviewed: true, verdict: 'fail', must: ['PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱).'], securityFindings: [] }, new Date(T0 + 4 * ONE_MINUTE)).ok).toBe(true);
+    const third = requestReview(io, args, new Date(T0 + 5 * ONE_MINUTE));
+    expect(third.ok && third.deduped).toBe(true);
+  });
+  test('train can request a rereview when a FAIL has no measured findings', () => {
+    const store = memoryReviewLedgerStore();
+    const io: ReviewIo = { store, policy: loadReviewStagePolicy().policy! };
+    const args = { pr: 710, head: H1, actor: 'TRAIN', via: 'land-train' as const };
+    expect(requestReview(io, args, new Date(T0)).ok).toBe(true);
+    expect(recordReviewResult(io, { ...args, reviewer: 'terra', reviewed: true, verdict: 'fail' }, new Date(T0 + ONE_MINUTE)).ok).toBe(true);
+    const next = requestReview(io, args, new Date(T0 + 2 * ONE_MINUTE));
+    expect(next.ok && next.deduped).not.toBe(true);
+  });
+
   test('auto-waives non-security FAIL mustFix while keeping security-4 blocking', () => {
     const store = memoryReviewLedgerStore();
     const io: ReviewIo = { store, policy: loadReviewStagePolicy().policy! };

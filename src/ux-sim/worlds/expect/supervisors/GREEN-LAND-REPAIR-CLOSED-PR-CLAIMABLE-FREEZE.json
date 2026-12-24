@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GREEN-LAND-REPAIR-CLOSED-PR-CLAIMABLE-FREEZE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A frozen release offers only its open repair, not three closed repairs."
+    }
+  }
+}

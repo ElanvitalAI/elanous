@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GREEN-MAIN-REPAIR-WITHOUT-EVIDENCE-SPEAKS-U1": {
+      "expect": "green",
+      "greenSince": "GREEN-MAIN-REPAIR-WITHOUT-EVIDENCE-SPEAKS-U1",
+      "reason": "Mixed manual repairs launch with evidence or are each explained and notified once."
+    }
+  }
+}

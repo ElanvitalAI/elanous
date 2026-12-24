@@ -51,6 +51,10 @@ close_proposal:
 #   candidate no cell ⊕ (same head as another open PR · or head unchanged ≥ candidate_idle_hours) → close-candidate list only
 #   wait     everything else (counted)
 triage:
+  check_ceiling: 20
+  repair_per_run: 3
+  same_failure_max: 2 # DIRECTOR 12-24: the same failure twice on one head waits for a new head (673 repeats on 60 heads in six hours)
+  same_failure_again_hours: 6 # DIRECTOR 12-24: then one more try, or as soon as another build runs: the cause may have been our own tool
   lead_batch_size: 5
   on_main_closes_max: 20             # closes by its lines on main, or of one commit opened twice, until somebody read them; 0 = none
   cleanup_stale_hours: 12
@@ -64,6 +68,9 @@ triage:
   # hold:review · elanous:do-not-land = the explicit hold marks of graphs/policies/land-review-hold.yaml (held.labels) — a held draft
   # is never readied by the triage (12-05: #42826 · #42831 were OP's blocking drafts and the triage readied both at 01:27:07Z).
   keep_labels: [elanous:keep, 'hold:review', 'elanous:do-not-land']
+  # FLEET-ELANOUS-KEEP-LABEL: the fleet's own draft mark. Not a keep label — a draft that carries it is counted in
+  # green_draft_prs and stays eligible for ready, pregate and duplicate close. elanous:keep stays the human keep (sweep exclude).
+  fleet_labels: [elanous:fleet]
   keep_title_markers: ['[verification · do-not-land]', '[hold:review]']   # = land-review-hold.yaml held.title_markers
   # PREGATE-AUTO-READY-RESPECTS-REVIEW C9 (12-16 01:22:16 KST · #46741 security4 authz · r1 FAIL with 3 musts open · body first line
   # «[hold] r1/델타 clear 전 ready 금지»): the triage `ready` class readied it on a same-head GREEN (it read title markers only) · green
@@ -92,12 +99,12 @@ triage:
   # with a same-head GREEN receipt or not draft (the land graph's) is never closed: class dup-candidate · one comment per head.
   duplicate:
     min_file_overlap: 0.8
-  # PR-TRIAGE-DRAFT-HARVEST (12-19 15:2x KST · 499 open drafts · fleet 292): the fleet opens every draft with --label elanous:keep
-  # (fleet-conductor.yaml ship.labels ⊕ its goal text) and keep_labels read that as «a person asked to keep it» → 283 drafts kept
-  # forever (never pregated · readied · closed). On a draft whose head branch starts with agent_branch_prefixes, a keep label from
-  # agent_keep_labels is the agent's own mark: working (pushed < idle_hours) keep · done (idle · touches a proof_paths file · no RED
-  # · no hold marker) pregate, or ready on a same-head GREEN · abandoned (idle ≥ abandoned_hours ⊕ cell in close_cell_statuses or a
-  # newer same-cell duplicate) close proposal (a candidate row in pr-triage.jsonl · never closed by this rule). Delete this block = off.
+  # PR-TRIAGE-DRAFT-HARVEST (12-19 15:2x KST · 499 open drafts · fleet 292): the fleet used to open every draft with --label elanous:keep
+  # and keep_labels read that as «a person asked to keep it». New fleet drafts carry fleet_labels (elanous:fleet) instead, which this
+  # triage never treats as a keep. A leftover keep label from agent_keep_labels on a draft whose head branch starts with
+  # agent_branch_prefixes is still the agent's own mark: working (pushed < idle_hours) keep · done (idle · touches a proof_paths file ·
+  # no RED · no hold marker) pregate, or ready on a same-head GREEN · abandoned (idle ≥ abandoned_hours ⊕ cell in close_cell_statuses or
+  # a newer same-cell duplicate) close proposal (a candidate row in pr-triage.jsonl · never closed by this rule). Delete this block = off.
   harvest:
     agent_branch_prefixes: [fleet/, capsule/, self-impl/]
     agent_keep_labels: [elanous:keep]

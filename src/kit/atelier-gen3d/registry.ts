@@ -10,15 +10,20 @@ export async function pickEngine<Context>(
   order: readonly string[], engines: readonly Gen3dEngine<Context>[], ctx: Context, selected?: string,
 ): Promise<{ engine: Gen3dEngine<Context> | null; availability: Gen3dAvailability }> {
   let unavailable: Gen3dAvailability | undefined;
+  let seat: { engine: Gen3dEngine<Context>; availability: Gen3dAvailability } | undefined;
   for (const id of selected === undefined ? order : [selected]) {
     if (!order.includes(id)) continue;
     const engine = engines.find(candidate => candidate.id === id);
     if (!engine) continue;
     const availability = await engine.availability(ctx);
-    if (availability.ok) return { engine, availability };
+    if (availability.ok) {
+      if (selected !== undefined || availability.source === 'own-key') return { engine, availability };
+      seat ??= { engine, availability };
+      continue;
+    }
     unavailable ??= availability;
   }
-  return { engine: null, availability: unavailable ?? { ok: false, need: 'setup', line: 'status.gen3dConnect' } };
+  return seat ?? { engine: null, availability: unavailable ?? { ok: false, need: 'setup', line: 'status.gen3dConnect' } };
 }
 
 export { meshyEngine };

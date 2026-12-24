@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, rm } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
+import { writeGen3dViewer } from '../../../../apps/desktop/src/booth-studio/gen3d-file-viewer.js';
 import product from '../../../../graphs/policies/atelier-product.yaml';
 import policy from '../../../../graphs/policies/studio-mcp.yaml';
 import { studioMcpPolicy, type Gen3dQuality, type Gen3dRefusal, type StudioText } from '../connect.js';
@@ -137,6 +138,7 @@ export const gen3d: StudioCommand = {
           throw error;
         }
       }
+      writeGen3dViewer(dirname(glb_path), basename(glb_path));
       // Display only a numeric balance. Provider-supplied detail is always private.
       const left = result.left && /^\$?\d+(?:\.\d+)?(?: credits?)?$/.test(result.left) ? result.left : undefined;
       return { glb_path, engine: result.engine, source: result.source, seconds: (performance.now() - start) / 1000, left };

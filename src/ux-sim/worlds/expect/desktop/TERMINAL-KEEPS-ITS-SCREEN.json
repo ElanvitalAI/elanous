@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINAL-KEEPS-ITS-SCREEN": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TERMINAL-KEEPS-ITS-SCREEN",
+      "reason": "Numbered output over six cuts is on the screen once each, the place scrolled to stays, and a new shell is told under the old text."
+    }
+  }
+}

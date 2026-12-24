@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/COMPARE-FAILURE-FIELD-IS-READ": {
+      "expect": "green",
+      "greenSince": "SC-2716",
+      "reason": "The real comparison menu preserves successful and incomplete cards without an unused failed field."
+    }
+  }
+}

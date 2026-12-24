@@ -9,7 +9,7 @@ export type Topology =
   | { pattern: 'teammates'; captain: { body: string }; roles: { name: string; body: string; count?: number; handoffTo?: string; independentOf?: string }[] }
   | { pattern: 'pipeline'; stages: { name: string; body: string; gate?: string }[] };
 export interface UnionSpec {
-  apiVersion: 'elanous/v1'; kind: 'Union'; metadata: { name: string; cell?: string }; status?: Record<string, never>;
+  apiVersion: 'elanous/v1'; kind: 'Union'; metadata: { name: string; cell?: string; version?: number }; status?: Record<string, never>;
   spec: { goal: string; bodies: Record<string, Pool>; topology: Topology;
     scope?: { paths: string[]; risk?: 'low' | 'medium' | 'high' };
     placement?: { from?: 'guardian'; spot?: 'prefer' | 'avoid' | 'only'; spread?: { minHosts?: number; minBodyKinds?: number } };

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/HEAL-FIX-UNMEASURED-TRAIN-CHECKS-2612222357":{"expect":"green","cell":"HEAL-FIX-UNMEASURED-TRAIN-CHECKS-2612222357","reason":"A queued unmeasured check holds only its car and expires while another car lands.","greenSince":"2026-12-23 HEAL-FIX-UNMEASURED-TRAIN-CHECKS-2612222357"}}}

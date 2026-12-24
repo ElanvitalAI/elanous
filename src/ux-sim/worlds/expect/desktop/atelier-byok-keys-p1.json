@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-BYOK-KEYS-P1": {
+      "expect": "green",
+      "reason": "Desktop BYOK entry, encrypted vault, generation and removal.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

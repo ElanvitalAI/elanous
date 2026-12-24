@@ -133,24 +133,24 @@ function timeoutFleet(outputPr: Record<string, string>) {
       if (!c.stopped) return { workerId: id, state: 'working', final: false, result: null, tail: null, cleanup: null };
       const pr = outputPr[c.goal];
       return { workerId: id, state: 'failed', final: true, tail: null, cleanup: { salvaged: [], removed: [id], left: [] },
-        result: { ok: false, summary: `incomplete blocked · stopped: goal timeout: over 3 min${pr ? ' · salvaged to https://github.com/o/r/pull/50005 (draft · capsule/x) — continue there' : ''}`, ...(pr ? { outputPr: pr } : {}) } };
+        result: { ok: false, summary: `incomplete blocked · stopped: goal timeout: over 3 min${pr ? ` · CHILD_CLOCK_CONTINUE pr=50005 head=${'a'.repeat(40)} branch=capsule/x` : ''}`, ...(pr ? { outputPr: pr } : {}) } };
     },
     async stop(id, reason) { stops.push(reason); live.get(id)!.stopped = true; return { ok: true, detail: 'stopped' }; },
   };
   return { fleet, stops };
 }
 
-test('T4 real batch: a timed-out capsule with its salvaged PR is a result (done · CHILD_RESULT) · without a PR it stays timeout', async () => {
+test('T4 real batch: a timed-out capsule with a pinned salvaged head continues; without it stays timeout', async () => {
   const f = timeoutFleet({ slow: '/repo#50005' });
   let t = 0;
   const r = await runFleetBatch({ goals: [{ id: 'CELL-A', goal: 'slow' }, { id: 'CELL-B', goal: 'empty' }], kind: 'child-harness', fleet: f.fleet,
     host: { hostname: 'laptop', totalRamMb: 16384, freeRamMb: 16384, cpus: 16, load1: 0 }, policy: POLICY, sleep: async () => {}, now: () => (t += 60_000) });
   expect(f.stops).toEqual(['goal timeout: over 3 min', 'goal timeout: over 3 min']);
-  expect(r.envelopes.map((e) => [e.id, e.state, e.outputPr ?? null])).toEqual([['CELL-A', 'done', '/repo#50005'], ['CELL-B', 'timeout', null]]);
-  expect(r.envelopes[0]!.summary).toBe('over 3 min · salvaged to PR 50005 · incomplete blocked · stopped: goal timeout: over 3 min · salvaged to https://github.com/o/r/pull/50005 (draft · capsule/x) — continue there · CHILD_RESULT CELL-A pr=50005');
+  expect(r.envelopes.map((e) => [e.id, e.state, e.outputPr ?? null])).toEqual([['CELL-A', 'continue', '/repo#50005'], ['CELL-B', 'timeout', null]]);
+  expect(r.envelopes[0]!.summary).toBe(`over 3 min · CHILD_CLOCK_CONTINUE pr=50005 head=${'a'.repeat(40)} branch=capsule/x · CHILD_RESULT CELL-A pr=50005 head=${'a'.repeat(40)}`);
   expect(r.envelopes[1]!.summary).toBe('over 3 min · incomplete blocked · stopped: goal timeout: over 3 min');
   // the conductor's harvest reads the same line it reads from a finished capsule
-  expect(childResultOf(r.envelopes[0]!.summary)).toEqual({ id: 'CELL-A', pr: 50005, head: null, world: null, cell: null });
+  expect(childResultOf(r.envelopes[0]!.summary)).toEqual({ id: 'CELL-A', pr: 50005, head: 'a'.repeat(40), world: null, cell: null });
   expect(childResultOf(r.envelopes[1]!.summary)).toBeNull();
 });
 

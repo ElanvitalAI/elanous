@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { cheapChecks, cheapResult, cheapScript, cheapUnmeasured, noteWideCheck, wideCheckDue } from './cheap-check.js';
-import { isInfraOutcome, submit, type Job } from './index.js';
+import { dispatchOnce, isInfraOutcome, submit, type Job } from './index.js';
 import { liveDeskStore, loadJobKinds, loadPregateRatchet, parsePregateLightPolicy } from './live.js';
 
 const BUDGET = loadPregateRatchet()!.affectedBudgetSec!;
@@ -169,5 +169,28 @@ test('CHECKS-LEAVE-A-SLOW-SERVER: the next check of a PR does not go first to th
     expect(goesNot(9, 101)).toBe('slow');
     end(10, 100, 'once-late', true);
     expect(goesNot(10, 101)).toBe('once-late,slow');
+    const bare = cheapChecks(store, kinds, sha(101), [{ pr: 11, head: sha(11) }], now).waiting![11]!; // the desk's own question carries nothing over
+    expect(store.read(bare)!.params.avoid_hosts).toBe('slow');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60_000);
+
+test('MEASURED-BEFORE-IT-BOARDS: a check that a PR waits for at the door goes first, one already in the line moves up, and a full desk is asked nothing', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cheap-front-'));
+  try {
+    const store = liveDeskStore(root), kinds = loadJobKinds(), now = Date.parse('2026-12-24T03:00:00.000Z'), main = 'b'.repeat(40);
+    const car = (pr: number) => [{ pr, head: String(pr).repeat(40) }], carry = { repo: root, stateRoot: root, maxAgeMs: 1, front: true };
+    const row = (pr: number) => store.list('cheap-check-').find(j => j.params.pr === String(pr));
+    cheapChecks(store, kinds, main, car(7), now);
+    expect(row(7)!.params.front).toBeUndefined();
+    const key = cheapChecks(store, kinds, main, car(7), now, carry).waiting![7]!;
+    expect(row(7)).toMatchObject({ key, status: 'queued', attempt: 1, params: { front: '1' } });
+    expect(cheapChecks(store, kinds, main, car(8), now, { ...carry, mayAsk: () => false }).waiting).toEqual({ 8: '' });
+    expect(row(8)).toBeUndefined();
+    cheapChecks(store, kinds, main, car(8), now, { ...carry, mayAsk: () => true });
+    expect(row(8)!.params.front).toBe('1');
+    submit(store, kinds, { kind: 'cheap-check', by: 'land-train', params: { pr: '5', head: '5'.repeat(40), main } }, now - 60_000);
+    const first: string[] = [];
+    for (let i = 0; i < 3; i++) dispatchOnce(store, kinds, { rosterRoot: root, nowMs: now + i, runnerHost: 'runner', alive: () => true, kill: () => {}, room: () => [{ host: `worker${i}`, free: 1 }], launch: job => { first.push(job.params.pr!); return 1; } });
+    expect(first).toEqual(['7', '8', '5']);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 60_000);

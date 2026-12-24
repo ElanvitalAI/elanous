@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-SIM-GUARDIAN-DOCTOR-GRAPH-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "cell": "ELAN-SIM-GUARDIAN-DOCTOR-GRAPH-ONLY",
+      "reason": "Guardian pulse and the retired bottleneck doctor run their real graph-only logic in isolated universes; sleeping ticks make no body calls."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ASK-AGAIN-AFTER-NO-START": {
+      "expect": "green",
+      "greenSince": "2026-12-24 ASK-AGAIN-AFTER-NO-START",
+      "reason": "A goal document whose fleet goals all ended before a body took one is taken again. One that waits, ran, has a pull request or cannot be read stays refused with its reason, and --force-gate reaches the fleet and is written down."
+    }
+  }
+}

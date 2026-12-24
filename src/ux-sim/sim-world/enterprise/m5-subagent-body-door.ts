@@ -1,10 +1,12 @@
 // M5-SUBAGENT-BODY-DOOR — one subagent run uses one body and harvests one commit.
 // Real path: runElanImplementTick (shipped policy and lease graph) and the live body choice
-// (subagentBodyFor · subagentRunBody). The board, the PR and the body devices are synthetic.
+// (startSubagentBody · subagentRunBody). The board, the PR and the body devices are synthetic.
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadElanImplementPolicy, type Lease, type RxTaskInput } from '../../../kit/elan-implement/index.js';
+import { loadElanImplementPolicy, type Lease } from '../../../kit/elan-implement/index.js';
+import { appendRx, loadElanLedgerPolicy, readRx, rxPath, rxRow } from '../../../kit/elan-ledger/index.js';
+import { owedRx } from '../../../kit/elan-organ/rx-actor.js';
 import { implementHome, runElanImplementTick, startSubagentBody, subagentRunBody, type BodyDoorPort, type ElanImplementWorld, type SubagentDoorPorts } from '../../../kit/elan-implement/live.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
@@ -66,17 +68,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         async observe() { return { state: 'working' }; },
         async stop(l) { stops.push(l.run); },
       });
-      const rx: RxTaskInput = {
-        id: `dsp:${CELL}@${VERSION}@2026-12-22T00:00:00Z`, organ: 'dsp', actor, door: 'implement',
-        kpi: 'commits', symptom: 'needs one body', status: 'open',
-      };
+      // 246918d4c2: a lease no longer closes an Rx; harvest closes the actual organ ledger row.
+      const ledgerPolicy = loadElanLedgerPolicy();
+      const rxFile = rxPath(root, 'organ', { organ: 'dsp' }, ledgerPolicy);
+      const rx = rxRow({ id: `dsp:${CELL}@${VERSION}@2026-12-22T00:00:00Z`, elan: 'TC', actor, door: 'implement',
+        kpi: 'commits', symptom: 'needs one body', due: '2026-12-23T00:00:00.000Z', verify: 'commits >= 1' }, new Date(at), ledgerPolicy);
+      appendRx(rxFile, [rx]);
+      const rxStatus = () => readRx(rxFile).find(row => row.id === rx.id)?.status;
       const world: ElanImplementWorld = {
         now: () => new Date(now),
         board: () => ({ version: VERSION, cells: [{ id: CELL, status: 'yellow', updatedAt: at }] }),
         openPrs: () => new Map([[24, { number: 24, head: titled === CELL ? HEAD : BASE, branch: 'fleet/body-door', title: titled }]]),
         commitsSince: () => 0,
         weights: () => ({ [first]: 2, [second]: 1 }),
-        prescriptions: () => [rx],
+        prescriptions: () => owedRx(root, actor, ['dsp']).rows,
         doors: { 'main-thread': other('main-thread'), 'harness-child': other('harness-child'), subagent },
       };
       const tick = async () => {
@@ -95,14 +100,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         git: () => { worktreeCalls.git++; return { status: 0, stderr: '' }; },
         cli: async () => { worktreeCalls.cli++; return { refused: 'a worktree run must not start a CLI child' }; },
       });
-      assert.equal('run' in checkout ? checkout.run : '', `worktree:${join(root, 'worktrees', 'pr-24')}`);
-      assert.deepEqual(worktreeCalls, { git: 2, cli: 0 });
+      assert.deepEqual(checkout, { refused: 'no eligible mission brain' });
+      assert.deepEqual(worktreeCalls, { git: 0, cli: 0 });
       const leased = await tick();
       assert.equal(leased.leases.length, 1);
       assert.equal(leased.leases[0]!.door, 'subagent');
       assert.equal(leased.leases[0]!.n, 1);
       assert.deepEqual(starts, [`conductor:${CELL}:${first}`]);
       assert.deepEqual(devices, { git: 0, cli: 1 });
+      assert.equal(rxStatus(), 'open', 'leasing is not completion (246918d4c2)');
       if (ctx.seed % 2 === 0) {
         // One turn, zero commits, fails. The same body is tried on its other brain, then a different body.
         ended = true;
@@ -128,6 +134,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ended = true;
       const done = await tick();
       assert.equal(done.leases.length, 0);
+      assert.equal(rxStatus(), 'done', 'harvest records the prescription outcome (246918d4c2)');
       const harvests = rows().filter(row => row.do === 'harvest');
       assert.equal(harvests.length, 1);
       assert.equal(harvests[0].commits, 1);

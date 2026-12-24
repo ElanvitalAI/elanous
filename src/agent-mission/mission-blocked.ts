@@ -16,12 +16,12 @@ import { loadChildHarnessContinueSettings } from '../worker/child-harness-contin
 import { policiesDir } from '../kit/ops-values/reader.js';
 
 /** The same row measurement and movement judge used by fleet bodies. */
-export function missionCheckEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function missionCheckEnv(env: Readonly<Record<string, string | undefined>>): Record<string, string | undefined> {
   const keys = ['PATH', 'HOME', 'LOGNAME', 'USER', 'LANG', 'LC_ALL', 'TMPDIR', 'TMP', 'TEMP',
     'ELANOUS_MISSION_CONTEXT', 'ELANOUS_STATE_DIR', 'ELANOUS_STATE_DIR_SOURCE', 'ELANOUS_ELN_BIN_DIR', 'ELANOUS_TRACK'];
   return Object.fromEntries(keys.filter(key => env[key] !== undefined).map(key => [key, env[key]]));
 }
-export function missionRowsJudge(m: { readonly cwd: string; readonly prompt: string }, env: NodeJS.ProcessEnv) {
+export function missionRowsJudge(m: { readonly cwd: string; readonly prompt: string }, env: Readonly<Record<string, string | undefined>>) {
   const settings = loadChildHarnessContinueSettings(join(policiesDir(), 'worker-fleet.yaml'));
   const decide = rowContinuation(m.prompt, askDoctorHere(), settings.rowsUnmoved ?? 2);
   const signal = new AbortController().signal, run = liveCheckRun(missionCheckEnv(env));

@@ -286,9 +286,14 @@ export async function desktopAtCut(cut: string, dir: string, facts: readonly Tes
       if (h.health !== 'healthy' || (h.registryHealth && h.registryHealth !== 'ready')) return undefined;
       let online = true;
       const request = async (flow: string, step: SuiteStep) => {
-        const result = await send(h.host, { cut, os, backend: suite.backends[os]!, flow, step }, suite.timeoutMs);
-        if (!result) online = false;
-        return result;
+        try {
+          const result = await send(h.host, { cut, os, backend: suite.backends[os]!, flow, step }, suite.timeoutMs);
+          if (!result) online = false;
+          return result;
+        } catch {
+          online = false;
+          return undefined;
+        }
       };
       return {
         online: () => online,

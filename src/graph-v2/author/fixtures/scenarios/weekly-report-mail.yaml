@@ -12,9 +12,13 @@ nodes:
     call: verb-make@^1
     uses: [llm-judge]
     contract: { inputs: [ask, context, prior], tools: read-only, outputs: [result, evidence] }
+  - id: allow-mail
+    type: hitl
+    hitl: { options: [{ key: y, exit: approved }, { key: N, exit: rejected, default: true }] }
   - { id: mail, type: notify, requires: notify.channel@1, with: { channel: mail, text: "$report.result", kind: notify } }
 edges:
   - { from: collect, to: report }
-  - { from: report, on: outcome, map: { done: mail, rework: report, needs-human: failed, failed: failed } }
+  - { from: report, on: outcome, map: { done: allow-mail, rework: report, needs-human: failed, failed: failed } }
+  - { from: allow-mail, on: outcome, map: { approved: mail, rejected: done } }
   - { from: mail, to: done }
 terminal: [done, failed]

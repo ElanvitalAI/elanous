@@ -7,16 +7,40 @@
 import { useState } from 'react';
 import { useOptionalDaemon } from '@/components/providers/DaemonProvider';
 import { WorkflowGraph } from '@/components/workflows/WorkflowGraph';
-import { graphEditorHref } from '@/components/editor/graph-editor-mode';
 import { workflowText } from '../../../../../../src/ui/workflow-brand';
 import type { WeaveDraftCard as WeaveDraft } from '../../../../../../src/graph-v2/author/chat-weave-types';
+import { weaveDraftHref } from '../../../../../../src/graph-v2/author/weave-draft-href';
 import { weaveDraftFromOutput } from '@/lib/rich-widgets';
 
 export const WEAVE_CHECK_ORDER = ['schema', 'lint', 'cap', 'scope', 'dryRun'] as const;
 
-/** The editor link that opens a chat draft in the Weave canvas. */
-export function weaveDraftHref(draftId: string): string {
-  return `${graphEditorHref('workflow')}&weaveDraft=${encodeURIComponent(draftId)}`;
+export { weaveDraftHref };
+
+export function WeaveCardChoice({ choice, onDraft }: { choice: import('../../../../../../src/graph-v2/author/chat-weave-types').WeaveCardChoice; onDraft?: (draft: WeaveDraft) => void }) {
+  const daemon = useOptionalDaemon();
+  const [draft, setDraft] = useState<WeaveDraft | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const select = async (nodeId: string) => {
+    if (!daemon || busy) return;
+    setBusy(true); setError(null);
+    try {
+      const result = await daemon.client.fetchJson<unknown>('/v1/graphs/author/chat', {
+        method: 'POST', body: JSON.stringify({ request: choice.request, draftId: choice.draftId, cardName: choice.cardName, nodeId }),
+      });
+      const next = weaveDraftFromOutput(result);
+      if (next) { if (onDraft) onDraft(next); else setDraft(next); }
+      else setError((result as { error?: string } | null)?.error ?? 'No draft came back.');
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  };
+  if (draft) return <WeaveDraftCard initial={draft} />;
+  return <section data-weave-card-choice className="my-2 rounded-lg border border-border p-3 text-sm">
+    <p>Which card?</p>
+    {choice.nodes.map(node => <button type="button" key={node.id} disabled={!daemon || busy} onClick={() => void select(node.id)}
+      className="mr-2 mt-2 rounded border border-border px-2 py-1">{node.label ?? node.id} ({node.id})</button>)}
+    {error && <p role="alert">{error}</p>}
+  </section>;
 }
 
 export function WeaveDraftCard({ initial }: { initial: WeaveDraft }) {
@@ -57,6 +81,11 @@ export function WeaveDraftCard({ initial }: { initial: WeaveDraft }) {
         </li>;
       })}
     </ul>
+    {draft.live ? (
+      <p data-weave-live className="mt-1 text-xs text-muted-foreground">
+        {workflowText('workflow.chatCard.live', undefined, { cost: draft.live.costUsd.toFixed(2), accounts: draft.live.accounts.join(', ') })}
+      </p>
+    ) : null}
     {!draft.applicable && <div role="alert" className="mt-2 text-destructive">
       <div>{workflowText('workflow.chatCard.failed')}</div>
       <ul className="mt-1 list-inside list-disc text-xs">{draft.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>

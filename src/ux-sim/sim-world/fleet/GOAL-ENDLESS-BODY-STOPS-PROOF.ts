@@ -77,17 +77,28 @@ async function quiet(calls: Map<string, number>, id: string) {
 
 /** The body HQ really launches, with the tools it really gets, in a real checkout. Only the model's words are synthetic. */
 async function realCommand(root: string, name = 'Bash') {
-  const previous = getTestStateRoot(), state = join(root, 'state'), repo = join(root, 'repo'), pidFile = join(root, 'command.pid');
+  const previous = getTestStateRoot(), state = join(root, 'state'), repo = join(root, 'repo');
   const env: Record<string, string> = { ELANOUS_LLM_MODE: 'fake', ELANOUS_TEST_FAKE_LLM_RESPONSE: 'done',
-    ELANOUS_TEST_FAKE_LLM_TOOL_CALL: JSON.stringify({ when: 'wait for the log', name, args: { command: `sh -c 'echo $$ > ${pidFile}; exec tail -f /dev/null'` } }) };
-  const saved = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+    ELANOUS_TEST_FAKE_LLM_TOOL_CALL: JSON.stringify({ when: 'wait for the log', name, args: { command: "sh -c 'echo $$ > command.pid; exec tail -f /dev/null'" } }) };
+  const saved = Object.fromEntries([...Object.keys(env), 'ELANOUS_UNIVERSE_HEAD_SHA', 'ELANOUS_UNIVERSE_PATCH_HASH'].map(key => [key, process.env[key]]));
+  delete process.env.ELANOUS_UNIVERSE_HEAD_SHA; delete process.env.ELANOUS_UNIVERSE_PATCH_HASH;
   Object.assign(process.env, env); setTestStateRoot(state); mkdirSync(repo, { recursive: true });
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' });
   writeFileSync(join(repo, 'a.txt'), 'a'); git('init', '-q', '-b', 'main'); git('add', '.'); git('commit', '-qm', 'base');
   git('init', '-q', '--bare', join(root, 'remote.git')); git('remote', 'add', 'origin', join(root, 'remote.git')); git('push', '-qu', 'origin', 'main');
   const store = new WorkerRegistryStore(':memory:'), stop = new AbortController();
   /** The command's own process, or null before it has said its number. Never 0 or less: a signal to those reaches a whole process group. */
-  const pid = () => { const n = existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0; return Number.isSafeInteger(n) && n > 1 ? n : null; };
+  let seenPid: number | null = null;
+  const pid = () => {
+    if (seenPid !== null) return seenPid;
+    const paths = git('worktree', 'list', '--porcelain').toString().split('\n').filter(line => line.startsWith('worktree ')).map(line => join(line.slice(9), 'command.pid'));
+    for (const path of paths) {
+      if (!existsSync(path)) continue;
+      const n = Number(readFileSync(path, 'utf8'));
+      if (Number.isSafeInteger(n) && n > 1) return seenPid = n;
+    }
+    return null;
+  };
   const signal = (sig: 0 | 'SIGKILL') => { const at = pid(); if (at === null) return false; try { process.kill(at, sig); return true; } catch { return false; } };
   const alive = () => signal(0);
   let ran = false;

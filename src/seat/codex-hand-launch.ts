@@ -10,6 +10,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readJsonlTail } from '../kit/work-pull/hand-switch-live.js';
+import { datedLedgerFiles } from '../kit/audit-ledger/dated.js';
 import { pullLedgerPath } from '../steward/space/sources.js';
 
 export const CODEX_HAND_SANDBOX = 'danger-full-access' as const;
@@ -171,7 +172,7 @@ export function readLatestWorkNextCompletion(
   openedAtMs: number,
 ): ObservedWorkNextRow | undefined {
   let rows: ReturnType<typeof readJsonlTail>;
-  try { rows = readJsonlTail(ledgerPath); } catch { return undefined; } // polled while a hand starts: the last 16 MB hold the row, not the whole ledger
+  try { rows = datedLedgerFiles(ledgerPath).flatMap(file => readJsonlTail(file)); } catch { return undefined; } // each file's tail, including a midnight archive
   const wantSeat = seat.toUpperCase();
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     const row = rows[i]!;

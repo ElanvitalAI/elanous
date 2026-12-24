@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/IMMUNE-WATCH-VITALS-7-LIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "WATCH evidence and prescription lifecycle, plus real immune patrol memory and treatment guards."
+    }
+  }
+}

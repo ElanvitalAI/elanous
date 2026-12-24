@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"judge/CELL-REVIEW-ANSWERS-EACH-ROW":{"expect":"green","greenSince":"SC-1539","reason":"Each completion row is answered against measured code and broken rows block the judge."}}}

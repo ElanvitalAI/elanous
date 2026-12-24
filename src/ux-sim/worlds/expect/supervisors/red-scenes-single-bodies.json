@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RED-SCENES-SINGLE-BODIES": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The tool-cap, shared-memory and push-repair scenes exercise their real paths."
+    }
+  }
+}

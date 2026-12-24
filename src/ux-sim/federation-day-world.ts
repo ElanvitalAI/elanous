@@ -696,6 +696,17 @@ export function runPullWaitingCase(arm: 'before' | 'after', seed = 1, hours = 2)
         };
         const plan = planMatch(snap, { scope: scopeCfg(scope), state: stewardState[scope]! });
         for (const row of plan.rows) {
+          if (after && row.action === 'assign' && row.seat) {
+            const planned = snap.cells.find((c) => c.id === row.target);
+            const hand = st.get(row.seat);
+            if (!planned || !hand || hand.activity !== 'idle') continue;
+            const result = swap(row.target, { expectedOwner: planned.owner ?? null, to: row.seat });
+            if (result.outcome !== 'swapped') continue;
+            claims++;
+            if (planned.owner === scopeOfSeat(row.seat)) coordinatorCellClaims++;
+            Object.assign(hand, { activity: 'working', cell: row.target, until: now + between(r, 25, 45) * MIN, lastActive: now });
+            continue;
+          }
           if (row.action !== 'wake' || !row.seat) continue;
           stewardWakes++;
           stewardState[scope]!.woken = { ...stewardState[scope]!.woken, [row.seat]: { at: iso(now), cell: row.target, count: 1 } };

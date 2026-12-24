@@ -4,7 +4,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { finishShard, sh, ratchetRuns, repeatedUnmeasuredHosts, shardCommand, shardRanked, type LivePaths } from './live.js';
+import { finishShard, sh, ratchetRuns, repeatedUnmeasuredHosts, shardCommand, shardRanked, ratchetLowerLoadHosts, type LivePaths } from './live.js';
 import type { Car } from './plan.js';
 
 test('repeated unmeasured excludes only the same shard and PR heads; green resets it', () => {
@@ -99,3 +99,15 @@ test('train timeout during fallback records the running gate, excluding the skip
     expect(result.verdict).toBe('unmeasured');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 15000);
+
+
+test('ratchet timeout fallback requires fresh lower per-core load on an eligible different host', () => {
+  const now = Date.parse('2026-12-23T00:00:00Z');
+  const fact = (host: string, load1: number, ncpu = 32, age = 0) => ({ host, load1, ncpu, loadAt: new Date(now - age).toISOString() }) as never;
+  const policy = { minFreeCores: 0, maxLoadPerCpu: 1, maxFactAgeMin: 5 };
+  const facts = [fact('first', 20), fact('slow', 21), fact('equal', 20), fact('light', 3), fact('other', 7), fact('stale', 0, 32, 300001), fact('small', 8, 8)];
+  expect(ratchetLowerLoadHosts('first', ['first','slow','equal','other','light','stale','small'], facts, policy, now)).toEqual(['light','other']);
+  expect(ratchetLowerLoadHosts('missing', ['light'], facts, policy, now)).toEqual([]);
+  expect(ratchetLowerLoadHosts('first', [], facts, policy, now)).toEqual([]);
+  expect(ratchetLowerLoadHosts('first', ['first','equal','stale'], facts, policy, now)).toEqual([]);
+});

@@ -1,0 +1,1 @@
+{"schema": 1, "entries": {"judge/CELL-REVIEW-COMMAND-TO-JUDGE": {"expect": "green", "greenSince": "SC-1530e", "reason": "A shipped command record signs on squash landings and stale code, rows or findings refuse while a neighbor without a record signs."}}}

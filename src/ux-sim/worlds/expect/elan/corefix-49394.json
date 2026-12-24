@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/COREFIX-49394": {
+      "expect": "green",
+      "reason": "A new selected KPI starts its own self-check interval.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

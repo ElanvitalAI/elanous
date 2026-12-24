@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HQ-LOCAL-CHECKS-MOVE-OFF
+    module: src/ux-sim/sim-world/supervisors/hq-local-checks-move-off.ts

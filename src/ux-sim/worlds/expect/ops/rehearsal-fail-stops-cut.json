@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/REHEARSAL-FAIL-STOPS-CUT": {
+      "expect": "green",
+      "reason": "A leak in the rehearsal cut holds the real cut and names the step; a fault of the rehearsal itself warns and does not hold.",
+      "greenSince": "2026-12-23 REHEARSAL-FAIL-STOPS-CUT"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-52071-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Synchronous and deferred mission refusals preserve prior attribution, including recovery after an interrupted launch; accepted and uncertain launches do not reuse it."
+    }
+  }
+}

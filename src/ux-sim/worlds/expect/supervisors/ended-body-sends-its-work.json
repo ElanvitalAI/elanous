@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ENDED-BODY-SENDS-ITS-WORK": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Malformed origin listings cannot confirm work."
+    }
+  }
+}

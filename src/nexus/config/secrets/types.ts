@@ -1,3 +1,4 @@
+import { assertNotMyInfoId } from '../../../browser-shared/my-info-policy.js';
 // NEXUS · Secret backend interface (Phase N-3.5 PR σ)
 //
 // PR μ shipped a single FileBackend (`~/.elanous/secrets.json`). PR σ
@@ -25,6 +26,7 @@ export function isAppSecretId(id: string): boolean {
 }
 
 export function assertSharedSecretId(id: string): void {
+  assertNotMyInfoId(id);
   if (isAppSecretId(id)) throw new Error('ELANOUS_APP_SECRET_LEDGER_REQUIRED');
 }
 

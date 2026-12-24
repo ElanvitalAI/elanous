@@ -56,7 +56,7 @@ import { comparePull, inCoordinatorHold, isSupervisorSeat, legacyPullPolicy, liv
 import { cellAreaOf, evaluateStimulus, type StimulusEvaluation } from '../../kit/work-pull/stimulus.js';
 import { predecessorsSatisfied } from '../../kit/work-pull/predecessors.js';
 import { cellMergedPrNumber, parseRepairPrNumber } from '../../../scripts/release-loop/repair-pr-landed.js';
-import { isSeatCoordinator, type SeatRolesPolicy } from '../../kit/seat-area/index.js';
+import { isSeatCoordinator, liveSeatRoles, seatRuleOf, type SeatRolesPolicy } from '../../kit/seat-area/index.js';
 import type { AtomicWipGuard } from '../../release-loop/checklist.js';
 import type { ClaimOverlapDecision } from '../../kit/feature-overlap/claim-ops.js';
 import { waitingForOrder } from '../../kit/supply-ready/index.js';
@@ -148,6 +148,7 @@ export interface WorkNextDeps {
   /** SEAT-AREA-GUARD (graphs/policies/seat-roles.yaml · kit/seat-area seatTakesCell): may this seat take this cell? A cell
    *  outside the caller's areas (MK · UX) — or any cell for a non-pool seat — is not offered. Absent/throws = every cell fits. */
   readonly seatFit?: (seat: string, cell: BoardCell) => { readonly ok: boolean; readonly area?: boolean };
+  readonly newCellRefusal?: (cell: BoardCell) => string | null;
   /** BLOCK-CHURN-AT-DOOR ① — the board cells the CALLER's own open PRs name (kit/work-pull/seat-wip ownPrCells · the PR
    *  writer by the #40846 land-refusal rule). An active one is its WIP: no new cell. Absent/throws = none. */
   readonly ownPrCells?: () => readonly { readonly pr: number; readonly cell: string }[];
@@ -348,6 +349,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   const wipCapacity = sharedCapacity ?? 1;
   const wipLabel = `WIP ${wipCapacity}`;
   const handPull = opts.handPull === true;
+  const handRole = seatRuleOf(seat, deps.seatRoles ?? liveSeatRoles().policy).rule.kind === 'hand';
   const blockOf = (cell: BoardCell) => {
     if (cell.disposition === 'block') return 'blocked' as const;
     const status = (() => { try { return deps.blockOf?.(cell); } catch { return undefined; } })();
@@ -519,7 +521,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     return { code: 3, line: `${seat} · supervisor seat — accountable, not an executor: no execution lease (work-pull.yaml ownership.supervisor_seats)` };
   }
   // Apply disk pressure only to new claims. Existing work, including PR handoff, can still continue.
-  if (!isCoordinator(seat)) {
+  if (handRole || !isCoordinator(seat)) {
     let disk: WorkNextDiskSnapshot | undefined;
     try { disk = deps.hostDisk?.(); } catch (error) {
       record({ outcome: 'host-disk-unmeasured', error: String(error) });
@@ -560,10 +562,10 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   const ownership = policy.ownership;
   const split = ownership?.split === true;
   const handSkills = (() => { try { return deps.skillsOf?.(seat) ?? []; } catch { return []; } })();
-  // r1 ② · r1b must — the lane / requires guards hold for every non-coordinator caller, whatever the door: the pool pull
-  // (handPull), a named claim (`eln work claim` → targetCell), DSP's claim-for (claim-for-live.ts · no options) and the HQ
-  // query read model. A coordinator caller keeps its own lanes. split: false = offPoolLane undefined ⊕ no requires = the old pull.
-  const handCaller = !isCoordinator(seat);
+  // The lane / requires guards hold for hands even when the ladder grants coordinator authority, and for other
+  // non-coordinator callers, whatever the door (pool pull, named claim, DSP claim-for, or HQ query). A coordinator
+  // seat keeps its own lanes. split: false = offPoolLane undefined ⊕ no requires = the old pull.
+  const handCaller = handRole || !isCoordinator(seat);
   const blockedLine = (cell: BoardCell, b: 'blocked' | 'reserved'): string => {
     let info: { on: string; by: string; at: string } | undefined;
     try { info = deps.blockInfo?.(cell); } catch { info = undefined; }
@@ -593,6 +595,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   let rosterLiftedFor: ReadonlyMap<string, string> = new Map();
   if (rank?.size && deps.rosterLift !== false) { const lifted = liftRosterRank(rank, cells, externalStatusById); rank = lifted.rank; rosterLiftedFor = lifted.liftedFor; }
   const areaMatchByCell = new Map<string, boolean>();
+  let poolRefusal: string | null = null;
   const candidates = poolCandidates(cells, { ...(lanes ? { lanes } : {}), ...(externalStatusById ? { externalStatusById } : {}), policy, allowOwnCoordinatorQueue: sharedCapacity !== undefined && isCoordinator(seat), ...(rank ? { rosterRank: rank } : {}), liveWriter: writerOf, prProtected: deps.prProtected, onHeld: (cell) => { if (writerOf(cell) !== seat) skippedWriter.push(cell.id); }, onCoordinatorHold: (cell) => { skippedHold.push(cell.id); }, isMergedRepair, onMergedRepair: (cell) => { skippedMergedRepair.push(cell.id); }, hintedToMe, seat, scope, nowMs, scopeOf: deps.scopeOf, isCoordinator, lastActiveMs: deps.lastActiveMs,
     isJudge, priorityOrder: safeOrder(deps), skills: deps.skillsOf?.(seat) ?? [], ...(deps.waitOf ? { waitOf: deps.waitOf } : {}) })
     // Landed yellow is not fresh maker work; preserve judge pulls and existing WIP handling.
@@ -633,6 +636,12 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
       return false;
     })
     .filter(({ cell }) => !checkRestriction(seat, cell.id)?.ids.length)
+    .filter(({ cell }) => {
+      const reason = deps.newCellRefusal?.(cell);
+      if (!reason) return true;
+      poolRefusal ??= reason;
+      return false;
+    })
     .filter(({ cell }) => { if (!requireDoneWhen || !needsSpec(cell)) return true; skippedSpec.push(cell.id); return false; })
     .filter(({ cell }) => {
       let ok = true;
@@ -773,7 +782,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   const leaseSkip = skippedLease.length ? { leaseHeld: skippedLease.slice(0, 20), leaseHeldCount: skippedLease.length } : {};
   // Shared seats may have active writers on other walked boards even when each board is below capacity.
   // Keep those rows in the atomic count; only the current board's waits were classified here.
-  const wipGuard: AtomicWipGuard | undefined = (!isCoordinator(seat) || sharedCapacity !== undefined)
+  const wipGuard: AtomicWipGuard | undefined = (handRole || !isCoordinator(seat) || sharedCapacity !== undefined)
     ? {
       ...(sharedCapacity !== undefined ? { sharedCapacity, knownActiveCells: activePrs.map(({ o }) => o.cell), writerOnly: isCoordinator(seat) } : {}),
       versions: deps.walkedVersions ?? [deps.version],
@@ -900,8 +909,8 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     + (skippedLease.length ? ` · lease-held ${skippedLease.length} (another worker holds the nexus lease — src/worker/assign.ts)` : '')
     + (skippedLane.length ? ` · off-pool-lane ${skippedLane.length} (mail / incident lane — its lane owner works it · work-pull.yaml ownership.off_pool_lanes)` : '')
     + (skippedRequires.length ? ` · requires ${skippedRequires.length} (needs a capability tag you lack — work-pull.yaml ownership.requires)` : '');
-  record({ outcome: 'empty', breakdown, ...(waiting.length ? { waiting } : {}), ...skipped, ...leaseSkip });
-  return { code: 3, line: `일감 0 — no READY cell in ${scope} or the pool (${deps.version})`, breakdown };
+  record({ outcome: 'empty', breakdown, ...(poolRefusal ? { reason: poolRefusal } : {}), ...(waiting.length ? { waiting } : {}), ...skipped, ...leaseSkip });
+  return { code: 3, line: poolRefusal ?? `일감 0 — no READY cell in ${scope} or the pool (${deps.version})`, breakdown };
 }
 
 /** Why the pool came back empty — one line the knock and the CLI show (counts, rules only). */

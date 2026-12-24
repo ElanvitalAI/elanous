@@ -1,7 +1,7 @@
 // REVIEW-FAIL-HISTORY-CORE-REREVIEW (0.4.19 P1 · 대표 12-18 12:5x 결정 B) — the rule's parser, path classifier and need (pure).
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { FAIL_HISTORY_REREVIEW_CODE, LAND_REVIEW_HOLD_POLICY_FILE, failHistoryCoreHit, failHistoryRereviewNeed, parseReviewHoldPolicy, type ReviewRecord } from './review-hold.js';
+import { FAIL_HISTORY_REREVIEW_CODE, LAND_REVIEW_HOLD_POLICY_FILE, failHistoryCoreHit, failHistoryRereviewNeed, parseReviewHoldPolicy, reviewAdmission, type ReviewRecord } from './review-hold.js';
 
 const shipped = readFileSync(LAND_REVIEW_HOLD_POLICY_FILE, 'utf8');
 const policy = parseReviewHoldPolicy(shipped);
@@ -41,4 +41,15 @@ describe('failHistoryRereviewNeed', () => {
     expect(failHistoryRereviewNeed({ head: H1, files: ['src/harness/run.ts'], reviews: [{ ...fail(H0), verdict: 'pass' }] }, policy)).toBeNull();
     expect(failHistoryRereviewNeed({ head: H1, files: ['src/harness/run.ts'], reviews: [fail(H0)] }, { ...policy, failHistoryRereview: null })).toBeNull();
   });
+});
+
+test('the real admission door holds an unreviewed new head after an open core failure', () => {
+  const admission = reviewAdmission({
+    pr: 52783, head: 'b'.repeat(40), title: 'fix: review hold', labels: [], files: ['src/land-graph/plan.ts'], landHold: null,
+    pregateSecurity: { status: 'LIGHT_PASS_NOT_FULL_GATE', candidates: 0 }, postLand: true,
+    reviews: [{ ...fail('a'.repeat(40)), proof: { findings: [{ text: 'A core defect remains', class: 'core' }] } }], waivers: [],
+    carries: () => ({ same: false, unmeasured: false, reason: 'new diff' }),
+  }, policy);
+  expect(admission).toMatchObject({ admit: false, cls: 'review-required', openCore: true });
+  expect(admission.why).toContain('FAIL-HISTORY-CORE-REREVIEW: core fix awaiting delta verdict');
 });

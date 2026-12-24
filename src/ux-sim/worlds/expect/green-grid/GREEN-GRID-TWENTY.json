@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "green-grid/GREEN-GRID-TWENTY": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A chunk of twenty cells keeps the five promises through its troubles (200 seeds)."
+    }
+  }
+}

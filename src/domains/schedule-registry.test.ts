@@ -9,6 +9,7 @@ import { createTask } from '../task-orchestrator/types.js';
 import { migrateJobToTrigger, registerScheduledToxTasks, scheduledRunViaById } from './schedule-migrate.js';
 import { debug } from '../debug/log.js';
 import { addSource, removeSource } from '../intake-plane/intake-sources.js';
+import { dispatchScheduleManage } from './schedule-manage-tool.js';
 import {
   openSchedulesDb, parseCronLine, scriptName, inferCategory, unwrapCronCommand, wrapCronLine, wrapShellCronLine, unwrapCronLine, sharesCrontabLine,
   inventoryCrontab, inventoryInternalSchedules, listSchedules, driftedSchedules,
@@ -904,11 +905,27 @@ describe('꺼둔(주석) 잡 — enabled 를 내리는 경로', () => {
     expect(setLineEnabled(on, '0 7 * * * b', true)).toBe(on);
   });
 
-  test('F2 — enable/disable 이 changed 를 산출에 담는다(거짓 성공 금지)', () => {
-    const src = readFileSync(join(import.meta.dir, 'schedule-manage-tool.ts'), 'utf-8');
-    expect(src).toContain('if (next === current)');
-    expect(src).toContain('changed: false');
-    expect(src).toContain('changed: true');
+  test('F2 — enable/disable 이 changed 를 산출에 담는다(거짓 성공 금지)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'schedule-f2-'));
+    const previous = { state: process.env.ELANOUS_STATE_DIR, config: process.env.ELANOUS_CONFIG_DIR };
+    process.env.ELANOUS_STATE_DIR = root;
+    process.env.ELANOUS_CONFIG_DIR = root;
+    const state = join(root, 'crontab');
+    writeFileSync(state, '0 7 * * * bun scripts/f2-job.ts\n');
+    try {
+      expect(await dispatchScheduleManage({ action: 'enable', id: 'f2-job' })).toMatchObject({ changed: false });
+      expect(readFileSync(state, 'utf8')).toBe('0 7 * * * bun scripts/f2-job.ts\n');
+      expect(await dispatchScheduleManage({ action: 'disable', id: 'f2-job' })).toMatchObject({ changed: true });
+      expect(readFileSync(state, 'utf8')).toBe('# 0 7 * * * bun scripts/f2-job.ts\n');
+      expect(await dispatchScheduleManage({ action: 'disable', id: 'f2-job' })).toMatchObject({ changed: false });
+      expect(readFileSync(state, 'utf8')).toBe('# 0 7 * * * bun scripts/f2-job.ts\n');
+      expect(await dispatchScheduleManage({ action: 'enable', id: 'f2-job' })).toMatchObject({ changed: true });
+      expect(readFileSync(state, 'utf8')).toBe('0 7 * * * bun scripts/f2-job.ts\n');
+    } finally {
+      if (previous.state === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = previous.state;
+      if (previous.config === undefined) delete process.env.ELANOUS_CONFIG_DIR; else process.env.ELANOUS_CONFIG_DIR = previous.config;
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RED-SCENES-DEPS-FOLDER": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Both capsule dependency scenarios preserve sealed shared trees in the real sandbox."
+    }
+  }
+}

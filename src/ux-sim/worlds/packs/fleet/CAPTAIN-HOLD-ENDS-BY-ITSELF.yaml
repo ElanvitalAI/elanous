@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CAPTAIN-HOLD-ENDS-BY-ITSELF
+    module: src/ux-sim/sim-world/fleet/CAPTAIN-HOLD-ENDS-BY-ITSELF.ts

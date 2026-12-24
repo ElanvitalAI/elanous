@@ -15,37 +15,6 @@ FROM --platform=$BUILDPLATFORM python:3.11-slim-bookworm AS models
 ENV HF_HOME=/models/huggingface HF_HUB_DISABLE_IMPLICIT_TOKEN=1 PIP_NO_CACHE_DIR=1
 RUN pip install huggingface-hub==0.36.0 && mkdir -p /licenses
 
-ENV DINOV3_REPO=facebook/dinov3-vitl16-pretrain-lvd1689m
-ARG DINOV3_REVISION
-RUN --mount=type=secret,id=HF_TOKEN_DINOV3,required=true <<'DOWNLOAD_DINO'
-set -eu
-python - <<'PY'
-import os
-import re
-import shutil
-from pathlib import Path
-from huggingface_hub import snapshot_download
-
-revision = os.environ.get("DINOV3_REVISION", "")
-if not re.fullmatch(r"[0-9a-f]{40}", revision):
-    raise SystemExit("DINOV3_REVISION must be the reviewed full Meta HF commit")
-repo = os.environ["DINOV3_REPO"]
-files = ["LICENSE.md", "config.json", "model.safetensors", "preprocessor_config.json"]
-snapshot = Path(snapshot_download(
-    repo, revision=revision, allow_patterns=files,
-    token=Path("/run/secrets/HF_TOKEN_DINOV3").read_text().strip(),
-))
-for name in files:
-    if not (snapshot / name).is_file():
-        raise SystemExit(f"Missing official DINOv3 file: {name}")
-shutil.copyfile(snapshot / "LICENSE.md", "/licenses/DINOv3-License.md")
-# The unchanged handler resolves the official repo through the offline HF cache.
-refs = snapshot.parent.parent / "refs"
-refs.mkdir(exist_ok=True)
-(refs / "main").write_text(revision)
-PY
-DOWNLOAD_DINO
-
 ENV TRELLIS_REPO=microsoft/TRELLIS.2-4B TRELLIS_DECODER_REPO=microsoft/TRELLIS-image-large \
     TRIPOSR_REPO=stabilityai/TripoSR BIREFNET_REPO=ZhengPeng7/BiRefNet
 RUN <<'DOWNLOAD_PUBLIC'
@@ -107,13 +76,12 @@ COPY --from=binaries /app/rembg.py /app/torchmcubes.py /app/
 COPY --from=binaries /licenses/TRELLIS.2-MIT.txt /licenses/TripoSR-MIT.txt /licenses/CuMesh-MIT.txt /licenses/FlexGEMM-MIT.txt /licenses/
 COPY --from=models /licenses /licenses
 COPY --from=models /models/huggingface/hub /models/huggingface/hub
-COPY scripts/booth-studio/runpod-image/handler.py scripts/booth-studio/runpod-image/uv_bake.py scripts/booth-studio/runpod-image/forbidden_parts.py /app/
+COPY scripts/booth-studio/runpod-image/handler.py scripts/booth-studio/runpod-image/uv_bake.py scripts/booth-studio/runpod-image/forbidden_parts.py scripts/booth-studio/runpod-image/stage.py /app/
 COPY scripts/booth-studio/runpod-image/LICENSES.md /licenses/README.md
 COPY scripts/booth-studio/runpod-image/NOTICE LICENSE /licenses/
 ADD --checksum=sha256:92a7089e0915fc32bc40067560b398f1e6a7a5958abd7d04eda393629a5acefb https://raw.githubusercontent.com/ZhengPeng7/BiRefNet/main/LICENSE /licenses/BiRefNet-MIT.txt
 COPY graphs/policies/booth-worker-parts.yaml /app/booth-worker-parts.yaml
-RUN printf '%s\n' 'def stage():' '    return {"stage_s": 0, "source": "image"}' > /app/stage.py && \
-    test -z "$(find /usr/local/cuda* /opt/venv -name nvcc -o -name cuda_runtime.h -o -name cuda_runtime_api.h)" && \
+RUN test -z "$(find /usr/local/cuda* /opt/venv -name nvcc -o -name cuda_runtime.h -o -name cuda_runtime_api.h)" && \
     PYTHONPATH=/app:/src/TripoSR:/src/TRELLIS.2 python -c "import cv2, cumesh, o_voxel, flash_attn; from tsr.system import TSR" && \
     python /app/forbidden_parts.py /app/booth-worker-parts.yaml /app/parts-receipt.json
 # Upgrade the runtime interpreter without rewriting the model layer.

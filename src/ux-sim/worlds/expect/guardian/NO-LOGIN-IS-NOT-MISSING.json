@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/NO-LOGIN-IS-NOT-MISSING": {
+      "expect": "green",
+      "greenSince": "2026-12-24 NO-LOGIN-IS-NOT-MISSING",
+      "reason": "An account named before its login came is not told as missing usage and is not shown as the account in use; one that lost its usage still is told."
+    }
+  }
+}

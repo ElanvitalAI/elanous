@@ -6,7 +6,7 @@ import { debug } from '../../debug/log.js';
 import { createGreenIntake } from '../../land-graph/train/green-intake.js';
 import { loadLandTrainPolicyFile } from '../../land-graph/train/live.js';
 import { parseLandTrainPolicy } from '../../land-graph/train/plan.js';
-import { fileQueueStore } from '../../land-graph/train/queue.js';
+import { fileQueueStore, greenMark } from '../../land-graph/train/queue.js';
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
 import { runLatestRefreshTimeout, simWorldScenarios } from '../../ux-sim/sim-world/supervisors/latest-refresh-timeout-unreadable.js';
 import { writePregateReceipt } from '../receipt/index.js';
@@ -45,7 +45,7 @@ test('GOAL-LAND-REPAIR-45880: train intake boards a same-head GREEN after a load
       tickMs: policy.intake.idleSec * 1000,
       windowMs: policy.train.receiptMaxAgeMin * 60_000,
     }).sweep();
-    expect(queue.snapshot()).toBe('101|p1 green-intake head=222222222222 receipt=101-222222222222-fixture\n');
+    expect(queue.snapshot()).toBe(`101|p1 green-intake head=222222222222 receipt=101-222222222222-fixture${greenMark(result.now)}\n`);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

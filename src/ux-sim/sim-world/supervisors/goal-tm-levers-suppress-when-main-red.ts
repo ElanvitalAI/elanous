@@ -15,10 +15,10 @@ const readings: StageReadings = {
   flow: { pregate: { running: 0 }, judge: { throughput: 1000, queue: 0 }, 'rail-install': { throughput: 1000, queue: 0 } },
   window: { taken: 100, landed: 100, reviewResults: 100, reviewPassed: 100, pregateDone: 100, pregateGreen: 100, submits: 100, handsWorkingMean: 1000 }, reviewers: [],
 };
-export function trainFlow(root: string, trainTakenPerHour = 1000, changes: Partial<StageReadings> = {}) {
-  const table = foldStageTable({ ...readings, trainTakenPerHour, ...changes }, 30, loadStageCapacity(undefined, undefined, root), at.getTime());
+export function trainFlow(root: string, trainTakenPerHour = 1000, changes: Partial<StageReadings> = {}, when = at) {
+  const table = foldStageTable({ ...readings, trainTakenPerHour, ...changes }, 30, loadStageCapacity(undefined, undefined, root), when.getTime());
   writeTable(root, table);
-  return { table, flow: stageFlowRead(root, 'TRAIN-MANAGER', 'train_throughput', at) };
+  return { table, flow: stageFlowRead(root, 'TRAIN-MANAGER', 'train_throughput', when) };
 }
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-TM-LEVERS-SUPPRESS-WHEN-MAIN-RED-PROOF', title: 'land front selects only the repair lane',

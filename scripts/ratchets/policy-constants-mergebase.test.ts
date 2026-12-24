@@ -29,6 +29,11 @@ test('merge-base tolerates main drift, rejects PR growth and preserves old no-ba
   expect(gate('nonexistent-ref').rc).toBe(1);
   // Same count, different declaration: PR additions cannot hide behind a removal.
   put(file, 'export const OLD_MAX = 1;\nexport const PR_MAX = 3;\n'); expect(gate('main').rc).toBe(1);
+  // A camel-case replacement is new even when the number of policy declarations stays the same.
+  put(file, 'export const OLD_MAX = 1;\nexport const retryLimit = 3;\n');
+  const camel = gate('main');
+  expect(camel.rc).toBe(1);
+  expect(camel.messages.join('\n')).toContain('retryLimit');
 });
 
 test('divergent base compares the common ancestor; fixtures are excluded at any depth', () => {
@@ -48,5 +53,7 @@ test('divergent base compares the common ancestor; fixtures are excluded at any 
   expect(gate(['src/a.ts'])).toBe(1); expect(messages.join('\n')).toContain('SHARED_MAX');
   for (const f of ['src/fixtures/a.ts', 'src/__fixtures__/a.ts', 'src/nested/fixtures/a.ts', 'src/node_modules/a.ts', 'src/a.test.ts', 'src/a.d.ts']) put(f, 'export const NEW_MAX = 9;\n');
   expect(gate(['src/fixtures/a.ts', 'src/__fixtures__/a.ts', 'src/nested/fixtures/a.ts', 'src/node_modules/a.ts', 'src/a.test.ts', 'src/a.d.ts'])).toBe(0);
+  for (const f of ['src/ux-sim/sim-world/example.ts', 'src/ux-sim/worlds/example.ts']) put(f, 'export const scenarioTimeoutMs = 1000;\n');
+  expect(gate(['src/ux-sim/sim-world/example.ts', 'src/ux-sim/worlds/example.ts'])).toBe(0);
   put('src/new.ts', 'export const NEW_MAX = 9;\n'); expect(gate(['src/new.ts'], 'HEAD')).toBe(1);
 });

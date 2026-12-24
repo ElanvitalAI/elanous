@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import type { GraphRunOptions, GraphRunState } from './runner-types.js';
 import { graphRunAlive } from './runner/state-store.js';
-import { listGraphRuns, manageGraphRun, runGraph } from './runner.js';
+import { findGraphRuns, manageGraphRun, runGraph } from './runner.js';
 
 export const VERB_RESEARCH_GRAPH_ID = 'verb-research';
 
@@ -68,7 +68,7 @@ export async function recoverStuckVerbRuns(deps: StuckRunDeps): Promise<StuckRun
   const resume = deps.resume ?? ((run, base) => resumeStoppedRun(run, base));
   const failures: StuckRunFailure[] = [];
 
-  const read = (): GraphRunState[] => listGraphRuns(root).runs.filter((run) => run.graphId === graphId);
+  const read = (): GraphRunState[] => findGraphRuns({ graphId }, root).runs;
   // `unknown` owner (no pid in the ledger) cannot be proven alive, so it counts as stuck and stop refuses it loudly.
   const stuck = (): GraphRunState[] => read().filter((run) => run.status === 'running' && graphRunAlive(run, deps.processStartMs) !== true)
     .sort((a, b) => a.runId.localeCompare(b.runId));

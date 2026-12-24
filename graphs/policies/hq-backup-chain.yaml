@@ -94,6 +94,7 @@ encryption:
 # ledgers that graph does not name yet. seat_state and memory are tier-2 text, filtered by the secret excludes.
 sets:
   graph: graphs/policies/hq-survival-backup.yaml
+  boxed_files: [undo-records/seal.key] # encrypted separately before entering the stage
   extra:
     tier1_sqlite:
       - nexus/world.db                  # world ledger (hosts · actors · health)
@@ -111,6 +112,7 @@ sets:
       - release/preauth
     tier2_sqlite: []
     tier2_paths:
+      - undo-records
       - resource-facts
       - review-results                  # review result ledger (one JSON per reviewed head · READINESS gap #16)
       - gh-governor                     # GitHub budget governor state (cooldown · budget snapshot)
@@ -148,6 +150,7 @@ sets:
     - '*credential*'
     - '*password*'
     - '*.key'
+    - '.seal-*'                # transient plaintext keys created by the undo store
     - '*.pem'
     - '*.p8'
     - '*.env'

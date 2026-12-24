@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-CCF0222A29C6-PROOF": {
+      "expect": "green",
+      "reason": "The actual design order test has no target diagnostics and passes at runtime.",
+      "greenSince": "MAIN-TYPES-CCF0222A29C6"
+    }
+  }
+}

@@ -17,8 +17,9 @@ import type { LlmStateEvent } from '../resource-ledger/llm-policy-events.js';
 import { levelRank, LEVELS, subscriptionWindowOrder, type Condition, type Level, type LlmAccountPack, type PhaseRule } from '../kit/resource-facts/llm-accounts.js';
 import type { UsageAccount } from './fuel.js';
 import { gp } from './def.js';
-import { paceLevel, type PaceSample } from '../kit/resource-facts/credit-pace.js';
+import { paceClearsAt, paceLevel, type PaceSample } from '../kit/resource-facts/credit-pace.js';
 import { acpWindowRows } from '../statusline/sources/llm-usage.js';
+import { creditsFromKey, keySpendToday } from '../kit/resource-facts/key-spend.js';
 
 /** Prepaid balances the usage snapshot already carries (`leftUsd` — OpenRouter) as `<provider>:<account>` → balance. */
 export function prepaidBalances(usage: readonly UsageAccount[] | null): Record<string, number> {
@@ -125,6 +126,8 @@ export interface FuelPhaseInput {
   readonly credits: Readonly<Record<string, number | null>>;
   /** Accounts whose provider said quota reached (counts as exhausted). */
   readonly reached?: ReadonlySet<string>;
+  /** Accounts the policy names whose login is not here yet: no usage is what they have, so none is missed. Absent = not known, every one warns. */
+  readonly noLogin?: ReadonlySet<string>;
   readonly maintenance: boolean;
   /** Phases a CEO `mode:<phase>` override currently approves. */
   readonly ceoApproved: readonly string[];
@@ -149,6 +152,10 @@ export interface FuelPhasePlan {
   readonly floorBreached: ReadonlyArray<{ readonly resource: string; readonly why: string }>;
   /** Subscription accounts with no usage fact this pass — their level holds the last known value (warned, never invented). */
   readonly noFact: readonly string[];
+  /** Prepaid credits that may be spent while neither the balance nor the key's own spend could be read: the daily limit cannot be measured. */
+  readonly spendUnread: readonly string[];
+  /** `<provider>:<account>` over its hourly pace → when the average is back under the line at the latest (ms). */
+  readonly paceClears: Readonly<Record<string, number>>;
   /** ACP-PARITY-FUEL-LEDGER: the subscription brains (codex · grok · zai · claude · agy) by remaining window, most left first —
    *  the order pacing/rotation walks (`windowOrder`). */
   readonly windowOrder?: ReadonlyArray<{ readonly brain: string; readonly remainingPercent: number | null }>;
@@ -171,6 +178,8 @@ export function planFuelPhase(input: FuelPhaseInput): FuelPhasePlan {
   const credits: NonNullable<LlmStateEvent['credits']> = {};
   const floorBreached: Array<{ resource: string; why: string }> = [];
   const noFact: string[] = [];
+  const spendUnread: string[] = [];
+  const paceClears: Record<string, number> = {};
   for (const [provider, pp] of Object.entries(pack.providers)) {
     for (const [account, ap] of Object.entries(pp.accounts)) {
       const id = `${provider}:${account}`;
@@ -181,20 +190,26 @@ export function planFuelPhase(input: FuelPhaseInput): FuelPhasePlan {
         levels[id] = prev?.levels[id] ?? { level: 'L0', since: at, remainingPercent: null };
       } else {
         // No usage fact for a subscription account → the level holds its last known value and the pass warns.
-        if (used === null) noFact.push(id);
+        if (used === null && !input.noLogin?.has(id)) noFact.push(id);
         const fresh = used !== null && !!input.resets?.has(id);
         levels[id] = nextLevel(fresh ? undefined : prev?.levels[id], used === null ? null : ap.capPercent - used, input.reached?.has(id) ?? false, pack.levels.watermarks, dwellMs, now);
       }
       if (!ap.credits && ap.dailyCreditBudget === null && ap.creditFloor === null) continue;
       const cid = `${id}:credits`;
       const bal = input.credits[id] ?? null;
+      const keyUsd = bal === null && ap.capPercent === null
+        ? keySpendToday((input.usage ?? []).find(x => packProvider(x.provider) === provider && x.account === account)) : null;
       const before = prev?.credits?.[cid];
       let spent: number | null = null;
       if (bal !== null) {
         // The day's spend = the sum of every drop between samples (conservative: a rise — a top-up or noise — never
         // reduces it, so 30 000 → 29 900 → 30 000 counts 100). A new day starts at 0. `startBalance` is informational:
         // it moves up by a rise larger than the 1 % step (a real top-up).
-        if (before && before.day === input.day) {
+        if (before?.key) {
+          // Back from the key's counter: the old balance is days away, so its distance to this one is not today's spend.
+          spent = before.day === input.day ? before.spent ?? 0 : 0;
+          credits[cid] = { day: input.day, startBalance: bal, balance: bal, spent };
+        } else if (before && before.day === input.day) {
           const prevSpent = typeof before.spent === 'number' ? before.spent : Math.max(0, before.startBalance - before.balance);
           const drop = before.balance - bal;
           spent = prevSpent + Math.max(0, drop);
@@ -204,8 +219,17 @@ export function planFuelPhase(input: FuelPhaseInput): FuelPhasePlan {
           spent = 0;
           credits[cid] = { day: input.day, startBalance: bal, balance: bal, spent: 0 };
         }
-      } else if (before) credits[cid] = before;
-      levels[cid] = creditLevel(prev?.levels[cid], bal, spent, ap.creditFloor, ap.dailyCreditBudget, now);
+      } else if (keyUsd !== null) {
+        credits[cid] = creditsFromKey(before, keyUsd, input.day, now);
+        spent = credits[cid]!.spent ?? null;
+      } else {
+        if (before) credits[cid] = before;
+        if (ap.capPercent === null && ap.credits !== false && ap.dailyCreditBudget !== null) spendUnread.push(cid);
+      }
+      // Only the budget can be judged from the key's counter; a balance already at its floor stays there until it is read again.
+      levels[cid] = keyUsd !== null && prev?.levels[cid]?.level !== 'L3'
+        ? creditLevel(prev?.levels[cid], Number.POSITIVE_INFINITY, spent, null, ap.dailyCreditBudget, now)
+        : creditLevel(prev?.levels[cid], bal, spent, ap.creditFloor, ap.dailyCreditBudget, now);
       if (levels[cid]!.level === 'L3') floorBreached.push({ resource: cid, why: `credit balance ${bal ?? '?'} ≤ floor ${ap.creditFloor}` });
       // FUEL-BUDGET-ENFORCE: the spend-trend resource of this account — its pace level rides the same ONE state. Samples =
       // the balance history of this day, rebuilt from the ledger's llm-state rows (each row's `at` IS its observation
@@ -217,10 +241,15 @@ export function planFuelPhase(input: FuelPhaseInput): FuelPhasePlan {
         for (const h of input.history ?? []) {
           const hr = h.credits?.[cid];
           const atMs = Date.parse(h.at);
-          if (hr && hr.day === input.day && Number.isFinite(hr.balance) && Number.isFinite(atMs)) daySamples.push({ at: atMs, balance: hr.balance });
+          // Samples of one kind only: balances, or (falling as it is spent) the key's count since midnight.
+          const value = keyUsd !== null ? (hr?.key ? -hr.key.sinceMidnight : null) : hr?.key ? null : hr?.balance;
+          if (hr && hr.day === input.day && typeof value === 'number' && Number.isFinite(value) && Number.isFinite(atMs)) daySamples.push({ at: atMs, balance: value });
         }
         if (bal !== null) daySamples.push({ at: now.getTime(), balance: bal });
+        else if (keyUsd !== null) daySamples.push({ at: now.getTime(), balance: -credits[cid]!.key!.sinceMidnight });
         levels[pid] = paceLevel(prev?.levels[pid], daySamples, ap.dailyCreditBudget, now, gp('fuel_pace_min_window_min') * 60_000, gp('fuel_pace_trend_multiple'));
+        const clears = paceClearsAt(daySamples, ap.dailyCreditBudget, gp('fuel_pace_min_window_min') * 60_000, gp('fuel_pace_trend_multiple'));
+        if (clears !== null) paceClears[id] = clears;
       }
     }
   }
@@ -245,7 +274,7 @@ export function planFuelPhase(input: FuelPhaseInput): FuelPhasePlan {
   for (const [id, row] of Object.entries(levels)) {
     const was = prev?.levels[id]?.level ?? 'L0';
     if (row.level !== was) transitions.push({ kind: 'level', target: id, from: was, to: row.level, why: id.endsWith(':credits')
-      ? `credit balance ${credits[id]?.balance ?? '?'} (spent today ${credits[id]?.spent ?? '?'})`
+      ? credits[id]?.key ? `spent today ${credits[id]!.spent} by the key's own count (balance not readable)` : `credit balance ${credits[id]?.balance ?? '?'} (spent today ${credits[id]?.spent ?? '?'})`
       : `remaining ${row.remainingPercent ?? '?'}% of the subscription window` });
   }
   if ((prev?.phase ?? 'normal') !== ph.phase) transitions.push({ kind: 'phase', target: 'llm-accounts', from: prev?.phase ?? 'normal', to: ph.phase, why: ph.why });
@@ -256,7 +285,7 @@ export function planFuelPhase(input: FuelPhaseInput): FuelPhasePlan {
     pendingPhase: ph.pending, levels, maintenance: input.maintenance, ...(Object.keys(credits).length ? { credits } : {}) };
   // The day's start balance must be kept (spent = start − now), so a new day / first sighting / top-up is a change too.
   // Every balance change is kept (the next sample's drop is measured against it — no spend may slip between samples).
-  const dayMoved = Object.entries(credits).some(([k, c]) => prev?.credits?.[k]?.day !== c.day || prev.credits[k]!.balance !== c.balance);
+  const dayMoved = Object.entries(credits).some(([k, c]) => prev?.credits?.[k]?.day !== c.day || prev.credits[k]!.balance !== c.balance || prev.credits[k]!.key?.usd !== c.key?.usd);
   const stale = !prev || now.getTime() - Date.parse(prev.at) >= STATE_REFRESH_MS || prev.revision !== input.revision || dayMoved;
-  return { state, changed: transitions.length > 0 || stale, transitions, floorBreached, noFact, windowOrder: subscriptionWindowOrder(pack, levels) };
+  return { state, changed: transitions.length > 0 || stale, transitions, floorBreached, noFact, spendUnread, paceClears, windowOrder: subscriptionWindowOrder(pack, levels) };
 }

@@ -293,6 +293,10 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
   const augmentersByTarget = new Map<string, Set<string>>();
   const augmentedBy = new Map<string, Set<string>>();
   let ignoredDynamic = 0;
+  // UNREAD-IS-NOT-OVERLAP (12-24): main missed a file for an hour (HQ-TICKS-FIT-THEIR-TIME.ts), and every PR cut in that hour was «unread» against all
+  // others. An import that names nothing in either tree ties no two changes together, unless one of the two wrote it: that one stays unread.
+  const peers = files.blobScans && typeChanges ? new Set([...typeChanges].map(normalize)) : undefined;
+  const missing = (file: string): { ignored: true } | { unresolved: true } => peers && !targets.has(file) && !peers.has(file) ? { ignored: true } : { unresolved: true };
   const resolveImport = (file: string, specifier: string): { target?: string; ignored?: true; unresolved?: true } => {
     const pwaAlias = files.receiptScope && file.startsWith('apps/pwa/src/') && specifier.startsWith('@/');
     if (!pwaAlias && !specifier.startsWith('.')) return { ignored: true };
@@ -311,12 +315,12 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
     if (/\.[cm]js$/u.test(base)) {
       const tsSource = base.replace(/\.([cm])js$/u, '.$1ts');
       if (available.has(tsSource)) return { target: tsSource };
-      return fileExists(base) ? { ignored: true } : files.receiptScope ? { ignored: true } : { unresolved: true };
+      return fileExists(base) ? { ignored: true } : files.receiptScope ? { ignored: true } : missing(file);
     }
     const target = importCandidates(base).find((candidate) => available.has(candidate));
     // A missing literal in receipt scope has no edge to any of the existing
     // modified files. The compiler still diagnoses broken imports.
-    return target ? { target } : files.receiptScope ? { ignored: true } : { unresolved: true };
+    return target ? { target } : files.receiptScope ? { ignored: true } : missing(file);
   };
   // TSC-RADIUS: the AST scan of ~18k files took 17–21 s per PR (aws1/aws2 12-04). Real runs (no injected readFile/listFiles) reuse a
   // per-host scan cache keyed by sha1(path ⊕ content) — a PR changes a handful of files, so the rest are hits.

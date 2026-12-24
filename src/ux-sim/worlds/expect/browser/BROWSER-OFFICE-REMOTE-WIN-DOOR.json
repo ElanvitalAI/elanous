@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-OFFICE-REMOTE-WIN-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Remote Windows browser door sealed parts."
+    }
+  }
+}

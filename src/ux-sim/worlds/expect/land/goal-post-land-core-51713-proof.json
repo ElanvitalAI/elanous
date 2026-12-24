@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-51713-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 POST-LAND-CORE-51713",
+      "reason": "Real COS ticks and DSP store read and acknowledgement wiring preserve folded assignment work after budget deferral and failure, and revalidate changed ownership before unclaim."
+    }
+  }
+}

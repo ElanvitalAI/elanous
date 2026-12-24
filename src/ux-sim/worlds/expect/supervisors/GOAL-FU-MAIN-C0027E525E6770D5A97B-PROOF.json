@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-C0027E525E6770D5A97B-PROOF": {
+      "expect": "green",
+      "reason": "The named release-branch test must actually run and pass in an isolated HOME; no repair or mutation is implied.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

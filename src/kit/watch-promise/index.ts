@@ -27,7 +27,7 @@ interface WatchInput {
   until: Date;
 }
 
-interface Observation {
+export interface Observation {
   type: 'observation';
   id: string;
   at: number;

@@ -18,7 +18,7 @@ async function trial(ctx: SimWorldScenarioContext, name: string, replies: string
   const sessions: string[][] = [];
   const host: ChildHarnessHost = {
     git(_cwd, args) {
-      if (args[0] === 'worktree' && args[1] === 'add') mkdirSync(args[4]!, { recursive: true });
+      if (args[0] === 'worktree' && args[1] === 'add') mkdirSync(args.at(-2)!, { recursive: true });
       if (args[0] === 'worktree' && args[1] === 'remove') rmSync(args.at(-1)!, { recursive: true, force: true });
       return args[0] === 'rev-parse' ? 'base0\n' : '';
     },

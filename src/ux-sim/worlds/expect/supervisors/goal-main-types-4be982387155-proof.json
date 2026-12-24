@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-4BE982387155-PROOF": {
+      "expect": "green",
+      "reason": "The real doctor and judge paths run, and both repaired modules pass focused type diagnostics.",
+      "greenSince": "MAIN-TYPES-4BE982387155"
+    }
+  }
+}

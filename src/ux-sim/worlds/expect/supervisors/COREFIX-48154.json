@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48154": {
+      "expect": "green",
+      "greenSince": "2026-12-24 COREFIX-48154",
+      "reason": "Live dispatch prioritizes all explicitly cited active PRs, not only SHA-bound evidence."
+    }
+  }
+}

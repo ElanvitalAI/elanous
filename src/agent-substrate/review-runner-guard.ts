@@ -22,7 +22,7 @@ import {
 import { join } from 'node:path';
 
 export type RunResult = { status: number | null; stdout: string; stderr: string };
-export type GitRunner = (args: string[]) => RunResult;
+export type GitRunner = (args: string[], env?: NodeJS.ProcessEnv) => RunResult;
 export type GhRunner = (args: string[]) => RunResult;
 
 const OID = /^[0-9a-f]{40}$/i;

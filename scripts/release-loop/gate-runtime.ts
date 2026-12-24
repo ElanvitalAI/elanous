@@ -4243,7 +4243,8 @@ export function contractSelectOptInLogFields(
 export async function judgeGate(opts: GateOptions, runner?: GateRunner,
   imageProbe: typeof preflightGateImageDigest = preflightGateImageDigest,
   identityProbe: typeof preflightGateExecutionIdentity = preflightGateExecutionIdentity,
-  syncImages: typeof syncPoolImages = syncPoolImages): Promise<GateResult> {
+  syncImages: typeof syncPoolImages = syncPoolImages,
+  baseImageProbe: typeof preflightGateBaseImageDigest = preflightGateBaseImageDigest): Promise<GateResult> {
   const needsDefaultCutSnapshot = runner === undefined;
   const runnerFactory = (opts as GateOptions & { gateRunnerFactoryForTest?: typeof createGateRunner }).gateRunnerFactoryForTest ?? createGateRunner;
   const gateToolsForTest = (opts as GateOptions & { gateToolsForTest?: GateTools }).gateToolsForTest;
@@ -4441,7 +4442,7 @@ export async function judgeGate(opts: GateOptions, runner?: GateRunner,
       const selected = memberSpecs.filter((member) => resolution.eligiblePools.includes(member.context));
       if (!selected.length) throw new Error('gate image pin refused: no eligible pool');
       const selectedPool = selected.map((member) => member.spec).join(',');
-      const labeledDependencyDigest = preflightGateBaseImageDigest(selectedPool, opts.commit, resolution.digest);
+      const labeledDependencyDigest = baseImageProbe(selectedPool, opts.commit, resolution.digest);
       // The exact pinned image must report the same dependency identity at runtime before it can authorize reuse.
       const probedIdentity = labeledDependencyDigest
         ? preflightGateExecutionIdentity(selectedPool, process.env, imageTagCommit, resolution.digest) : null;

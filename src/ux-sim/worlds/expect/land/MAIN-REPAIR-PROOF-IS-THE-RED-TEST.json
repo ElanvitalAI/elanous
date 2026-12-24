@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/MAIN-REPAIR-PROVEN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A red test measured red on main and green on the PR stands for the new scene."
+    },
+    "land/MAIN-REPAIR-NOT-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A skipped test is no proof."
+    },
+    "land/MAIN-REPAIR-TEST-CHANGED": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A changed test is read as before."
+    },
+    "land/MAIN-REPAIR-NO-TEST-NAME": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "No test name: the new scene is still asked for."
+    },
+    "land/MAIN-REPAIR-GREEN-ON-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A test that was not red on main proves no repair."
+    }
+  }
+}

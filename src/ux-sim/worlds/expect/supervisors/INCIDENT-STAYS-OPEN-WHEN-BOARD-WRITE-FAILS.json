@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INCIDENT-STAYS-OPEN-WHEN-BOARD-WRITE-FAILS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The real sweep preserves incidents on failed board writes and closes after a successful retry."
+    }
+  }
+}

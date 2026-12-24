@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/WAKEUP-CANCEL-SURVIVES-A-CRASH":{"expect":"green","greenSince":"2026-12-24 SC-2704","reason":"The ScheduleWakeup host door preserves file and registry across an interrupted nested transaction and ordinary cancellation."}}}

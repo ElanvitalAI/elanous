@@ -23,6 +23,7 @@ reasons:
   - { code: work-left, act: continue, step: [work], match: 'gave up with work left|the body ended blocked: ' }
   - { code: no-change, act: continue, step: [work], match: '^no new commit' }
   - { code: condition-wrong, act: author, step: [check], max_same: 1, match: '^condition-wrong: ' }
+  - { code: proof-easier, act: continue, step: [check], max_same: 1, match: '^easier: ' }
   - { code: line-open, act: continue, step: [check], match: '^conditions: ' }
   - { code: self-check, act: continue, step: [check], match: '^self-check: ' }
   - { code: peer-unknown, act: collect, step: [push, pr], match: 'shipment-peer-mismatch' }
@@ -32,7 +33,7 @@ reasons:
   - { code: type-error, act: body, step: [push], match: 'error TS\d+' }
   - { code: test-red, act: body, step: [push], match: '^\(fail\)|timed out after \d+' }
   - { code: base-not-on-origin, act: prepare, step: [pr], match: 'draft PR .*base ' }
-  - { code: no-evidence, act: evidence, step: [pick, work], max_same: 1, match: '(details|record|evidence)[^\n]{0,120}(missing|not present|absent)' }
+  - { code: no-evidence, act: evidence, step: [pick, work], max_same: 1, match: 'no[- ]evidence|(details|record|evidence)[^\n]{0,120}(missing|not present|absent)|does not say what went wrong' }
   - { code: no-seat, act: seat, step: [place], match: 'no room|no (remote )?slot|saturated' }
   - { code: brain-unfit, act: seat, step: [place, start], match: 'incompatible-provider|fake-llm|no brain' }
   - { code: folder, act: prepare, step: [prepare], match: 'File exists|must be run in a work tree|could not move to origin/main|unrelated histories|could not lock' }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-52038": {
+      "expect": "green",
+      "greenSince": "COREFIX-52038",
+      "reason": "Repeated quantized observations of a failed host treatment keep one incident."
+    }
+  }
+}

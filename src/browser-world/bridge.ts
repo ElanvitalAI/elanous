@@ -1,3 +1,4 @@
+import { browserFilesPolicy } from '../browser-shared/browser-files-policy.js';
 // ELANOUS-BROWSER-WORLD-BRIDGE — «one window = one world»: from the page the person is on (desktop built-in browser · the
 // Elanous side panel in their own Chrome/Edge/Whale) a world verb calls Elanous back — memory recall, HWP/sheet documents, a
 // command, «build this», an Elan — with the page as its input. The result comes back beside the page and into the chat, and the
@@ -12,6 +13,10 @@
 // needs-consent / a pending step card the person answers anywhere; an unavailable daemon says how to start it.
 
 import { reportKrSiteFriction } from './kr-site-friction.js';
+import { randomUUID } from 'node:crypto';
+import type { BrowserPendingClick } from '../browser-shared/browser-pending-click.js';
+import { browserApprovalWords, BROWSER_CHAT_APPROVAL_TIMEOUT_MS } from '../browser-shared/browser-approval-words.js';
+import type { BrowserApprovalReply } from '../browser-shared/browser-approval-proof.js';
 import type { CursorStatus, CursorTarget } from '../browser-shared/browser-agent-cursor.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -82,7 +87,16 @@ export type WorldOutcome =
   | { status: 'needs-consent'; text: string; question: { message: string; detail: string; always: boolean } }
   | { status: 'waiting'; text: string; card: StepCard; view: StepCardView; receipt: StepReceipt };
 
+export type BrowserConfirmation = {
+  cardId: string;
+  text: string;
+  buttons?: StepCardView['buttons'];
+  transport?: { ticket: string; expiresAt: string; locale: string; digest: string; browserConfirmation: BrowserPendingClick['summary'] };
+};
+
 export class WorldBridge {
+  private readonly browserPending = new Map<string, { cardId: string; pending: BrowserPendingClick; locale: string; timer: ReturnType<typeof setTimeout>; used: boolean; controller: AbortController;
+    verify: (reply: BrowserApprovalReply, proof: string) => boolean | Promise<boolean> }>();
   readonly ledger: StepLedger;
   private readonly now: () => Date;
   private readonly log: (line: string) => void;
@@ -165,6 +179,9 @@ export class WorldBridge {
 
   /** Answer a step card from any surface: approve runs the step here; decline records it. */
   async decide(cardId: string, answer: 'approve' | 'decline', via: string): Promise<WorldOutcome> {
+    // A ledger write, model call or other surface cannot turn a chat card into a click.
+    const held = this.ledger.card(cardId);
+    if (held?.chatBrowserAction) return this.refuse({ verb: held.verb, ctx: held.ctx }, browserApprovalWords('An approval button in the chat is required. Nothing was clicked.', held.approvalLocale), 'chat-approval-required');
     const res = this.ledger.answerCard(cardId, answer, via);
     const card = this.ledger.card(cardId);
     const ctx = card?.ctx ?? { url: '', title: '' };
@@ -192,22 +209,86 @@ export class WorldBridge {
     return out;
   }
 
-  requestBrowserConfirmation(action: 'click' | 'type', selector: string, target: CursorTarget, page: Pick<PageContext, 'url' | 'title'>) {
+  requestBrowserConfirmation(action: 'click' | 'type', selector: string, target: CursorTarget, page: Pick<PageContext, 'url' | 'title'>, reason?: string,
+    continuation?: { pending: BrowserPendingClick; locale: string; verify: (reply: BrowserApprovalReply, proof: string) => boolean | Promise<boolean> }): BrowserConfirmation {
     const verb = action === 'click' ? 'click' : 'submit';
     const card = this.ledger.raiseCard({
-      surface: this.o.surface, verb, manualBrowserAction: true,
-      question: 'Do you want to complete this action in the browser?',
-      detail: `${verb} · ${target.label || selector}`.slice(0, this.o.policy.receipts.inputChars),
+      surface: this.o.surface, verb, ...(continuation ? { chatBrowserAction: true as const, approvalLocale: continuation.locale } : { manualBrowserAction: true as const }),
+      question: continuation ? browserApprovalWords('Run this action?', continuation.locale) : reason ? `Do you want to complete this action in the browser?\n${reason}` : 'Do you want to complete this action in the browser?',
+      detail: continuation ? `${continuation.pending.summary.site} · ${continuation.pending.summary.button}${continuation.pending.summary.credit ? ` · ${continuation.pending.summary.credit.price ?? browserApprovalWords('The price is not shown', continuation.locale)}` : ''}` : `${verb} · ${target.label || selector}`.slice(0, this.o.policy.receipts.inputChars),
       ...page, ctx: { ...page, input: selector },
-    });
+    }, continuation?.pending.summary.kind?.startsWith('file-') ? browserFilesPolicy.approvalTimeoutMs : continuation?.pending.summary.kind === 'saved-sign-in' ? BROWSER_CHAT_APPROVAL_TIMEOUT_MS : undefined);
+    if (continuation) {
+      const ticket = randomUUID();
+      const controller = new AbortController();
+      const timer = setTimeout(() => {
+        controller.abort();
+        this.browserPending.delete(ticket);
+        void continuation.pending.dispose();
+      }, Math.max(0, Date.parse(card.expiresAt) - this.now().getTime()));
+      timer.unref?.();
+      this.browserPending.set(ticket, { ...continuation, cardId: card.id, timer, controller, used: false });
+      return { cardId: card.id, text: browserApprovalWords('The approval card is in this chat. Use its button to continue.', continuation.locale),
+        // Consumed by the daemon runtime, removed before any model-visible result.
+        transport: { ticket, expiresAt: card.expiresAt, locale: continuation.locale, digest: continuation.pending.digest, browserConfirmation: continuation.pending.summary } };
+    }
     return { cardId: card.id, ...stepCardView(card) };
   }
 
+  /** Internal reply transport; deliberately absent from world verbs and the model tool catalog. */
+  async answerBrowserConfirmation(ticket: string, decision: string, proof = ''): Promise<Record<string, unknown>> {
+    const held = this.browserPending.get(ticket);
+    if (!held) return { ok: false, code: 'card-closed', output: 'This approval is closed. Nothing was clicked.' };
+    if ((decision === 'allow-once' || (decision === 'allow-always' && held.pending.summary.kind === 'saved-sign-in')) && !await Promise.resolve().then(() => held.verify({ ticket, decision, digest: held.pending.digest,
+      expiresAt: this.ledger.card(held.cardId)?.expiresAt ?? '' }, proof)).catch(() => false)) {
+      return { ok: false, code: 'approval-unverified', output: browserApprovalWords('The approval reply could not be verified. Nothing was clicked. Ask again.', held.locale) };
+    }
+    if (decision !== 'allow-once' && !(decision === 'allow-always' && held.pending.summary.kind === 'saved-sign-in')) held.controller.abort();
+    if (held.used) return { ok: false, code: 'card-closed', output: browserApprovalWords('This approval is closed. Nothing was clicked.', held.locale) };
+    held.used = true; // consume before the first await, but let Stop abort an in-flight recheck
+    const words = (s: string) => browserApprovalWords(s, held.locale);
+    const fileTransfer = held.pending.summary.kind?.startsWith('file-') === true;
+    const closed = (code: string, text: string) => ({ ok: false, code, output: words(fileTransfer ? 'No file was transferred.' : text) });
+    const card = this.ledger.card(held.cardId);
+    try {
+      if (!card || card.status !== 'pending' || Date.parse(card.expiresAt) <= this.now().getTime()) return closed('approval-expired', 'The approval expired. Nothing was clicked.');
+      const allowed = decision === 'allow-once' || (decision === 'allow-always' && held.pending.summary.kind === 'saved-sign-in');
+      const answered = this.ledger.answerCard(card.id, allowed ? 'approve' : 'decline', 'chat-permission');
+      if (!answered.ok) return closed('card-closed', 'This approval is closed. Nothing was clicked.');
+      if (!allowed) return closed(decision === 'timeout' ? 'approval-expired' : 'approval-denied', decision === 'timeout'
+        ? 'The approval expired. Nothing was clicked.' : decision === 'cancelled' ? 'The action was stopped. Nothing was clicked.' : 'The action was declined. Nothing was clicked.');
+      if (fileTransfer) clearTimeout(held.timer); // Approval expiry ends the question; an approved file has its separate transfer deadline.
+      const result = await held.pending.run(held.controller.signal, decision);
+      if (result.ok !== true) {
+        if (fileTransfer) return { ...result, output: words(typeof result.output === 'string' ? result.output : 'No file was transferred.') };
+        const text = result.code === 'approval-result-unknown' ? 'The click result could not be received. Check the page before asking again; do not repeat this click.'
+          : result.handoff ? 'The person has this page now. Nothing was clicked.'
+          : result.change === 'page' ? 'The page changed. Nothing was clicked. Ask again.'
+          : result.change === 'button' ? 'The button changed. Nothing was clicked. Ask again.'
+          : result.change === 'fields' ? 'The fields changed. Nothing was clicked. Ask again.'
+          : 'The page, button or fields changed. Nothing was clicked. Ask again.';
+        return { ...result, output: words(text) };
+      }
+      try {
+        this.recordAction({ action: card.verb, url: String(result.url ?? card.url), title: String(result.title ?? card.title), approvalLocale: held.locale,
+          input: '', ok: true, result: words('Completed through chat permission'), ms: 0 });
+      } catch { result.auditFailed = true; } // the click already happened; never claim it did not
+      return result;
+    } catch {
+      return closed('approval-cancelled', 'The action could not be verified. Nothing was clicked.');
+    } finally {
+      clearTimeout(held.timer);
+      this.browserPending.delete(ticket);
+      await held.pending.dispose();
+    }
+  }
+
   /** A plain browser action (open · click · type · snapshot · screenshot · navigate · …) → one receipt. */
-  recordAction(a: { action: string; url: string; title: string; input?: string; ok: boolean; code?: string; result: string; ms: number; shotPng?: string; cursorPoint?: { x: number; y: number }; cursor?: CursorStatus; card?: string; run?: string; actorId?: string }): StepReceipt {
+  recordAction(a: { action: string; url: string; title: string; input?: string; ok: boolean; code?: string; result: string; ms: number; shotPng?: string; cursorPoint?: { x: number; y: number }; cursor?: CursorStatus; card?: string; run?: string; actorId?: string; approvalLocale?: string }): StepReceipt {
     const kind = a.action === 'snapshot' || a.action === 'screenshot' || a.action === 'tabs' || a.action === 'state' ? 'read' : 'act';
     return this.ledger.record({
       surface: this.o.surface, kind, action: a.action, url: a.url, title: a.title, input: a.input ?? '',
+      ...(a.approvalLocale ? { approvalLocale: a.approvalLocale } : {}),
       ...(a.actorId && a.run ? { actorId: a.actorId, run: a.run } : {}),
       status: a.card ? 'waiting' : a.ok ? 'ok' : a.code === 'refused' || a.code === 'not-shared' || a.code === 'human-space' ? 'refused' : 'failed',
       result: a.result, cursorPoint: a.cursorPoint, ...(a.cursor ? { cursor: a.cursor } : {}), ...(a.card ? { card: a.card } : {}), ...(a.code ? { code: a.code } : {}), ms: a.ms, ...(a.shotPng ? { shotPng: a.shotPng } : {}),

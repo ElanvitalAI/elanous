@@ -865,7 +865,9 @@ export class FirstRunSetup {
   }
 
   private stepView(id: StepId): StepView {
-    const name = id === 'kit' ? this.kitName(!!this.nativeInstall) : { label: STEP_LABEL[id] };
+    // an update of a program that already runs on Windows itself touches no WSL, so the step must not say WSL either
+    const updatesWindows = !this.addWsl && !!this.bin && this.bin !== 'wsl';
+    const name = id === 'kit' ? this.kitName(!!this.nativeInstall || updatesWindows) : { label: STEP_LABEL[id] };
     return { id, ...name, status: 'pending', etaSec: this.policy.etaSec[id] };
   }
 
@@ -1273,7 +1275,7 @@ export class FirstRunSetup {
   /** The marker still routes runCli to native here. doctor owns planning and application,
    *  including the separate Git result. Never request sudo, WSL or a service restart. */
   private async nativeDoctor(): Promise<string | undefined> {
-    this.set('kit', { detail: this.additionText.checking, progress: undefined });
+    this.set('kit', { detail: this.additionText.checking }); // the bar keeps the install's place: this is its last part, not a new start
     const failed = new Set<string>();
     try {
       const result = await this.cli(this.requireBin(), ['doctor', '--fix', '--yes', '--json'], {
@@ -1302,7 +1304,7 @@ export class FirstRunSetup {
    *  true only for a parsed result whose `complete` is true. A failure, timeout or unreadable result is one log line (never raw
    *  output) and false — the app still opens and the next start tries again. */
   private async nativeDoctorUpgrade(): Promise<boolean> {
-    this.set('kit', { detail: this.additionText.upgrading, progress: undefined });
+    this.set('kit', { detail: this.additionText.upgrading });
     try {
       const result = await this.cli(this.requireBin(), ['doctor', '--upgrade', '--json'], {
         timeoutMs: this.policy.windowsKit.timeoutMs,
@@ -1439,7 +1441,7 @@ export class FirstRunSetup {
   private async runWindowsKit(native?: Pick<NativeHost, 'install'>): Promise<{ detail?: string; skipped?: boolean }> {
     const runKit = native ? (run: KitRun) => native.install(run, []) : this.deps.runKit;
     if (!runKit) throw new Error('The Windows setup kit is not available in this build.');
-    const first = native ? this.windowsText.install : this.kitMode === 'elevate' ? 'Windows asks once for permission to install WSL…'
+    const first = native || this.step('kit').mode === 'native' ? this.windowsText.install : this.kitMode === 'elevate' ? 'Windows asks once for permission to install WSL…'
       : this.kitMode === 'attach' ? 'Continuing after the restart…' : 'Setting up Ubuntu and Elanous…';
     const cliPackage = await this.kitCliPackage();
     // Raising an installed CLI: only to the app's own release — never a whole kit run for «latest».

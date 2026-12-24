@@ -1,16 +1,19 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { batchSlots, liveBatchHost, loadFleetBatchPolicy, placeRemoteBatch, type BatchHost, type FleetBatchPolicy } from '../worker/fleet-batch.js';
 import { liveFleetIdentity, sameFleetHost, type FleetHqIdentity } from '../worker/fleet-hq.js';
 import { liveWorkerCensus } from '../worker/census.js';
 import type { WorkerFleet } from '../worker/fleet.js';
+import type { AskedRow } from '../execution-loop/launch-gate.js';
 import type { RunLedgerEntry } from '../self-implement/run-ledger.js';
 
 export async function submitAskFleet(input: {
   fleet: Pick<WorkerFleet, 'spawn'>; runId: string; goal: string; host: string; why: string;
-  base?: string; seat?: string; correlation?: string; append: (entry: RunLedgerEntry) => void;
+  base?: string; seat?: string; correlation?: string; requestId?: string; terms?: import('../kit/fleet-conductor/ask-terms.js').AskTerms | null; append: (entry: RunLedgerEntry) => void;
 }) {
   const result = await input.fleet.spawn({ target: 'child-harness', owner: input.seat ?? 'harness-ask', goal: input.goal,
-    params: { askRunId: input.runId, askHost: input.host, ...(input.base !== undefined ? { base: input.base } : {}),
-      ...(input.seat !== undefined ? { seat: input.seat } : {}), ...(input.correlation !== undefined ? { correlation: input.correlation } : {}) } });
+    params: { askRunId: input.runId, askHost: input.host, ...(input.terms ? { terms: input.terms } : {}), ...(input.base !== undefined ? { base: input.base } : {}),
+      ...(input.seat !== undefined ? { seat: input.seat } : {}), ...(input.correlation !== undefined ? { correlation: input.correlation } : {}), ...(input.requestId !== undefined ? { requestId: input.requestId } : {}) } });
   input.append({ runId: input.runId, event: result.ok ? 'fleet-submitted' : 'fleet-refused',
     data: { substrate: 'fleet', host: input.host, hostStatus: 'planned', why: input.why,
       ...(input.correlation !== undefined ? { correlation: input.correlation } : {}),
@@ -32,9 +35,8 @@ export interface AskFleetPlanInput {
   readonly hqHost: string | null;
   readonly byHost: Readonly<Record<string, { readonly idle: number; readonly working: number }>>;
   readonly policy: FleetBatchPolicy;
-  /** The only hosts the fleet conductor places an ask goal on: its placement-purpose hosts minus preemptible ones (the same facts
-   *  `nodePlace` reads). A census host outside this set is never planned — `nodePlace` would refuse it; an empty set refuses every
-   *  host. null = the facts could not be read (no filter; `nodePlace` still refuses an unplaceable host with a run-ledger row). */
+  /** The only hosts the fleet conductor places an ask goal on: its placement-purpose hosts spots included. The named host is the
+   *  likely one, no tie: `nodePlace` takes whichever has room first. An empty set refuses every host. null = the facts could not be read (no filter). */
   readonly routable?: ReadonlySet<string> | null;
 }
 
@@ -54,7 +56,7 @@ export async function liveAskFleetPlan(requested: 'local' | 'pod' | 'fleet'): Pr
   return planAskFleet({ ...common, byHost, routable: liveConductorRoutableHosts() });
 }
 
-/** The conductor's placement hosts (resource-facts route purpose) minus preemptible ones · null = the facts could not be read. */
+/** The conductor's placement hosts (resource-facts route purpose) · null = the facts could not be read. */
 export function liveConductorRoutableHosts(): ReadonlySet<string> | null {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -63,9 +65,7 @@ export function liveConductorRoutableHosts(): ReadonlySet<string> | null {
     const { loadFleetConductorPolicy } = require('../kit/fleet-conductor/graph-nodes.js') as typeof import('../kit/fleet-conductor/graph-nodes.js');
     const purpose = loadFleetConductorPolicy().placement.purpose;
     // an empty list is a fact (the conductor places nowhere → the plan refuses), not «unknown»; only a failed read is null
-    const placeable = rf.isRoutePurpose(purpose) ? rf.hostsFor(purpose).map(shortName) : [];
-    const spot = new Set(rf.resourceFacts().hosts.filter(h => h.preemptible === true).map(h => shortName(h.host)));
-    return new Set(placeable.filter(h => !spot.has(h)));
+    return new Set(rf.isRoutePurpose(purpose) ? rf.hostsFor(purpose).map(shortName) : []);
   } catch { return null; }
 }
 const shortName = (host: string): string => host.trim().toLowerCase().split('.')[0]!;
@@ -81,7 +81,20 @@ export function planAskFleet(input: AskFleetPlanInput): AskFleetPlan {
     && (!input.routable || input.routable.has(short(name)))));
   const placement = placeRemoteBatch(short(input.host.hostname), input.host.hostname, remoteHosts);
   const reason = overflow ? `HQ ${slots.limitedBy}: 0 slots` : 'explicit fleet';
+  // The census only guesses who is idle. A server the conductor places on is enough to stand in the line for, also when the census has no name.
+  const open = placement.mode === 'placed' ? undefined : [...input.routable ?? []].find(h => ![input.host.hostname, input.hqHost ?? ''].some(x => short(x) === short(h)));
+  if (open) return { substrate: 'fleet', host: open, why: `${reason} · ${open} takes fleet work (the worker census names nobody)` };
   if (placement.mode !== 'placed') return { substrate: 'fleet', host: null,
-    why: `${reason} · ${overflow && placement.mode === 'refused' ? placement.reason : (input.routable ? 'worker census names no conductor-routable non-preemptible host' : 'worker census names no other host')} · check worker census and retry` };
+    why: `${reason} · ${overflow && placement.mode === 'refused' ? placement.reason : (input.routable ? 'worker census names no conductor-routable host' : 'worker census names no other host')} · check worker census and retry` };
   return { substrate: 'fleet', host: placement.host, why: overflow ? `${reason} · ${placement.reason}` : `${reason} · remote candidate ${placement.host} (worker census)` };
+}
+
+/** The fleet's rows of one request. The goal's own `batch` is taken off when a body gives it back (12-24: 24 of 99 failed goals without a batch
+ *  had one), so the batches are asked too, and the servers a goal was tried on. An unreadable ledger throws: the door then keeps its refusal. */
+export function askedRowsOf(dir: string, requestId: string): AskedRow[] {
+  const l = JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')) as { goals: Record<string, { status: string; requestId?: string; batch?: string; pr?: number | null; attempts?: number; triedHosts?: string[] }>;
+    batches: Record<string, { goals: string[]; state: string }> };
+  const ran = new Set(Object.values(l.batches).filter(b => b.state !== 'refused').flatMap(b => b.goals));
+  return Object.entries(l.goals).filter(([, g]) => g.requestId === requestId)
+    .map(([id, g]) => ({ status: g.status, started: ran.has(id) || !!g.batch || (g.attempts ?? 0) > 0 || (g.triedHosts?.length ?? 0) > 0, pr: g.pr ?? null }));
 }

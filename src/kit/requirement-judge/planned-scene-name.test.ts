@@ -25,7 +25,7 @@ test('a registered, ambiguous, absent, longer, existing or foreign name stays as
 
 test('the shipped scene fills the device slot only while the planned world is on main', () => {
   const c = bindPlannedScenes(contract('supervisors/A'), 'A', ...worlds({ fleet: ['A'] }));
-  const evidence = { passedProofs: new Set(['sim:fleet/A', 'synthetic:eln sim run fleet/A --cell A']), reviewCoreClear: true, securityClear: true };
+  const evidence = { passedProofs: new Set(['sim:fleet/A', 'synthetic:eln sim run fleet/A --cell A']), passedSceneRows: new Set(['C1', 'E1', 'U1']), reviewCoreClear: true, securityClear: true };
   expect(settledFromContract(c, { ...evidence, deviceRegistered: true }).missing).toEqual([]);
   expect(settledFromContract(c, { ...evidence, deviceRegistered: false }).missing).toEqual(['sim']);
   expect(settledFromContract(contract('fleet/A'), { ...evidence, deviceRegistered: true }).missing).toEqual(['sim']);

@@ -2,7 +2,7 @@
 import { lstatSync, readFileSync, realpathSync, readdirSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, relative, resolve, sep } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { graphDocument } from '../graph-v2/graph-document.js';
 import { knowhowField, parseKnowhowDoc, type KnowhowCard } from '../kit/knowhow/index.js';
 
 export const KNOWHOW_PACK_MAX_BYTES = 4096;
@@ -45,9 +45,9 @@ function yamlFiles(root: string): string[] {
   } catch { return []; }
 }
 
-function yamlObject(text: string): Record<string, unknown> | null {
+function yamlObject(text: string, file: string): Record<string, unknown> | null {
   try {
-    const value: unknown = parseYaml(text);
+    const value: unknown = graphDocument(text, file, { justToShow: true });
     return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
   } catch { return null; }
 }
@@ -71,7 +71,7 @@ function startupSections(repo: string, goal: string, options?: StartupBlueprintO
   for (const path of yamlFiles(join(root, 'graphs/units'))) {
     const file = safeRepositoryFile(root, path);
     if (!file) continue;
-    const doc = yamlObject(file.text);
+    const doc = yamlObject(file.text, path);
     if (typeof doc?.graph_id !== 'string') continue;
     unitById.set(doc.graph_id, { relativePath: file.relativePath, bytes: file.bytes, raw: file.text, doc });
   }
@@ -87,7 +87,7 @@ function startupSections(repo: string, goal: string, options?: StartupBlueprintO
   for (const path of graphFiles) {
     const file = safeRepositoryFile(root, path);
     if (!file) continue;
-    const rootDoc = yamlObject(file.text);
+    const rootDoc = yamlObject(file.text, path);
     if (!rootDoc || typeof rootDoc.graph_id !== 'string' || !Array.isArray(rootDoc.nodes)) continue;
     const visit = (doc: Record<string, unknown>, chainIds: string[], chainPaths: string[], calls: string[], ancestors: string[]): void => {
       if (chainIds.length > 5) return;

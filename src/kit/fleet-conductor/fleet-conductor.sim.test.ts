@@ -268,9 +268,7 @@ describe('fleet scene FLEET-CONDUCTOR-BOARD-LAUNCH', () => {
 
 describe('fleet scene FLEET-YIELD-CAPACITY-MIX', () => {
   test('pure verbs: feature want · mixed batch · room why · capacity ask · merged verdict', () => {
-    expect(featureWant({ deficit: 15, hostSlots: [6, 6, 6], queuedFeatures: 7 }, policy)).toBe(2);
-    expect(featureWant({ deficit: 0, hostSlots: [6, 6, 6], queuedFeatures: 0 }, policy)).toBe(0);
-    expect(featureWant({ deficit: null, hostSlots: [6, 6, 6], queuedFeatures: 0 }, policy)).toBe(0);
+    expect(featureWant({ hostSlots: [6, 6, 6], queuedFeatures: 7 }, policy)).toBe(2);
     expect(mixBatch(['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'f1'], 6, x => x.startsWith('f'), policy)).toEqual(['r1', 'r2', 'r3', 'r4', 'r5', 'f1']);
     expect(mixBatch(['r1', 'r2'], 6, x => x.startsWith('f'), policy)).toEqual(['r1', 'r2']);
     expect(roomWhy({ hosts: [], busy: [], queued: 0, room: 0 }, policy, new Date('2026-12-04T13:00:00Z'))).toBe('no host for ta-launch in the resource facts · waiting 0 goals');

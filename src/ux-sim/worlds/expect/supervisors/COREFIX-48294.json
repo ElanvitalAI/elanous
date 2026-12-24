@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48294": {
+      "expect": "green",
+      "reason": "The release waits for rail, requests remain distinct, and admission checks current desired.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

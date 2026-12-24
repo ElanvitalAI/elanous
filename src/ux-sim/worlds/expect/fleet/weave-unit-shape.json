@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-UNIT-SHAPE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A called Weave unit is shaped only at its declared points."
+    }
+  }
+}

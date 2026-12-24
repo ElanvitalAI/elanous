@@ -43,14 +43,19 @@ export function validCheapReceipt(job: Job): boolean {
 }
 
 const valid = validCheapReceipt;
+/** The whole answer of this check is that the head does not join its main: nothing of the change was measured. */
+export const cheapConflict = (job: Job): boolean => { try { return JSON.stringify((JSON.parse(readFileSync(job.result!.receiptPath!, 'utf8')) as { failures?: unknown }).failures) === '["merge conflict"]'; } catch { return false; } };
 
 /** The newest measured cheap-check row of this exact PR head (and exact main when given). An infra failure measures nothing and never hides an older row. */
-export function headVerdict(store: DeskStore, pr: number, head: string, main?: string | null): 'green' | 'red' | 'none' {
-  const row = store.list('cheap-check-').filter(j => j.kind === 'cheap-check' && j.status === 'done'
-    && j.params.pr === String(pr) && j.params.head === head
+export function headRow(jobs: readonly Job[], pr: number, /** 12 hex digits or more */ head: string, main?: string | null): Job | undefined {
+  return jobs.filter(j => j.kind === 'cheap-check' && j.status === 'done'
+    && j.params.pr === String(pr) && head.length >= 12 && !!j.params.head?.startsWith(head)
     && (main === undefined || (typeof main === 'string' && j.params.main === main))
     && valid(j))
     .sort((a, b) => (b.endedAt ?? b.updatedAt).localeCompare(a.endedAt ?? a.updatedAt))[0];
+}
+export function headVerdict(store: DeskStore, pr: number, head: string, main?: string | null): 'green' | 'red' | 'none' {
+  const row = headRow(store.list('cheap-check-'), pr, head, main);
   return !row ? 'none' : row.result?.rc === 0 ? 'green' : 'red';
 }
 
@@ -79,13 +84,21 @@ export function slowHosts(newest: readonly Job[], own: readonly Job[], now: numb
   return [...new Set([...slow, ...own.filter(timedOut).flatMap(j => j.host ? [j.host] : [])])].sort();
 }
 
+/** Every door that asks for a check says where it should not go: on 12-24 the desk's own question said nothing, and 44 of the 45 checks it sent to one server
+ *  went there while more than half of them ran out of time. `all` = the desk's cheap-check jobs, `own` = the ones of this head. */
+export function leaveSlow(all: readonly Job[], own: readonly Job[], now: number): Record<string, string> {
+  const slow = slowHosts([...all].sort((a, b) => b.queuedAt.localeCompare(a.queuedAt)), own, now).join(',');
+  return slow ? { avoid_hosts: slow, avoid_reason: CHEAP_TIMED_OUT } : {};
+}
+
 // Keep main in the execution key. Only validated evidence can cross a main boundary.
 export function cheapChecks(store: DeskStore, kinds: JobKinds, main: string,
-  cars: readonly Car[], now: number, carry?: Pick<Parameters<typeof carryReceipt>[0], 'repo' | 'stateRoot'> & { maxAgeMs: number; /** a GREEN younger than this carries over a ratchet main gained: the caller measures the ratchets itself */ newRatchetMs?: number }): CheckResult {
-  const prior = carry ? store.list('cheap-check-').filter(j => j.kind === 'cheap-check')
-    .sort((a, b) => b.queuedAt.localeCompare(a.queuedAt)) : [];
+  cars: readonly Car[], now: number, carry?: Pick<Parameters<typeof carryReceipt>[0], 'repo' | 'stateRoot'> & { maxAgeMs: number; /** one PR that lands alone (READS-AFTER-LANDING) */ readsLater?: boolean; /** a GREEN younger than this carries over a ratchet main gained: the caller measures the ratchets itself */ newRatchetMs?: number; /** how long the check of a ratchet main gained may keep a car that lands alone, and how many checks may wait before it */ gained?: { waitMs: number; waitingMax: number }; /** MEASURED-BEFORE-IT-BOARDS: the check goes before the others in the line */ front?: boolean; /** false = none is asked for now, and `waiting` names no job */ mayAsk?: () => boolean }): CheckResult {
+  const all = store.list('cheap-check-').filter(j => j.kind === 'cheap-check').sort((a, b) => b.queuedAt.localeCompare(a.queuedAt)), prior = carry ? all : [];
   const carriedFrom: Record<number, string> = {}, overRatchet: number[] = [];
-  const jobs = cars.map(car => {
+  const notAsked: Record<string, string> = {};
+  const deskGreen: NonNullable<CheckResult['deskGreen']> = {};
+  const jobs = cars.flatMap(car => {
     const { pr, head } = car;
     const params = { pr: String(pr), head, main, protocol: 'preland-importers-v1' };
     const ask: { kind: string; by: string; params: Record<string, string> } = { kind: 'cheap-check', by: 'land-train', params };
@@ -93,11 +106,21 @@ export function cheapChecks(store: DeskStore, kinds: JobKinds, main: string,
       && j.key === launchKey(kinds.kinds.get(j.kind)!, j.params));
     const pending = matches.find(j => !TERMINAL.has(j.status));
     // RECEIPT-CARRY-READS: a GREEN whose tests main reached is not carried, but only those tests (and the ratchets) are run again.
-    let again: string[] | undefined;
+    let again: string[] | undefined, gained: string[] | undefined;
+    // NEW-RATCHET-ALONE (DIRECTOR 12-25 02:0x). S: main gains one always-run test. Q: every young GREEN went back for all of them, 11 minutes each: 72 were
+    // measured in 26 hours and 1 was red. A: that file alone runs on the merged tree. No room for it, no answer from it or none in time: it runs after the landing.
+    const small = (green: Job) => matches.filter(j => j.params.only?.startsWith('gained ') && j.queuedAt > (green.endedAt ?? '')).at(0);
+    const noAnswer = (green: Job): boolean => {
+      const job = small(green), g = carry?.gained;
+      if (!carry?.readsLater || !g) return false;
+      if (!job) return all.filter(j => j.status === 'queued' && j.params.front === '1').length >= g.waitingMax;
+      return TERMINAL.has(job.status) ? job.status !== 'done' || !valid(job) : now - Date.parse(job.queuedAt) > g.waitMs;
+    };
     const carries = (green: Job): boolean => {
       const d = carryReceipt({ repo: carry!.repo, stateRoot: carry!.stateRoot, pr, oldHead: head, newHead: head, kind: 'cheap-check',
-        mainRange: { from: green.params.main!, to: main } });
+        readsLater: carry!.readsLater, ratchetsLater: noAnswer(green), mainRange: { from: green.params.main!, to: main } });
       again = d.verdict === 'rerun' ? d.evidence.tests : undefined;
+      gained = again?.length === 0 && d.evidence.ratchetsAlone ? d.evidence.newRatchets : undefined;
       // 12-23 #51113: GREEN, then eight minutes at the desk for one new ratchet that takes three seconds, and main had moved again.
       if (again?.length === 0 && d.evidence.newRatchets?.length && carry!.newRatchetMs !== undefined && now - Date.parse(green.endedAt ?? '') <= carry!.newRatchetMs) { if (!overRatchet.includes(pr)) overRatchet.push(pr); return true; }
       return d.verdict === 'carry';
@@ -109,14 +132,15 @@ export function cheapChecks(store: DeskStore, kinds: JobKinds, main: string,
     // a main range that touches the PR's paths, or an unmeasurable range all fall through to the check as before.
     const measured = matches.filter(j => j.status === 'done' && valid(j))
       .sort((a, b) => (b.endedAt ?? b.updatedAt).localeCompare(a.endedAt ?? a.updatedAt))[0];
-    if (carry && measured?.result?.rc === 0 && measured.params.main && measured.params.main !== main && pending?.status !== 'running'
+    if (carry && measured?.result?.rc === 0 && measured.params.main && measured.params.main !== main && (pending?.status !== 'running' || noAnswer(measured))
       && now - Date.parse(measured.endedAt ?? '') <= carry.maxAgeMs
       && carries(measured)) {
-      if (pending) cancel(store, pending.key, now, undefined, { by: 'land-train', why: `carried: GREEN ${measured.key} on ${measured.params.main.slice(0, 12)} answers main ${main.slice(0, 12)}` });
+      if (pending?.status === 'queued') cancel(store, pending.key, now, undefined, { by: 'land-train', why: `carried: GREEN ${measured.key} on ${measured.params.main.slice(0, 12)} answers main ${main.slice(0, 12)}` });
       carriedFrom[pr] = measured.params.main;
       return measured;
     }
-    if (pending) return pending;
+    if (pending) return pending.status === 'queued' && carry?.front && pending.params.front !== '1' && pending.params.main && (carry.mayAsk?.() ?? true)
+      ? submit(store, kinds, { kind: 'cheap-check', by: 'land-train', params: { ...pending.params, front: '1' } }, now).job : pending;
     // A check that ran out of time answers for its own main only: on a newer main the PR is measured again, once.
     const old = matches.find(j => j.key === car.cheapJob) ?? matches.find(j => j.params.main === main) ?? matches[0];
     if (old && old.key === car.cheapJob && !(timedOut(old) && old.params.main !== main) && (old.status !== 'done' || (old.result?.rc === 1 && valid(old)))) return old;
@@ -126,13 +150,16 @@ export function cheapChecks(store: DeskStore, kinds: JobKinds, main: string,
       carriedFrom[pr] = old.params.main;
       return old;
     }
-    if (again) ask.params = { ...params, only: ['ratchets', ...again].join(' ') };
-    const slow = slowHosts(prior, matches, now).join(',');
-    if (slow) ask.params = { ...ask.params, avoid_hosts: slow, avoid_reason: CHEAP_TIMED_OUT };
+    // A measured one of this very main is read, not asked for.
+    if (carry?.mayAsk && !matches.some(j => j.params.main === main && j.status === 'done' && valid(j)) && !carry.mayAsk()) { notAsked[pr] = ''; return []; }
+    if (again) ask.params = { ...params, only: gained?.length ? ['gained', ...gained].join(' ') : ['ratchets', ...again].join(' ') };
+    if (carry?.front) ask.params = { ...ask.params, front: '1' };
+    ask.params = { ...ask.params, ...leaveSlow(all, all.filter(j => j.params.pr === params.pr && j.params.head === head), now) };
     const { job } = submit(store, kinds, ask, now);
     if (job.status !== 'done' || (job.params.head === head && job.params.pr === params.pr && job.params.main === main && valid(job))) return job;
     return submit(store, kinds, { ...ask, params: { ...ask.params, regate: 'receipt-' + job.attempt } }, now).job;
   });
+  if (Object.keys(notAsked).length) return { verdict: 'unmeasured', detail: 'the desk is full', waiting: notAsked };
   const pending = jobs.filter(j => !TERMINAL.has(j.status));
   if (pending.length) return { verdict: 'unmeasured', detail: pending[0]!.key + ' ' + pending[0]!.status,
     waiting: Object.fromEntries(pending.map(j => [j.params.pr, j.key])) };
@@ -141,8 +168,14 @@ export function cheapChecks(store: DeskStore, kinds: JobKinds, main: string,
       return { verdict: 'red', detail: job.result.outTail || job.key, measuredHost: job.host };
   }
   const failed = jobs.find(j => j.status !== 'done' || j.result?.rc !== 0);
+  for (const job of jobs) {
+    const pr = Number(job.params.pr), same = all.filter(j => j.params.pr === job.params.pr && j.params.head === job.params.head);
+    const full = job.params.only?.startsWith('gained ') ? same.find(j => !j.params.only?.startsWith('gained ') && j.status === 'done' && j.result?.rc === 0 && (j.endedAt ?? '') <= job.queuedAt && valid(j)) : job;
+    const gainedJob = job.params.only?.startsWith('gained ') ? job : same.find(j => j.params.only?.startsWith('gained ') && j.params.main === main && j.queuedAt > (job.endedAt ?? ''));
+    if (full?.params.main) deskGreen[pr] = { main: full.params.main, job: full.key, ...(gainedJob ? { gainedJob: gainedJob.key } : {}) };
+  }
   return failed ? { verdict: 'unmeasured', infra: true, detail: failed.key + ' ' + failed.status }
-    : { verdict: 'green', detail: jobs.map(j => j.key).join(' '), carriedFrom, ...(overRatchet.length ? { overRatchet } : {}) };
+    : { verdict: 'green', detail: jobs.map(j => j.key).join(' '), deskGreen, greenAt: Math.min(...jobs.map(j => Date.parse(j.endedAt ?? '') || 0)), carriedFrom, ...(overRatchet.length ? { overRatchet } : {}) };
 }
 
 /** How many of the tests a PR reaches this run measured. `cut` = the far ones were left to the checks after landing. */
@@ -171,6 +204,13 @@ export function noteWideCheck(store: DeskStore, stateRoot: string, job: Pick<Job
   });
 }
 
+export type Seen = 'pass' | 'fail' | 'skip' | 'absent';
+/** One named test on main (`before`) and on main with the PR (`after`), measured by one check on one server. */
+export interface RedTestProof { test: string; main: string; before: Seen; after: Seen }
+const SEEN: readonly string[] = ['pass', 'fail', 'skip', 'absent'];
+export const redTestProof = (v: any): RedTestProof | null => v && typeof v.test === 'string' && /^[0-9a-f]{40}$/.test(v.main) && SEEN.includes(v.before) && SEEN.includes(v.after)
+  ? { test: v.test, main: v.main, before: v.before, after: v.after } : null;
+
 /** The same tests would run out of time again on another host, so this is not an infra outcome the desk repeats. */
 export const cheapUnmeasured = (reason: string): ExecOutcome => ({ rc: null, failed: true,
   why: reason === 'remote-run-timeout' ? `${CHEAP_TIMED_OUT} · not repeated with the same tests` : 'infra cheap-check ' + reason });
@@ -183,18 +223,21 @@ export function cheapResult(job: Job, rc: number, stdout: string, stderr = ''): 
       || !row.failures.every((s: unknown) => typeof s === 'string' && s)
       || rc !== Number(row.failures.length > 0)) return invalid;
     return { rc, outTail: row.failures.join('\n'), receipt: { head: row.head, main: row.main, failures: row.failures, verdict: rc ? 'RED' : 'GREEN',
-      ...(selectionOf(row.selection) ? { selection: selectionOf(row.selection) } : {}) } };
+      ...(selectionOf(row.selection) ? { selection: selectionOf(row.selection) } : {}), ...(redTestProof(row.redTest) ? { redTest: redTestProof(row.redTest) } : {}) } };
   } catch { return invalid; }
 }
 
 // Executed inside gate-remote's disposable checkout. Keep policy outside the candidate tree.
-export function cheapScript({ head, main, only }: Job['params'], policy: PregateRatchet, probe = false) {
-  return 'const {head,main,only,policy,probe}=' + JSON.stringify({ head, main, only: only?.split(' ').slice(1), policy, probe }) + ';\n' + String.raw`
+export function cheapScript({ head, main, only }: Job['params'], policy: PregateRatchet, probe = false, /** the test this PR's goal repairs: also run, and on main too */ redTest: string | null = null) {
+  // NEW-RATCHET-ALONE: «gained <files>» = only the always-run tests main gained since this head's GREEN, on the merged tree; that GREEN answers the rest.
+  const gained = only?.startsWith('gained ') ?? false;
+  return 'const {head,main,only,gained,policy,probe,redTest}=' + JSON.stringify({ head, main, only: only?.split(' ').slice(1), gained, policy: gained ? { ...policy, tests: [] } : policy, probe, redTest: gained ? null : redTest }) + ';\n' + String.raw`
 const {existsSync, readFileSync, rmSync, writeSync} = require('node:fs');
 const {tmpdir} = require('node:os');
 const {dirname, join, relative, resolve} = require('node:path');
 const began = Date.now();
-let workItem = '', selection;
+let workItem = '', selection, proof;
+const seen = new Map(), redFile = redTest?.split(' > ')[0]; // seen = every test case of the last run of its file
 const run = argv => {
   const r = Bun.spawnSync(argv, {env: {...process.env, NO_COLOR:'1', ELANOUS_GATE_BASE_SHA:main, ...(workItem ? {ELANOUS_REVIEW_WORK_ITEM:workItem} : {})}});
   if (r.signalCode || r.exitedDueToTimeout) throw Error('interrupted measurement');
@@ -223,7 +266,7 @@ const git = (...args) => {
   return r.out.trim();
 };
 function report(failures) {
-  writeSync(1, JSON.stringify({head,main,failures,selection}) + '\n');
+  writeSync(1, JSON.stringify({head,main,failures,selection,redTest:proof}) + '\n');
   process.exit(Number(failures.length > 0));
 }
 if (probe) report([]);
@@ -279,6 +322,7 @@ for (const path of tracked.filter(p => /\.[cm]?[jt]sx?$/.test(p) && existsSync(p
   }
 }
 if (only) { tests.clear(); for (const p of only) tests.add(p); }
+if (redFile && existsSync(redFile)) tests.add(redFile);
 // Nearest first: a file half the repository imports reaches thousands of tests, which no run finishes. The time budget below ends the list.
 const affected = new Set(changed), reached = new Set(tests), nearest = [];
 let layer = only ? [] : [...changed];
@@ -302,6 +346,7 @@ git('-c','user.name=gate','-c','user.email=gate@invalid','commit','--allow-empty
 /** The failures of these files, or null when ms ended first. */
 async function measure(paths, ms) {
   const files = paths.filter(p => existsSync(p)).map(p => './'+p);
+  if (paths.includes(redFile)) seen.clear();
   const failed = [];
   if (files.length) {
     // The console mixes the tests' own output with bun's: a test that prints a «(fail)» line or runs bun itself was counted as a failure
@@ -323,6 +368,11 @@ async function measure(paths, ms) {
     const ran = new Set(cases.filter(m => !outside(m)).map(m => attr(m[1], 'file'))), stray = cases.filter(outside).map(m => attr(m[1], 'file'));
     for (const file of stray) ran.has(file) ? failed.push(file + ' > error outside any test') : loaded.delete(file);
     const strayed = failed.length;
+    for (const [, tag, body = ''] of cases.filter(m => !outside(m) && attr(m[1], 'file') === redFile)) {
+      const name = [redFile, ...attr(tag, 'classname').split(' > ').reverse(), attr(tag, 'name')].filter(Boolean).join(' > ');
+      const now = /<(?:failure|error)\b/.test(body) ? 'fail' : /<skipped\b/.test(body) ? 'skip' : 'pass';
+      if (seen.get(name) !== 'fail') seen.set(name, now === 'pass' && seen.get(name) === 'skip' ? 'skip' : now); // one name used twice is only as good as its worst
+    }
     for (const [, tag, body = ''] of cases.filter(m => !outside(m)))
       if (/<(?:failure|error)\b/.test(body)) // bun writes the describe names inner first
         failed.push([attr(tag, 'file'), ...attr(tag, 'classname').split(' > ').reverse(), attr(tag, 'name')].filter(Boolean).join(' > '));
@@ -339,6 +389,7 @@ async function measure(paths, ms) {
   return failed;
 }
 function isolation() {
+  if (gained) return [];
   const iso = run(['bun','scripts/ci-isolation-hardcode-gate.ts']);
   const violations = [...iso.err.matchAll(/^  (.+: \d+ → \d+ )\(\+/gm)].map(m => 'isolation ' + m[1]);
   if (iso.rc !== Number(violations.length > 0) || !(iso.err+iso.out).includes('[isolation-gate] ' + (iso.rc?'FAIL':'PASS')))
@@ -356,7 +407,7 @@ function publicImports() {
   if (r.rc !== Number(added.length > 0)) throw Error('incomplete public import measurement: ' + (r.err + r.out).slice(-400));
   return added;
 }
-const published = publicImports();
+const published = gained ? [] : publicImports();
 // CHEAP-CHECK-ENDS-IN-TIME: the fixed rules and the PR's own tests always run. The tests that import a changed file follow, nearest first,
 // in small groups, and no new group starts after the policy's budget: what ran is a measured answer, the rest is written down as cut.
 // 12-24: groups of terminal tests take minutes, and one that began just before the budget ended had no end. Then every file with a failure runs
@@ -376,8 +427,14 @@ while (queue.length && !(spent() > (policy.affectedBudgetSec ?? Infinity) * 1000
 }
 if (queue.length || late.length) selection = {tests: selection.tests - queue.length - late.length, of: selection.of, cut: true, ...(late.length ? {late} : {})};
 const candidate = failedTests.concat(isolation());
-if (!candidate.length) report(published);
+const after = seen.get(redTest) ?? 'absent';
+if (!candidate.length && after !== 'pass') { if (redTest) proof = {test:redTest,main,before:'absent',after}; report(published); }
 git('checkout','-q','--detach',main);
+if (redTest) {
+  // The other side of the proof: the same test on main, on this server. A run that cannot be read is no red.
+  try { await measure([redFile]); proof = {test:redTest,main,before:seen.get(redTest) ?? 'absent',after}; } catch {}
+  if (!candidate.length) report(published);
+}
 // Only the files with a failure are run again on main: a failure that main has too is not the PR's.
 const baseline = (await measure([...new Set(failedTests.map(f => f.slice(0, f.indexOf(' > '))))])).concat(isolation());
 report(published.concat(candidate.filter(name => {

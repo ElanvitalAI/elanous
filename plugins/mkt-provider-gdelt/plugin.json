@@ -28,7 +28,8 @@
         }
       },
       "capabilities": [
-        "net:gdeltproject.org"
+        "net:gdeltproject.org",
+        "market"
       ],
       "authoredTrust": "builtin",
       "packs": [

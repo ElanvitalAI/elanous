@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-BYOK-KEYS-EDGES-P4": {
+      "expect": "green",
+      "reason": "Real settings model and renderer with a fake relay during a seat change and queued save.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

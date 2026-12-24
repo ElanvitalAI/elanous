@@ -31,7 +31,8 @@
       },
       "capabilities": [
         "graph:read",
-        "ui:layout"
+        "ui:layout",
+        "market"
       ],
       "authoredTrust": "builtin",
       "packs": [

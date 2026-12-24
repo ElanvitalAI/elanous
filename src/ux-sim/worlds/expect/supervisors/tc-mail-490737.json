@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-490737": {
+      "expect": "green",
+      "reason": "Partial evidence: synthetic reminder intake preserves the reply boundary; the original request and substantive reply are unmeasured.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

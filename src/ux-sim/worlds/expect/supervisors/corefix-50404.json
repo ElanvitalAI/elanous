@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50404": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A refused carried order remains available and KPI updates respect changes and cooldown."
+    }
+  }
+}

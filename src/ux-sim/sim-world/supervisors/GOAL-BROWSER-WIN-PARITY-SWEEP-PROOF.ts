@@ -19,6 +19,7 @@ export async function proveBrowserParity(root: string, edge?: 'host-loss' | 'mis
     { verb: 'press_key', args: { key: 'Tab' } },
     { verb: 'hover', args: { selector: '#button' } },
     { verb: 'select_option', args: { selector: '#choice', value: 'one' } },
+    { verb: 'upload', args: { selector: '#file', path: '/synthetic/document.txt' } },
     { verb: 'wait', args: { selector: '#ready' } },
     { verb: 'type', args: { selector: '#text', text: 'synthetic' } },
     { verb: 'scroll', args: { selector: '#footer' } },

@@ -1,0 +1,29 @@
+version: 1
+max_archive_bytes: 268435456
+max_entries: 256
+piece_bytes: 4194304 # the app process checks a file in pieces of this size and draws in between
+autosave_delay_ms: 2000
+close_wait_ms: 10000
+backup_count: 5
+folder: Pavilion
+default_name: Untitled
+observation_interval_ms: 250
+scene_save_timeout_ms: 60000
+scene_save_poll_ms: 200
+thumbnail_width_px: 180
+dialog_style: |
+  .pavilion-project-dialog { width: min(560px, 94vw); max-height: 92vh; padding: 0; overflow: auto; border: 1px solid var(--line); border-radius: 12px; background: #edf0f3; color: var(--ink); }
+  .pavilion-project-dialog::backdrop { background: rgb(20 29 44 / .55); }
+  .pavilion-project-dialog header, .pavilion-project-dialog footer { display: flex; align-items: center; justify-content: space-between; padding: 12px 18px; background: white; }
+  .pavilion-project-dialog h2 { color: var(--ink); font-size: 16px; text-transform: none; letter-spacing: normal; margin: 0; }
+  .pavilion-project-content { padding: 18px; }
+  .pavilion-project-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pavilion-project-name { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 16px; }
+  .pavilion-project-name[hidden] { display: none; }
+  .pavilion-project-name label { display: grid; gap: 4px; flex: 1 1 220px; }
+  .pavilion-project-recent { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; margin-top: 16px; }
+  .pavilion-project-recent button { display: grid; gap: 6px; text-align: left; overflow-wrap: anywhere; }
+  .pavilion-project-recent img { display: block; width: 100%; height: auto; border-radius: 6px; }
+  .pavilion-project-dialog [role=status] { color: var(--mute); margin: 0; overflow-wrap: anywhere; }
+lock_attempts: 3
+lock_retry_ms: 25

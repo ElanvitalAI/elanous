@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-2CDE72A021BA-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "MAIN-TYPES-2CDE72A021BA-REST-REMAINING",
+      "reason": "The original typecheck and actionable CLI proof still pass; an empty demonstration is rejected without saving."
+    }
+  }
+}

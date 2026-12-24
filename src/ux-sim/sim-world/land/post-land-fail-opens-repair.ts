@@ -1,6 +1,6 @@
 // POST-LAND-FAIL-OPENS-REPAIR (DIRECTOR 12-23): the live pass on a real repository whose lands left no ledger row — the 95 PRs of 12-23
 // that were reviewed FAIL after landing and had no repair. Real: git main ⊕ refs/pull, review results through their writer, the board.
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitAt } from '../../../git-fs/smart-run.js';
 import { livePostLandRepairs } from '../../../cli/land-graph-cli.js';
@@ -75,7 +75,41 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         cell: { owner: cell?.owner ?? null, priority: cell?.priority, kind: cell?.dispatchKind, text: cell?.body?.includes('One failed mission stops every host'), head: cell?.body?.includes(heads.get(61)!) },
         security: items.find(i => i.id === 'POST-LAND-CORE-65')?.body?.includes('reviewed before it lands') };
       recorder.event('land.post-land-fail-opens-repair', seen);
+      // U1: a separate universe with precisely six landed PRs and three failed reviews.
+      const uroot = join(universeRoot, 'six-pr-universe'), urepo = join(uroot, 'repo'), uorigin = join(uroot, 'origin.git');
+      mkdirSync(urepo, { recursive: true }); mkdirSync(join(uroot, 'review-results'), { recursive: true });
+      setElanousConfigDir(uroot, 'flag');
+      let u1: { commits: string; ledger: boolean; failed: number | undefined; missing: number | undefined; ids: string; status: string };
+      try {
+        setBoard({ to: version, by: 'OP', cause: 'sim' });
+        const ugit = (...args: string[]): string => {
+          const r = gitAt(urepo)(['-c', 'user.name=Sim', '-c', 'user.email=sim@example.com', ...args]);
+          if (r.status !== 0) throw new Error(`git ${args[0]}: ${r.stderr}`);
+          return (r.stdout ?? '').trim();
+        };
+        ugit('init', '-q', '--bare', uorigin); ugit('init', '-q', '-b', 'main'); ugit('remote', 'add', 'origin', uorigin);
+        for (const pr of [101, 102, 103, 104, 105, 106]) {
+          writeFileSync(join(urepo, `${pr}.txt`), `${pr}\n`); ugit('add', '-A'); ugit('commit', '-qm', `Change ${pr} (#${pr})`);
+          const head = ugit('rev-parse', 'HEAD'); ugit('push', '-q', 'origin', 'main', `HEAD:refs/pull/${pr}/head`);
+          const verdict = pr <= 103 ? 'fail' : 'pass', mustFix = verdict === 'fail' ? [`Finding ${pr}`] : [];
+          writeFileSync(join(uroot, 'review-results', `pr-${pr}-${head.slice(0, 12)}.json`), JSON.stringify({ pr: String(pr), headCommit: head, reviewed: true, model, respondedModel: model, verdict, mustFix, securityFindings: [], findings: mustFix.map(text => ({ class: 'core', text })) }));
+        }
+        ugit('fetch', '-q', 'origin');
+        const urulings = join(uroot, 'rulings.tsv'); writeFileSync(urulings, '');
+        const ledgerAbsent = !existsSync(join(uroot, 'land-graph', 'ledger.jsonl'));
+        const pass = livePostLandRepairs(uroot, urepo, new Date(), { ...shipped, perPass: 6 }, urulings);
+        u1 = { commits: ugit('rev-list', '--count', 'origin/main'), ledger: ledgerAbsent, failed: pass?.failed, missing: pass?.missing.length,
+          ids: listChecklist(version).items.map(i => i.id).sort().join(','), status: postLandRepairStatus(uroot) };
+      } finally { setElanousConfigDir(universeRoot, 'flag'); }
+      // C1 and E1 independently name the post-land line, not the appended late-weak-proof line.
+      const c1Unreadable = unreadable.said.startsWith('뒤 리뷰 불합격 미측정 (rulings unreadable)');
+      const e1Unreadable = unreadable.said.split('\n')[0]?.startsWith('뒤 리뷰 불합격 미측정 (rulings unreadable)');
       const wrong = [
+        ...(u1.commits !== '6' || !u1.ledger || u1.failed !== 3 || u1.missing !== 0 || u1.ids !== 'POST-LAND-CORE-101,POST-LAND-CORE-102,POST-LAND-CORE-103' || !u1.status.startsWith('뒤 리뷰 불합격 3 · 수리 칸 3 · 수리 칸 없음 0') ? [`U1 expected six ledgerless lands and three failed heads with three repair cells and zero missing, observed ${JSON.stringify(u1)}`] : []),
+        ...(!c1Unreadable ? [`C1 expected post-land status 뒤 리뷰 불합격 미측정 (rulings unreadable), observed ${JSON.stringify(unreadable.said)}`] : []),
+        ...(!last.said.startsWith('뒤 리뷰 불합격 4 · 수리 칸 4 · 수리 칸 없음 0') ? [`C1 expected four failed heads with four cells and zero missing, observed ${JSON.stringify(last.said)}`] : []),
+        ...([63, 64, 70].some(pr => last.ids.includes(`POST-LAND-CORE-${pr}`)) ? [`E1 expected no cells for ruled 63, passed 64 and old-head 70, observed ${JSON.stringify(last.ids)}`] : []),
+        ...(!e1Unreadable ? [`E1 expected unreadable ruling status 뒤 리뷰 불합격 미측정 (rulings unreadable), observed ${JSON.stringify(unreadable.said)}`] : []),
         ...(unreadable.ids.length || !unreadable.said.includes('미측정') ? ['unreadable rulings read as none'] : []),
         ...(together !== null ? ['two processes in one pass'] : []),
         ...(soon !== null ? ['a second pass inside the gap'] : []),
@@ -84,7 +118,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         ...(seen.unread?.join() !== '67,68,69' || !seen.last.whole ? ['an unreadable review is silent, or a long finding is cut'] : []),
         ...(seen.cell.owner || seen.cell.priority !== 'P0' || seen.cell.kind !== 'code' || !seen.cell.text || !seen.cell.head || !seen.security ? ['the cell does not carry the findings'] : []),
       ];
-      return wrong.length ? { ok: false, diff: JSON.stringify({ wrong, seen }) } : { ok: true };
+      return wrong.length ? { ok: false, diff: `${wrong[0]}\n${JSON.stringify({ wrong, seen, u1 })}` } : { ok: true };
     } finally {
       if (previous) setElanousConfigDir(previous, source); else resetElanousConfigDir();
     }

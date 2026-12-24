@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SESSION-KEEPS-ITS-ACCOUNT": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The next turn of a codex session runs on the account it began with; it moves to another account only when the policy closed that one, and is told the whole goal."
+    }
+  }
+}

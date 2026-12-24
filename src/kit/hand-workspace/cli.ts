@@ -56,15 +56,17 @@ export function worldRowsFor(s: HandWorkspaceStatus, hostKey: string, at: string
 
 /** `gc --worktrees` (HAND-WORKTREE-AGE-HYGIENE · kit reap/hand-wt-age): the host pass · `--last [--detach]` = the guardian's
  *  harvest (last receipt ⊕ free now) and the next pass started detached. One pass at a time (lock beside the receipt). */
-async function handWorktreeAgeGc(o: { fleetBelowGb?: string; last?: boolean; detach?: boolean; hqRoot?: string; hqHost?: string; apply?: boolean; json?: boolean }): Promise<void> {
+export async function handWorktreeAgeGc(o: { fleetBelowGb?: string; last?: boolean; detach?: boolean; hqRoot?: string; hqHost?: string; apply?: boolean; json?: boolean },
+  /** another home folder, clock, processes and open PRs: a scene runs the whole command on its own folders */
+  at: { home?: string; root?: string; host?: string; deps?: import('../reap/hand-wt-age.js').HandWtAgeDeps; source?: Parameters<typeof import('../reap/hygiene.js').runSourceWorktreePass>[1]; removedCwd?: Parameters<typeof import('../reap/hygiene.js').removedCwdProcesses>[1] } = {}): Promise<void> {
   const k = await import('../reap/hand-wt-age.js');
   const { effectiveInstanceRoot, prodInstanceRoot } = await import('../../instance/resolve.js');
   const { handRoot } = await import('./index.js');
   const policy = k.loadHandWtAgePolicy();
   const below = o.fleetBelowGb === undefined ? undefined : Number(o.fleetBelowGb);
   if (below !== undefined && !(below > 0 && Number.isFinite(below))) { process.stderr.write('hand workspace gc: --fleet-below-gb needs a positive number\n'); process.exitCode = 1; return; }
-  const root = handRoot(o.hqRoot ? { hqRoot: o.hqRoot } : {});
-  const stateRoot = effectiveInstanceRoot();
+  const root = at.root ?? handRoot(o.hqRoot ? { hqRoot: o.hqRoot } : {});
+  const stateRoot = at.home ? prodInstanceRoot(at.home) : effectiveInstanceRoot(), deps = at.deps ?? k.liveHandWtAgeDeps;
   const receiptFile = k.handWtAgeReceiptPath(stateRoot);
   if (o.last) {
     const argv = [process.execPath, process.argv[1]!, 'hand', 'workspace', 'gc', '--worktrees', '--apply', '--json', ...(o.hqRoot ? ['--hq-root', o.hqRoot] : []), ...(o.hqHost ? ['--hq-host', o.hqHost] : []), ...(below ? ['--fleet-below-gb', String(below)] : [])];
@@ -80,22 +82,25 @@ async function handWorktreeAgeGc(o: { fleetBelowGb?: string; last?: boolean; det
   }
   try {
     const { deletionListPath, openDeletionList } = await import('../reap/listed-first.js');
-    const list = openDeletionList(deletionListPath(stateRoot), new Date(), policy.listedForMin);
-    const r = k.runHandWtAge({ root, apply: !!o.apply, policy, list, ...(below ? { fleetBelowMb: below * 1024 } : {}), ...(stateRoot === prodInstanceRoot() ? { stateRoot } : {}) });
+    const list = openDeletionList(deletionListPath(stateRoot), deps.now(), policy.listedForMin);
+    const wholeHost = stateRoot === prodInstanceRoot(at.home);
+    const r = k.runHandWtAge({ root, apply: !!o.apply, policy, list, ...(below ? { fleetBelowMb: below * 1024 } : {}), ...(wholeHost ? { stateRoot } : {}), ...(at.home ? { homeDir: at.home } : {}) }, deps);
     const { declaredHqHost } = await import('../../hq/declaration.js');
     const { hqLocalHostName } = await import('../../hq/hq.js');
     const { homedir } = await import('node:os');
-    const { loadSourceWorktreePolicy, runSourceWorktreePass } = await import('../reap/hygiene.js');
-    const sourceWorktrees = stateRoot === prodInstanceRoot() ? runSourceWorktreePass({
-      home: homedir(), stateRoot, host: hqLocalHostName(), hqHost: o.hqHost ?? declaredHqHost(),
-      apply: !!o.apply, nowMs: Date.now(), policy: loadSourceWorktreePolicy(), list,
-    }) : [];
-    list.save();
+    const { loadSourceWorktreePolicy, runSourceWorktreePass, removedCwdProcesses } = await import('../reap/hygiene.js');
+    const sourceWorktrees = wholeHost ? runSourceWorktreePass({
+      home: at.home ?? homedir(), stateRoot, host: at.host ?? hqLocalHostName(), hqHost: o.hqHost ?? declaredHqHost(),
+      apply: !!o.apply, nowMs: deps.now().getTime(), policy: loadSourceWorktreePolicy(), list,
+    }, at.source) : [];
+    if (o.apply) list.save(); // PREVIEW-WRITES-NOTHING: a preview starts no folder's hour
     const seen = o.apply ? { ...r, waiting: [...list.waiting] } : r;
-    const receipt = sourceWorktrees.length ? { ...seen, sourceWorktrees } : seen;
+    const removedCwd = wholeHost ? removedCwdProcesses(at.host ?? hqLocalHostName(), at.removedCwd) : undefined;
+    const receipt = { ...seen, ...(sourceWorktrees.length ? { sourceWorktrees } : {}), ...(removedCwd ? { removedCwd } : {}) };
     if (o.apply) k.writeHandWtAgeReceipt(receiptFile, receipt);
     out(o.json, receipt, () => `${o.apply ? 'removed' : 'would remove'} ${r.removed.length} hand trees (salvaged ${r.salvaged.length}) of ${r.trees} · ${r.mode} mode (cutoff ${r.cutoff})`
       + ` · kept ${Object.entries(r.kept).map(([w, n]) => `${w} ${n}`).join(' · ') || '0'}${r.caches.length ? ` · caches ${r.caches.length}` : ''}${o.apply && list.waiting.length ? ` · listed now, deleted later ${list.waiting.length}` : ''}`
+      + `${removedCwd ? removedCwd.processes.map(p => ` · removed cwd: ${p.host} pid ${p.pid} owner ${p.owner} age ${p.ageSeconds}s`).join('') + (removedCwd.errors.length ? ` · cwd inspection errors ${removedCwd.errors.length}` : '') : ''}`
       + ` · free ${r.freeMbBefore ?? '?'} → ${r.freeMbAfter ?? '?'}MB${r.refused ? ` · REFUSED ${r.refused}` : ''}`);
     if (r.refused) process.exitCode = 1;
   } finally { if (o.apply) k.dropHandWtAgeLock(receiptFile); }
@@ -114,6 +119,24 @@ export function registerHandCommands(program: Command): void {
       out(o.json, rows, () => rows.map(r => [r.seat, r.changed ? 'changed' : 'skip', r.reason].join(' ')).join('\n'));
     });
   const ws = hand.command('workspace').description('ensure · status · path · gc — the only maker of hand folders');
+  ws.command('take <ref>').description('Make one recorded job worktree for a branch or commit')
+    .option('--seat <seat>', 'who is doing the work (default: OS user)').option('--purpose <text>', 'what the work is for (default: the ref)')
+    .option('--hq-root <dir>').action(async (ref: string, o: { seat?: string; purpose?: string; hqRoot?: string }) => {
+      const { takeJob } = await import('./job-worktree.js');
+      let seat = o.seat;
+      if (seat === undefined) { try { seat = (await import('node:os')).userInfo().username; } catch { seat = ''; } }
+      const r = takeJob(ref, seat, o.purpose ?? `work on ${ref}`, process.cwd(), o.hqRoot ? { hqRoot: o.hqRoot } : {});
+      if (!r.ok) { console.error(`refused: ${r.why}`); process.exitCode = 1; return; }
+      if (r.line) console.log(r.line);
+      console.log(r.path);
+    });
+  ws.command('done <path>').description('Finish a clean, idle job worktree only after its HEAD is on GitHub')
+    .action(async (path: string) => {
+      const { doneJob } = await import('./job-worktree.js');
+      const r = doneJob(path, process.cwd());
+      if (!r.ok) { console.error(`kept: ${r.why}`); process.exitCode = 1; return; }
+      console.log(`removed ${r.path}`);
+    });
   ws.command('ensure').description('Make (idempotent) this host\'s hand folders for a seat and print them')
     .requiredOption('--seat <seat>').option('--kind <kind>', `hand kind (${HAND_KINDS.join(' · ')})`, 'job').option('--hq-root <dir>', 'HQ folder (default ~/elanous-hq)').option('--json')
     .action((o: { seat: string; kind: string; hqRoot?: string; json?: boolean }) => {

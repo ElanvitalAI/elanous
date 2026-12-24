@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COUNCIL-ORDERS-ONLY-WHAT-HELPS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Pending and unmeasured actions are not repeated."
+    }
+  }
+}

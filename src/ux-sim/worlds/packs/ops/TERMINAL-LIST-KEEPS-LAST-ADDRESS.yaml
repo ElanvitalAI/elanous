@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: TERMINAL-LIST-KEEPS-LAST-ADDRESS
+    module: src/ux-sim/sim-world/ops/terminal-list-keeps-last-address.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-3317510C6B798E0EBD80-PROOF": {
+      "expect": "green",
+      "reason": "Run the named recovery scenario on both engines against the current main behavior.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

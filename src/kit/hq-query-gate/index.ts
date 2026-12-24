@@ -116,7 +116,7 @@ export function liveHqGatePolicy(path: string = hqGatePolicyPath()): HqGatePolic
 
 // ── argv → one query (the wrapper sends the hand's own argv · anything the gate does not know goes to the CLI) ──────────────
 
-export interface WorkNextQuery { readonly query: 'work-next'; readonly seat: string; readonly json: boolean; readonly version?: string; readonly scope?: string }
+export interface WorkNextQuery { readonly query: 'work-next'; readonly seat: string; readonly json: boolean; readonly version?: string; readonly scope?: string; readonly handModel?: string }
 export interface MsgListQuery { readonly query: 'msg-list'; readonly argv: readonly string[] }
 /** HQ-CLI-RESIDENT — `work hq-tool <runtime> --args-b64 … [--surface …] [--request-id …]` (the remote hands' ledger door,
  *  kit/remote-hand/hq-tool-door) under the seat and calling host the wrapper fixed on HQ. */
@@ -156,7 +156,7 @@ function flags(rest: readonly string[], withValue: ReadonlySet<string>, bare: Re
  * The hand's argv (`work next …` / `msg list …`) and its seat → the query the gate answers, or `{ refuse }` (the wrapper
  * then runs the CLI over ssh). Pure. Only the flags the CLI documents; a remote thread (`--thread host:id`) is the CLI's.
  */
-export function parseHqQuery(argv: readonly string[], seatRaw: string, policy: HqGatePolicy = FALLBACK_HQ_GATE_POLICY, hostRaw = ''): HqQuery | { refuse: string } {
+export function parseHqQuery(argv: readonly string[], seatRaw: string, policy: HqGatePolicy = FALLBACK_HQ_GATE_POLICY, hostRaw = '', modelRaw?: string): HqQuery | { refuse: string } {
   const [a0, a1, ...rest] = argv;
   if (a0 === 'side' && a1 === 'ls' && rest.length === 1 && rest[0] === '--json' && policy.queries.has('side-ls'))
     return { query: 'side-ls' };
@@ -194,8 +194,9 @@ export function parseHqQuery(argv: readonly string[], seatRaw: string, policy: H
     if (!f) return { refuse: 'work next: an argument the gate does not read' };
     const seat = (typeof f.get('seat') === 'string' ? f.get('seat') as string : seatRaw).trim().toUpperCase();
     if (!SEAT.test(seat)) return { refuse: 'work next: no seat' };
+    if (modelRaw !== undefined && !VALUE.test(modelRaw)) return { refuse: 'work next: invalid observed model' };
     const version = f.get('version'); const scope = f.get('scope');
-    return { query: 'work-next', seat, json: f.get('json') === true, ...(typeof version === 'string' ? { version } : {}), ...(typeof scope === 'string' ? { scope } : {}) };
+    return { query: 'work-next', seat, json: f.get('json') === true, ...(typeof version === 'string' ? { version } : {}), ...(typeof scope === 'string' ? { scope } : {}), ...(modelRaw !== undefined ? { handModel: modelRaw } : {}) };
   }
   if (a0 === 'msg' && a1 === 'list') {
     if (!policy.queries.has('msg-list')) return { refuse: 'msg-list is off (hq-query-gate.yaml queries)' };
@@ -214,7 +215,7 @@ export function parseHqQuery(argv: readonly string[], seatRaw: string, policy: H
 let unshared = 0;
 /** One key per identical question (the in-flight share). A door WRITE is never shared — each call is its own op. */
 export function hqQueryKey(q: HqQuery): string {
-  if (q.query === 'work-next') return `work-next|${q.seat}|${q.json ? 1 : 0}|${q.version ?? ''}|${q.scope ?? ''}`;
+  if (q.query === 'work-next') return `work-next|${q.seat}|${q.json ? 1 : 0}|${q.version ?? ''}|${q.scope ?? ''}|${q.handModel ?? ''}`;
   if (q.query === 'msg-list') return `msg-list|${q.argv.join(' ')}`;
   if (q.query !== 'hq-tool') return JSON.stringify([q.query, q.version, q.json]);
   if (isHqWrite(q.runtime)) return `hq-tool|write|${++unshared}`;
@@ -323,8 +324,11 @@ export function createHqGate(deps: HqGateDeps): { handle(req: Request): Promise<
       const policy = policyOf();
       if (url.searchParams.has('mail')) return mail(url, policy);
       const argv = url.searchParams.getAll('a');
-      const q = parseHqQuery(argv, url.searchParams.get('seat') ?? '', policy, url.searchParams.get('host') ?? '');
+      const q = parseHqQuery(argv, url.searchParams.get('seat') ?? '', policy, url.searchParams.get('host') ?? '', url.searchParams.get('handModel') ?? undefined);
       if ('refuse' in q) { s.refused++; return text(['work claim', 'decisions raise', 'release checklist'].includes(argv.slice(0, 2).join(' ')) ? 409 : 400, `${q.refuse}\n`); }
+      const deadline = Number(req.headers.get('x-eln-deadline-ms'));
+      // Leave the caller time to start its real CLI after a worker timeout.
+      const remaining = Number.isFinite(deadline) && deadline > 0 ? Math.max(1, deadline - Date.now() - 2_000) : Infinity;
       const fresh = (q.query === 'side-ls' || q.query === 'checklist-status') && url.searchParams.get('fresh') === '1';
       if (fresh) q.fresh = true;
       const key = fresh ? `fresh:${++unshared}` : hqQueryKey(q);
@@ -332,7 +336,7 @@ export function createHqGate(deps: HqGateDeps): { handle(req: Request): Promise<
       if (p) s.shared++;
       else {
         s.computed++;
-        p = deps.run(q, fresh ? Math.min(policy.freshWaitMs, policy.queryTimeoutMs) : policy.queryTimeoutMs).finally(() => { inflight.delete(key); });
+        p = deps.run(q, Math.min(remaining, fresh ? Math.min(policy.freshWaitMs, policy.queryTimeoutMs) : policy.queryTimeoutMs)).finally(() => { inflight.delete(key); });
         inflight.set(key, p);
       }
       let a: HqAnswer;

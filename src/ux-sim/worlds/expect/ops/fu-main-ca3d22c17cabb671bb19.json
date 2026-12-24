@@ -2,9 +2,9 @@
   "schema": 1,
   "entries": {
     "ops/FU-MAIN-CA3D22C17CABB671BB19": {
-      "expect": "green",
-      "greenSince": "2026-12-22",
-      "reason": "FU-MAIN-CA3D22C17CABB671BB19: real recordFailure identity formula holds; no test declared on main hashes to failure A70CC5E37C0D6FB27422, so nothing on main reproduces."
+      "expect": "red",
+      "reason": "A static identity scan cannot prove the failure is absent; reproduction remains unresolved.",
+      "redReason": "failure remains unresolved"
     }
   }
 }

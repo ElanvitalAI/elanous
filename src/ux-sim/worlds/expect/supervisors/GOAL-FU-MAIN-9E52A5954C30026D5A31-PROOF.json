@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-9E52A5954C30026D5A31-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 FU-MAIN-9E52A5954C30026D5A31",
+      "reason": "Both named tests must run green; the conductor handles a green receipt and a simulated capsule retry with an open PR."
+    }
+  }
+}

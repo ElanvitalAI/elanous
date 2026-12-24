@@ -1,0 +1,17 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SIX-WAYS-AGAIN
+    module: src/ux-sim/sim-world/fleet/six-way-triage.ts
+  - id: SIX-WAYS-PREREQUISITE
+    module: src/ux-sim/sim-world/fleet/six-way-triage.ts
+  - id: SIX-WAYS-SPLIT
+    module: src/ux-sim/sim-world/fleet/six-way-triage.ts
+  - id: SIX-WAYS-PARTIAL
+    module: src/ux-sim/sim-world/fleet/six-way-triage.ts
+  - id: SIX-WAYS-CRITERIA
+    module: src/ux-sim/sim-world/fleet/six-way-triage.ts
+  - id: SIX-WAYS-DONE
+    module: src/ux-sim/sim-world/fleet/six-way-triage.ts
+  - id: SIX-WAYS-NOT-MONEY-NOR-SECRETS
+    module: src/ux-sim/sim-world/fleet/six-way-triage.ts

@@ -1,7 +1,14 @@
+import { resolve } from 'node:path';
 import { defaultMsgStorePath, openMsgStore, type Message } from '../../msg/msg-store.js';
 import { withOldAddresses } from '../mail-door/addresses.js';
+import { snapshotWorktree, type Snapshot } from '../heavy-offload/live.js';
 import { launchKey, submit } from './index.js';
 import { liveDeskStore, loadJobKinds, recordDeskMailCase } from './live.js';
+
+export interface DeskMailboxOpts {
+  readonly offloadRepo?: string;
+  readonly offloadSnapshot?: (repo: string) => Snapshot;
+}
 
 function pregateParams(mail: Message): { pr: string; head: string } | null {
   const refs = mail.refs ?? [];
@@ -15,7 +22,7 @@ function pregateParams(mail: Message): { pr: string; head: string } | null {
 }
 
 /** The inbox receipt is written only after its outcome. A retry reuses both the job key and any prior reply. */
-export function readDeskMailbox(stateRoot: string, address: string, nowMs: number) {
+export function readDeskMailbox(stateRoot: string, address: string, nowMs: number, opts: DeskMailboxOpts = {}) {
   const mail = openMsgStore(defaultMsgStorePath(stateRoot));
   try {
     const addresses = withOldAddresses([address]);
@@ -40,17 +47,44 @@ export function readDeskMailbox(stateRoot: string, address: string, nowMs: numbe
         if (alreadyAcked.get(id, recipient)) continue;
         const message = mail.getMessage(id);
         if (!message) continue;
-        const topic = [message.body, ...(message.refs ?? [])].join(' ');
-        const isPregate = /\bpregate\b/iu.test(topic);
-        const isScale = /\bscale(?:-up|-down)?\b/iu.test(topic);
-        const request = (isPregate || isScale) && message.to !== 'ALL' && !addresses.includes(message.from)
+        const refs = message.refs ?? [];
+        const isTestsGatesOffload = refs.includes('act:tests-gates-offload');
+        const topic = [message.body, ...refs].join(' ');
+        const isPregate = !isTestsGatesOffload && /\bpregate\b/iu.test(topic);
+        const isScale = !isTestsGatesOffload && /\bscale(?:-up|-down)?\b/iu.test(topic);
+        const request = (isTestsGatesOffload || isPregate || isScale) && message.to !== 'ALL' && !addresses.includes(message.from)
           && !message.replyTo
           && (message.kind === 'request' || message.intent === 'request')
           && !['info', 'bulletin', 'reply'].includes(message.kind ?? '')
           && !(message.expiresAt && Date.parse(message.expiresAt) <= nowMs);
         if (request && !alreadyReplied.get(id, address)) {
           let answer: string;
-          if (isPregate) {
+          if (isTestsGatesOffload) {
+            const offloadKind = kinds.kinds.get('offload-run');
+            if (!offloadKind?.wired) {
+              answer = 'tests-gates-offload failed: offload-run kind unavailable (not run locally at HQ, no promotion).';
+            } else {
+              const repo = opts.offloadRepo ?? resolve(import.meta.dir, '../../..');
+              const snap = (opts.offloadSnapshot ?? snapshotWorktree)(repo);
+              if (!snap.ok) {
+                answer = `tests-gates-offload failed: snapshot ${snap.why} (not run locally at HQ, no promotion).`;
+              } else {
+                const params = {
+                  repo: snap.repo,
+                  snapshot: snap.commit,
+                  cwd: snap.rel,
+                  cmd: JSON.stringify(['bun', 'bin/elanous.mjs', 'self', 'gate', '--changed']),
+                  nonce: `tests-gates-offload:${address}:${id}`,
+                  cls: 'bun-test',
+                  timeout_sec: String(offloadKind.timeoutMin * 60),
+                };
+                const existing = desk.read(launchKey(offloadKind, params));
+                const job = existing ?? submit(desk, kinds, { kind: offloadKind.id, by: message.from, params }, nowMs).job;
+                if (!existing) report.queued++;
+                answer = `tests-gates-offload · ${job.key} · ${job.status} (remote offload-run, no local HQ checks, no promotion)`;
+              }
+            }
+          } else if (isPregate) {
             const params = pregateParams(message);
             if (params && pregate?.wired) {
               const existing = desk.read(launchKey(pregate, params));

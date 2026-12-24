@@ -22,6 +22,10 @@ import {
   KIND_LABEL, artifactFileUrl, artifactForRef, attachLine, canvasEvents, elapsedLabel, moveFocus, previewTarget, shelfKinds, statusWord, thumbUrl, workApi,
   type ArtifactView, type BoardCard, type OrganSummary, type WorkBoard,
 } from '@/lib/work-canvas';
+import { runEndWord } from '@/lib/work-canvas-board';
+import { MadeFileFrame, MadeFileView } from '@/components/goal/MadeFileView';
+import type { DaemonClient } from '@/lib/daemon-client';
+import { useWords } from '@/lib/screen-words';
 
 type View = 'board' | 'canvas';
 const ICON: Record<string, string> = { doc: '📄', page: '🌐', sheet: '📊', image: '🖼', video: '🎬', audio: '🎵', cube: '🧊', package: '📦', pdf: '📕', file: '📎' };
@@ -125,18 +129,34 @@ function CardDetail({ card, board, artifacts, onClose, onArtifact }: { card: Boa
   );
 }
 
-function Preview({ a, list, onClose, onPick }: { a: ArtifactView; list: ArtifactView[]; onClose: () => void; onPick: (a: ArtifactView) => void }) {
+function Preview({ client, a, list, onClose, onPick }: { client: Pick<DaemonClient, 'fetchResponse'>; a: ArtifactView; list: ArtifactView[]; onClose: () => void; onPick: (a: ArtifactView) => void }) {
   const target = previewTarget(a, list);
-  const [text, setText] = useState<string | null>(null);
   const [attached, setAttached] = useState(false);
-  useEffect(() => {
-    setText(null);
-    setAttached(false);
-    if (target?.kind !== 'text') return;
-    const ac = new AbortController();
-    fetch(target.url, { signal: ac.signal }).then((r) => r.text()).then((t) => setText(t.slice(0, 200_000))).catch(() => setText('Could not load the text.'));
-    return () => ac.abort();
-  }, [target?.kind, target?.url]);
+  const [full, setFull] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { setAttached(false); setFull(false); setFailed(false); }, [a.id]);
+  // The daemon's own files come through the page's client: a bare address carries no token in the desktop app.
+  const own = target?.url.startsWith('/v1/artifacts/') === true;
+  const loadTarget = () => client.fetchResponse(target!.url);
+  const siblings = { page: a.ref, read: async (path: string) => {
+    const file = list.find((other) => other.organ === a.organ && other.ref === path && other.hasFile);
+    return file ? client.fetchResponse(artifactFileUrl(file.id)) : null;
+  } };
+  const name = a.ref.split('/').pop() ?? a.title;
+  const shownAs = target?.kind === 'html' && !/\.html?$/i.test(name) ? `${name}.html` : target?.kind === 'text' ? `${name}.txt` : name;
+  const save = async (): Promise<void> => {
+    setFailed(false);
+    try {
+      const response = await client.fetchResponse(artifactFileUrl(a.id));
+      if (!response.ok) throw new Error(String(response.status));
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch { setFailed(true); }
+  };
   const attach = () => {
     writeSharePrefill(attachLine(a, window.location.origin));
     setAttached(true);
@@ -154,8 +174,10 @@ function Preview({ a, list, onClose, onPick }: { a: ArtifactView; list: Artifact
         <button type="button" onClick={onClose} className="rounded px-1.5 text-muted-foreground hover:bg-muted" title="Close (Esc)">✕</button>
       </div>
       <div className="flex items-center gap-1.5 border-b border-border px-3 py-1.5 text-xs">
-        {(a.hasFile || a.url) && <a className="rounded-md border border-border px-2 py-0.5 hover:bg-muted" href={a.url ?? artifactFileUrl(a.id)} target="_blank" rel="noreferrer">Open</a>}
-        {a.hasFile && <a className="rounded-md border border-border px-2 py-0.5 hover:bg-muted" href={artifactFileUrl(a.id)} download={a.ref.split('/').pop()}>Download</a>}
+        {a.hasFile && own && target!.kind !== 'video' && target!.kind !== 'audio' ? <button type="button" onClick={() => setFull(true)} data-elanous-work-open-file className="rounded-md border border-border px-2 py-0.5 hover:bg-muted">Open</button>
+          : a.url && /^https?:/i.test(a.url) && <a className="rounded-md border border-border px-2 py-0.5 hover:bg-muted" href={a.url} target="_blank" rel="noreferrer">Open</a>}
+        {a.hasFile && <button type="button" onClick={() => void save()} className="rounded-md border border-border px-2 py-0.5 hover:bg-muted">Download</button>}
+        {failed && <span role="alert">Could not read the file.</span>}
         <button type="button" onClick={attach} className="rounded-md border border-border px-2 py-0.5 hover:bg-muted" title="Attach to chat (A)">{attached ? 'Attached' : 'Attach to chat'}</button>
         <DesktopArtifactActions path={a.path} />
         <span className="flex-1" />
@@ -174,12 +196,13 @@ function Preview({ a, list, onClose, onPick }: { a: ArtifactView; list: Artifact
       {a.sub && <p className="border-b border-border px-3 py-1.5 text-xs text-muted-foreground">{a.sub}</p>}
       <div className="min-h-0 flex-1 overflow-auto bg-muted/40">
         {!target ? <p className="p-4 text-sm text-muted-foreground">No preview for this kind. Use Open or Download.</p>
+          : own && target.kind !== 'video' && target.kind !== 'audio' ? <MadeFileFrame key={a.id} name={shownAs} load={loadTarget} own={siblings} />
           : target.kind === 'image' ? <img src={target.url} alt={a.title} className="mx-auto max-h-full max-w-full object-contain" />
           : target.kind === 'video' ? <video src={target.url} controls className="h-full w-full bg-black" />
           : target.kind === 'audio' ? <div className="p-4"><audio src={target.url} controls className="w-full" /></div>
-          : target.kind === 'text' ? <pre className="whitespace-pre-wrap break-words p-3 font-mono text-xs">{text ?? 'Loading…'}</pre>
           : <iframe title={a.title} src={target.url} sandbox="allow-scripts" className="h-full w-full border-0 bg-white" />}
       </div>
+      {full && target && <MadeFileView name={shownAs} load={loadTarget} own={siblings} onClose={() => setFull(false)} />}
     </aside>
   );
 }
@@ -188,6 +211,7 @@ export default function WorkPage() {
   const { client } = useDaemon();
   const [organs, setOrgans] = useState<OrganSummary[] | null>(null);
   const [organ, setOrgan] = useState<string | null>(null);
+  const words = useWords();
   const [board, setBoard] = useState<WorkBoard | null>(null);
   const [artifacts, setArtifacts] = useState<ArtifactView[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -344,7 +368,7 @@ export default function WorkPage() {
           <span className="h-1.5 w-24 overflow-hidden rounded-full bg-muted"><span className="block h-full bg-primary" style={{ width: `${pct}%` }} /></span>
           <span className="tabular-nums">{board?.progress.done ?? 0}/{board?.progress.total ?? 0}</span>
         </span>
-        <span className="flex items-center gap-1 text-xs text-muted-foreground"><StatusDot status={live ? 'running' : board?.dissolved ? 'ok' : 'idle'} />{live ? 'Live' : board?.dissolved ? 'Finished' : 'Paused'}</span>
+        <span className="flex items-center gap-1 text-xs text-muted-foreground"><StatusDot status={runEndWord(live, board).dot} />{words(runEndWord(live, board).word)}</span>
         <div role="tablist" aria-label="View" className="flex rounded-md bg-muted p-0.5 text-xs">
           {(['board', 'canvas'] as const).map((v) => (
             <button key={v} role="tab" aria-selected={view === v} type="button" onClick={() => setView(v)} title={`${v === 'board' ? 'Board' : 'Canvas'} (${v[0]})`} className={`rounded px-2.5 py-0.5 ${view === v ? 'bg-card font-medium shadow-sm' : 'text-muted-foreground'}`}>{v === 'board' ? 'Board' : 'Canvas'}</button>
@@ -392,7 +416,7 @@ export default function WorkPage() {
             </div>
           )}
         </div>
-        {preview ? <Preview a={preview} list={artifacts} onClose={() => setPreview(null)} onPick={setPreview} />
+        {preview ? <Preview client={client} a={preview} list={artifacts} onClose={() => setPreview(null)} onPick={setPreview} />
           : card && board ? <CardDetail card={card} board={board} artifacts={artifacts} onClose={() => setOpenCard(null)} onArtifact={setPreview} /> : null}
       </div>
 

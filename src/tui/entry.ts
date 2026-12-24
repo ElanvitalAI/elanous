@@ -478,6 +478,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // 의 훅과 같은 계약. 없으면 compact 모드에서 키가 쌓이고 1000ms ABANDON 로 버려져 줄이 0건이 된다).
   const compactPainter = createNextTuiCompactPainter((text) => { process.stdout.write(text); noteInputLagPaint(); });
   let busy = false;
+  let handPregateAfterTurn: (() => void) | undefined;
   /** PASSIVE-HOLD-WHILE-BUSY — only a federation seat flushes passive mail at idle (a member TUI keeps the batch window). */
   const seatPassiveFlush = detectSeat(process.cwd()) !== null;
   const activeShellCapsules = new Set<string>();
@@ -574,6 +575,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     if (next) { deadWait.turnStarted(); deadWaitShown = null; }
     agentEvents.busy(next);
     refreshHandTitle(next ? 'turn-start' : 'turn-end');
+    if (!next) handPregateAfterTurn?.();
     if (!next && wakeupBusTurn !== null) { wakeupBusConsumer?.settle(wakeupBusTurn, doorOutcomeOf(doorTurnKind)); wakeupBusTurn = null; }
     if (!next) { entryDoor?.endTurn(doorTurnKind); doorTurnKind = undefined; }
     // SEAT-GRACEFUL-QUIT-CONTROL: a quit/migrate that waited for this turn runs now (checkpoint → exit/restart).
@@ -1286,6 +1288,11 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       return isHandSeat(seat, loadDeclaredSeatRoles());
     } catch { return false; }
   })();
+  if (seatGateHand) handPregateAfterTurn = () => {
+    void import('../worker/capsule-pregate.js')
+      .then(({ pregateHandTurnEnd }) => pregateHandTurnEnd(process.cwd()))
+      .catch(error => debug.log('pregate.birth', 'hand-hook-failed', { error: String(error) }, { level: 'warn' }));
+  };
   const seatPullGate = (): PullGateVerdict => pullGateOpen({
     personTurnStarted, turnCompletedSinceBoot, handSeat: seatGateHand,
     readyAt: seatGateReadyAt, lastTypedAt: tuiLastHumanKeyAt(), now: Date.now(),
@@ -2975,6 +2982,10 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         before: lines.slice(0, promptRow - 1), after: lines.slice(promptRow - 1 + promptLines.length),
       };
     }
+    if (sidetabOpen && !sidetabRich && sidetabMode === 'list' && sidetabApi) {
+      sidetabRows = sidetabApi.readVisibleSidetabRows(sidetabRows, sidetabSelected, sidetabWidth,
+        Math.max(1, rows - 1), sidetabSectionOrder, sidetabSectionScroll ?? undefined);
+    }
     sidetabSectionFrame = sidetabOpen && !sidetabRich && sidetabMode === 'list'
       ? formatSidetabSectionFrame(sidetabRows, sidetabSelected, sidetabWidth, Math.max(1, rows - 1), sidetabSectionOrder,
         sidetabSectionScroll ?? undefined)
@@ -4111,7 +4122,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // keyed by the failed turn's text so only the SAME text spends the attempt budget (≤ TURN_AUTO_RETRY_MAX_ATTEMPTS).
   // Any other turn starting (a person's line, another notice) cancels the pending timer; the run-doctor
   // graph stays the backstop for a persistent failure after the cap.
-  let turnAutoRetry: { text: string; attempt: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
+  let turnAutoRetry: { text: string; cause: string; attempt: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
   const clearTurnAutoRetry = (): void => {
     if (turnAutoRetry?.timer !== null && turnAutoRetry?.timer !== undefined) clearTimeout(turnAutoRetry.timer);
     turnAutoRetry = null;
@@ -4599,17 +4610,18 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         if (outcome.kind !== 'failed') {
           clearTurnAutoRetry();
         } else if (!outcome.authFailureKind && !turnStallHandled) {
-          const retryAttempt = turnAutoRetry?.text === turnText ? turnAutoRetry.attempt : 0;
+          const cause = decideTurnAutoRetry({ error: outcome.error }).cause;
+          const retryAttempt = turnAutoRetry?.text === turnText && turnAutoRetry.cause === cause ? turnAutoRetry.attempt : 0;
           const verdict = decideTurnAutoRetry({ error: outcome.error, attempt: retryAttempt });
           clearTurnAutoRetry();
           if (verdict.retry) {
-            turnAutoRetry = { text: turnText, attempt: verdict.attempt, timer: null };
-            status = `${compactNote}연결 재시도 중 (${verdict.attempt}/${TURN_AUTO_RETRY_MAX_ATTEMPTS} · ${Math.round(verdict.delayMs / 1000)}s 후) · 새 입력이 오면 취소`;
+            turnAutoRetry = { text: turnText, cause: verdict.cause!, attempt: verdict.attempt, timer: null };
+            status = `${compactNote}Retrying (${verdict.attempt}/${TURN_AUTO_RETRY_MAX_ATTEMPTS} · ${Math.round(verdict.delayMs / 1000)}s): ${verdict.cause}`;
             debug.log('tui.turn-retry', 'scheduled', { sessionId: turnSessionId, attempt: verdict.attempt,
               delayMs: verdict.delayMs, cause: verdict.cause });
             turnAutoRetry.timer = setTimeout(() => {
-              turnAutoRetry = null;
-              if (tuiClosed || id !== turnSessionId) return;
+              if (!turnAutoRetry || tuiClosed || id !== turnSessionId) { clearTurnAutoRetry(); return; }
+              turnAutoRetry.timer = null;
               // Another turn (or a queued drain) got there first — the retry falls behind it as a notice.
               const reopened = busy ? false : startChatTurn(turnText, banner, from, workReferences);
               if (reopened) debug.log('tui.turn-retry', 'resubmitted', { sessionId: id, attempt: verdict.attempt });
@@ -4619,8 +4631,11 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
               }
             }, verdict.delayMs);
           } else if (verdict.cause !== null) {
+            if (retryAttempt >= TURN_AUTO_RETRY_MAX_ATTEMPTS) status = `Retry limit reached: ${verdict.cause}`;
             debug.log('tui.turn-retry', 'gave-up', { sessionId: turnSessionId, attempts: retryAttempt, cause: verdict.cause });
           }
+        } else {
+          clearTurnAutoRetry();
         }
         // SEAT-REPLY-DELTA-ONLY — a mail/notice/self-wake turn that repeats its last answer keeps one delta line on
         // screen and in the next turn's context; the full text stays in the ledger row. A person's turn never folds.

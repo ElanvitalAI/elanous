@@ -1,6 +1,6 @@
 import { recordGeneratedMedia } from '../design/genjob-media-ref.js';
 
-export type GenPhase = { state: 'queued' | 'running' } | { state: 'done'; resultId: string } | { state: 'failed'; why: string };
+export type GenPhase = { state: 'queued' | 'running' } | { state: 'stopped' | 'unknown'; began?: string } | { state: 'done'; resultId: string } | { state: 'failed'; why: string };
 export interface GenProvider {
   name: string;
   submit(input: Record<string, unknown>, options: Record<string, unknown>): Promise<{ jobId: string }>;
@@ -87,11 +87,13 @@ export async function runGenJob(req: { key: string; input: Record<string, unknow
         continue;
       }
       ports.log({ provider: provider.name, phase: phase.state, usd: null });
+      if (phase.state === 'stopped' || phase.state === 'unknown') return { exit: 'needs-human', why: phase.state === 'stopped' ? 'Stopped. Make it again?' : 'Order status is not known.', tried };
       if (phase.state === 'failed') { why = phase.why; break; }
       if (phase.state === 'done') {
         let mediaRef: string;
         try {
           const result = await provider.fetch(phase.resultId);
+          if (result.bytes.byteLength === 0) throw new Error('Provider returned an empty file');
           mediaRef = (await ports.store(result.bytes, result.mime)).mediaRef;
           if (req.design) recordGeneratedMedia(req.design.projectRoot, { boardId: req.design.boardId, frameId: req.design.frameId, mediaRef, provider: provider.name });
         }

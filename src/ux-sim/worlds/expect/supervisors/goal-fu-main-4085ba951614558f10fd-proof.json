@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-4085BA951614558F10FD-PROOF": {
+      "expect": "green",
+      "reason": "The six named checks and simulated conductor retry and open PR harvest pass; this does not assert the entire test file is green.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

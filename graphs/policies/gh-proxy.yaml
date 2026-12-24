@@ -16,6 +16,9 @@ shim:
   read_cache_max_bytes: 4000000
   # Cache files older than this are deleted by the next writer (the cache dir never grows without bound).
   read_cache_prune_sec: 600
+  # An answer about one pull request keeps GitHub's tag: asked again later it costs no request while nothing changed. Such a file lives this long after its
+  # last use, so a question that comes back every half hour is still free.
+  read_cache_tagged_prune_sec: 21600
 
 mirror:
   # The refresher fetches GitHub into the mirror at most once per this window (a second trigger inside it is a no-op).

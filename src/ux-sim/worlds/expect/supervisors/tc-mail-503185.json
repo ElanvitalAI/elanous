@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-503185": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-503185",
+      "reason": "The requested proof and isolated hand-board lookup pass; the dispatcher emits the exact synthetic request and resumes on a new head or supplied scene. Canonical board registration and downstream mail intake are not established."
+    }
+  }
+}

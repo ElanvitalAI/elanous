@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: HAND-GREEN-IS-A-TICKET
+    module: src/ux-sim/sim-world/land/hand-green-is-a-ticket.ts

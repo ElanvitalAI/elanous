@@ -12,6 +12,15 @@ screen_ledger:
   # Command verbs whose argument is typed text; masked whenever the frame shows a secret field.
   type_verbs: [type, fill]
   tray_stop_label: Stop screen control
+  # RTCU-PII-REGION-DETECT — field labels and value patterns treated as PII and masked before storage/model egress.
+  pii_field_re: 'ssn|social[ _-]?security|resident[ _-]?reg|passport|credit[ _-]?card|card[ _-]?number|bank[ _-]?account|e-?mail|phone|mobile|birth[ _-]?date|주민등록|주민번호|여권|계좌|카드번호|전화번호|휴대폰|이메일|생년월일'
+  pii_patterns:
+    - '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+    - '\b\d{6}-[1-4]\d{6}\b'
+    - '\b\d{3}-\d{2}-\d{4}\b'
+    - '(?:\+\d{1,3}[-.\s]|\(\d{2,4}\)[-.\s]?|\b01[016789][-.\s]?)\d{3,4}[-.\s]?\d{4}\b'
+    - '\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b'
+    - '\b(?:\d{4}[-\s]?){3}\d{4}\b'
   # These delivered inputs require a visible response before the next step. Keys and shortcuts may be silent.
   verify_verbs: [click, double_click, right_click, drag, scroll, type]
   # Bounded observation window after an unchanged frame; input is never repeated.
@@ -20,6 +29,7 @@ screen_ledger:
 
 # One shared deadline for stop, transport disposal and session close.
 cleanup_timeout_ms: 5000
+screen_stop_poll_ms: 50
 
 # RTCU-ELAN-SUPERVISOR — the supervisor elan attached to every computer-use run.
 # Every threshold the supervisor uses lives here; the code holds no literal copies.
@@ -48,13 +58,36 @@ recipe_shoot:
     max_reasons: 32
     max_reason_len: 160
 
+shortcut_list:
+  timeout_ms: 2000
+  max_bytes: 1048576
+
 linux_hand:
   probe_timeout_ms: 2000
+
+# A complete accessibility walk is required before judging a print dialog.
+print_element_limit: 2048
+# A title and its button are a pair, never independent allowlists.
+print_dialog:
+  - platform: macos
+    title: Print
+    button: Print
+  - platform: macos
+    title: 프린트
+    button: 프린트
+  - platform: windows
+    title: Print
+    button: Print
+  - platform: windows
+    title: 인쇄
+    button: 인쇄
 
 # Exact accessibility title + sole acknowledgement button. Unknown dialogs stop for human attention.
 error_dialog_autoclose:
   - title: Connection lost. Please try again.
     button: OK
+# Maximum stacked modals inspected before failing closed for human attention.
+error_dialog_max_stack: 4
 
 # SKYDIVE-REAL-INPUT — native input on a test machine only. Shipped closed: a computer opts in with its own
 # computer-use-test-input.json (naming that computer), and can only narrow the apps listed here, never add one.

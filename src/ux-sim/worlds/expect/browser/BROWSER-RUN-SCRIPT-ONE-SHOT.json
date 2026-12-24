@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-RUN-SCRIPT-ONE-SHOT": {
+      "expect": "green",
+      "reason": "One script runs five verbs in one chat turn, leaves correlated CLI and MCP receipts, and rejects unknown hosts and schema drift.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

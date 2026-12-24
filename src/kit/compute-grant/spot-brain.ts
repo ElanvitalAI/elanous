@@ -12,6 +12,14 @@ export interface SpotUpstream {
   send?(request: Request): Promise<Response>;
 }
 
+/** The usage of a finished turn, or undefined when HQ reported none (the estimate then stays). */
+function usedTokens(line: string): number | undefined {
+  try {
+    const { inputTokens: input, outputTokens: output } = JSON.parse(line).done.usage;
+    return Number.isSafeInteger(input) && input > 0 && Number.isSafeInteger(output) && output >= 0 ? input + output : undefined;
+  } catch { return undefined; }
+}
+
 export async function spotBrain(request: Request, deps: GrantRelayDeps,
   read: (req: Request, max: number) => Promise<Record<string, unknown> | null>, long?: () => void) {
   const searching = new URL(request.url).pathname === '/v1/spot/search';
@@ -44,7 +52,7 @@ export async function spotBrain(request: Request, deps: GrantRelayDeps,
   const asked = !searching && typeof options.maxTokens === 'number' ? options.maxTokens : p.maxOutput;
   const maxTokens = Number.isSafeInteger(asked) && asked > 0 ? Math.min(asked, p.maxOutput) : p.maxOutput;
   body.options = { ...options, maxTokens };
-  const hold = Buffer.byteLength(JSON.stringify(body)) + maxTokens;
+  const hold = Math.ceil(Buffer.byteLength(JSON.stringify(body)) / p.bytesPerToken) + maxTokens;
   const id = seat.instanceId;
   const start = now();
   const admission = db.transaction(() => {
@@ -54,12 +62,17 @@ export async function spotBrain(request: Request, deps: GrantRelayDeps,
       'SELECT count(*) turns, coalesce(sum(tokens),0) tokens FROM spot_brain_holds WHERE seat=?').get(id)!;
     if (usage.turns >= p.turns) return 'rate-limited';
     if (usage.tokens + hold > seat.hourly.brainTokens) return 'seat-cap-reached';
+    if (!searching) {
+      const all = db.query<{ tokens: number }, []>('SELECT coalesce(sum(tokens),0) tokens FROM spot_brain_holds').get()!.tokens;
+      if (all + hold > p.tokensAll) return 'relay-cap-reached';
+    }
     if (db.query<{ n: number }, [number]>('SELECT count(*) n FROM spot_brain_holds WHERE active_until>?').get(start)!.n >= p.concurrent)
       return 'busy';
     return db.run('INSERT INTO spot_brain_holds VALUES(?,?,?,?)', [id, start, hold, start + p.timeoutMs]).lastInsertRowid;
   }).immediate();
   if (typeof admission === 'string') return error(admission, 429);
-  const finish = (ok: boolean) => {
+  const finish = (ok: boolean, used?: number) => {
+    if (used !== undefined) db.run('UPDATE spot_brain_holds SET tokens=? WHERE rowid=? AND at=?', [used, admission, start]);
     db.run('UPDATE spot_brain_holds SET active_until=0 WHERE rowid=? AND at=?', [admission, start]);
     try { deps.record({ event: 'spot', job, seat: id, outcome: ok ? 'ok' : 'error', ms: now() - start }); } catch { /* audit is best effort */ }
   };
@@ -93,8 +106,16 @@ export async function spotBrain(request: Request, deps: GrantRelayDeps,
       await response.body?.cancel();
       throw Error();
     }
-    const pipe = new TransformStream<Uint8Array, Uint8Array>();
-    void response.body.pipeTo(pipe.writable, { signal }).then(() => finish(true), () => finish(false));
+    // HQ ends a finished turn with one small `done` line that carries the measured usage.
+    const text = new TextDecoder();
+    let line = '', partial = '';
+    const pipe = new TransformStream<Uint8Array, Uint8Array>({ transform(chunk, out) {
+      const lines = (partial + text.decode(chunk, { stream: true })).split('\n');
+      partial = lines.pop()!;
+      line = lines.filter(Boolean).at(-1) ?? line;
+      out.enqueue(chunk);
+    } });
+    void response.body.pipeTo(pipe.writable, { signal }).then(() => finish(true, usedTokens(partial || line)), () => finish(false));
     return new Response(pipe.readable, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' } });
   } catch {
     finish(false);

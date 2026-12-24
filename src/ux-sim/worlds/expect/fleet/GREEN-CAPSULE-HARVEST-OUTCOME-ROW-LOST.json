@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GREEN-CAPSULE-HARVEST-OUTCOME-ROW-LOST": {
+      "expect": "green",
+      "reason": "A lost capsule host has a per-goal outcome and matching harvest event.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

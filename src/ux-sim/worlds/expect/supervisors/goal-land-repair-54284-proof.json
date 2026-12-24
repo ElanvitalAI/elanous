@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54284-PROOF": {
+      "expect": "green",
+      "reason": "The stamped legacy observation is remeasured from the step ledger and the landing tick reads a simulated same-head green receipt.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

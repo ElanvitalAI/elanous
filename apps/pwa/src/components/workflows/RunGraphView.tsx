@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Background, Controls, Handle, Position, ReactFlow, type NodeProps, type NodeTypes } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useNexusClient } from '@/nexus/hooks/use-nexus-context';
+import { useUnsavedEdit } from '@/lib/unsaved-edit';
 import { useGraphHistory } from './use-graph-history';
 import { NexusApiError, type GraphKindEntry, type HarnessGraphEventWire, type RunGraphDetail } from '@/nexus/client';
 import { applyRunGraphEvents, RUN_NODE_WIDTH, runGraphToFlow, type RunGraphNodeData } from '@/lib/run-graph-flow';
@@ -70,6 +71,9 @@ function RunNode({ data }: NodeProps) {
         </div>
       )}
       {run && <div className="max-w-[170px] truncate text-[10px] font-semibold text-text-primary" data-testid={`run-badge-${node.label}`}>{nodeBadgeText(run)}</div>}
+      {run?.road && <div className="max-w-[170px] break-words text-[10px] text-text-secondary" data-testid={`run-road-${node.label}`}>
+        {run.road.road === 'api' ? 'API' : run.road.road === 'browser' ? 'Browser' : 'Screen'} · {run.road.reason}
+      </div>}
       {appended && (
         <div className="max-w-[170px] truncate text-[10px]" style={{ color: APPENDED_COLOR }} title={`${appended.who} · ${appended.why}`}
           data-testid={`run-append-${node.label}`}>
@@ -123,6 +127,7 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [draftId, setDraftId] = useState<string | null>(null);
   const [yaml, setYaml] = useState<string | null>(null);
+  useUnsavedEdit(yaml !== null);
   const [nodeId, setNodeId] = useState('note');
   const [kind, setKind] = useState<string>(CORE_GRAPH_KINDS[0]);
   const [recipe, setRecipe] = useState('read-only');
@@ -453,6 +458,11 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
             {overlay && overlay.appended.length > 0 && <span style={{ color: APPENDED_COLOR }}>런 중 생김 {overlay.appended.length}</span>}
           </div>
         )}
+        {ledger?.graphWarnings?.length ? (
+          <div role="status" data-testid="run-graph-warnings" className="border-b border-border px-3 py-1 text-xs text-warning">
+            {ledger.graphWarnings.map((warning, index) => <p key={`${warning.path}-${index}`}>{warning.path}: {warning.message}</p>)}
+          </div>
+        ) : null}
         {overlay?.newerDraft && (
           <p role="status" data-testid="run-overlay-newer-draft" className="border-b border-border px-3 py-1 text-xs text-warning">
             {versionMissing

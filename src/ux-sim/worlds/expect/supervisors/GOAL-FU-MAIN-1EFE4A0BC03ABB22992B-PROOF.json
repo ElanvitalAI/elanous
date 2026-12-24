@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-1EFE4A0BC03ABB22992B-PROOF": {
+      "expect": "green",
+      "reason": "The recorded scene and the actual named integration test must each run and pass; this does not establish placement or PR harvesting.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

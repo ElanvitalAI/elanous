@@ -76,3 +76,31 @@ test('the evidence parser shares the pack across cells and still refuses unknown
     });
   } finally { reads.mockRestore(); }
 }, 60_000);
+
+test('qualified compatibility alias resolves the canonical scene without another owner', () => {
+  const alias = 'supervisors/VM-LEASE-EXTEND-SAME-LOCK';
+  const canonical = 'ops/VM-LEASE-EXTEND-SAME-LOCK';
+  expect(resolveSimKitPackRef(alias)).toEqual({ ref: alias, world: 'ops', scenes: ['VM-LEASE-EXTEND-SAME-LOCK'], kind: 'scene' });
+  expect(resolveSimKitPackRef(canonical).world).toBe('ops');
+  expect(resolveSimKitPackRef('VM-LEASE-EXTEND-SAME-LOCK').world).toBe('ops');
+  expect(parseEvidenceRunCommand('eln sim run ' + alias)).toEqual({ argv: ['eln', 'sim', 'run', alias] });
+  expect(() => resolveSimKitPackRef(alias, { world: 'ops' })).toThrow('names world supervisors');
+});
+
+test('aliases reject missing canonical scenes and refresh after the alias file changes', () => {
+  const root = fs.mkdtempSync(join(tmpdir(), 'sim-alias-'));
+  const aliasFile = join(root, 'simkit-aliases.json');
+  try {
+    for (const [world, id] of [['alpha', 'OWNER'], ['beta', 'OTHER']]) {
+      const dir = join(root, 'packs', world!);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(join(dir, 'one.yaml'), JSON.stringify({ schema: 1, world, scenarios: [{ id, module: 'src/ux-sim/sim-world/fixture.ts' }] }));
+    }
+    fs.writeFileSync(aliasFile, JSON.stringify({ 'beta/OWNER': 'alpha/MISSING' }));
+    expect(() => resolveSimKitPackRef('beta/OWNER', { packRoot: root })).toThrow('targets unregistered scene alpha/MISSING');
+    fs.unlinkSync(aliasFile);
+    fs.writeFileSync(aliasFile, JSON.stringify({ 'beta/OWNER': 'alpha/OWNER' }));
+    expect(resolveSimKitPackRef('beta/OWNER', { packRoot: root })).toEqual({ ref: 'beta/OWNER', world: 'alpha', scenes: ['OWNER'], kind: 'scene' });
+    expect(resolveSimKitPackRef('OWNER', { packRoot: root }).world).toBe('alpha');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

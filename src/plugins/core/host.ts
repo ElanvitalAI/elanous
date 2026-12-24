@@ -1,4 +1,7 @@
 import { withCapabilityDiscoveryDescription } from './capability-discovery.js';
+import { knownPackIds } from './known-packs.js';
+import { isDeclarationOnlyStudio, listStudios, type StudioDeclaration } from './studio.js';
+import { mayUseStudio, type StudioAccessQuestion } from '../../members/studio-access.js';
 // ── Plugin host — discovery, lifecycle, slash contribution ──
 // Loads plugins from `<repo>/plugins/<name>/plugin.ts` (built-in) and
 // `~/.claude/plugins/<name>/plugin.ts` (user). User-scope plugins with
@@ -224,6 +227,10 @@ export interface PluginHostOptions {
   userDir?: string;
   /** Optional pack directory for isolated discovery tests. */
   packsDir?: string;
+  /** Optional installation state root for isolated host instances. */
+  stateRoot?: string;
+  /** Who the person is, for the studio question. The program leaves it out: the shipped policy and the plan file answer. */
+  studioAccess?: Omit<StudioAccessQuestion, 'feature'>;
 }
 
 // Parse a Keybinding.key string ('C-S-p', 'tab', 'escape') into its
@@ -278,6 +285,8 @@ export class PluginHost {
   private trustStore: PluginTrustStore;
   private userDir: string;
   private packsDir: string;
+  private stateRoot: string | undefined;
+  private readonly studioAccess: Omit<StudioAccessQuestion, 'feature'>;
   private tasks = new PluginTaskService();
   private themeCache = new Map<string, { mtimeMs: number; tokens: ThemeTokenInput }>();
   /** PX-2 P4: plugin-state persistence backend (optional). */
@@ -305,6 +314,8 @@ export class PluginHost {
     this.trustStore = opts.trustStore ?? new PluginTrustStore();
     this.userDir = opts.userDir ?? USER_DIR;
     this.packsDir = opts.packsDir ?? PACKS_DIR;
+    this.stateRoot = opts.stateRoot;
+    this.studioAccess = opts.studioAccess ?? {};
     this.statePersistence = opts.statePersistence ?? null;
     this.registerExecutionHistoryTools();
     this.registerThemeTools();
@@ -528,7 +539,7 @@ export class PluginHost {
     await this.scanDir(BUILTIN_DIR, 'builtin');
     await this.scanDir(this.userDir, 'user');
     try {
-      const root = elanousStateRoot();
+      const root = this.stateRoot ?? elanousStateRoot();
       const ledgerPath = join(root, 'plugins', 'installed.json');
       if (existsSync(ledgerPath)) {
         const ledger: unknown = JSON.parse(readFileSync(ledgerPath, 'utf8'));
@@ -624,7 +635,7 @@ export class PluginHost {
       if (source === 'builtin' && existsSync(join(pluginDir, 'plugin.json'))) {
         try {
           const raw = JSON.parse(readFileSync(join(pluginDir, 'plugin.json'), 'utf8'));
-          if (raw?.extensions?.['ai.elanous'] && !raw.main) continue;
+          if (raw?.extensions?.['ai.elanous'] && !raw.main && !raw.studio && !raw.extensions['ai.elanous'].studio) continue;
         } catch { /* manifest loader below reports malformed files */ }
       }
       const hasLegacyEntry = existsSync(join(pluginDir, 'plugin.ts'));
@@ -641,6 +652,14 @@ export class PluginHost {
       if (source === 'installed' && this.available.has(manifestLoad.manifest.id)) continue;
       const entry = join(pluginDir, manifestLoad.manifest.main);
       if (!existsSync(entry)) {
+        if (isDeclarationOnlyStudio(manifestLoad, hasLegacyEntry)) {
+          this.available.set(manifestLoad.manifest.id, {
+            plugin: normalizePluginExport({}, manifestLoad.manifest), manifest: manifestLoad.manifest,
+            manifestPath: manifestLoad.path, manifestInferred: manifestLoad.inferred, source, path: pluginDir,
+          });
+          count++;
+          continue;
+        }
         // Only warn when the directory *looks like* a plugin — i.e. it
         // has a legacy plugin.ts or an explicit manifest. Directories
         // with neither (library-only folders like plugins/iul-shared,
@@ -703,6 +722,14 @@ export class PluginHost {
     return [...this.available.values()].sort((a, b) => a.plugin.name.localeCompare(b.plugin.name));
   }
 
+  listStudios() {
+    const known = new Set(knownPackIds(this.packsDir, this.stateRoot));
+    return listStudios(this.list().map(entry => entry.manifest)).map(studio => ({
+      ...studio,
+      missingPacks: studio.packs.filter(pack => !known.has(pack)),
+    }));
+  }
+
   active(): ActivePlugin | null {
     return this.activeEntry;
   }
@@ -720,6 +747,15 @@ export class PluginHost {
     return this.serializeLifecycle(() => this.activateWithDependenciesNow(name));
   }
 
+  /** Why this studio, or this tool or command of it, is closed to the person here. The one question is mayUseStudio. */
+  private closedStudio(studio: StudioDeclaration | undefined, feature?: string): string | null {
+    if (!studio) return null;
+    const answer = mayUseStudio(studio.access, { ...this.studioAccess, ...(feature === undefined ? {} : { feature }) });
+    if (answer.allowed) return null;
+    debug.log('plugin.studio', 'closed', { studio: studio.id, ...(feature === undefined ? {} : { feature }), reason: answer.reason });
+    return `${studio.name.en}: ${answer.reason}`;
+  }
+
   private async activateWithDependenciesNow(name: string): Promise<void> {
     const ordered: PluginEntry[] = [];
     const visiting = new Set<string>();
@@ -728,6 +764,8 @@ export class PluginHost {
       const entry = this.resolveEntry(requested);
       if (!entry) throw new Error(`plugin "${requested}" not found — try /plugin list`);
       const id = entry.manifest.id;
+      const closed = this.closedStudio(entry.manifest.studio);
+      if (closed) throw new Error(closed);
       if (visiting.has(id)) throw new Error(`plugin dependency cycle: ${[...visiting, id].join(' -> ')}`);
       if (visited.has(id)) return;
       visiting.add(id);
@@ -765,6 +803,11 @@ export class PluginHost {
   private async activateNow(name: string): Promise<void> {
     const entry = this.resolveEntry(name);
     if (!entry) throw new Error(`plugin "${name}" not found — try /plugin list`);
+    if (entry.manifest.studio) {
+      const known = new Set(knownPackIds(this.packsDir, this.stateRoot));
+      const missing = entry.manifest.studio.packs.filter(pack => !known.has(pack));
+      if (missing.length) throw new Error(`This studio needs a pack that is not installed: ${missing.join(', ')}`);
+    }
     if (this.activeEntries.has(entry.manifest.id)) return;
     const peers = this.activePlugins().map(active => this.available.get(active.name)!.manifest);
     if (peers.length > 0) {
@@ -1221,6 +1264,8 @@ export class PluginHost {
     debug.log('plugin.tool', name, { args, plugin: owner?.name ?? null });
     try {
       const activePlugin = owner ? this.available.get(owner.name) : undefined;
+      const closed = this.closedStudio(activePlugin?.manifest.studio, name);
+      if (closed) return { ok: false, error: closed };
       const handlerRef = activePlugin?.manifest.contributes.aiTools?.find((candidate) => candidate.name === name)?.handler;
       if (activePlugin && handlerRef && isGraphRouteHandler(handlerRef)) {
         const { loadGraphPluginFromDir } = await import('../../graph-runner/graph-manifest-loader.js');
@@ -1322,6 +1367,8 @@ export class PluginHost {
       });
       return false;
     }
+    const closed = this.closedStudio(command.pluginId ? this.available.get(command.pluginId)?.manifest.studio : undefined, command.id);
+    if (closed) throw new Error(closed);
     const started = Date.now();
     debug.log('plugin.command', name, {
       args,

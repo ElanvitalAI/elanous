@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-384832825B990CEA7AA7-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-384832825B990CEA7AA7",
+      "reason": "The reported test passes and removing fixture preflight isolation reproduces the receipt failure."
+    }
+  }
+}

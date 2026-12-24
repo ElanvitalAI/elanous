@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/IMMUNE-MISSION-HANDOFF-ACK":{"expect":"green","greenSince":"2026-12-23","reason":"Partial scene: post-merge link and PR facts use product code; full sealed-list mutation proof remains outstanding."}}}

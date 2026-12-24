@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: LANDING-CHECKS-GO-FIRST, module: src/ux-sim/sim-world/supervisors/LANDING-CHECKS-GO-FIRST.ts }

@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml, parseAllDocuments } from 'yaml';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -33,26 +34,26 @@ export interface GraphTriggerEvent {
 
 interface DeclaredEventTarget { graphId: string; graphPath: string; from: string; on: string }
 
-function graphYamlFiles(directory: string): string[] {
+function graphYamlFiles(directory: string, watchDirectory: string): string[] {
   const entries = readdirSync(directory, { withFileTypes: true });
   return entries.flatMap((entry) => {
     const path = join(directory, entry.name);
-    if (entry.isDirectory()) return graphYamlFiles(path);
+    if (entry.isDirectory()) return path === watchDirectory ? [] : graphYamlFiles(path, watchDirectory);
     return entry.isFile() && /\.ya?ml$/i.test(entry.name) ? [path] : [];
   });
 }
 
 // Every routed graph event resolves declared targets. Re-parsing the whole graphs/ tree per event
 // (1000+ YAML files) pinned the CPU for tens of seconds on one release run (SIM-CLI-INTRODUCED-THREE-HANG).
-// Parse once per root and reuse while every file's path · mtime · size is unchanged, so an added, edited,
+// Parse once per root and reuse while every file's path and content is unchanged, so an added, edited,
 // or removed graph is still observed on the very next event. Invalid declarations are never cached.
 const declaredEventTargetCache = new Map<string, { fingerprint: string; targets: readonly DeclaredEventTarget[] }>();
 
 function declaredEventTargets(root: string): DeclaredEventTarget[] {
-  const graphPaths = graphYamlFiles(join(root, 'graphs'));
+  const graphPaths = graphYamlFiles(join(root, 'graphs'), join(root, 'graphs', 'feed-watches'));
   const fingerprint = graphPaths.map((graphPath) => {
-    const stat = statSync(graphPath);
-    return `${graphPath}\0${stat.mtimeMs}\0${stat.size}`;
+    const digest = createHash('sha256').update(readFileSync(graphPath)).digest('hex');
+    return `${graphPath}\0${digest}`;
   }).join('\n');
   const cached = declaredEventTargetCache.get(root);
   if (cached?.fingerprint === fingerprint) return cached.targets.map((target) => ({ ...target }));
@@ -75,17 +76,23 @@ function parseDeclaredEventTargets(graphPaths: readonly string[]): DeclaredEvent
       if (!triggers || typeof triggers !== 'object' || Array.isArray(triggers)) continue;
       const trigger = (triggers as Record<string, unknown>).event;
       if (trigger === undefined) continue;
-      if (!trigger || typeof trigger !== 'object' || Array.isArray(trigger))
-        throw new Error(`invalid graph event trigger declaration: ${graphPath}`);
-      const declaration = trigger as Record<string, unknown>;
-      if (typeof graph.graph_id !== 'string' || !graph.graph_id.trim() ||
-          typeof declaration.from !== 'string' || !declaration.from.trim() ||
-          typeof declaration.on !== 'string' || !declaration.on.trim())
+      const declarations = Array.isArray(trigger) ? trigger : [trigger];
+      if (declarations.length === 0 || typeof graph.graph_id !== 'string' || !graph.graph_id.trim())
         throw new Error(`invalid graph event trigger declaration: ${graphPath}`);
       const previousPath = graphIds.get(graph.graph_id);
       if (previousPath) throw new Error(`duplicate graph event target id: ${graph.graph_id} (${previousPath}, ${graphPath})`);
       graphIds.set(graph.graph_id, graphPath);
-      targets.push({ graphId: graph.graph_id, graphPath, from: declaration.from, on: declaration.on });
+      const seen = new Set<string>();
+      for (const declaration of declarations) {
+        if (!declaration || typeof declaration !== 'object' || Array.isArray(declaration) ||
+            typeof declaration.from !== 'string' || !declaration.from.trim() ||
+            typeof declaration.on !== 'string' || !declaration.on.trim())
+          throw new Error(`invalid graph event trigger declaration: ${graphPath}`);
+        const key = JSON.stringify([declaration.from, declaration.on]);
+        if (seen.has(key)) throw new Error(`duplicate graph event trigger declaration: ${graphPath}`);
+        seen.add(key);
+        targets.push({ graphId: graph.graph_id, graphPath, from: declaration.from, on: declaration.on });
+      }
     }
   }
   return targets;
@@ -110,20 +117,30 @@ export interface DeclaredEventRoutingOptions {
   eventNow?: () => Date;
 }
 
-async function dispatchToDeclaredTargets(source: { from: string; on: string; dedupeKey: string; payload: unknown },
+async function dispatchToDeclaredTargets(source: { from: string; on: string; dedupeKey: string; payload: unknown; subscriptionId?: string },
   options: DeclaredEventRoutingOptions): Promise<DispatchedGraphTriggerRun[]> {
-  const results: DispatchedGraphTriggerRun[] = [];
-  for (const target of declaredEventTargets(resolve(options.graphRoot))) {
-    if (target.from !== source.from || target.on !== source.on) continue;
-    results.push(await dispatchGraphTriggerRun({
+  const targets = declaredEventTargets(resolve(options.graphRoot))
+    .filter((target) => target.from === source.from && target.on === source.on);
+  const dispatch = (target: DeclaredEventTarget) => dispatchGraphTriggerRun({
       graphId: target.graphId, graphPath: target.graphPath,
-      triggerId: `event:${target.from}:${target.on}:${target.graphId}`, dedupeKey: source.dedupeKey,
+      triggerId: source.subscriptionId === undefined ? `event:${target.from}:${target.on}:${target.graphId}`
+        : `feed:${JSON.stringify([target.from, target.on, target.graphId, source.subscriptionId])}`,
+      dedupeKey: source.dedupeKey,
       payload: source.payload,
     }, { registryRoot: options.registryRoot, stateRoot: options.stateRoot, runRoot: options.stateRoot,
       ...(options.now ? { now: options.now } : {}), ...(options.eventNow ? { eventNow: options.eventNow } : {}),
       graphRunOptions: { quiet: true, routeGraphEvents: false },
-    }));
+    });
+  // A slow feed subscriber must not delay the other targets.
+  if (source.subscriptionId !== undefined) {
+    const settled = await Promise.allSettled(targets.map(dispatch));
+    return settled.map((result) => {
+      if (result.status === 'rejected') throw result.reason;
+      return result.value;
+    });
   }
+  const results: DispatchedGraphTriggerRun[] = [];
+  for (const target of targets) results.push(await dispatch(target));
   return results;
 }
 
@@ -145,6 +162,15 @@ export async function dispatchSupervisorEventToDeclaredTargets(event: Supervisor
   return dispatchToDeclaredTargets({ from: event.supervisorId, on: event.type,
     dedupeKey: `${event.supervisorId}:${event.targetGraphId}:${event.targetRunId}:${event.eventId}`,
     payload: { supervisorEvent: event } }, options);
+}
+
+/** Route a source event (e.g. a watch graph's feed.<source>.item) through the same declared targets and trigger registry. */
+export async function dispatchSourceEventToDeclaredTargets(
+  source: { from: string; on: string; dedupeKey: string; payload: unknown; subscriptionId?: string },
+  options: DeclaredEventRoutingOptions): Promise<DispatchedGraphTriggerRun[]> {
+  if (!source.from.trim() || !source.on.trim() || !source.dedupeKey.trim())
+    throw new Error('source event routing requires from, on, and dedupeKey');
+  return dispatchToDeclaredTargets(source, options);
 }
 
 /** Shared trigger ingress: bind identity, claim its lease, and start or resume the corresponding graph run. */
@@ -194,7 +220,7 @@ export async function dispatchGraphTriggerRun(input: DispatchGraphTriggerRunInpu
 
   const statePath = join(stateRoot, 'graph-runs', input.graphId, `${registration.runId}.json`);
   // WEAVE-ORGAN-SIGNAL-TRIGGER: a weave (graph v2) that ended done announces `weave:<id>.done` to the weaves that declared it
-  // (W11 → W24 · a weave that forms an organ). The registry dedupes redelivery; a target that failed is logged per target and
+  // (W11 → W24 · a weave that forms an organ). The registry dedupes redelivery; a target that failed to start last time is logged per target and
   // retried by the next delivery of this run's start (the early return above re-announces) — this run is never failed by it.
   const announceDone = async (done: GraphRunState): Promise<void> => {
     if (done.status !== 'done' || graphRoot?.apiVersion !== 'elanous.dev/graph/v2' || options.weaveSignalDirs === false) return;

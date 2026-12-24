@@ -13,7 +13,7 @@ import { filterRoutable, hostsFor, pickHost } from './route.js';
 import type { PolicyFile } from './types.js';
 
 const TEN: AvailabilityPolicy = { unreachableAfterMin: 10, tailnetStatusTtlSec: 60 };
-const up = (host: string): HostProbe => ({ host, reachable: true, load1: 1, ncpu: 16, diskFreeMb: 30000 });
+const up = (host: string): HostProbe => ({ host, reachable: true, load1: 1, ncpu: 16, diskFreeMb: 100_000 });
 const dark = (host: string): HostProbe => ({ host, reachable: false, load1: null, ncpu: null, why: 'tailnet offline' });
 // Two capacity hosts with the gate role, declared by policy (no code default involved).
 const POLICY: PolicyFile = { hosts: { 'cap-a': { roles: ['gate', 'test'], priority: 1 }, 'cap-b': { roles: ['gate', 'test'], priority: 2 } } };
@@ -67,7 +67,7 @@ describe('end to end: dark host → out of every chooser after the threshold →
     const f10 = pulse(path, '2026-12-03T05:12:00.000Z', [dark('cap-a'), up('cap-b')]);
     expect(ours(hostsFor('pregate', { facts: f10, probe: up }))).toEqual(['cap-b']);
     expect(filterRoutable(['cap-a', 'cap-b'], 'pregate', f10, up)).toEqual(['cap-b']);
-    const pick = pickHost('pregate', { ...OURS, facts: f10, probe: (h) => ({ host: h, reachable: true, load1: 0, ncpu: 16, diskFreeMb: 30000 }), leaseFull: new Set(), inflight: {}, capacities: {}, recordDispatch: false });
+    const pick = pickHost('pregate', { ...OURS, facts: f10, probe: (h) => ({ host: h, reachable: true, load1: 0, ncpu: 16, diskFreeMb: 100_000 }), leaseFull: new Set(), inflight: {}, capacities: {}, recordDispatch: false });
     expect(pick.host).toBe('cap-b');
     expect(pick.candidates).toEqual(['cap-b']);
     expect(pick.skipped.find(s => s.host === 'cap-a')?.why).toContain('unhealthy');
@@ -81,7 +81,7 @@ describe('end to end: dark host → out of every chooser after the threshold →
     pulse(path, '2026-12-03T05:00:30.000Z', [dark('cap-a'), dark('cap-b')]);
     const f = pulse(path, '2026-12-03T05:11:00.000Z', [dark('cap-a'), dark('cap-b')]);
     expect(ours(hostsFor('pregate', { facts: f, probe: up }))).toEqual([]);
-    expect(pickHost('pregate', { ...OURS, facts: f, probe: (h) => ({ host: h, reachable: true, load1: 0, ncpu: 16, diskFreeMb: 30000 }), leaseFull: new Set(), inflight: {}, capacities: {}, recordDispatch: false }).host).toBeNull();
+    expect(pickHost('pregate', { ...OURS, facts: f, probe: (h) => ({ host: h, reachable: true, load1: 0, ncpu: 16, diskFreeMb: 100_000 }), leaseFull: new Set(), inflight: {}, capacities: {}, recordDispatch: false }).host).toBeNull();
   });
 });
 

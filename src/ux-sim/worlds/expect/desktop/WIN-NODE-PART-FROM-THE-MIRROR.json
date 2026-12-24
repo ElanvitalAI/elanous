@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NODE-PART-FROM-THE-MIRROR": {
+      "expect": "green",
+      "greenSince": "2026-12-24 SC-1523",
+      "reason": "The shipped Windows Node installer uses the signed mirror for the running app and refuses old versions, altered bytes and untrusted signatures."
+    }
+  }
+}

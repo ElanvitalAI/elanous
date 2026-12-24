@@ -4,7 +4,6 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AgentRegistry } from '../../../agent/registry.js';
-import { buildCliAgentTools } from '../../../cli/agent-cli.js';
 import { escalation } from '../../../kit/fleet-conductor/subagent-scheduler.js';
 import type { ConductorDeps, GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
@@ -64,21 +63,23 @@ export async function subagentResultScene(root: string, kind: ResultCase) {
   const checkpoint = loadSpotCheckpointPolicy(spotCheckpointPolicyPath(join(import.meta.dir, '../../../..')));
   const store = new WorkerRegistryStore(':memory:'); const drafts: string[] = []; let shell = '';
   try {
-    const driver = createSubagentCapsuleFleetDriver(new AgentRegistry(), body => ({
-      definition: { name: 'member', tools: [], systemPrompt: 'Make.', omitInheritedContext: true }, tools: [],
-      provider: { ...testFakeLlmProvider, async *streamChat(...args: Parameters<NonNullable<typeof testFakeLlmProvider.streamChat>>) {
-        if (kind.startsWith('newer-main') && !shell) {
-          const other = join(root, 'other'); git(root, ['clone', '-q', '-b', 'main', remote, other]);
-          writeFileSync(join(other, 'src/auth/session.py'), 'landed by someone else\n'); git(other, ['commit', '-qam', 'landed']); git(other, ['push', '-q', 'origin', 'main']);
-        }
-        shell ||= JSON.stringify(await buildCliAgentTools(undefined, undefined, body.cwd).dispatch('Bash', { command: commands[kind] })) || 'no output';
-        yield* testFakeLlmProvider.streamChat!(...args);
-      } },
-    }), { ...realChildHarnessHost, git, prExists: () => true, openDraftPr: (_cwd, pr) => { drafts.push(pr.head); return `https://example.invalid/repo/pull/${drafts.length}`; } },
+    // The enclosing fleet's dispatch pin belongs to another repository, not this simulated remote.
+    const env = { ...process.env, ELANOUS_UNIVERSE_HEAD_SHA: undefined, ELANOUS_UNIVERSE_PATCH_HASH: undefined };
+    const driver = createSubagentCapsuleFleetDriver(new AgentRegistry(), body => {
+      if (kind.startsWith('newer-main') && !shell) {
+        const other = join(root, 'other'); git(root, ['clone', '-q', '-b', 'main', remote, other]);
+        writeFileSync(join(other, 'src/auth/session.py'), 'landed by someone else\n'); git(other, ['commit', '-qam', 'landed']); git(other, ['push', '-q', 'origin', 'main']);
+      }
+      // Run the body action here rather than in a provider callback: simkit fences
+      // providers and replaces that callback, but must not replace this fixture.
+      try { shell = execFileSync('sh', ['-c', commands[kind]], { cwd: body.cwd, encoding: 'utf8', stdio: 'pipe' }) || 'no output'; }
+      catch (error) { shell = String(error); }
+      return { definition: { name: 'member', tools: [], systemPrompt: 'Make.', omitInheritedContext: true }, tools: [], provider: testFakeLlmProvider };
+    }, { ...realChildHarnessHost, git, prExists: () => true, openDraftPr: (_cwd, pr) => { drafts.push(pr.head); return `https://example.invalid/repo/pull/${drafts.length}`; } },
     { rulesGatePolicy: null, afterDone: null, spotCheckpointPolicy: { ...checkpoint, capsule: { ...checkpoint.capsule, everyMin: 60 } }, interruptionPoll: async () => null,
-      env: { ...process.env, ELANOUS_CAPSULE_SHIP: kind === 'hq-ship' ? 'hq' : '' },
+      env: { ...env, ELANOUS_CAPSULE_SHIP: kind === 'hq-ship' ? 'hq' : '' },
       ...(kind === 'policy-unreadable' ? { security4PolicyPath: join(root, 'missing.yaml') } : {}) }, { read: () => undefined });
-    const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: 'result', repo }), universe: 'sim',
+    const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: 'result', repo, env }), universe: 'sim',
       stateRoot: join(root, 'state'), configDir: join(root, 'config'), prodRoot: join(root, 'prod'), stateDirSource: 'sim' }, loadElanWorkdirPolicy());
     const result = await runFleetBatch({ goals: [{ id: 'member', goal: 'Make the part.', isolationTags: ['verb:make'] }], kind: 'subagent', params: { repo, workdir },
       owner: 'sim', fleet: createWorkerFleet({ store, drivers: [driver] }), host: { hostname: 'synthetic', totalRamMb: 16384, freeRamMb: 16384, cpus: 8 },

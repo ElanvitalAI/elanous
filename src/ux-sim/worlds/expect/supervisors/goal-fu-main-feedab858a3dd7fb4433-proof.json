@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-FEEDAB858A3DD7FB4433-PROOF": {
+      "expect": "green",
+      "reason": "The focused test and simulated conductor retry and PR harvest pass.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

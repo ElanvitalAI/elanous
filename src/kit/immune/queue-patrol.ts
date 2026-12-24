@@ -9,6 +9,7 @@ import { moveCase, openCase, readCases } from '../case-ledger/index.js';
 import { fileQueueStore, landTrainQueuePath, parseQueue } from '../../land-graph/train/queue.js';
 import { checkTreatment, type TregContext, type TregOwnerSignal } from './treg.js';
 import { replayVerifier } from './vaccine.js';
+import { tryAdvisoryFileLock } from '../../storage/advisory-file-lock.js';
 
 export function judgeQueueObservation(input: {
   observation: { signature: AntigenSignature; evidence: Evidence };
@@ -101,7 +102,7 @@ export interface QueueImmunePorts {
   policyDir?: string;
   /** Running package root, including installed policy assets. */
   codeRoot?: string;
-  alert?: (key: string, owner: string, body: string) => void;
+  alert?: (key: string, owner: string, body: string) => number | null | void;
   supervisor?: string;
   verifyReplay?: (sha: string) => boolean;
 }
@@ -109,6 +110,70 @@ export interface QueueImmunePorts {
 export interface QueueImmuneResult { recovered: number[]; refused: Array<{ pr: number; reason: string }>; skipped: string | null }
 
 const CASE_DOMAIN = 'immune-queue';
+
+// The incident and its delivery are different facts. The stable post key lets the mail door deduplicate a retry
+// if a process dies after posting but before its receipt is recorded.
+function deliverPendingAlerts(p: QueueImmunePorts, attempted: Set<string>): void {
+  if (!p.alert) return;
+  const unlock = tryAdvisoryFileLock(join(p.stateRoot, 'immune', 'queue-alerts.lock'));
+  if (!unlock) return;
+  try {
+    const cases = readCases(p.stateRoot, CASE_DOMAIN);
+    const delivered = new Set(cases.filter(c => c.meta.kind === 'alert-delivered').map(c => c.meta.alertKey));
+    for (const c of cases) {
+      let owner: string | undefined, body: string | undefined;
+      const signal = c.meta.signal as { owner?: unknown; reason?: unknown } | undefined;
+      const match = /^queue:(\d+):.*:failure$/u.exec(c.id);
+      if (c.meta.kind === 'failure-signature' && c.state !== 'resolved' && c.meta.alertSuppressed !== true && match && p.supervisor) {
+        owner = p.supervisor;
+        body = `Guardian could not verify requeue for PR #${match[1]}. Inspect the immune-queue receipt.`;
+      } else if (signal && typeof signal.owner === 'string' && typeof signal.reason === 'string') {
+        const pr = (c.meta.signature as { target?: unknown } | undefined)?.target;
+        if (typeof pr === 'string') { owner = signal.owner; body = `Treg blocked requeue for PR #${pr}: ${signal.reason}`; }
+      }
+      if (!owner || !body || delivered.has(c.id) || attempted.has(c.id)) continue;
+      attempted.add(c.id);
+      let receipt: number | null | void;
+      try { receipt = p.alert(c.id, owner, body); } catch { continue; }
+      if (typeof receipt !== 'number' || !Number.isFinite(receipt)) continue;
+      const receiptId = `${c.id}:alert-delivered`;
+      const recorded = openCase(p.stateRoot, { domain: CASE_DOMAIN, id: receiptId, subject: 'Queue alert delivered', owner,
+        slaMin: 60, by: p.by, why: 'Alert accepted', meta: { kind: 'alert-delivered', alertKey: c.id, receipt } }, p.now);
+      if (recorded) moveCase(p.stateRoot, CASE_DOMAIN, receiptId, 'resolved', { by: p.by, why: 'Delivery recorded' }, p.now);
+    }
+  } finally { unlock(); }
+}
+
+/** POST-LAND-CORE-51893: count the un-judged lost cars in the train ledger tail BEFORE any patrol of this cycle runs —
+ *  the cytokine demand must carry THIS cycle's antigens (the old pulse read the PREVIOUS cycle's result). Same candidate
+ *  rule as the patrol (the latest serve-done that requeued each car), minus already-treated sources. 0 on unreadable input. */
+export function countPrePatrolAntigens(p: { stateRoot: string; now: Date; policyDir?: string; trainLedger?: string }): number {
+  try {
+    const policyDir = p.policyDir ?? resolve(import.meta.dir, '../../../graphs/policies');
+    const doc = parse(readFileSync(join(policyDir, 'immune.yaml'), 'utf8')) as { queue_patrol?: { lookback_min?: unknown; tail_kb?: unknown } } & Record<string, unknown>;
+    const qp = doc.queue_patrol;
+    if (!qp || typeof qp.lookback_min !== 'number' || !Number.isFinite(qp.lookback_min) || typeof qp.tail_kb !== 'number') return 0;
+    const ledgerFile = p.trainLedger ?? join(p.stateRoot, 'land-graph', 'train.jsonl');
+    const lines = tailLines(ledgerFile, qp.tail_kb * 1024);
+    if (!lines) return 0;
+    const rows = lines.map(l => { try { const r = JSON.parse(l) as unknown; return r && typeof r === 'object' && !Array.isArray(r) ? r as Record<string, unknown> : null; } catch { return null; } });
+    const nowMs = p.now.getTime();
+    const sinceMs = nowMs - Math.max(1, qp.lookback_min) * 60_000;
+    const treated = new Set(readCases(p.stateRoot, CASE_DOMAIN).filter(c => c.meta.outcome === 'success').map(c => c.id));
+    const latest = new Map<number, number>();
+    rows.forEach((r, i) => {
+      if (r?.event !== 'train.serve-done' || !Array.isArray(r.cars) || typeof r.at !== 'string' || Date.parse(r.at) < sinceMs) return;
+      for (const pr of r.cars as unknown[]) if (Number.isSafeInteger(pr)) latest.set(pr as number, i);
+    });
+    let count = 0;
+    for (const [pr, i] of latest) {
+      if (!((rows[i]!.requeued as unknown[]) ?? []).includes(pr)) continue;
+      if (treated.has(`queue:${pr}:${String(rows[i]!.at)}`)) continue;
+      count++;
+    }
+    return count;
+  } catch { return 0; }
+}
 
 function tailLines(path: string, bytes: number): string[] | null {
   let buf: Buffer;
@@ -156,18 +221,20 @@ function prsOf(row: Record<string, unknown>): Set<number> {
 
 export function runQueueImmunePatrol(p: QueueImmunePorts): QueueImmuneResult {
   const res: QueueImmuneResult = { recovered: [], refused: [], skipped: null };
+  const attemptedAlerts = new Set<string>();
+  const finish = (): QueueImmuneResult => { deliverPendingAlerts(p, attemptedAlerts); return res; };
   const policyDir = p.policyDir ?? resolve(import.meta.dir, '../../../graphs/policies');
   const doc = parse(readFileSync(join(policyDir, 'immune.yaml'), 'utf8')) as { queue_patrol?: { lookback_min?: unknown; tail_kb?: unknown; owner?: unknown } } & Record<string, unknown>;
   const qp = doc.queue_patrol;
-  if (!qp || typeof qp.lookback_min !== 'number' || !Number.isFinite(qp.lookback_min) || typeof qp.tail_kb !== 'number' || typeof qp.owner !== 'string') { res.skipped = 'invalid queue_patrol policy'; return res; }
+  if (!qp || typeof qp.lookback_min !== 'number' || !Number.isFinite(qp.lookback_min) || typeof qp.tail_kb !== 'number' || typeof qp.owner !== 'string') { res.skipped = 'invalid queue_patrol policy'; return finish(); }
   const memoryPolicy = loadMemoryPolicy(policyDir);
   const queueFile = p.queueFile ?? landTrainQueuePath(p.stateRoot);
   const ledgerFile = p.trainLedger ?? join(p.stateRoot, 'land-graph', 'train.jsonl');
   // An installed package verifies shipped vaccine proofs without a checkout (vaccine.ts replayVerifier).
   const verifyReplay = p.verifyReplay ?? replayVerifier(p.codeRoot ?? resolve(import.meta.dir, '../../..'));
   const lines = tailLines(ledgerFile, qp.tail_kb * 1024);
-  if (!lines) { res.skipped = 'train ledger unreadable'; return res; }
-  if (!existsSync(queueFile)) { res.skipped = 'queue unreadable'; return res; }
+  if (!lines) { res.skipped = 'train ledger unreadable'; return finish(); }
+  if (!existsSync(queueFile)) { res.skipped = 'queue unreadable'; return finish(); }
   try { res.recovered.push(...patrolStuckQueue(p, queueFile, ledgerFile)); }
   catch (e) { debug.log('guardian.immune', 'queue-stuck-unavailable', { error: String(e).slice(0, 200) }); }
   const rows = lines.map(l => { try { const r = JSON.parse(l) as unknown; return r && typeof r === 'object' && !Array.isArray(r) ? r as Record<string, unknown> : null; } catch { return null; } });
@@ -233,21 +300,19 @@ export function runQueueImmunePatrol(p: QueueImmunePorts): QueueImmuneResult {
       res.refused.push({ pr, reason: verdict.reason });
       const refusalId = `${id}:refused:${verdict.reason}`;
       const { signal } = verdict;
-      const fresh = !caseIds.has(refusalId);
       write(refusalId, `PR #${pr} requeue refused`, verdict.reason, {
         signature: observation.signature, evidence: observation.evidence, decision: 'refused', reason: verdict.reason,
         ...(signal && { signal }),
       });
-      if (fresh && signal) p.alert?.(refusalId, signal.owner, `Treg blocked requeue for PR #${pr}: ${signal.reason}`);
       continue;
     }
     if (already) continue; // one recovery per source row
-    inTick++;
     const note = `immune requeue: lost after train.serve-done ${String(row.at)}`;
     const queueLine = `${pr}|${note}`;
     let failure: string | null = null;
     const w = lockedRequeue(queueFile, ledgerFile, line, pr, queueLine);
     if (w.raced) { res.refused.push({ pr, reason: w.raced }); write(`${id}:refused:${w.raced}`, `PR #${pr} 재투입 거절`, w.raced, { signature: observation.signature, evidence: observation.evidence, decision: 'refused', reason: w.raced }); continue; }
+    inTick++;
     failure = w.error;
     const verified = failure === null && w.readBack;
     const sha = (recall(observation.signature, memory, memoryPolicy, nowMs) as { row?: { body: { simReplaySha?: string } } }).row?.body.simReplaySha;
@@ -271,14 +336,11 @@ export function runQueueImmunePatrol(p: QueueImmunePorts): QueueImmuneResult {
     if (verified && prior && prior.state !== 'resolved') {
       moveCase(p.stateRoot, CASE_DOMAIN, failureSignature, 'resolved', { by: p.by, why: 'Retry readback verified' }, p.now);
     } else if (!verified && !prior) {
-      const opened = openCase(p.stateRoot, { domain: CASE_DOMAIN, id: failureSignature,
+      openCase(p.stateRoot, { domain: CASE_DOMAIN, id: failureSignature,
         subject: `PR #${pr} queue recovery failure`, owner: p.supervisor ?? qp.owner, slaMin: 60,
-        by: p.by, why: 'Requeue readback failed', meta: { kind: 'failure-signature', memoryKey, failureSignature } }, p.now);
-      if (opened && p.supervisor && !recentResolution) {
-        p.alert?.(failureSignature, p.supervisor, `Guardian could not verify requeue for PR #${pr}. Inspect the immune-queue receipt.`);
-      }
+        by: p.by, why: 'Requeue readback failed', meta: { kind: 'failure-signature', memoryKey, failureSignature, alertSuppressed: recentResolution } }, p.now);
     }
     if (verified) res.recovered.push(pr); else res.refused.push({ pr, reason: 'requeue-unverified' });
   }
-  return res;
+  return finish();
 }

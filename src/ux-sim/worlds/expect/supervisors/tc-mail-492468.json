@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-492468": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-492468",
+      "reason": "The Canvas test, synthetic mail and hand-cell lookup, and E4 recovery are exercised; actual board registration is not established."
+    }
+  }
+}

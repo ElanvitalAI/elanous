@@ -39,10 +39,16 @@ export interface RelayPolicy {
   readonly fullRetrySec: number;
   /** how long a body goes on asking a full relay before it ends · 0 = as long as queue_wait_sec; a review never waits (its placement asks again) */
   readonly bodyFullWaitSec: number;
+  /** Whole-answer retries after a relay cuts a subscription answer. */
+  readonly bodyCutRetries: number;
   /** one relayed turn's upper bound — past it the HQ session is cancelled and the capsule falls back */
   readonly turnTimeoutSec: number;
   /** how long a turn parked on a tool call waits for the capsule's result — a preempted capsule never leaves a session on HQ longer */
   readonly toolResultWaitSec: number;
+  /** Delay before an inactive, process-free parked conversation can lend its seat. */
+  readonly toolSeatKeepSec: number;
+  /** Maximum conversations that may have lent a seat at once. */
+  readonly toolSeatLentMax: number;
   /** a backend that answered 429 / quota is not offered for this long */
   readonly cooldownSec: number;
   /** relayed turns one capsule may hold at once (fairness between capsules) */
@@ -82,7 +88,7 @@ export type RelayBodyMode = 'off' | 'remote' | 'all';
 export const RELAY_BODY_MODES: readonly RelayBodyMode[] = ['off', 'remote', 'all'];
 
 export const RELAY_OFF: RelayPolicy = Object.freeze({
-  enabled: false, order: [], backends: {}, queueWaitSec: 60, fullRetrySec: 10, bodyFullWaitSec: 0, turnTimeoutSec: 900, toolResultWaitSec: 300, cooldownSec: 300,
+  enabled: false, order: [], backends: {}, queueWaitSec: 60, fullRetrySec: 10, bodyFullWaitSec: 0, bodyCutRetries: 3, turnTimeoutSec: 900, toolResultWaitSec: 300, toolSeatKeepSec: 60, toolSeatLentMax: 16, cooldownSec: 300,
   perCapsuleMax: 1, codexHoldPercent: 97, codexPinKeepMs: 24 * 3_600_000, listenPort: 7841, maxRequestBytes: 8 * 1024 * 1024, contextTokens: 200_000, fallbackProvider: 'openrouter', bodies: {}, bodySpill: {},
 });
 
@@ -168,8 +174,11 @@ export function parseRelayPolicy(doc: unknown, file = 'mix.yaml', catalog?: LlmC
     queueWaitSec: n('queue_wait_sec', RELAY_OFF.queueWaitSec, 0),
     fullRetrySec: n('full_retry_sec', RELAY_OFF.fullRetrySec, 1),
     bodyFullWaitSec: n('body_full_wait_sec', RELAY_OFF.bodyFullWaitSec, 0),
+    bodyCutRetries: Math.floor(n('body_cut_retries', RELAY_OFF.bodyCutRetries, 0)),
     turnTimeoutSec: n('turn_timeout_sec', RELAY_OFF.turnTimeoutSec, 10),
     toolResultWaitSec: n('tool_result_wait_sec', RELAY_OFF.toolResultWaitSec, 10),
+    toolSeatKeepSec: n('tool_seat_keep_sec', RELAY_OFF.toolSeatKeepSec, 1),
+    toolSeatLentMax: n('tool_seat_lent_max', RELAY_OFF.toolSeatLentMax, 0),
     cooldownSec: n('cooldown_sec', RELAY_OFF.cooldownSec, 0),
     perCapsuleMax: n('per_capsule_max', RELAY_OFF.perCapsuleMax, 1),
     codexHoldPercent: Math.min(100, n('codex_hold_percent', RELAY_OFF.codexHoldPercent, 1)),
@@ -268,11 +277,11 @@ export function relayPayerFactor(payer: string, read?: (payer: string) => number
 
 /** Free relay sessions over every backend in use. A spot is given its backend by the brain door, so all of them can take work.
  *  Left out: off, cooling down, or a payer at its cap (factor 0 — for Claude that is the 20% the subscription keeps back). */
-export function relayFreeSlots(policy: RelayPolicy, rows: readonly { backend: string; running: number; max: number; queued: number; coolingDownSec: number }[], paceFactor?: (payer: string) => number | null): number {
+export function relayFreeSlots(policy: RelayPolicy, rows: readonly { backend: string; running: number; max: number; queued: number; behindOwn?: number; coolingDownSec: number }[], paceFactor?: (payer: string) => number | null): number {
   if (!policy.enabled) return 0;
   return rows.reduce((sum, r) => {
     const b = policy.order.includes(r.backend) ? policy.backends[r.backend] : undefined;
-    return b?.enabled && r.coolingDownSec === 0 && relayPayerFactor(b.payer, paceFactor) !== 0 ? sum + Math.max(0, r.max - r.running - r.queued) : sum;
+    return b?.enabled && r.coolingDownSec === 0 && relayPayerFactor(b.payer, paceFactor) !== 0 ? sum + Math.max(0, r.max - r.running - (r.queued - (r.behindOwn ?? 0))) : sum;
   }, 0);
 }
 

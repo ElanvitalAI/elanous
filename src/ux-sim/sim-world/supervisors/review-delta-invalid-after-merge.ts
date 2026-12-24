@@ -19,7 +19,7 @@ const reply = (rows: string[]) => ({ ...parseReviewResult(['VERDICT: PASS', 'REQ
   ...rows.map(row => `- ${row}`)].join('\n')), reviewed: true });
 
 export async function runDeltaMergeFixture(root: string, options: {
-  merge: boolean; overBudget: boolean; rows?: string[]; fullFailure?: string; explicitBaseline?: boolean; saveMergeOnly?: boolean; busy?: boolean;
+  merge: boolean; overBudget: boolean; rows?: string[]; fullFailure?: string; explicitBaseline?: boolean; saveMergeOnly?: boolean; busy?: boolean; acp?: boolean;
   /** the reviewer's words to a prompt: the real reviewer reads them */ says?: (prompt: string) => string; deltaChars?: number; /** the content of a file read at the head */ file?: (path: string) => string; /** the first earlier finding */ first?: string; /** the files this PR adds */ newFiles?: readonly string[];
 }) {
   const previousRoot = process.env.ELANOUS_STATE_DIR;
@@ -42,6 +42,13 @@ export async function runDeltaMergeFixture(root: string, options: {
         ? { reviewed: false, verdict: 'fail', mustFix: [], shouldFix: [], failureReason: options.fullFailure }
         : reply([]),
     ] });
+    if (options.acp) {
+      h.deps.makeAcpLlm = opts => async () => {
+        opts.onResolved?.(`acp:${opts.backend}`, opts.model ?? opts.backend);
+        return ['VERDICT: PASS', 'REQUIREMENTS:', ...(options.rows ?? [extra]).map(row => `- ${row}`)].join('\n');
+      };
+      h.deps.reviewPullRequest = (input, llm) => { h.reviewInputs.push(input); return reviewPullRequest(input, llm); };
+    }
     if (options.says) {
       h.deps.makeApiLlm = () => async prompt => options.says!(String(prompt));
       h.deps.reviewPullRequest = (input, llm) => { h.reviewInputs.push(input); return reviewPullRequest(input, llm); };
@@ -86,7 +93,7 @@ export async function runDeltaMergeFixture(root: string, options: {
       ...OPTS, json: true, noContextPack: true,
       ...(options.saveMergeOnly
         ? { save: 'reuse-pin', reviewerMix: { sol: 1, claude: 0, glm: 0 } }
-        : { model: REVIEW_FIXTURE_MODEL }),
+        : options.acp ? { acp: true, acpBackend: 'claude' } : { model: REVIEW_FIXTURE_MODEL }),
       ...(options.explicitBaseline ? { sinceReview: 'baseline' } : {}),
     }, h.deps);
     const canonical = join(results, `pr-${PR}-${HEAD_B.slice(0, 12)}.json`);

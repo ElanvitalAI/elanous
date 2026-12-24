@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RED-SCENES-CODEX-LOGIN": {
+      "expect": "green",
+      "reason": "Eight synthetic scenes cover mirrored credentials, body resolution and brain handover.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

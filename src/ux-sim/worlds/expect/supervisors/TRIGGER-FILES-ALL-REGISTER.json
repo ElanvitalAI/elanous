@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRIGGER-FILES-ALL-REGISTER": { "expect": "green", "greenSince": "2026-12-23", "reason": "The registration pass reads the shipped trigger directory, remains successful on replay, and preserves the Union caller-driven graph." }
+  }
+}

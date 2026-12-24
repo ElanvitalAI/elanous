@@ -3,21 +3,26 @@
 // Proof = the desk's cheap-check of the merged commit against the main right before it, these tests only: what it names is new with that landing.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
 import { parse } from 'yaml';
 import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
-import { headVerdict, validCheapReceipt } from '../../kit/gate-desk/cheap-check.js';
+import { headRow, headVerdict, validCheapReceipt } from '../../kit/gate-desk/cheap-check.js';
 import { submit, TERMINAL } from '../../kit/gate-desk/index.js';
 import { liveDeskStore, loadJobKinds } from '../../kit/gate-desk/live.js';
 import { submitFailure } from '../../kit/failure-inbox/index.js';
 import { readLedger } from '../../kit/fleet-conductor/graph-nodes.js';
 import { setOpsValue, valueBeforeStop } from '../../kit/ops-values/door.js';
-import { policiesDir } from '../../kit/ops-values/reader.js';
+import { gitAt } from '../../git-fs/smart-run.js';
+import { KEEP_KEY, ratchetsGained, READS_LATER_KEY } from '../../kit/receipt-carry/index.js';
+import { isCode, reachOf } from '../../kit/receipt-carry/reads.js';
+import { parsePathRequiredScenesPolicy, PATH_REQUIRED_SCENES_POLICY_PATH, resolveRequiredScenes } from '../../../scripts/ratchets/path-required-scenes.js';
+import { reportTests } from './known-tests.js';
+import { opsNumber, policiesDir } from '../../kit/ops-values/reader.js';
 import { OpsValueStore } from '../../kit/ops-values/store.js';
 import { loadPipelineCheckPolicy } from '../../kit/pipeline-check/index.js';
 import { readTailRows } from '../../kit/pipeline-check/probes.js';
-import { readJson } from '../../kit/homeostasis/ledger.js';
+import { readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
 import { spawnElanousSync } from '../../instance/spawn-elanous.js';
 import { tryAdvisoryFileLock } from '../../storage/advisory-file-lock.js';
 import { landedRedTick, revertBranch, type CheckResult, type Landing, type LandedRedPorts } from './landed-red.js';
@@ -30,37 +35,72 @@ const fileOf = (test: string) => test.split(' > ')[0]!;
 const lastPass = new Map<string, number>();
 
 /** The system's own landings, newest first: the train's ledger holds no landing of a person. A torn line is left out. */
-export function systemLanded(ledgerFile: string, tailBytes: number, since: number): { pr: number; head: string; merged: string; at: number }[] {
+export function systemLanded(ledgerFile: string, tailBytes: number, since: number): { pr: number; head: string; merged: string; at: number; deskGreen?: { main: string; job: string; gainedJob?: string } }[] {
   if (!existsSync(ledgerFile)) return [];
-  const rows = new Map<number, { pr: number; head: string; merged: string; at: number }>();
+  const rows = new Map<number, { pr: number; head: string; merged: string; at: number; deskGreen?: { main: string; job: string; gainedJob?: string } }>();
   for (const r of readTailRows(ledgerFile, tailBytes)) {
     const at = Date.parse(String(r.at)), pr = Number(r.pr), merged = String(r.mergeSha ?? '');
-    if (LANDED.has(String(r.event)) && !r.synthetic && pr > 0 && at >= since && /^[0-9a-f]{40}$/.test(merged)) rows.set(pr, { pr, head: String(r.head ?? ''), merged, at });
+    if (LANDED.has(String(r.event)) && !r.synthetic && pr > 0 && at >= since && /^[0-9a-f]{40}$/.test(merged)) rows.set(pr, { pr, head: String(r.head ?? ''), merged, at, ...(r.deskGreen && typeof r.deskGreen === 'object' ? { deskGreen: r.deskGreen as { main: string; job: string; gainedJob?: string } } : {}) });
   }
   return [...rows.values()].sort((a, b) => b.at - a.at);
 }
 
 /** Can this test see one of these files? It follows the imports of the test. What it cannot follow (a policy file, a scene a pack names, a file that
- *  is not in this checkout) counts as yes: the check decides. A document never reddens a test. */
-export function testReaches(repo: string, test: string, files: readonly string[]): boolean {
-  const code = files.filter(f => !/^docs\/|\.md$/.test(f));
-  if (!code.length) return false;
-  const start = fileOf(test);
-  if (code.some(f => !/^(src|scripts|test)\/.*\.[cm]?[tj]sx?$/.test(f) || (f.startsWith('src/ux-sim/') && start.startsWith('src/ux-sim/')))) return true;
-  const want = new Set(code), seen = new Set<string>(), next = [start];
-  while (next.length) {
-    const file = next.pop()!;
-    if (want.has(file)) return true;
-    if (seen.has(file)) continue; seen.add(file);
-    let text: string; try { text = readFileSync(join(repo, file), 'utf8'); } catch { if (file === start) return true; continue; }
-    for (const [, spec] of text.matchAll(/(?:from|import|require)\s*\(?\s*['"](\.[^'"]+)['"]/g)) {
+ *  is not in this checkout) counts as yes: the check decides. A document never reddens a test.
+ *  Every file is read once: this walked the tree anew for each red test and each landing, and with 599 red tests the whole landing worker stood still
+ *  for 100 s of a pass, twice in every landing (12-24 10:53). */
+export function reachReader(repo: string): (test: string, files: readonly string[]) => boolean {
+  const ids = new Map<string, number>(), paths: string[] = [], imports: (number[] | null | undefined)[] = [], seen = new Map<string, Uint8Array | null>();
+  const idOf = (file: string) => { let id = ids.get(file); if (id === undefined) { ids.set(file, id = paths.length); paths.push(file); } return id; };
+  /** Every path its imports can mean, for each import up to and with the first one that is here; null = the file cannot be read */
+  const read = (file: string): number[] | null => {
+    let text: string; try { text = readFileSync(join(repo, file), 'utf8'); } catch { return null; }
+    return [...text.matchAll(/(?:from|import|require)\s*\(?\s*['"](\.[^'"]+)['"]/g)].flatMap(([, spec]) => {
       const base = posix.join(posix.dirname(file), spec!), stem = base.replace(/\.[cm]?jsx?$/, '');
-      const hit = [base, `${stem}.ts`, `${stem}.tsx`, `${base}/index.ts`].find(p => want.has(p) || (/\.[cm]?[tj]sx?$/.test(p) && existsSync(join(repo, p))));
-      if (hit) next.push(hit);
-    }
-  }
-  return false;
+      const names = [base, `${stem}.ts`, `${stem}.tsx`, `${base}/index.ts`], at = names.findIndex(p => /\.[cm]?[tj]sx?$/.test(p) && existsSync(join(repo, p)));
+      return (at < 0 ? names : names.slice(0, at + 1)).map(idOf);
+    });
+  };
+  const importsOf = (id: number) => { if (imports[id] === undefined) imports[id] = read(paths[id]!); return imports[id]!; };
+  /** What a test sees, one bit for each path */
+  const sees = (start: string): Uint8Array | null => {
+    const first = idOf(start); if (!importsOf(first)) return null;
+    const all = new Set([first]), next = [first];
+    while (next.length) for (const id of importsOf(next.pop()!) ?? []) if (!all.has(id)) { all.add(id); next.push(id); }
+    const bits = new Uint8Array((paths.length >> 3) + 1); for (const id of all) bits[id >> 3]! |= 1 << (id & 7);
+    return bits;
+  };
+  return (test, files) => {
+    const code = files.filter(f => !/^docs\/|\.md$/.test(f));
+    if (!code.length) return false;
+    const start = fileOf(test);
+    if (code.some(f => !/^(src|scripts|test)\/.*\.[cm]?[tj]sx?$/.test(f) || (f.startsWith('src/ux-sim/') && start.startsWith('src/ux-sim/')))) return true;
+    if (!seen.has(start)) seen.set(start, sees(start));
+    const all = seen.get(start)!;
+    return !all || code.some(f => { const id = ids.get(f); return id !== undefined && !!((all[id >> 3] ?? 0) & (1 << (id & 7))); });
+  };
 }
+/** The reader of one checkout stays until the checkout has another commit. */
+let reader: { at: string; reaches: ReturnType<typeof reachReader> } | undefined;
+
+/** What the check before a landing no longer looks at (LANDED-SCENES): the scenes the policy of this commit asks for by path run after it. Two more are
+ *  only counted: lines with a whitespace error, and code no test names. An unread policy is said in the row, and the PR's own tests run all the same. */
+export function afterLanding(git: ReturnType<typeof gitAt>, l: Pick<Landing, 'merged' | 'parent' | 'files'>, near: readonly string[]): { scenes: string[]; note: Record<string, unknown> } {
+  const note: Record<string, unknown> = {}; let scenes: string[] = [];
+  try {
+    const text = git(['show', `${l.merged}:${PATH_REQUIRED_SCENES_POLICY_PATH}`]), list = git(['ls-tree', '-r', '--name-only', '-z', l.merged]);
+    if (text.status !== 0 || list.status !== 0) throw Error('the policy or the tree of this commit is unread');
+    const present = new Set(list.stdout.split('\0'));
+    scenes = resolveRequiredScenes(parsePathRequiredScenesPolicy(text.stdout), l.files, s => present.has(s)).tests;
+    if (scenes.length) note.scenes = scenes;
+  } catch (e) { note.scenesUnread = String(e).slice(0, 200); }
+  const spaces = git(['diff', '--check', l.parent, l.merged]).stdout.split('\n').filter(x => /^[^+\- ].*:\d+: /.test(x)).length;
+  if (spaces) note.whitespace = spaces;
+  if (!near.length && l.files.some(isCode)) note.untested = true;
+  return { scenes, note };
+}
+
+const KEEP_TOLD = `${KEEP_KEY} not told`;
 
 /** One pass, at most once in `every_sec`, one process at a time. */
 export async function landedRedPass(paths: Pick<LivePaths, 'stateRoot' | 'repo' | 'ledgerFile'>, now = Date.now(), opts?: { tell?: (line: string) => void }): Promise<void> {
@@ -72,6 +112,8 @@ export async function landedRedPass(paths: Pick<LivePaths, 'stateRoot' | 'repo' 
   try {
     const { stateRoot: root, repo } = paths, store = liveDeskStore(root), kinds = loadJobKinds();
     const git = (...a: string[]) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const here = `${repo} ${git('rev-parse', 'HEAD')}`; if (reader?.at !== here) reader = { at: here, reaches: reachReader(repo) };
+    const { reaches: sees } = reader;   // another checkout's pass may come in between
     const known = () => (readJson<{ rows: Known[] }>(join(root, 'land-graph', 'known-tests.json'))?.rows ?? []).filter(r => !r.closed && r.testId.includes(' > '));
     const rowsOf = (tests: readonly string[]) => known().filter(r => tests.includes(r.testId));
     const landings = systemLanded(paths.ledgerFile, p.ledger_tail_mb! * 1024 * 1024, now - Math.max(p.window_h!, 72) * 3_600_000).slice(0, Math.max(p.revert_of!, 200)).flatMap((l): Landing[] => {
@@ -94,7 +136,7 @@ export async function landedRedPass(paths: Pick<LivePaths, 'stateRoot' | 'repo' 
     const ports: LandedRedPorts = {
       now: () => now, book: join(root, 'land-graph', 'landed-red.json'), landings: () => landings,
       reds: () => known().map(r => ({ test: r.testId, at: Date.parse(r.firstSeen) })),
-      reaches: (l, test) => testReaches(repo, test, l.files),
+      async reaches(l, test) { await new Promise(setImmediate); return sees(test, l.files); },   // the worker that lands does its other work in between
       check: (l, tests, avoid) => ask(l, l.merged, tests, avoid),
       async repair(_l, tests) {   // known-test-repair names one goal per red test; one that still waits for its turn is opened now
         for (const r of rowsOf(tests)) if (!r.dispatched && !r.pr) await submitFailure(r.testId, { kind: 'test', ref: r.testId, goalId: r.goalId, by: r.reporter }, root, now);
@@ -129,6 +171,12 @@ export async function landedRedPass(paths: Pick<LivePaths, 'stateRoot' | 'repo' 
         const r = spawnElanousSync(['msg', 'post', '--from', 'TRAIN-MANAGER', '--to', 'DIRECTOR', '--kind', 'report', '--body', `[LANDED-RED] ${line}`], { encoding: 'utf8', timeout: 60_000 }); // not-policy: one door call bound
         if (r.status !== 0) throw Error(`msg post rc ${r.status}`);
       },
+      async tighten(why) {
+        if (!(opsNumber(READS_LATER_KEY, root) > 0)) return false;
+        const r = await setOpsValue({ key: READS_LATER_KEY, value: 0, by: 'TRAIN-MANAGER', why }, { stateRoot: root, now: new Date(now) });
+        if (!r.ok) throw Error(r.error ?? 'reads_after_landing was not written');
+        return true;
+      },
       async stopShare(why) {
         const prevShare = trainPolicyReader(root)().systemSharePct;
         if (prevShare > 0) {
@@ -148,6 +196,52 @@ export async function landedRedPass(paths: Pick<LivePaths, 'stateRoot' | 'repo' 
         return true;
       },
     };
+    // READS-AFTER-LANDING: the landing took a GREEN whose tests may read what main changed since. They run on the merged commit; what is red there and not
+    // right before it goes to the same list as any red of main: a goal, a second server, and the way back above.
+    const seenFile = join(root, 'land-graph', 'landed-checks.json'), seen = readJson<Record<string, string>>(seenFile) ?? {};
+    for (const l of landings) if (now - l.at <= p.after_landing_min! * 60_000 && !seen[l.merged]) {
+      try {
+        const g = gitAt(repo, { timeoutMs: 60_000 }), near = reachOf(g, l.merged, l.files, []).near, more = afterLanding(g, l, near);
+        // NEW-RATCHET-ALONE: what main gained after the GREEN it landed on and nobody measured in time
+        const provenance = l.deskGreen;
+        const on = provenance?.main ?? headRow(store.list('cheap-check-'), l.pr, l.head)?.params.main, gained = on && on !== l.parent ? ratchetsGained(g, on, l.parent) : [];
+        const tests = [...new Set([...near, ...more.scenes, ...gained])];
+        const r: CheckResult = tests.length ? ask(l, l.merged, tests, []) : { state: 'done', host: '', failures: [] };
+        const late = provenance?.gainedJob ? store.read(provenance.gainedJob) : undefined;
+        const lateFailures = late?.status === 'done' && late.result?.rc === 1 && validCheapReceipt(late)
+          ? (JSON.parse(readFileSync(late.result.receiptPath!, 'utf8')).failures as string[]).filter(f => f.includes(' > ')) : [];
+        // Do not let a slow merged-commit check hide the gained-only answer.
+        const lateKey = `gained ${l.merged}`;
+        if (lateFailures.length && !seen[lateKey]) {
+          reportTests(root, 'landed-check', new Date(now), lateFailures);
+          seen[lateKey] = 'red'; writeJsonAtomic(seenFile, seen);
+        }
+        // No result: the next pass asks once more, until the last one of this hour.
+        const early = now - l.at < p.after_landing_min! * 60_000 - 2 * p.every_sec! * 1000, red = r.state === 'done' && r.failures.length > 0;
+        // The late job is waited for as long as this hour lasts, and it never keeps back a red that is already known.
+        if (r.state === 'waiting' || early && !red && (r.state === 'unmeasured' || !!late && !TERMINAL.has(late.status))) continue;
+        const failures = [...new Set([...(r.state === 'done' ? r.failures : []), ...lateFailures].filter(f => f.includes(' > ')))];
+        if (failures.length) reportTests(root, 'landed-check', new Date(now), failures.filter(f => !lateFailures.includes(f) || !seen[lateKey]));
+        seen[l.merged] = failures.length ? 'red' : r.state === 'done' ? 'green' : 'unmeasured';
+        writeJsonAtomic(seenFile, seen);
+        appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date(now).toISOString(), event: 'train.landed-check', pr: l.pr, merged: l.merged, verdict: seen[l.merged], tests: tests.length, ...more.note, afterMs: now - l.at, ...(failures.length ? { failures: failures.slice(0, 20) } : {}) }) + '\n');
+      } catch { /* asked again at the next pass */ }
+    }
+    // GREEN-KEEPS-WHEN-NO-FILE-IS-SHARED: too many new reds among its last landings and every GREEN is measured again as before. Reds before that no longer count.
+    try {
+      const kept = new Set(readTailRows(paths.ledgerFile, p.ledger_tail_mb! * 1024 * 1024).filter(r => r.event === 'train.receipt-kept').map(r => `${r.pr} ${r.head}`));
+      const last = landings.filter(l => kept.has(`${l.pr} ${l.head}`)).slice(0, p.revert_of!), book = readJson<{ cases: Record<string, { tests: Record<string, { tries: number; ended?: boolean; proven?: boolean }> }> }>(ports.book)?.cases ?? {};
+      // A red that a second server did not see again was the test's own: it counts until then, not after.
+      const unsteady = (pr: number) => { const tests = Object.values(book[pr]?.tests ?? {}); return tests.length > 0 && tests.every(t => t.ended && !t.proven && t.tries < 3); };
+      const reds = last.filter(l => seen[l.merged] === 'red' && l.at > Number(seen[KEEP_KEY] ?? 0) && !unsteady(l.pr));
+      if (reds.length > p.revert_max! && opsNumber(KEEP_KEY, root) > 0) {
+        const why = `${reds.length} new reds in the last ${last.length} landings on a kept GREEN: ${reds.map(l => `#${l.pr}`).join(' ')}`;
+        const r = await setOpsValue({ key: KEEP_KEY, value: 0, by: 'TRAIN-MANAGER', why }, { stateRoot: root, now: new Date(now) });
+        if (!r.ok) throw Error(r.error ?? 'receipt_keep_h was not written');
+        seen[KEEP_KEY] = String(now); seen[KEEP_TOLD] = `A GREEN is measured again whatever main changed: ${why} (freshness.receipt_keep_h -> 0)`; writeJsonAtomic(seenFile, seen);
+      }
+      if (seen[KEEP_TOLD]) { await ports.tell(seen[KEEP_TOLD]!); delete seen[KEEP_TOLD]; writeJsonAtomic(seenFile, seen); } // told at the next pass when the door was shut
+    } catch { /* counted again at the next pass */ }
     await landedRedTick(ports, { windowH: p.window_h!, candidatesMax: p.candidates_max!, repairWaitMin: p.repair_wait_min!, revertMax: p.revert_max!, revertOf: p.revert_of! });
   } finally { release(); }
 }

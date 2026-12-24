@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COREFIX-49804": {
+      "expect": "green",
+      "reason": "Invalid geometry stops replay and invalid landmarks are not persisted; normal anchors still work.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

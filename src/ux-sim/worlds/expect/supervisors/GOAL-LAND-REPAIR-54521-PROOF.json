@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54521-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 GOAL-LAND-REPAIR-54521-PROOF",
+      "reason": "Both slot behaviors survive the merge and landing requires a green same-head receipt."
+    }
+  }
+}

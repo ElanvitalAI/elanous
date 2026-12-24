@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REVIEW-CAP-TRAIN-ADMISSION-MISMATCH, module: src/ux-sim/sim-world/supervisors/REVIEW-CAP-TRAIN-ADMISSION-MISMATCH.ts }

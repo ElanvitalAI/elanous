@@ -1,0 +1,21 @@
+locales:
+  en:
+    setup.engines: Engines and keys
+    setup.costTitle: Confirm generation
+    setup.costMessage: "This is paid with your own {engine} key. Estimated price: ${price}. Continue?"
+    setup.costContinue: Continue
+    setup.costCancel: Cancel
+    setup.imageMissing: Add your own key or redeem a class code for image generation.
+    setup.videoMissing: Add your own key or redeem a class code for video generation.
+    setup.imagePriceUnavailable: The class image price is unavailable. Add your own key in Engines and keys, then try again.
+    setup.imageSizeUnavailable: This image engine supports square images here. Choose a square size and try again.
+  ko:
+    setup.engines: 엔진과 키
+    setup.costTitle: 생성 확인
+    setup.costMessage: "내 {engine} 키로 결제돼요. 예상 가격은 ${price} 예요. 계속할까요?"
+    setup.costContinue: 계속
+    setup.costCancel: 취소
+    setup.imageMissing: 이미지 생성에 사용할 개인 키를 추가하거나 실습 코드를 등록하세요.
+    setup.videoMissing: 영상 생성에 사용할 개인 키를 추가하거나 실습 코드를 등록하세요.
+    setup.imagePriceUnavailable: 실습 이미지 가격을 확인할 수 없어요. 엔진과 키에서 개인 키를 추가한 뒤 다시 시도하세요.
+    setup.imageSizeUnavailable: 이 이미지 엔진은 여기에서 정사각형 이미지를 지원해요. 정사각형 크기로 다시 시도하세요.

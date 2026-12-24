@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-458259": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-MAIL-458259",
+      "reason": "TC intake files and acknowledges synthetic mail 458259 once; DSP records 626 ready-cell demand and rejects both unavailable hands."
+    }
+  }
+}

@@ -66,6 +66,8 @@ export interface DesignBounds {
 export interface DesignLayerStyle {
   /** Raw HEX override (#rgb · #rrggbb · #rrggbbaa). */
   readonly fill?: string;
+  /** Text colour, raw HEX; wins over `tokenRefs.foreground`. */
+  readonly color?: string;
   /** Corner radius in px (≥ 0). */
   readonly radius?: number;
   /** Padding in px as [vertical, horizontal] (each ≥ 0). */
@@ -88,13 +90,17 @@ export function validateDesignLayerStyle(raw: unknown, path: string, errors: str
   if (raw === undefined) return undefined;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { errors.push(`${path}: style must be an object`); return undefined; }
   const r = raw as Record<string, unknown>;
-  const out: { fill?: string; radius?: number; padding?: [number, number]; font?: string; variant?: string } = {};
+  const out: { fill?: string; color?: string; radius?: number; padding?: [number, number]; font?: string; variant?: string } = {};
   for (const key of Object.keys(r)) {
-    if (!['fill', 'radius', 'padding', 'font', 'variant'].includes(key)) errors.push(`${path}.${key}: unknown style field`);
+    if (!['fill', 'color', 'radius', 'padding', 'font', 'variant'].includes(key)) errors.push(`${path}.${key}: unknown style field`);
   }
   if (r.fill !== undefined) {
     if (typeof r.fill === 'string' && DESIGN_HEX_RE.test(r.fill)) out.fill = r.fill;
     else errors.push(`${path}.fill: must be a HEX colour`);
+  }
+  if (r.color !== undefined) {
+    if (typeof r.color === 'string' && DESIGN_HEX_RE.test(r.color)) out.color = r.color;
+    else errors.push(`${path}.color: must be a HEX colour`);
   }
   if (r.radius !== undefined) {
     if (isPx(r.radius)) out.radius = r.radius;

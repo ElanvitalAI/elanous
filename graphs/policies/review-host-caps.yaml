@@ -19,6 +19,9 @@ bounds:
   # cores_per_slot⌋, ⌊ramGiB ÷ ram_gib_per_slot⌋). A host whose cores or RAM are unknown gets no raise (never guessed).
   cores_per_slot: 2
   ram_gib_per_slot: 8
+  # What a new spot starts with: one slot per this many cores (golden-worker.ts writes it on the machine, from its own core count). 12-24: every
+  # spot had HQ's number, 2, whatever its size: on 16 cores a gate waited a quarter of its time while the machine stood at half load.
+  new_server_cores_per_slot: 4
 # One raise = +step on one host (never past its bound) · at most hosts_per_tick_max hosts per pulse.
 step: 1
 hosts_per_tick_max: 2

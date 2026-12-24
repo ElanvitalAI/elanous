@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-33B7401C7FBD-PROOF": {
+      "expect": "green",
+      "reason": "Recovery grid type diagnostics and real checks remain green.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

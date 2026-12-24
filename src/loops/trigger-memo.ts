@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import { parse } from 'yaml';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { debug } from '../debug/log.js';
 import type { GraphRunState } from '../graph-runner/runner-types.js';
 import { DEAD_AFTER_CADENCES } from '../kit/heartbeat/index.js';
@@ -40,7 +41,7 @@ export function parseMemoPolicy(raw: unknown, root: string): MemoPolicy | null {
 function memoFreshnessMin(root: string): number {
   // graphs/policies/silence-watch-sources.yaml and graphs/triggers/watchers-check-agent.yaml own these thresholds.
   const silence = parse(readFileSync(resolve(root, 'graphs/policies/silence-watch-sources.yaml'), 'utf8')).sources;
-  const watchers = parse(readFileSync(resolve(root, 'graphs/triggers/watchers-check-agent.yaml'), 'utf8')).body;
+  const watchers = readGraphFile(resolve(root, 'graphs/triggers/watchers-check-agent.yaml')).body;
   const heartbeatMin: unknown = watchers.heartbeat_every_min;
   const silenceThresholds: unknown[] = [silence.mail.sla_min, silence.mail.sla_min_op, silence.seats.stalled_supervisor_sla_min,
     silence.release_phase.silence_min, silence.main_red.silence_min];
@@ -94,6 +95,40 @@ export function readTriggerExceptionStreak(db: Database, graphId: string): { cou
        AND window > COALESCE((SELECT MAX(window) FROM graph_trigger_fires WHERE graph_id = ? AND status = 'done'), '')`,
   ).get(graphId, graphId);
   return { count: row?.count ?? 0, firstAt: row?.first_at ?? null };
+}
+
+export const readTriggerLatestWindow = (db: Database, graphId: string): string =>
+  db.query<{ w: string | null }, [string]>('SELECT MAX(window) AS w FROM graph_trigger_fires WHERE graph_id = ?').get(graphId)?.w ?? '';
+
+/** ONE-LETTER-PER-CAUSE: every letter a trigger's failures sent, kept apart from the fire that sent it: a retry of that fire clears its card,
+ *  and the letter must still be found when the run works. `due_at` = the run works again; `answered_at` = the letter is closed. */
+export function keepLetter(db: Database, graphId: string, card: string, recipient: string, window: string, cause: string | null): void {
+  if (card.startsWith('card-post-failed')) return;
+  db.query('INSERT OR IGNORE INTO graph_trigger_letters (graph_id, card, recipient, window, cause) VALUES (?, ?, ?, ?, ?)')
+    .run(graphId, card, recipient, window, cause === null ? null : failureWhyIdentity(cause));
+}
+
+/** The letter already sent for this cause since the last run that worked (null = none). On 12-23 one timeout sent the owner an exception
+ *  letter per window, an outcome alarm and two health letters. A pid, a duration or a run id in the cause is not a new cause. */
+export function letterForCause(db: Database, graphId: string, cause: string, window?: string): string | null {
+  const card = db.query<{ card: string }, [string, string]>('SELECT card FROM graph_trigger_letters WHERE graph_id = ? AND cause = ? AND due_at IS NULL ORDER BY rowid LIMIT 1')
+    .get(graphId, failureWhyIdentity(cause))?.card ?? null;
+  // It stands for this window too: a run that works in an earlier window does not answer it.
+  if (card && window) db.query('UPDATE graph_trigger_letters SET window = ? WHERE graph_id = ? AND card = ? AND window < ?').run(window, graphId, card, window);
+  return card;
+}
+
+/** Close the letters that a working run (or a newer letter) answered. One that could not be closed stays due, and the next tick tries again. */
+function answerLetters(db: Database, graphId: string, now: Date, answered?: (letters: string[]) => readonly string[]): void {
+  db.query(`UPDATE graph_trigger_letters SET due_at = ? WHERE graph_id = ? AND due_at IS NULL
+    AND EXISTS (SELECT 1 FROM graph_trigger_fires f WHERE f.graph_id = graph_trigger_letters.graph_id AND f.status = 'done' AND f.window >= graph_trigger_letters.window)`).run(now.toISOString(), graphId);
+  if (!answered) return;
+  const due = db.query<{ card: string }, [string]>('SELECT card FROM graph_trigger_letters WHERE graph_id = ? AND due_at IS NOT NULL AND answered_at IS NULL').all(graphId).map(row => row.card);
+  if (!due.length) return;
+  let closed: readonly string[];
+  try { closed = answered(due); } catch (error) { debug.log('loops.trigger-registry', 'letters-stay-due', { graphId, due, error: String(error).slice(0, 200) }, { level: 'warn' }); return; }
+  // Only the letters the store says it closed: one it did not find or could not write stays due.
+  for (const card of closed) db.query('UPDATE graph_trigger_letters SET answered_at = ? WHERE graph_id = ? AND card = ?').run(now.toISOString(), graphId, card);
 }
 
 /** TRIGGER-WINDOW-LATENESS (./trigger-lateness.ts) */
@@ -155,10 +190,13 @@ export function ensureTriggerHealth(db: Database): void {
     health_id INTEGER NOT NULL, role TEXT NOT NULL, recipient TEXT NOT NULL, claimed_at TEXT, sent_at TEXT,
     PRIMARY KEY (health_id, role)
   )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS graph_trigger_letters (
+    graph_id TEXT NOT NULL, card TEXT NOT NULL, recipient TEXT NOT NULL, window TEXT NOT NULL, cause TEXT, due_at TEXT, answered_at TEXT, PRIMARY KEY (graph_id, card)
+  )`);
 }
 
 /** Project the current fire history into one durable episode per trigger. */
-export function syncTriggerHealth(db: Database, graphId: string, declaredOwner: string, now: Date, policy: TriggerHealthPolicy): void {
+export function syncTriggerHealth(db: Database, graphId: string, declaredOwner: string, now: Date, policy: TriggerHealthPolicy, answered?: (letters: string[]) => readonly string[]): void {
   const streak = readTriggerExceptionStreak(db, graphId);
   const open = db.query<{ id: number; first_at: string; first_window: string | null }, [string]>(
     'SELECT id, first_at, first_window FROM graph_trigger_health WHERE graph_id = ? AND closed_at IS NULL').get(graphId);
@@ -169,8 +207,11 @@ export function syncTriggerHealth(db: Database, graphId: string, declaredOwner: 
         "SELECT updated_at FROM graph_trigger_fires WHERE graph_id = ? AND status = 'done' AND window >= ? ORDER BY window ASC LIMIT 1").get(graphId, open.first_window)
       : (!streak.count || streak.firstAt !== open.first_at) ? db.query<{ updated_at: string }, [string, string]>(
         "SELECT updated_at FROM graph_trigger_fires WHERE graph_id = ? AND status = 'done' AND julianday(updated_at) >= julianday(?) ORDER BY window ASC LIMIT 1").get(graphId, open.first_at) : null;
-    if (recovery) db.query('UPDATE graph_trigger_health SET closed_at = ? WHERE id = ? AND closed_at IS NULL').run(recovery.updated_at, open.id);
+    if (recovery) {
+      db.query('UPDATE graph_trigger_health SET closed_at = ? WHERE id = ? AND closed_at IS NULL').run(recovery.updated_at, open.id);
+    }
   }
+  answerLetters(db, graphId, now, answered);
   if (!streak.count || !streak.firstAt) return;
   const firstWindow = db.query<{ first_window: string }, [string, string]>(
     "SELECT MIN(window) AS first_window FROM graph_trigger_fires WHERE graph_id = ? AND status = 'exception' AND window > COALESCE((SELECT MAX(window) FROM graph_trigger_fires WHERE graph_id = ? AND status = 'done'), '')").get(graphId, graphId)?.first_window;
@@ -205,7 +246,7 @@ export async function notifyTriggerHealth(
   consulted: readonly string[] | null = null,
   repair?: (episode: { readonly graphId: string; readonly owner: string; readonly firstAt: string; readonly cause: string }) => boolean,
 ): Promise<void> {
-  type Health = { id: number; owner: string; first_at: string; cause: string; action: string; deadline_at: string; notified_at: string | null };
+  type Health = { id: number; owner: string; first_at: string; cause: string; action: string; deadline_at: string; notified_at: string | null; first_window: string | null };
   const getOpen = () => db.query<Health, [string]>('SELECT * FROM graph_trigger_health WHERE graph_id = ? AND closed_at IS NULL').get(graphId);
   const at = now.toISOString();
   const open = getOpen();
@@ -218,7 +259,10 @@ export async function notifyTriggerHealth(
       const changed = db.query('UPDATE graph_trigger_health SET notified_at = ?, deadline_at = ? WHERE id = ? AND notified_at IS NULL AND closed_at IS NULL')
         .run(at, deadline, open.id).changes;
       if (!changed) return;
-      const enqueue = db.query('INSERT OR IGNORE INTO graph_trigger_health_delivery (health_id, role, recipient) VALUES (?, ?, ?)');
+      // One letter for each address, whatever number of roles it has.
+      const insert = db.query('INSERT OR IGNORE INTO graph_trigger_health_delivery (health_id, role, recipient) VALUES (?, ?, ?)');
+      const told = new Set<string>();
+      const enqueue = { run: (id: number, role: string, to: string) => { if (!told.has(to)) { told.add(to); insert.run(id, role, to); } } };
       for (const party of resolveTriggerHealthConsulted(consulted, open.owner)) {
         enqueue.run(open.id, party === open.owner ? 'owner' : `consult:${party}`, party);
       }
@@ -254,10 +298,15 @@ export async function notifyTriggerHealth(
     if (!claimed) continue;
     const body = `[trigger-health] ${graphId} owner ${active.owner}; cause: ${active.cause}; action: ${active.action}; deadline: ${active.deadline_at}${delivery.role === 'overdue' ? '; overdue' : ''}`;
     try {
-      if (delivery.role !== REPAIR_ROLE) await post(delivery.recipient, body);
+      let card: string | null = null;
+      if (delivery.role !== REPAIR_ROLE) card = await post(delivery.recipient, body);
       else if (!repair?.({ graphId, owner: active.owner, firstAt: active.first_at, cause: active.cause })) throw new Error('not handed over this hour');
       db.query('UPDATE graph_trigger_health_delivery SET sent_at = ? WHERE health_id = ? AND role = ? AND claimed_at = ?')
         .run(at, active.id, delivery.role, at);
+      if (!card) continue;
+      // The overdue letter takes the place of the first one: an address never holds two open letters about one episode.
+      if (delivery.role === 'overdue') db.query("UPDATE graph_trigger_letters SET due_at = ? WHERE graph_id = ? AND recipient = ? AND cause IS NULL AND due_at IS NULL").run(at, graphId, delivery.recipient);
+      keepLetter(db, graphId, card, delivery.recipient, active.first_window ?? active.first_at, null);
     } catch {
       db.query('UPDATE graph_trigger_health_delivery SET claimed_at = NULL WHERE health_id = ? AND role = ? AND claimed_at = ?')
         .run(active.id, delivery.role, at);

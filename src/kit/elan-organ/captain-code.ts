@@ -3,6 +3,7 @@ import { startVerifyTests, type VerifyTestWorkspacePort } from './verify-test-wo
 import { resourceFacts } from '../resource-facts/facts.js';
 import { isSpotFact } from '../resource-facts/spot-fact.js';
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { debug } from '../../debug/log.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { recordWorking } from './captain-working.js';
@@ -99,7 +100,7 @@ export function captainCodeStart(local: LiveOrganDeps['start'], p: CaptainCodePo
         } catch (error) { refused = error instanceof Error ? error.message : String(error); }
         const m = result.envelope.measurement;
         // The name of a body is not proof that it ran: the worker's own measurement says which one did.
-        if (unit.body && m && m.driver !== unit.body) refused = `Asked for a ${unit.body} body, ${host} ran ${m.driver}`;
+        if (unit.body && m && m.driver !== unit.body) refused = [refused, `Asked for a ${unit.body} body, ${host} ran ${m.driver}`].filter(Boolean).join(' · ');
         const gbHours = m && m.rss_mb !== null && Number.isFinite(m.rss_mb) && m.rss_mb >= 0 && Number.isFinite(m.minutes) && m.minutes >= 0
           ? m.rss_mb / 1024 * m.minutes / 60 : null;
         const billing = result.envelope.selectedBrain?.billing;
@@ -108,7 +109,7 @@ export function captainCodeStart(local: LiveOrganDeps['start'], p: CaptainCodePo
         if (unit.verb && result.envelope.state === 'done' && !worked?.model) refused ??= `The ${unit.body ?? 'member'} body did not say which model answered`;
         const payer = worked && answeredProvider(worked);
         if (worked?.model && !payer) refused ??= `Nobody knows whose subscription ${worked.model} is`;
-        return { left: result.envelope.left?.length ?? 0, billing: billing === 'subscription' || billing === 'credit' ? billing : undefined, minutes: m && Number.isFinite(m.minutes) && m.minutes >= 0 ? m.minutes : null, gbHours, selectedBrain: worked ? worked.model ?? undefined : result.envelope.selectedBrain?.model, brainMeasured: !!worked?.model, bodyKind: payer ?? result.envelope.selectedBrain?.provider ?? result.envelope.selectedBrain?.model.split(':')[0], code: result.envelope.code, pid: result.envelope.pid, verdict: result.envelope.state === 'done' && !refused ? 'done' as const : 'failed' as const,
+        return { left: result.envelope.left?.length ?? 0, billing: billing === 'subscription' || billing === 'credit' ? billing : undefined, minutes: m && Number.isFinite(m.minutes) && m.minutes >= 0 ? m.minutes : null, gbHours, selectedBrain: worked ? worked.model ?? undefined : result.envelope.selectedBrain?.model, brainMeasured: !!worked?.model, memberBody: m?.driver, bodyKind: payer ?? result.envelope.selectedBrain?.provider ?? result.envelope.selectedBrain?.model.split(':')[0], code: result.envelope.code, pid: result.envelope.pid, verdict: result.envelope.state === 'done' && !refused ? 'done' as const : 'failed' as const,
           reason: refused ?? result.envelope.summary, artifacts: [] };
       } finally { release(); }
     })();
@@ -131,11 +132,13 @@ export async function sliceToHq(cwd: string, policy?: FleetConductorPolicy): Pro
 /** The same way for a slice nobody finished. Its body never came to the check of its result, so HQ makes that check before the branch goes up. */
 export async function sliceLeft(cwd: string, policy?: FleetConductorPolicy): Promise<NonNullable<CaptainCodePorts['left']>> {
   const { liveShipToHq, loadFleetConductorPolicy } = await import('../fleet-conductor/graph-nodes.js');
-  const { securityResultRefusal } = await import('../../worker/capsule-security-result.js');
+  const { remoteFrom, securityResultRefusal } = await import('../../worker/capsule-security-result.js');
   const conductor = policy ?? loadFleetConductorPolicy();
+  let mainUrl: string | undefined;
+  try { mainUrl = remoteFrom(cwd, execFileSync('git', ['remote', 'get-url', conductor.ship.remote], { cwd, encoding: 'utf8', timeout: 10_000 }).trim()); } catch { /* no main: count every change */ }
   return (host, branch, id, base) => {
     const ship = liveShipToHq({ host, branch, goalId: id, title: '', body: '', branchOnly: true,
-      refuses: head => head === base ? 'nothing was committed' : securityResultRefusal(cwd, base, head, { commitOnly: true }) }, conductor, cwd);
+      refuses: head => head === base ? 'nothing was committed' : securityResultRefusal(cwd, base, head, { commitOnly: true, mainUrl }) }, conductor, cwd);
     if (!ship.ok) debug.log('union', 'nothing-to-go-on-from', { host, branch, why: ship.detail });
     return ship.ok ? ship.head : null;
   };

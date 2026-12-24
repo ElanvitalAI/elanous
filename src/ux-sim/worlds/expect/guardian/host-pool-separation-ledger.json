@@ -3,7 +3,7 @@
   "entries": {
     "guardian/HOST-POOL-SEPARATION-LEDGER": {
       "expect": "green",
-      "reason": "HOST-POOL-SEPARATION-LEDGER: gate · implementation pools are host_pools ledger rows and GUARDIAN rebalances them by load.",
+      "reason": "HOST-POOL-SEPARATION-LEDGER: policy rows, load-based moves, substituted tags, overloaded overlap and empty-pool borrowing are measured through the Guardian tick and ledger.",
       "greenSince": "2026-12-22"
     }
   }

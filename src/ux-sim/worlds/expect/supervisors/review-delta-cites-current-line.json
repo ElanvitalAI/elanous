@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-DELTA-CITES-CURRENT-LINE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 REVIEW-DELTA-CITES-CURRENT-LINE",
+      "reason": "An OPEN delta answer without a line that is really at the head is asked once more with the whole file; only a real quoted line closes a finding, and a failed or invented answer leaves it open."
+    }
+  }
+}

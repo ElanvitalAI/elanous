@@ -1,6 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import { Command } from 'commander';
 import { appendBeat, beatLedgerPath, makeBeat } from '../../../kit/heartbeat/index.js';
 import { withElanOrgans, type ElanObservation, type ElanResidentSpec } from '../../../kit/elan-resident/index.js';
@@ -32,12 +31,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       model: 'synthetic', timeoutSec: 1, picksMax: 1, perHourMax: 2,
     } };
     const checks: Array<{ name: string; ok: boolean }> = [];
-    const liaison = parseYaml(readFileSync(join(import.meta.dir, '../../../../graphs/policies/liaison-map.yaml'), 'utf8')) as {
-      actors?: Record<string, { up?: string; deputy?: string }>;
-    };
-    const gateOwner = liaison.actors?.['GATE-DESK']?.up ?? 'TC';
-    const gateDeputy = liaison.actors?.['GATE-DESK']?.deputy ?? 'GUARDIAN';
-    const gateOwnerPair = `${gateOwner}/${gateDeputy}`;
+    const gateOwnerPair = 'TC/GUARDIAN';
     for (const id of ids) {
       const prompts: string[] = [];
       const deps = liveElanOrganDeps(id.toLowerCase(), root, id);
@@ -55,9 +49,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await observe(start);
       const after = await observe(next);
       const row = `GATE-DESK | dead 1m | ${gateOwnerPair}`;
-      const table = after.facts[0];
+      const fact = after.facts[0];
+      const heading = '## Federation world model';
+      const tableStart = fact?.indexOf(heading) ?? -1;
+      const table = tableStart >= 0 ? fact!.slice(tableStart) : '';
       checks.push({ name: id, ok: prompts.length === 2 && prompts[0]!.includes(`GATE-DESK | alive 0m | ${gateOwnerPair}`)
-        && prompts[1]!.includes(row) && table?.startsWith('## Federation world model') === true && table.includes(row)
+        && prompts[1]!.includes(row) && table.startsWith(heading) && table.includes(row)
         && Buffer.byteLength(table) <= ORGANIZATION_SUMMARY_BYTES });
     }
     const readings = graph.nodes.find(n => n.id === 'GATE-DESK')?.kpis;

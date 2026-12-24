@@ -100,7 +100,7 @@ test('Windows doctor never offers or installs Rust without --add rust', async ()
     });
     await program.parseAsync(['doctor', ...args], { from: 'user' });
     expect(output.join('')).not.toBe('');
-    expect(output.join('\n')).not.toMatch(/\brust\b|rustup|BuildTools/i);
+    if (!args.includes('--fix')) expect(output.join('\n')).toContain('Rust not measured');
   }
   expect(calls.join('\n')).not.toMatch(/rustup|BuildTools/i);
 });

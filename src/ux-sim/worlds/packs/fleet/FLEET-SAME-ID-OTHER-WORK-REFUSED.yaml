@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FLEET-SAME-ID-OTHER-WORK-REFUSED
+    module: src/ux-sim/sim-world/fleet/FLEET-SAME-ID-OTHER-WORK-REFUSED.ts

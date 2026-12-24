@@ -21,6 +21,9 @@ export interface SurfaceRow {
   readonly at: string;
   /** The number a part keeps for its own evidence folder. */
   readonly part?: string;
+  /** Card-level road decision; fixed explanatory text, never page content. */
+  readonly road?: 'api' | 'browser' | 'screen';
+  readonly roadReason?: string;
 }
 
 export const newRunNumber = (): string => `run-${randomUUID()}`;

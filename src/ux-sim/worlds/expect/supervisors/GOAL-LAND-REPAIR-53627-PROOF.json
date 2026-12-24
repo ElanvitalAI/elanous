@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-53627-PROOF": {
+      "expect": "green",
+      "reason": "The spot scene runs and the landing tick rejects conflict, stale and red receipts before accepting a synthetic same-head green receipt.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

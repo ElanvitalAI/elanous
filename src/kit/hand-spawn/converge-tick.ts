@@ -10,6 +10,7 @@ import { distinctPanes, handCandidates, liveHosts, observePlacement, rankHands, 
 import { sampleBrains, type BrainHealth } from './spawn-health.js';
 import { loadHandsModels, resolveModel, HAND_SPAWN_POLICY_FILE, parseHandSpawnPolicy, readHandSpawnDoc, matchesHand, openCellOf } from './index.js';
 import { parseConvergePolicy, runConverge, managedFrom, type ConvergeDeps, type LiveHand } from './converge.js';
+import { startedHere } from '../../version/node-script.js';
 
 export function managedLedgerPath(stateRoot: string): string { return join(stateRoot, 'hand-spawn', 'managed.jsonl'); }
 export function convergeSnapshotPath(stateRoot: string): string { return join(stateRoot, 'loop-agents', 'guardian', 'hand-converge.json'); }
@@ -140,7 +141,7 @@ export function observeBrains(root: string, out: string, panes: readonly { seat:
   return sampleBrains(root, counts, now, windowMs, previous);
 }
 
-if (import.meta.main) {
+if (startedHere(import.meta)) {
   runHandConvergeTick().then(
     (s) => console.log(JSON.stringify({ outcome: 'ok', desired: s.desired, live: s.live, gap: s.gap, spawned: s.spawned, stopped: s.stopped, refused: s.refused.length, line: s.why })),
     (e) => { console.log(JSON.stringify({ outcome: 'error', error: e instanceof Error ? e.message : String(e) })); process.exitCode = 1; },

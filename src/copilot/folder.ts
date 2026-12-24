@@ -6,6 +6,9 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSyn
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { ignoredPath, unsafePath, type CopilotPolicy, type FolderSnapshot, type WorldFacts } from './goal.js';
 
+/** `> NUL` typed in a Unix-like shell on Windows leaves a real file called NUL (12-24, a class PC). It is never something the person asked for. */
+export const isNulFile = (name: string): boolean => name.toUpperCase() === 'NUL';
+
 const HEAD_EXT = /\.(?:md|txt|csv|json|ya?ml|toml|tsv|html?)$/i;
 function walk(root: string, ignore: readonly string[], max: number): string[] {
   const out: string[] = [];
@@ -18,6 +21,7 @@ function walk(root: string, ignore: readonly string[], max: number): string[] {
       const abs = join(dir, e.name);
       const rel = relative(root, abs).split(sep).join('/');
       if (e.isDirectory()) { if (!ignoredPath(`${rel}/`, ignore)) stack.push(abs); }
+      else if (e.isFile() && isNulFile(e.name)) continue; // not listed; the file itself is the person's and is left as it is
       else if (e.isFile() && !ignoredPath(rel, ignore)) out.push(rel);
     }
   }

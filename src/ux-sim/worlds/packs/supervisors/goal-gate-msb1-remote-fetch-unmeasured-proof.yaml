@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-GATE-MSB1-REMOTE-FETCH-UNMEASURED-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-gate-msb1-remote-fetch-unmeasured-proof.ts

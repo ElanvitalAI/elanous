@@ -22,8 +22,8 @@ axes:
       back: Warm oak panels, cream graphics, and a restrained green accent
       fascia: Cream name board with warm oak trim
     props:
-      - { name: concept.prop.table, x: -0.23, z: 0.20, heightM: 0.65 }
-      - { name: concept.prop.seat, x: 0.23, z: 0.18, heightM: 0.45 }
+      - { name: concept.prop.table, asset: shelf:meeting-table, x: -0.23, z: 0.20, heightM: 0.65 }
+      - { name: concept.prop.seat, asset: shelf:lounge-chair, x: 0.23, z: 0.18, heightM: 0.45 }
   - axis: gallery
     name: concept.gallery.name
     summary: concept.gallery.summary
@@ -35,9 +35,9 @@ axes:
       back: White exhibition wall with a clean composition and cool grey detailing
       fascia: White name board with a charcoal stripe
     props:
-      - { name: concept.prop.plinth, x: -0.24, z: -0.16, heightM: 0.9 }
-      - { name: concept.prop.plinth, x: 0.22, z: -0.16, heightM: 0.7 }
-      - { name: concept.prop.display, x: 0, z: 0.19, heightM: 0.5 }
+      - { name: concept.prop.plinth, asset: shelf:display-pedestal, x: -0.24, z: -0.16, heightM: 0.9 }
+      - { name: concept.prop.plinth, asset: shelf:display-pedestal, x: 0.22, z: -0.16, heightM: 0.7 }
+      - { name: concept.prop.display, asset: shelf:brochure-stand, x: 0, z: 0.19, heightM: 0.5 }
   - axis: blocks
     name: concept.blocks.name
     summary: concept.blocks.summary
@@ -49,7 +49,7 @@ axes:
       back: Bold orange and blue color blocks with a yellow focal point
       fascia: Orange name board with a blue edge
     props:
-      - { name: concept.prop.display, x: -0.26, z: -0.17, heightM: 0.9 }
-      - { name: concept.prop.table, x: 0.24, z: 0.12, heightM: 0.75 }
-      - { name: concept.prop.seat, x: -0.21, z: 0.21, heightM: 0.4 }
-      - { name: concept.prop.plinth, x: 0.24, z: -0.23, heightM: 0.65 }
+      - { name: concept.prop.display, asset: shelf:brochure-stand, x: -0.26, z: -0.17, heightM: 0.9 }
+      - { name: concept.prop.table, asset: shelf:meeting-table, x: 0.24, z: 0.12, heightM: 0.75 }
+      - { name: concept.prop.seat, asset: shelf:lounge-chair, x: -0.21, z: 0.21, heightM: 0.4 }
+      - { name: concept.prop.plinth, asset: shelf:display-pedestal, x: 0.24, z: -0.23, heightM: 0.65 }

@@ -27,7 +27,7 @@ import { isAuthRejectionError, streamLLMWithTools as defaultStream } from '../ll
 import { drainPendingInterjections } from '../session/pending-input.js';
 import { drainMidTurnEvents } from '../session/mid-turn-events.js';
 import { queueNoticeHead } from '../chat/interjection.js';
-import { coordinatorSeatSet, orchestrationSkipReason } from './orchestration-route.js';
+import { coordinatorSeatSet, orchestrationSkipReason, personAskedBrowserTool } from './orchestration-route.js';
 import { isBrowserOpenRequest, isOnSite, requestedSiteHost } from './browser-open-intent.js';
 import type { LLMMessage, StreamWithToolsHandlers } from '../llm.js';
 import {
@@ -143,6 +143,15 @@ export function extractRecentUserText(
     return text.length > 0 ? text : undefined;
   }
   return undefined;
+}
+
+/** The person's line before the current one, and the last answer after it (text only). */
+export function turnBefore(messages: readonly CoreTurnContext['messages'][number][]): { asked?: string; answered?: string } {
+  const users = messages.flatMap((m, i) => (m.role === 'user' && extractRecentUserText([m]) ? [i] : []));
+  const [asked, now] = [users.at(-2), users.at(-1)];
+  if (asked === undefined || now === undefined) return {};
+  const answered = messages.slice(asked + 1, now).filter((m) => m.role === 'assistant').map((m) => extractRecentUserText([{ ...m, role: 'user' } as typeof m])).filter(Boolean).at(-1);
+  return { asked: extractRecentUserText([messages[asked]!]), ...(answered ? { answered } : {}) };
 }
 
 /** Surface selection only accepts the dispatch-forwarded human prompt.
@@ -925,7 +934,8 @@ export async function runCoreTurn(
   const machineTurn = ctx.turnOrigin === 'machine'
     || (ctx.turnOrigin === undefined && !!surfaceUserText && queueNoticeHead(surfaceUserText) !== null);
   const cellLedger = machineTurn ? options.registeredCellIds ?? defaultRegisteredCellIds : undefined;
-  const forcedRoutePin = resolveTurnRoutePin(surfaceUserText, ctx.tools, undefined, { seat: stallSeat, ...(cellLedger ? { registeredCellIds: cellLedger } : {}) })?.mode === 'force';
+  const before = turnBefore(ctx.messages);
+  const forcedRoutePin = resolveTurnRoutePin(surfaceUserText, ctx.tools, undefined, { seat: stallSeat, before, machine: machineTurn, ...(cellLedger ? { registeredCellIds: cellLedger } : {}) })?.skipsResearch === true;
   // DEMO-FANOUT-LIVE-OP-SEAT: an orchestration request (a coordinator seat with ElsControl/Agent in the pool, or a line
   // naming one of those tools) is handed to the ordinary tool loop — never answered by the research/grounding route.
   const seatSkip = options.researchRouteOverride === undefined
@@ -967,10 +977,10 @@ export async function runCoreTurn(
   // before ToolSearch hydration or a later research graph.
   const messages = deferredSplit.messages;
   const stats = deferredSplit.stats;
-  // DESKTOP-OPEN-SITE-SIDE-BROWSER — a person-asked open sees desktop_browser_open on the first call (no ToolSearch hop).
+  // DESKTOP-OPEN-SITE-SIDE-BROWSER — a person-asked open sees desktop_browser_open on the first call (no ToolSearch hop); «fill this form» sees the fill tool.
   // Pinned by the verdict itself, not by which skip reason won (a named pool tool or a coordinator seat may come first).
   const pinnedToolName = orderedLinearIssueStep ? 'elanous_linear_issue'
-    : ctx.tools.some((tool) => tool.name === 'desktop_browser_open') && isBrowserOpenRequest(surfaceUserText) ? 'desktop_browser_open' : undefined;
+    : personAskedBrowserTool(surfaceUserText, ctx.tools.map((tool) => tool.name));
   const tieredTools = pinnedToolName
     ? [
       ...ctx.tools.filter((tool) => tool.name === pinnedToolName && !deferredSplit.tools.some((active) => active.name === tool.name)),
@@ -1017,7 +1027,8 @@ export async function runCoreTurn(
     researchIntent: researchTurn && !defaultResearchEntry,
     reasoningEffort: ctx.reasoningEffort,
   });
-  constrainDeepNonResearchTools = deepBloomDecision.apply && !researchTurn;
+  // A turn that came here to read the page the person named keeps the tool that reads it.
+  constrainDeepNonResearchTools = deepBloomDecision.apply && !researchTurn && options.researchRouteOverride?.reason !== 'named-page';
   // ELN-DESIGN-PROMPT-TOOLSEARCH-DROP: keep ToolSearch in the model-visible pool so deferred
   // plugin routes (e.g. gcp_architect_expand on prompts mentioning «설계»/«design») can hydrate.
   // Generic search/skill tools stay structurally excluded both here and in ToolSearch hydration/dispatch.
@@ -1049,7 +1060,7 @@ export async function runCoreTurn(
   // (policy in plugins/core/turn-route-pin). Manifest routes are always deferred, so
   // the pinned route is taken from the live pool, exposed and forced like skill_exec.
   const routePin = routedSkillTools.length === 0 && !researchTurn
-    ? resolveTurnRoutePin(surfaceUserText, ctx.tools, undefined, { seat: stallSeat, ...(cellLedger ? { registeredCellIds: cellLedger } : {}) })
+    ? resolveTurnRoutePin(surfaceUserText, ctx.tools, undefined, { seat: stallSeat, before, machine: machineTurn, ...(cellLedger ? { registeredCellIds: cellLedger } : {}) })
     : undefined;
   if (routePin) {
     debug.log('capability.resolve', routePin.mode === 'force' ? 'route-pin-forced' : 'route-pin-exposed', {
@@ -1057,6 +1068,7 @@ export async function runCoreTurn(
       wasDeferred: !tieredTools.some((tool) => tool.name === routePin.tool.name),
     });
   }
+  if (routePin?.note) messages.push({ role: 'system', content: routePin.note });
   const allowlistedTools = enforceResearchToolAllowlist
     ? bloomFilteredTools.filter((tool) => isAllowedResearchTool(tool.name))
     : bloomFilteredTools;
@@ -1960,6 +1972,13 @@ export async function runCoreTurn(
             ...(providerFinishReason ? { providerFinishReason } : {}),
             ...(handlers.onTurnComplete ? { finalPhaseAnswer } : {}),
           };
+        }
+        // NAMED-PAGE-IS-READ (12-24 · «https://… 사이트를 열어 세 줄로 요약해 줘» was refused 1 of 2 times): the person gave the page,
+        // so no search result is not the end: the ordinary turn reads that page. A timely question keeps the refusal.
+        if (groundingFirst && !hasUsableResearch && webToolInPool && !legacyGroundingFirst && !ctx.signal.aborted && requestedSiteHost(surfaceUserText)) {
+          const route: ResearchRouteDecision = { decision: 'skipped', by: 'fallback', reason: 'named-page' };
+          logResearchRoute(ctx.sessionId, route);
+          return reenterAsOrdinaryTurn(route);
         }
         if (groundingFirst && !hasUsableResearch) {
           finalText = GROUNDING_UNAVAILABLE;

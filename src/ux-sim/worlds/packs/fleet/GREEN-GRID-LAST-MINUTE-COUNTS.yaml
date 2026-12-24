@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GREEN-GRID-LAST-MINUTE-COUNTS
+    module: src/ux-sim/sim-world/green-grid/GREEN-GRID-LAST-MINUTE-COUNTS.ts

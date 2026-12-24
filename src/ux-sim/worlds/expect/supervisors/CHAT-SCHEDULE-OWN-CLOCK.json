@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHAT-SCHEDULE-OWN-CLOCK": {
+      "expect": "green",
+      "reason": "An Automation set in the chat runs at its time inside the service and answers in that conversation, once even with two services; an old crontab one keeps its own clock; missed ones run once and say so; what needs approval is not done alone.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

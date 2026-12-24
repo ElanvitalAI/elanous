@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { listSchedules, type ScheduleRow } from '../domains/schedule-registry.js';
 import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
 import type { TaskStore } from '../task-orchestrator/store.js';
@@ -404,7 +405,7 @@ export function inventoryCronSources(options: CronPortInventoryOptions = {}): Cr
   const seenLoopIds = new Set<string>();
   for (const file of scanGraphYamlFiles(graphsRoot)) {
     let doc: Record<string, unknown> | null = null;
-    try { doc = parseYaml(readFileSync(file, 'utf8')) as Record<string, unknown> | null; }
+    try { doc = readGraphFile(file) as Record<string, unknown> | null; }
     catch { continue; }
     if (!doc || typeof doc !== 'object') continue;
     const graphId = typeof doc.graph_id === 'string' ? doc.graph_id.trim() : '';

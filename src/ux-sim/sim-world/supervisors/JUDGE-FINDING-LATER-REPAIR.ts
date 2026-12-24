@@ -52,15 +52,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       open(); answered(); review(other, otherHead, { verdict: 'PASS' });
       const clear = () => contractReviewAtLanded(state, pr, head, { repo, sceneRegistered: () => true }).reviewCoreClear;
 
-      let runs = 0, asked: string[] = [], brain = 'acp:claude/opus', said: Partial<GoneAnswer> = {};
+      let runs = 0, asked: string[] = [], brain = 'acp:claude/opus', said: Partial<GoneAnswer> = {}, restricted = false;
       const answers = (id: string, question: string): GoneAnswer => {
         const guard = question.includes(EMPTY) ? refuse : tell, line = question.includes(EMPTY) ? 1 : 2;
         const at = sh('show', `${fixed}:src/names.ts`).split('\n').indexOf(guard) + 1;
         return { id, answer: 'gone', now: { file: 'src/names.ts', line: at, text: guard }, fix: { file: 'src/names.ts', line: at, text: guard }, scene_shows: 'yes',
-          scene_line: { file: module, line, text: pack[module]!.split('\n')[line - 1]! }, missing: '', why: 'the guard stands', ...said };
+          scene_line: { file: module, line, text: pack[module]!.split('\n')[line - 1]! }, red_says: 'expected refused, observed saved', missing: '', why: 'the guard stands', ...said };
       };
       const prove = (change: Partial<FindingProofRequest>, watch = refuse, scenes = ['supervisors/cell'], bad = '\0') => liveFindingProof(state, { version: '0.9.1', cell: 'SIM-CELL', pr, landed, finding: 1, scene: 'supervisors/names-repair',
-        undo: undo(...file(trim, note, tell)), repair: { pr: fixer, landed: fixed, makers: ['gpt-maker'] }, ...change }, { repo, scenesOf: () => scenes, hosts: () => ({ local: 'sim-hq', test: ['sim-test'] }),
+        undo: undo(...file(trim, note, tell)), repair: { pr: fixer, landed: fixed, makers: ['gpt-maker'] }, ...change }, { repo, scenesOf: () => scenes, restricted: () => restricted, hosts: () => ({ local: 'sim-hq', test: ['sim-test'] }),
         reviewer: async (makers) => { assert.ok(makers.has('gpt') || makers.has('claude')); return { brain, ask: async (question) => {
           asked.push(question);
           const id = /=== FINDING ([0-9a-f]{12}) /u.exec(question)![1]!;
@@ -69,7 +69,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         dispatch: (request) => {
           runs++;
           const text = sh('show', `${request.commit}:src/names.ts`), good = text.includes(watch) && !text.includes(bad);
-          return { kind: 'ran', rc: good ? 0 : 1, receipt: null, outputTail: good ? 'GREEN names' : 'FAIL names seed 1 legacy=regression graph=regression 3ms' };
+          return { kind: 'ran', rc: good ? 0 : 1, receipt: null, outputTail: good ? 'GREEN names' : 'FAIL names seed 1 legacy=regression graph=regression 3ms\n  C1: expected refused, observed saved' };
         } });
       const refused = async (why: RegExp, ran: number, ...args: Parameters<typeof prove>) => {
         const before = runs, result = await prove(...args);
@@ -84,7 +84,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await refused(/not the one of/, 0, { repair: { pr: other, landed: fixed, makers: ['gpt'] } });
       await refused(/not a scene of/, 0, { scene: 'supervisors/unrelated' });
       await refused(/not part of the fix/, 0, { undo: undo(...file(note, refuse, tell)) });
+      restricted = true; // a security, money, deletion or customer cell
       await refused(/removes the whole change/, 0, { undo: undo(...file(trim, note)) });
+      restricted = false;
       await refused(/does not turn red/, 2, {}, 'store(name);');
       answered(['The repair lets a blank name through.']);
       await refused(/still has open core findings/, 0, {});
@@ -95,7 +97,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await refused(/not a scene of/, 0, { scene: 'supervisors/unrelated' });
       // The list names one open finding and the must-fix lines name a second one: both count.
       review(pr, head, { verdict: 'FAIL', mustFix: [EMPTY, LONG], findings: [{ text: EMPTY, class: 'core' }] });
+      restricted = true; // a security, money, deletion or customer cell
       await refused(/removes the whole change/, 0, { undo: undo(...file(trim, note)) });
+      restricted = false;
       review(fixer, fixHead, { verdict: 'FAIL', mustFix: [LONG], findings: [{ text: EMPTY, class: 'core', fixed: true }] });
       await refused(/still has open core findings/, 0, {});
       answered(); open(['A token is written to the log.']);
@@ -124,6 +128,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await refused(/not named/, 2, { repair: { pr: fixer, landed: fixed, makers: [] } });
       assert.equal(clear(), false, 'no other answer closes a finding');
 
+      // The red result has to say what the finding says, in its own words.
+      for (const red_says of ['', 'FAIL', 'names-repair', 'FAIL names-repair seed 1 legacy=regression graph=regression 3ms ·', 'C1: expected']) {
+        said = { red_says };
+        await refused(/quotes too little of the red result/, 2, {});
+      }
+      said = { red_says: 'the name is too long' };
+      await refused(/does not find the finding in the red result/, 2, {});
+      said = {};
+      // A whole repair proves one finding, and then nothing else, on this pull request or on another one.
+      const entire = undo(...file(trim, note));
+      const alone = await prove({ undo: entire });
+      assert.ok('row' in alone && alone.row.fixLines.length === 2, JSON.stringify(alone));
+      assert.ok(asked.at(-1)!.includes('observed saved') && alone.row.red.output!.includes(alone.row.check!.answer.red_says), 'the reviewer reads the red result, and the row keeps it');
+      await refused(/removes the whole change/, 0, { finding: 2, undo: entire });
+      await refused(/already prove another finding/, 0, { finding: 2, undo: undo(...file(trim, note, refuse)) }, tell);
+      const proofs = join(state, 'finding-proofs'), own = join(proofs, readdirSync(proofs)[0]!), text = readFileSync(own, 'utf8');
+      rmSync(own); writeFileSync(join(proofs, `pr-${other}-${otherHead}.jsonl`), text.replaceAll(`"pr":${pr},`, `"pr":${other},`).replaceAll(head, otherHead));
+      await refused(/removes the whole change/, 0, { undo: entire });
+      rmSync(proofs, { recursive: true });
+      assert.equal(clear(), false, 'nothing is left of it');
+
       const first = await prove({});
       assert.ok('row' in first, JSON.stringify(first));
       assert.deepEqual([first.row.check?.brain, first.row.check?.makers, first.row.check?.commit], ['acp:claude/opus', ['gpt'], fixed]);
@@ -141,6 +166,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       writeFileSync(ledger, rows);
       open(['A token is written to the log.']);
       assert.equal(clear(), false, 'a security finding still holds the cell');
+
+      // A single open finding of a restricted cell gets no whole repair either.
+      review(pr, head, { verdict: 'FAIL', mustFix: [EMPTY], findings: [{ text: EMPTY, class: 'core' }] }); restricted = true;
+      await refused(/removes the whole change/, 0, { undo: undo(...file(trim, note)) });
+      restricted = false; open();
 
       // The undo of a repair that only took a line out puts that line back.
       const lined = checkUndo(git, `${sh('diff', '--no-color', cut, tree(file(trim, note, refuse, tell), pack))}\n`, { from: `${cut}^1`, landed: cut, musts: 1, wholeChange: true });

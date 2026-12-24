@@ -2,7 +2,7 @@
 import { expect, setDefaultTimeout, test } from 'bun:test';
 setDefaultTimeout(60_000);
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exempt, findWaitLinesWithoutReason, runWaitLinesReasonGate, scanTsWaitLinesWithoutReason } from './wait-lines-reason.js';
@@ -92,6 +92,17 @@ test('a reason below a template with a substitution counts, and a wait inside or
 test('this tree adds no unreasoned wait line against its merge base', () => {
   const logs: string[] = [];
   expect(runWaitLinesReasonGate({ log: m => logs.push(m) })).toBe(0);
+});
+
+test('main verification deadline carries a reason recognized by the gate', () => {
+  const file = 'src/land-graph/train/main-refresh.ts';
+  const source = readFileSync(file, 'utf8');
+  const reason = '// Bound the lock lifetime by the configured check limit; abort also signals the verifier to stop.';
+  expect(source).toContain(reason);
+  expect(source).toContain('timer = setTimeout(');
+  const line = source.split('\n').findIndex(s => s.includes('timer = setTimeout(')) + 1;
+  expect(scanTsWaitLinesWithoutReason(source, file).some(row => row.line === line)).toBe(false);
+  expect(scanTsWaitLinesWithoutReason(source.replace(reason, ''), file).some(row => row.line === line)).toBe(true);
 });
 
 test('multiline wait call fails when only an argument line is modified without a reason', () => {

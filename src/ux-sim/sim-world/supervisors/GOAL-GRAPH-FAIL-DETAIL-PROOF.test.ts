@@ -15,8 +15,8 @@ test('a wave whose approved build was replaced ends with that cause on the run, 
   const root = mkdtempSync(join(isInsideOpsRoot(tmpdir()) ? '/tmp' : tmpdir(), 'fail-detail-')); dirs.push(root);
   const wave = fileWaveIo(root), approved = 'a'.repeat(40), newer = 'b'.repeat(40);
   const ports: UpdateAllGraphPorts = {
-    wave: { ...wave, pending: () => ({ id: 'request-1', target: approved, sender: 'OP', at: new Date().toISOString() }) } as UpdateAllGraphPorts['wave'],
-    now: () => new Date(), runId: 'detail-1', input: { launch: 'tick', actor: 'OP' }, liveActor: () => null,
+    wave,
+    now: () => new Date(), runId: 'detail-1', input: { launch: 'cli', actor: 'OP', sender: 'OP', approved: true, expectedDesired: approved }, liveActor: () => null,
     rail: { open: () => ({ ok: true, id: 'sim' }), close: () => {} }, incidents: null,
     deps: sender => ({ sender, target: () => ({ desired: newer, installed: newer }), prepare: async () => {} }) as never,
   };

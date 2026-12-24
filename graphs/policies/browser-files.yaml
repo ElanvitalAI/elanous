@@ -1,0 +1,6 @@
+# BROWSER-FILES-IN-AND-OUT: one explicit file, finite disk and consent budgets.
+max_bytes: 262144000 # 250 MiB: permits a 104 MB model while bounding disk consumption.
+transfer_timeout_ms: 600000 # Stop stalled downloads and remove their temporary files after ten minutes.
+approval_timeout_ms: 120000 # A person has two minutes to inspect the exact file and its source.
+authority_timeout_ms: 180000 # Exact attachment authority expires after the approval window plus transport time.
+chooser_timeout_ms: 5000 # One activation must open its intercepted chooser promptly, otherwise cancel it.

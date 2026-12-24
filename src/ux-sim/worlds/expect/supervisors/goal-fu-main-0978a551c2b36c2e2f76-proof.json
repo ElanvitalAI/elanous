@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-0978A551C2B36C2E2F76-PROOF": {
+      "expect": "green",
+      "reason": "The named recovery test passes; conductor nodes retry a simulated failed capsule and harvest a simulated open PR.",
+      "greenSince": "FU-MAIN-0978A551C2B36C2E2F76"
+    }
+  }
+}

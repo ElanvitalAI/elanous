@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GREEN-SPOT-BACKOFF-THROUGH-THE-LIFECYCLE": {
+      "expect": "green",
+      "reason": "The real machine lifecycle returns an idle spot and the global failure backoff expires; a clean return holds nothing.",
+      "greenSince": "2026-12-23 SC-2819"
+    }
+  }
+}

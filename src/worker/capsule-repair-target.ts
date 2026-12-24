@@ -23,6 +23,7 @@ import type { ChildHarnessContinueResult } from './child-harness-continue.js';
 
 export interface RepairTargetPolicy {
   readonly focusedTestMs: number;
+  readonly prReadAttempts: number;
   readonly recovery: 'partial-red';
   /** The child-harness runtime a repair capsule runs (graphs/policies/worker-fleet.yaml runtimes) — it has a `{target_branch}` slot. */
   readonly runtime: string;
@@ -51,7 +52,9 @@ export function parseRepairTargetPolicy(raw: unknown): { policy: RepairTargetPol
     : (errors.push('drivers.child-harness.repair_target.push_on_terminal: a list of terminal stage names is required'), []);
   const minutes = b.focused_test_minutes;
   if (!Number.isSafeInteger(minutes) || b.recovery !== 'partial-red') errors.push('invalid repair focus or recovery policy');
-  const policy: RepairTargetPolicy = { focusedTestMs: Math.max(1, Math.min(60, Number(minutes))) * 60_000, recovery: 'partial-red', runtime: str('runtime'), remote: str('remote'), note: str('note'), commitMessage: str('commit_message'), pushOnTerminal };
+  const attempts = b.pr_read_attempts;
+  if (!Number.isSafeInteger(attempts) || Number(attempts) < 1 || Number(attempts) > 10) errors.push('invalid repair PR read attempts (1..10 required)');
+  const policy: RepairTargetPolicy = { prReadAttempts: Number(attempts), focusedTestMs: Math.max(1, Math.min(60, Number(minutes))) * 60_000, recovery: 'partial-red', runtime: str('runtime'), remote: str('remote'), note: str('note'), commitMessage: str('commit_message'), pushOnTerminal };
   return errors.length > 0 ? { policy: null, errors } : { policy, errors };
 }
 
@@ -295,7 +298,7 @@ export function endAfterRepair(end: ChildHarnessContinueResult, t: RepairTarget,
   // done only when this run's repair is in the PR head (#46595 r1 core ②) — a head someone else moved is not this repair (C3 · E1)
   if (r.reached && r.remoteHead !== null) {
     // ①: a repair pushed on a red child gate is delivered (the PR head moved) — the line says the child's gate was red
-    const tests = end.state === 'done' ? 'gate' : 'red';
+    const tests = end.repairTestsNotFinished ? 'not-finished' : end.state === 'done' ? 'gate' : 'red';
     const result = `CHILD_RESULT ${goalId} pr=${t.pr} head=${r.remoteHead!.slice(0, 12)} tests=${tests} ${r.line} (run: ${end.reason.slice(0, 120)})`;
     return { ...end, state: 'done', reason: `${r.line} (run: ${end.reason})`, reply: end.reply ? `${end.reply}\n${result}` : result };
   }

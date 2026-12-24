@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-B0F7EE3AD05108BA7C60-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Both named recovery checks run individually. No repair was made on already-green main, so repair-removal evidence is not established by this scene."
+    }
+  }
+}

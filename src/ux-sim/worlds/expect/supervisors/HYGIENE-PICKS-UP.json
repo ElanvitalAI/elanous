@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HYGIENE-PICKS-UP": {
+      "expect": "green",
+      "reason": "A name pass that is cut off leaves main's fetch line, and the next try begins where it stopped.",
+      "greenSince": "2026-12-24 HYGIENE-PICKS-UP"
+    }
+  }
+}

@@ -5,3 +5,5 @@ scenarios:
     module: src/ux-sim/sim-world/supervisors/ask-the-doctor.ts
   - id: ASK-THE-DOCTOR-FROM-A-SPOT
     module: src/ux-sim/sim-world/supervisors/ask-the-doctor-from-a-spot.ts
+  - id: BLOCKED-IN-OWN-WORDS-ASKS
+    module: src/ux-sim/sim-world/supervisors/ask-the-doctor-in-own-words.ts

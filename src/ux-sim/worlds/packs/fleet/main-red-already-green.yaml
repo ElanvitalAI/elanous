@@ -3,3 +3,5 @@ world: fleet
 scenarios:
   - id: MAIN-RED-ALREADY-GREEN
     module: src/ux-sim/sim-world/fleet/main-red-already-green.ts
+  - id: TEST-ASKED-AFTER-FETCH
+    module: src/ux-sim/sim-world/fleet/main-red-already-green.ts

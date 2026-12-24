@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: NO-DOOR-RUN-DOCTOR-WORKTREES
+    module: src/ux-sim/sim-world/supervisors/no-door-run-doctor-worktrees.ts

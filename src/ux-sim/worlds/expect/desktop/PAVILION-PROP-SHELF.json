@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PAVILION-PROP-SHELF": { "expect": "green", "reason": "Furniture is built and placed through the Pavilion state, command and page.", "greenSince": "2026-12-24" }
+  }
+}

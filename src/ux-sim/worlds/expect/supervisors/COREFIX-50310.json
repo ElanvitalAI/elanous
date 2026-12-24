@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50310": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Unrecorded pushes are checked, previous hooks refuse and incomplete checks are not remembered."
+    }
+  }
+}

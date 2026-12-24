@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ONE-MOMENT-LONG-FAILURE-CLOSES": {
+      "expect": "green",
+      "greenSince": "ONE-MOMENT-ONE-FAILURE",
+      "reason": "Continuous close failures eventually reach the policy limit while a single moment counts once."
+    }
+  }
+}

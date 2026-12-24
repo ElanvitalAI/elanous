@@ -3,26 +3,26 @@
 // Real: serveQueue, pickTrain and the shipped policy. Given: the queue, what each PR changes, how each ride ends, and when a check ends.
 import { loadLandTrainPolicyFile } from '../../../land-graph/train/live.js';
 import { parseLandTrainPolicy, type Car, type LandTrainPolicy } from '../../../land-graph/train/plan.js';
-import { serveQueue, type ServeDeps, type TrainAsides } from '../../../land-graph/train/queue.js';
+import { greenMark, serveQueue, type ServeDeps, type TrainAsides } from '../../../land-graph/train/queue.js';
 import { emptyTrainResult, type CheckResult, type CheckVerdict } from '../../../land-graph/train/body.js';
 import { fastParts, withRatchets } from '../../../land-graph/train/fast-parts.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 interface Line { pr: number; note: string }
 interface Case {
-  queue: number[]; rides: number; cars?: number; turns?: number;
+  queue: number[]; rides: number; cars?: number; turns?: number; /** how many of the newest in a row · absent = as shipped */ fresh?: number; /** when the check of this PR ended, in minutes */ green?(pr: number): number;
   /** the first ride of this PR ends in «stands aside for its check» */ aside(pr: number): boolean;
   /** has the check of this PR ended after so many rides? */ ended(pr: number, rides: number): boolean;
-  /** reading the PRs that stand aside fails */ unreadable?: boolean;
+  /** the value of this PR */ score?(pr: number): number; /** reading the PRs that stand aside fails */ unreadable?: boolean;
   /** p0 PRs · must-land PRs that come into the queue after the first ride */ p0?: number[]; must?: number[];
 }
 async function serve(c: Case): Promise<{ rides: number[][]; events: Record<string, unknown>[]; asides: TrainAsides[] }> {
   const base = parseLandTrainPolicy(loadLandTrainPolicyFile()), cars = c.cars ?? 1;
   const policy = { ...base, intake: { ...base.intake, workers: 2 },
-    train: { ...base.train, maxCars: cars, minCars: cars, wokenInARow: c.turns ?? base.train.wokenInARow } } as LandTrainPolicy;
-  let lines: Line[] = c.queue.map(pr => ({ pr, note: c.p0?.includes(pr) ? 'p0' : 'sim' }));
+    train: { ...base.train, maxCars: cars, minCars: cars, wokenInARow: c.turns ?? base.train.wokenInARow, freshFirst: c.fresh ?? base.train.freshFirst } } as LandTrainPolicy;
+  let lines: Line[] = c.queue.map(pr => ({ pr, note: (c.p0?.includes(pr) ? 'p0' : 'sim') + (c.green ? greenMark(Date.UTC(2026, 11, 24, 0, c.green(pr))) : '') }));
   const rides: number[][] = [], events: Record<string, unknown>[] = [], asides: TrainAsides[] = [], away = new Set<number>(), done = new Set<number>();
-  const car = (pr: number): Car => ({ pr, head: `h${pr}`, files: [`src/f${pr}.ts`], receipt: 'GREEN', changedLines: 1, priorRefusals: 0, reviewCleared: true, leverage: { score: pr >= 900 ? 50 : 1 } }) as unknown as Car;
+  const car = (pr: number): Car => ({ pr, head: `h${pr}`, files: [`src/f${pr}.ts`], receipt: 'GREEN', changedLines: 1, priorRefusals: 0, reviewCleared: true, leverage: { score: c.score?.(pr) ?? (pr >= 900 ? 50 : 1) } }) as unknown as Car;
   let ticks = 0;
   const over = () => rides.length >= c.rides;
   await serveQueue({
@@ -78,6 +78,14 @@ const CASES: Record<string, { title: string; run(): Promise<unknown> }> = {
     };
     const got = [await ride('unmeasured', 'unmeasured'), await ride('unmeasured', 'red'), await ride('unmeasured', 'green'), await ride('green', 'red')];
     return JSON.stringify(got) === JSON.stringify(['desk 1', 'desk 1', 'sim 1', 'sim 0']) || got; } },
+  'FRESH-FIRST': { title: 'The PRs that turned GREEN last ride first, every sixth place is the oldest one\'s, and must-land PRs pass them all', run: async () => {
+    // #1 is the oldest GREEN. The place in the queue says nothing: the line of an old one is the last. The value of all is the same.
+    const base = { queue: [...range(2, 109), 1], green: (pr: number) => pr, rides: 12, aside: () => false, ended: () => false };
+    const now = (await serve(base)).rides.flat(), before = (await serve({ ...base, fresh: 0 })).rides.flat(), must = (await serve({ ...base, must: [800] })).rides.flat();
+    return (now.join() === '110,109,108,107,106,1,105,104,103,102,101,2' && before.join() === range(2, 12).join() && must[1] === 800) || { now, before, must }; } },
+  'OLDEST-KEEPS-ITS-PLACE': { title: 'Every PR that turned GREEN later is worth more: the sixth ride is the oldest one\'s all the same', run: async () => {
+    const r = await serve({ queue: [...range(2, 109), 1], green: pr => pr, score: pr => pr, rides: 12, aside: () => false, ended: () => false });
+    return (r.rides[5]?.join() === '1' && r.rides[11]?.join() === '2' && r.rides.filter(ride => ride[0]! > 90).length === 10) || r.rides; } },
   'WAKING-FAILS': { title: 'The PRs that stand aside cannot be read: the train goes on with the others, and says so', run: async () => {
     const r = await serve({ queue: [500, ...range(1, 110)], rides: 12, cars: 2, aside: pr => pr === 500, ended: () => true, unreadable: true });
     return (r.rides.length === 12 && new Set(r.rides.flat()).size === 24 && r.events.some(e => e.event === 'train.unpark-error')) || { rides: r.rides, events: r.events.slice(-5) }; } },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/DESK-ROOMS-COUNT-THE-RUNNING": {
+      "expect": "green",
+      "greenSince": "2026-12-24 DESK-ROOMS-COUNT-THE-RUNNING",
+      "reason": "The places of the landing checks are the running ones and the waiting ones together, up to the ceiling."
+    }
+  }
+}

@@ -47,6 +47,19 @@ describe('CLOSE-NAMES-ITS-CAUSE', () => {
     applyGoalWrite(rows, write);
     expect(rows.WAIT.status).toBe('verified');
   });
+  test.each(['MERGED', 'OPEN', 'unreadable', 'throws'])('repair PR %s is reconciled before retry', state => {
+    const dir = mkdtempSync(join(tmpdir(), 'repair-ended-'));
+    try {
+      const id = 'LAND-REPAIR-7';
+      // 출처: R-TST36 · graph-nodes.ts:2028 — 새 수리의 초기 재시도 횟수.
+      const goal = { id, version: 'test', kind: 'land-repair', world: 'ops', priority: 'P0', title: 'repair', done: '', route: 'goal', why: '', status: 'autopsy', attempts: 0, at: '2026-12-23T00:00:00Z', triedHosts: [], summary: 'unknown', goal: 'repair' };
+      writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [id]: goal }, batches: {}, pregates: {} }));
+      const ports = { prView: () => { if (state === 'throws') throw Error('unreadable'); return state === 'unreadable' ? null : { state, head: 'a'.repeat(40) }; }, mail: () => true } as unknown as ConductorPorts;
+      const deps = { dir, now: new Date('2026-12-23T01:00:00Z'), runId: 'test', policy, ports };
+      nodeAutopsy(deps);
+      expect(readLedger(deps).goals[id]?.status).toBe(state === 'MERGED' ? 'done' : 'autopsy');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
   test('quoted old errors cannot classify the failure', () => {
     expect(classifyEnvelope('unknown\n[last-answer] git status: must be run in a work tree', policy).cls).toBe('unclassified');
   });

@@ -29,12 +29,15 @@ describe('browser upload', () => {
       const cdp = async (method: string) => {
         calls.push(method);
         if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
-        if (method === 'DOM.querySelector') return { nodeId: 2 };
+        if (method === 'Runtime.evaluate') return type.toLowerCase() === 'file' ? { result: { objectId: 'file', subtype: 'node' } } : { result: { value: { error: 'Selector is not a file input.' } } };
+        if (method === 'DOM.requestNode') return { nodeId: 2 };
         if (method === 'DOM.describeNode') return { node: { nodeName: 'INPUT', attributes: ['type', type] } };
         return {};
       };
       expect(await uploadAction(cdp, { selector: '#file', path }, [dir], async () => {})).toEqual({ uploaded: realpathSync(path), bytes: 5 });
-      expect(calls).toEqual(['DOM.getDocument', 'DOM.querySelector', 'DOM.describeNode', 'DOM.setFileInputFiles']);
+      expect(calls).toEqual(['DOM.getDocument', 'Runtime.evaluate', 'DOM.describeNode', 'DOM.requestNode', 'Runtime.releaseObject', 'DOM.setFileInputFiles']);
+      type = 'FILE';
+      expect(await uploadAction(cdp, { selector: '#file', path }, [dir], async () => {})).toEqual({ uploaded: realpathSync(path), bytes: 5 });
       type = 'text';
       await expect(uploadAction(cdp, { selector: '#file', path }, [dir], async () => {})).rejects.toThrow('Selector is not a file input.');
     } finally { rmSync(dir, { recursive: true, force: true }); }

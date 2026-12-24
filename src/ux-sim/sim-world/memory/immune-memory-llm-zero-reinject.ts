@@ -91,6 +91,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           supervisor: doc.queue_patrol.owner,
           alert: key => {
             alerts.push(key);
+            return 1;
           },
         });
         for (const row of convergeEvents(readQueueTreatmentEvents(stateRoot), readMemory(stateRoot))) {

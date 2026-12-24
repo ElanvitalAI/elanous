@@ -51,7 +51,7 @@ def probe(host, item, e):
     if item == 'access':
         return local(['tailscale','status']) and ok(host, "tailscale status --json | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get(\"BackendState\")==\"Running\" else 1)'")
     if item == 'space':
-        return ok(host, "df -P / /tmp | awk 'NR>1 {gsub(/%/,\"\",$5); if ($5>=85) bad=1} END{exit bad}'")
+        return ok(host, "df -Pk \"$HOME\" /tmp | awk 'NR>1 {gsub(/%/,\"\",$5); if ($5>=85) bad=1} END{exit bad}'")
     if item == 'mirror':
         return mirror_probe(host,e)[0]=='PASS'
     if item == 'version':

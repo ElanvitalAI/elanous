@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REFILL-DOES-NOT-WAIT": {
+      "expect": "green",
+      "greenSince": "2026-12-24 REFILL-DOES-NOT-WAIT",
+      "reason": "The refill takes the recent list of open pull requests at once while another program refreshes it. It used to wait 20 seconds for a refresh of 38 and then took the same list."
+    }
+  }
+}

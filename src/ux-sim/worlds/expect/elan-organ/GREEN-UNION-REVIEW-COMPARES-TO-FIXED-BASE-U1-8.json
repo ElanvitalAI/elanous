@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GREEN-UNION-REVIEW-COMPARES-TO-FIXED-BASE-U1-8": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The real union posts: U1-8 command-both."
+    }
+  }
+}

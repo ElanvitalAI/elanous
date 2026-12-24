@@ -19,7 +19,7 @@ async function writeGuardianTick(root: string, at: string, report: object): Prom
   const file = join(home, 'last-tick.json');
   const temporary = `${file}.${process.pid}.tmp`;
   const value = readPrescriptionLatency(root, Date.parse(at));
-  writeFileSync(temporary, JSON.stringify({ ...report, at, kpiLine: tickKpiLine(primary, value) }));
+  writeFileSync(temporary, JSON.stringify({ ...report, at, kpiLine: `${tickKpiLine(primary, value?.p50Min ?? null)}${value ? ` · verified ${value.verified} · self-healed ${value.selfHealed}` : ''}` }));
   renameSync(temporary, file);
 }
 
@@ -191,9 +191,12 @@ export function registerGuardianCommands(loop: Command): void {
   // WORKTREE-CHURN-FSEVENTS (P0 · 대표 12-09 09:3x): the guardian's worktree reclaimer (kit/reap/worktree-reclaim) — idle · clean ·
   // merged · old trees only · `git worktree remove` (never --force) · dry without --apply · one ledger row per run
   g.command('worktree-reclaim').description('WORKTREE-CHURN-FSEVENTS: return idle · clean · merged · old git worktrees (guardian-world-rows.yaml worktrees:) — dry unless --apply')
-    .option('--apply').option('--merged-heads <path>', 'JSON file containing merged PR head SHAs').option('--json')
-    .action(async (o: { apply?: boolean; mergedHeads?: string; json?: boolean }) => {
+    .option('--apply').option('--merged-heads <path>', 'JSON file containing merged PR head SHAs')
+    .option('--github-list', 'list only: also consider work on GitHub branches or PRs after six hours').option('--json')
+    .action(async (o: { apply?: boolean; mergedHeads?: string; githubList?: boolean; json?: boolean }) => {
+      if (o.apply && o.githubList) { console.error('--github-list is listing only'); process.exitCode = 1; return; }
       const { readFileSync } = await import('node:fs');
+      const { loadavg } = await import('node:os');
       const wl = await import('../kit/res-organs/world-rows-live.js');
       const wt = await import('../kit/reap/worktree-reclaim.js');
       const p = wl.loadWorldRowsPolicy().worktrees;
@@ -202,9 +205,14 @@ export function registerGuardianCommands(loop: Command): void {
         const raw = JSON.parse(readFileSync(o.mergedHeads, 'utf8')) as unknown;
         if (Array.isArray(raw)) mergedHeads = new Set(raw.filter((x): x is string => typeof x === 'string'));
       }
-      const run = wt.reclaimWorktrees({ repoGit: p.repoGit, originMain: p.originMain, stateRoot: stateRoot(), apply: !!o.apply, nowMs: Date.now(),
+      const { openDeletionList, deletionListPath } = await import('../kit/reap/listed-first.js');
+      const { loadHandWtAgePolicy } = await import('../kit/reap/hand-wt-age.js');
+      const root = stateRoot(), nowMs = Date.now();
+      const list = openDeletionList(deletionListPath(root), new Date(nowMs), loadHandWtAgePolicy().listedForMin);
+      const run = wt.reclaimWorktrees({ repoGit: p.repoGit, originMain: p.originMain, stateRoot: root, apply: !!o.apply, nowMs, list, githubList: o.githubList, load1: () => loadavg()[0]!,
         ...(mergedHeads ? { mergedHeads } : {}),
-        policy: { minAgeH: p.minAgeH, maxPerRun: p.maxPerRun, keepPrefixes: p.keepPrefixes, countMax: p.countMax } });
+        policy: { minAgeH: p.minAgeH, maxPerRun: p.maxPerRun, keepPrefixes: p.keepPrefixes, countMax: p.countMax, ...(p.load1Max === undefined ? {} : { load1Max: p.load1Max }), ...(p.maxRunSec === undefined ? {} : { maxRunSec: p.maxRunSec }) } });
+      if (o.apply) list.save();
       // an apply that could not judge a single tree is a failed act, not a quiet success (the outcome ledger read it as «done»)
       if (o.apply && wt.reclaimBlind(run)) process.exitCode = 1;
       console.log(o.json ? JSON.stringify(run) : `worktrees ${run.total} · judged ${run.judged} · ${run.apply ? 'removed' : 'would remove'} ${run.removed.length} · kept ${Object.entries(run.kept).map(([k, v]) => `${k} ${v}`).join(' · ') || '-'}`);

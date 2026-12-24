@@ -44,7 +44,9 @@ export interface LlmStateEvent {
   /** Credit balances the levels were judged on (guardian 연료관): the day (operator day), its start, the latest sample, and
    *  the day's cumulative spend (sum of every drop between samples). */
   creditSources?: Readonly<Record<string, readonly string[]>>;
-  credits?: Record<string, { day: string; startBalance: number; balance: number; spent?: number }>;
+  credits?: Record<string, { day: string; startBalance: number; balance: number; spent?: number;
+    /** The balance could not be read this time: `spent` comes from the key's own counter (kit/resource-facts/key-spend.ts), `balance` is old. */
+    key?: { utcDay: string; usd: number; sinceMidnight: number } }>;
 }
 export type LlmPolicyLedgerEvent = LlmOverrideEvent | LlmStateEvent;
 export const LLM_POLICY_EVENT_TYPES = ['llm-override', 'llm-state'] as const;

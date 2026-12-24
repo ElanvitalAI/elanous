@@ -6,6 +6,7 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readOpenPrSnapshotFile } from '../gh-governor/open-pr-snapshot.js';
+import { datedLedgerFiles } from '../audit-ledger/dated.js';
 import { prNamesCell } from '../../steward/space/cell-wait.js';
 import { DEFAULT_RECEIPTS_DIR, readReceipts } from '../../steward/space/sources.js';
 import { autoParkMarksPath, snapshotTargetOf } from './autopark-live.js';
@@ -111,7 +112,7 @@ export function liveHandSwitchSources(stateRoot: string, opts: { receiptsDir?: s
     },
     autoParks: () => readJsonlTail(autoParkMarksPath(stateRoot)),
     blocks: () => readJsonlTail(join(stateRoot, 'steward', 'cell-blocks.jsonl')),
-    pulls: () => readJsonlTail(join(stateRoot, 'steward', 'work-next.jsonl')),
+    pulls: () => datedLedgerFiles(join(stateRoot, 'steward', 'work-next.jsonl')).flatMap(file => readJsonlTail(file)),
     facts: () => readJsonlTail(join(stateRoot, 'fed-state', 'facts.jsonl')),
     raised: () => {
       if (!opts.snapshotDir) return new Set<string>();

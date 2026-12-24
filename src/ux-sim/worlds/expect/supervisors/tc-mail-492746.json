@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-492746": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-492746 partial evidence",
+      "reason": "The existing ledger test passes, the exact synthetic request is deduplicated, and E4 reopens on a new head or supplied scene. Hourly scheduling and hand-cell registration are not established."
+    }
+  }
+}

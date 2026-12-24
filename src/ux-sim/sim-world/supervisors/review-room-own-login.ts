@@ -27,7 +27,7 @@ function reviewRoom(root: string, fleet: Row[], reviewCap: Record<string, number
     }
     const { hosts, localCap } = livePlacementDeps(root, { loopRoute: 'review' }).hosts();
     const place = gatePlacement(Date.now(), { event() {} }, root);
-    const decided = decideReviewPlacement({ localHost: 'origin', localCap: 0, hosts, env: {}, hostsTriedMax: 9 }, place);
+    const decided = decideReviewPlacement({ localHost: 'origin', localCap: 0, hosts, env: {} as NodeJS.ProcessEnv, hostsTriedMax: 9 }, place);
     return { localCap, caps: Object.fromEntries(hosts.map(h => [h.host, h.cap])), refused, room: placementRoom({ localHost: 'origin', hosts }, place),
       placed: decided.kind === 'remote' ? [...decided.hosts].sort() : [] };
   } finally {

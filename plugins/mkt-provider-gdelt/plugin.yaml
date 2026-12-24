@@ -4,7 +4,7 @@ name: GDELT Market Event Provider
 version: 0.4.13
 description: Free GDELT global event and tone provider plugin with zero secrets, strict gdeltproject.org egress allowlist, and 2022 scene fixture replay.
 graphs: [./graphs/gdelt-events.yaml]
-capabilities: [net:gdeltproject.org]
+capabilities: [net:gdeltproject.org, market]
 trust: builtin
 packs:
   - id: gdelt-2022-scene

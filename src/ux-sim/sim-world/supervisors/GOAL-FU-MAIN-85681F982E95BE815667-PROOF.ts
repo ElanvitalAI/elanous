@@ -6,6 +6,7 @@ import {
   loadFleetConductorPolicy, nodeAutopsy, nodeHarvest, nodePlace, nodeVerify, nodeWrite, readLedger,
   type BatchGoalRow, type ConductorPorts, type GoalRow,
 } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { reproduceRecovery } from './fu-main-85681-reproduction.js';
 import { simCellContract } from '../fleet/cell-contract.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
@@ -137,6 +138,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return simWorldFailure(ownerResult.diff, 'GOAL-FU-MAIN-85681F982E95BE815667-PROOF contract proof owner check failed');
     }
     ctx.recorder.event('contract-proof-owner', { ok: true });
+    const recovery = await reproduceRecovery(ctx);
+    if (!recovery.ok) return recovery;
     ctx.recorder.event('recovery.test-failure', await testFailureRecovery(ctx.universeRoot));
     return { ok: true };
   },

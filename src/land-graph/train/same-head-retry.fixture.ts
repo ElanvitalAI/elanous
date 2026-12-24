@@ -46,7 +46,7 @@ export async function exerciseSameHeadRetry(root: string, prNumber = 1) {
   const before = await resolve();
   const dir = join(liveGreenDir(root, { NODE_ENV: 'test' }), `${prNumber}-${head.slice(0, 12)}-fixture`);
   const mark = { pr: prNumber, head, host: 'fixture', status: 'LIGHT_PASS_NOT_FULL_GATE' };
-  writePregateReceipt(dir, { ...mark, focused: ['a.test.ts'], steps: [{ name: 'focused', exit: 0 }],
+  writePregateReceipt(dir, { ...mark, focused: ['a.test.ts'], steps: [{ name: 'focused', exit: 0 }, { name: 'ratchet', exit: 0 }],
     security: { scanned: true, status: 'CLEAR', candidates: [] } }, mark);
   const after = await resolve();
   const again = await resolve();
@@ -72,10 +72,10 @@ export async function exerciseSameHeadRetry(root: string, prNumber = 1) {
         requeue: (items) => { requeues.push([...items]); lines = [...items, ...lines]; release(); } },
       resolve: async (prs) => {
         const result = await resolveCars(prs, paths, deps, undefined, () => null);
-        resolved.push(...result.cars.map(c => c.receipt));
         return result;
       },
       runTrain: async (cars) => {
+        resolved.push(...cars.map(c => c.receipt));
         const result = await runLandTrain(cars, {
           now: Date.now, main: async () => main,
           build: async (m, cs) => ({ commit: m, merged: [...cs], conflicts: [] }),

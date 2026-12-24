@@ -31,8 +31,17 @@ test('the shipped pack: sim-scene installs apps/pwa deps', () => {
 test('the shipped pack: pregate-light installs apps/pwa deps and execPregateLight hands the flag to runOnRemote', () => {
   expect(remoteInstallPwa(loadJobKinds(), 'pregate-light')).toBe(true);
   const src = readFileSync(join(import.meta.dir, 'live.ts'), 'utf8');
-  const body = src.slice(src.indexOf('function execPregateLight('), src.indexOf('function execPregateLight(') + 4000);
-  expect(body).toContain('installPwa: remoteInstallPwa(loadJobKinds(), job.kind)');
+  const start = src.indexOf('function execPregateLight(');
+  expect(start).toBeGreaterThanOrEqual(0);
+  const end = src.indexOf('\n}\n', start);
+  expect(end).toBeGreaterThan(start);
+  const body = src.slice(start, end);
+  const remoteScript = body.indexOf('gr.remoteScript({');
+  const prepareRemote = body.indexOf('gr.prepareRemoteRun({');
+  expect(remoteScript).toBeGreaterThanOrEqual(0);
+  expect(prepareRemote).toBeGreaterThan(remoteScript);
+  expect(body.slice(remoteScript, prepareRemote)).toContain('installPwa: remoteInstallPwa(loadJobKinds(), job.kind)');
+  expect(body.slice(prepareRemote)).toContain('installPwa: remoteInstallPwa(loadJobKinds(), job.kind)');
 });
 
 test('execScene hands the kind flag to runOnRemote (no literal list in code)', () => {

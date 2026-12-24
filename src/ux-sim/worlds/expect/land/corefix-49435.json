@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/COREFIX-49435": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Snapshot failure exits nonzero and failed ticks record their own landed-read accounting."
+    }
+  }
+}

@@ -15,3 +15,9 @@ scenarios:
     module: src/ux-sim/sim-world/fleet/body-end-harvest.ts
   - id: BODY-END-CHECKPOINT-TO-HARVEST
     module: src/ux-sim/sim-world/fleet/body-end-harvest.ts
+  - id: BODY-VANISHED-IS-SAID
+    module: src/ux-sim/sim-world/fleet/body-end-harvest.ts
+  - id: ANSWERED-BODY-FREES-ITS-BRAIN
+    module: src/ux-sim/sim-world/fleet/body-end-harvest.ts
+  - id: VANISHED-BODY-NAMES-WHO-WAS-THERE
+    module: src/ux-sim/sim-world/fleet/body-end-harvest.ts

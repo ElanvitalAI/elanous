@@ -480,6 +480,38 @@ test('confirmed fact entry × no evidence still ends GROUNDING_UNAVAILABLE (stru
   }
 });
 
+test('NAMED-PAGE-IS-READ: no evidence × a line that names its page → the page is read and answered from; a timely question is still refused', async () => {
+  // the model boundary reads the page with the tool it is offered and answers from what came back
+  const model = spyOn(llm, 'streamLLMWithTools').mockImplementation(async (_messages, handlers, options) => {
+    if (!options?.tools?.some((tool) => tool.name === 'WebFetch')) return 'no tool to read the page';
+    const page = await handlers.dispatchTool('WebFetch', { url: 'https://www.elanvital.ai' });
+    return `요약: ${String(page)}`;
+  });
+  const webFetch: LLMToolSpec = { name: 'WebFetch', description: 'Read a web page', parameters: { type: 'object', properties: { url: { type: 'string' } } } };
+  const ask = async (text: string, reasoningEffort?: 'high') => {
+    const read_: unknown[] = [];
+    const result = await runCoreTurn({
+      sessionId: 'named-page-test', messages: [{ role: 'user', content: text }], userText: text, tools: [webSearch, webFetch, read],
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+      dispatchTool: async (name, args) => { read_.push([name, args]); return '엘란비탈은 교육 회사입니다'; }, signal: new AbortController().signal,
+    }, { runResearch: async (_request, _signal, _admit, _routing, hooks) => { hooks?.onRoute?.(FACT); return { ok: false, output: '', sourceUrls: [] }; } });
+    return { text: result.finalText, read: read_ };
+  };
+  // high effort: a deep turn hides the web tools, but not from the turn that has to read this page
+  for (const [text, effort] of [['https://www.elanvital.ai 사이트를 열어 세 줄로 요약해 줘'], ['elanvital.ai 세 줄로 요약해 줘'], ['https://www.elanvital.ai 사이트를 깊이 분석해 줘', 'high']] as const) {
+    events = [];
+    const answer = await ask(text, effort);
+    expect(answer.read).toEqual([['WebFetch', { url: 'https://www.elanvital.ai' }]]);
+    expect(answer.text).toContain('요약: 엘란비탈은 교육 회사입니다');
+    expect(routeEvents().map((e) => (e as { reason: string }).reason)).toEqual(['fresh-facts', 'named-page']);
+  }
+  const calls = model.mock.calls.length;
+  for (const text of ['세계에서 가장 오래된 다리는?', 'https://example.org 회사의 최근 실적 뉴스를 설명해줘']) {
+    expect(await ask(text)).toEqual({ text: GROUNDING_UNAVAILABLE, read: [] });
+  }
+  expect(model.mock.calls.length).toBe(calls);
+});
+
 // ── 🔴 1121 ROUTE-PRIVACY (RES OP82528 · main 1728371e): the plan judged a local TypeError explanation entered/not-local
 // and the axes sent 9 Firecrawl calls. One gate; raw text never leaves; uncertain localOnly = 0 external calls. ──
 const TYPE_ERROR_REQUEST = "이 TypeError 왜 나는지 설명해줘: TypeError: Cannot read properties of undefined (reading 'id')\n    at loadUser (src/user/load.ts:42:17)\n    at async handler (src/api/route.ts:9:3)";

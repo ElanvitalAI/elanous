@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-493583": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-493583 partial evidence",
+      "reason": "The existing ledger proof runs and E4 reopens on scene availability or a new head; the specified scene request is deduplicated. Hand-cell registration is not established."
+    }
+  }
+}

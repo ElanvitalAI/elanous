@@ -1,11 +1,12 @@
 // FU-MAIN-BD623B398FFEC962F4D6 — RECOVERY test failure 8C769415CC29E7D737D6-237: identity resolution against main tests
 // Reproduce-first evidence. The failure row id is sha256(['test', testId, testId]) (failure-inbox recordFailure, fed by
 // known-test-repair). The scene proves that formula through the REAL recordFailure in a fake state root, hashes every
-// statically declared test identity in this checkout, requires the failing id to resolve to exactly the expected test,
+// statically declared test identity in pinned origin/main, requires the failing id to resolve to exactly the expected test,
 // then runs that real test file and requires it to pass: the failure does not reproduce on main (already green).
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { failures, recordFailure } from '../../../kit/failure-inbox/index.js';
@@ -50,31 +51,39 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       if (id !== FIXTURE_HASH + '-0') return simWorldFailure(`fixture id ${id} != ${FIXTURE_HASH}-0`, 'identity formula drifted');
       if (failures(ctx.universeRoot).length !== 1) return simWorldFailure('fixture row count != 1', 'inbox did not persist one row');
 
-      // 2) Reproduce first: does any test declared in this checkout carry the failing identity?
-      const files = execFileSync('git', ['ls-files', '*.test.ts', '*.test.tsx', '*.test.mjs'], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 28 })
-        .split('\n').filter(Boolean);
+      // Resolve main once and materialize exactly that commit, independent of the caller's checkout.
+      const main = execFileSync('git', ['rev-parse', '--verify', 'refs/remotes/origin/main^{commit}'], { cwd: repo, encoding: 'utf8' }).trim();
+      const tree = mkdtempSync(join(tmpdir(), 'fu-main-tree-'));
+      try {
+      const archive = execFileSync('git', ['archive', main], { cwd: repo, maxBuffer: 1 << 30 });
+      execFileSync('tar', ['-x', '-C', tree], { input: archive });
+      symlinkSync(join(repo, 'node_modules'), join(tree, 'node_modules'), 'dir');
+      // 2) Reproduce first against only the pinned main tree.
+      const files = execFileSync('git', ['ls-tree', '-r', '--name-only', main], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 28 })
+        .split('\n').filter(file => /\.test\.(?:ts|tsx|mjs)$/.test(file));
       const hash = (s: string) => createHash('sha256').update(JSON.stringify(['test', s, s])).digest('hex').slice(0, 20).toUpperCase();
       let tried = 0;
       const hits: string[] = [];
       for (const file of files) {
         let src = '';
-        try { src = readFileSync(join(repo, file), 'utf8'); } catch { continue; }
+        try { src = readFileSync(join(tree, file), 'utf8'); } catch { continue; }
         for (const name of identities(file, src)) {
           tried++;
           if (hash(name) === TARGET) hits.push(name);
         }
       }
-      ctx.recorder.event('main-scan', { files: files.length, tried, hits });
+      ctx.recorder.event('main-scan', { main, files: files.length, tried, hits });
       if (files.length < 1000) return simWorldFailure(`only ${files.length} test files listed`, 'checkout scan too small to be evidence');
       const want = EXPECTED_FILE + ' > ' + EXPECTED_NAME;
       if (hits.length < 1 || hits.some(h => h !== want)) return simWorldFailure(`identity resolved to [${hits.join(' | ')}]`, 'expected exactly ' + want);
 
       // 3) Run the resolved real test on main; it must pass (1 pass, 0 fail).
-      const run = spawnSync(process.execPath, ['test', EXPECTED_FILE], { cwd: repo, encoding: 'utf8', timeout: 120_000 });
+      const run = spawnSync(process.execPath, ['test', EXPECTED_FILE], { cwd: tree, encoding: 'utf8', timeout: 120_000 });
       const out = (run.stdout ?? '') + (run.stderr ?? '');
       if (run.status !== 0 || !/\b1 pass\b/.test(out) || !/\b0 fail\b/.test(out)) return simWorldFailure(`resolved test did not pass on main (exit ${run.status})`, out.slice(-400));
-      ctx.recorder.event('main-run', { file: EXPECTED_FILE, tail: out.slice(-200) });
+      ctx.recorder.event('main-run', { main, file: EXPECTED_FILE, tail: out.slice(-200) });
       return { ok: true };
+      } finally { rmSync(tree, { recursive: true, force: true }); }
     },
   },
 ];

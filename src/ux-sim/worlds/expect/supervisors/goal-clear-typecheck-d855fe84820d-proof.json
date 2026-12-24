@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-TYPECHECK-D855FE84820D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 CLEAR-TYPECHECK-D855FE84820D",
+      "reason": "The affected files have no syntactic or semantic diagnostics under repository compiler options."
+    }
+  }
+}

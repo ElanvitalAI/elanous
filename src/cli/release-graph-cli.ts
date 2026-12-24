@@ -169,7 +169,7 @@ export function registerReleaseGraphCommands(release: Command, deps: ReleaseGrap
           await new Promise(r => setTimeout(r, 30_000)); // Source: tick grain for a foreground watch; steps run detached.
           summary = await tickRelease(key, d);
         }
-        out({ ok: !summary.hardStop, receipt: rehearsalReceiptPath(version), ...summary }, o.json, () => printTable(key, stateRoot, d.planOptions));
+        out({ ok: !summary.hardStop, receipt: rehearsalReceiptPath(version, stateRoot), ...summary }, o.json, () => printTable(key, stateRoot, d.planOptions));
       } catch (e) { fail(e, o.json); }
     });
 

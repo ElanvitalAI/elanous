@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GREEN-INCIDENT-NEEDS-ITS-OWN-CELL": {
+      "expect": "green",
+      "greenSince": "2026-12-24 IMMUNE-FU-RECOVERY-AUTOCLOSE-ON-LAND #55157",
+      "reason": "The real failure inbox sweep leaves mismatched goal, cell and root incidents open with a named error, and closes the matching cell."
+    }
+  }
+}

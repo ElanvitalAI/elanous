@@ -86,9 +86,11 @@ export function codeOf(r: Row, t: RefusalTable): { code: string; host: string | 
   const cls = typeof r.cls === 'string' ? r.cls : '';
   if (ev === 'decision' && !cls) return null;
   // A successful departure or terminal PR state (merged/closed) is not a refusal. Keep distinct departure causes separate.
+  // An explicit hold is an administrative stop, not a fixable refusal: never auto-readied or landed (review-hold contract) —
+  // counting it minted «held» x3 into failure-inbox from PRs parked by OP/DIRECTOR (FAIL-STRUCT-B27946AC1F99AD8AB003-3213).
   if (ev === 'train.car-left' && (r.outcome === 'landed' || r.reason === 'landed')) return null;
   if ((ev === 'train.green-intake-skip' || ev === 'train.intake-skip') && (r.why === 'landed' || r.why === 'state MERGED' || r.why === 'state CLOSED')) return null;
-  if (cls === 'landed' || cls === 'state-merged' || cls === 'state-closed') return null;
+  if (cls === 'landed' || cls === 'state-merged' || cls === 'state-closed' || cls === 'held') return null;
   let code = cls || ev;
   if (ev === 'train.car-left') {
     const reason = r.reason || r.outcome;

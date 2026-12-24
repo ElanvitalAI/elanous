@@ -11,11 +11,12 @@ import {
   type DesignLayerStyle,
 } from './design-model';
 
-export type LayerStyleProp = 'fill' | 'radius' | 'padding' | 'font' | 'variant' | 'text';
+export type LayerStyleProp = 'fill' | 'color' | 'radius' | 'padding' | 'font' | 'variant' | 'text';
 
 export type LayerStyleEdit =
   | { readonly prop: 'fill'; readonly token: string }
   | { readonly prop: 'fill'; readonly hex: string }
+  | { readonly prop: 'color'; readonly hex: string }
   | { readonly prop: 'radius'; readonly value: number }
   | { readonly prop: 'padding'; readonly value: readonly [number, number] }
   | { readonly prop: 'font'; readonly value: string }
@@ -71,6 +72,9 @@ export function parseLayerStyleInput(
       if (!Object.hasOwn(board.themeTokens, t) || !board.themeTokens[t]) return refuse('unknown-token', `채우기: 테마에 없는 토큰입니다 (${t || '빈 값'})`);
       return { ok: true, value: { prop: 'fill', token: t } };
     }
+    case 'color':
+      if (!DESIGN_HEX_RE.test(t)) return refuse('not-hex', `글자색: HEX 색이 아닙니다 (${t || '빈 값'})`);
+      return { ok: true, value: { prop: 'color', hex: t.toUpperCase() } };
     case 'radius': {
       const r = parsePx(t, '모서리');
       return r.ok ? { ok: true, value: { prop: 'radius', value: r.value } } : r;
@@ -100,6 +104,8 @@ function validateEdit(board: DesignBoard, edit: LayerStyleEdit): LayerStyleResul
     case 'fill':
       if ('hex' in edit) return DESIGN_HEX_RE.test(edit.hex) ? { ok: true, value: edit } : refuse('not-hex', `채우기: HEX 색이 아닙니다 (${edit.hex})`);
       return Object.hasOwn(board.themeTokens, edit.token) && board.themeTokens[edit.token] ? { ok: true, value: edit } : refuse('unknown-token', `채우기: 테마에 없는 토큰입니다 (${edit.token})`);
+    case 'color':
+      return DESIGN_HEX_RE.test(edit.hex) ? { ok: true, value: edit } : refuse('not-hex', `글자색: HEX 색이 아닙니다 (${edit.hex})`);
     case 'radius':
       if (typeof edit.value !== 'number' || !Number.isFinite(edit.value)) return refuse('not-number', '모서리: 숫자가 아닙니다');
       return edit.value < 0 ? refuse('negative', `모서리: 음수는 쓸 수 없습니다 (${edit.value})`) : { ok: true, value: edit };
@@ -130,6 +136,7 @@ function patchLayer(layer: DesignLayer, edit: LayerStyleEdit): DesignLayer {
       if ('hex' in edit) style.fill = edit.hex;
       else { tokenRefs = { ...layer.tokenRefs, fill: edit.token }; delete style.fill; }
       break;
+    case 'color': style.color = edit.hex; break;
     case 'radius': style.radius = edit.value; break;
     case 'padding': style.padding = [edit.value[0], edit.value[1]]; break;
     case 'font': style.font = edit.value.trim(); break;
@@ -262,7 +269,7 @@ export function layerPaint(board: DesignBoard, layer: DesignLayer): LayerPaint {
   const v = resolveLayerVisual(board, layer);
   const fontSize = v.fontSize ?? 16;
   return {
-    fill: v.fill, color: board.themeTokens[layer.tokenRefs.foreground ?? ''] ?? DESIGN_PREVIEW_TEXT_COLOR,
+    fill: v.fill, color: layer.style?.color ?? board.themeTokens[layer.tokenRefs.foreground ?? ''] ?? DESIGN_PREVIEW_TEXT_COLOR,
     radius: v.radius, padding: v.padding, fontFamily: v.fontFamily ?? 'sans-serif',
     fontWeight: v.fontWeight ?? (layer.kind === 'button' ? 500 : 400), fontSize, lineHeight: Math.round(fontSize * 1.5),
     text: !layer.children?.length && SHOWS_TEXT.has(layer.kind) ? layerDisplayText(layer) : null,
@@ -305,6 +312,7 @@ export function layerLayout(layer: DesignLayer): LayerLayout {
 export function layerStyleFieldText(board: DesignBoard, layer: DesignLayer, prop: LayerStyleProp): string {
   switch (prop) {
     case 'fill': return layer.style?.fill ?? layer.tokenRefs.fill ?? '';
+    case 'color': return layer.style?.color ?? '';
     case 'radius': return layer.style?.radius !== undefined ? String(layer.style.radius) : '';
     case 'padding': return layer.style?.padding ? `${layer.style.padding[0]} · ${layer.style.padding[1]}` : '';
     case 'font': return layer.style?.font ?? '';
@@ -331,6 +339,8 @@ export function createLatestWinsSaver<B>(
   save: (board: B) => Promise<B | void> | B | void,
   handlers: {
     readonly onAccepted?: (saved: B) => void;
+    /** A newer unsaved edit exists: retain its contents while incorporating save metadata. */
+    readonly onSuperseded?: (saved: B) => void;
     readonly rebasePending?: (pending: B, saved: B) => B;
     readonly onError?: (error: unknown) => void;
     readonly onIdle?: () => void;
@@ -351,6 +361,7 @@ export function createLatestWinsSaver<B>(
             pending = { board: handlers.rebasePending(pending.board, saved) };
           }
           if (!pending && editSeq === editAtStart) handlers.onAccepted?.(saved ?? board);
+          else if (!pending && saved !== undefined) handlers.onSuperseded?.(saved);
         },
         (error: unknown) => { handlers.onError?.(error); },
       )

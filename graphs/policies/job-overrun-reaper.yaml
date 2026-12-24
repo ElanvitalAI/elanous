@@ -31,6 +31,12 @@ hold:
   cell_min: 120                  # 같은 칸 근거 런이 반복 초과 → 데스크가 그 칸 잡을 이만큼 보류(12-16 ATELIER-BYOK-KEYS-EDGES 재현 금지)
 unmeasured:
   ttl_min: 15                    # 불통 호스트 «측정 불가» 표식 수명 — 다음 패스가 다시 재면 풀린다 · 그동안 데스크 방에서 뺀다
+search_watch:
+  max_age_sec: 90                # 90초 넘은 고아 본부 전체 검색만 끊는다
+  binaries: [grep, ugrep, rg, find]
+  hq_roots:
+    - /elanous-hq            # matched by basename, including home-prefixed paths
+  index_hint: 'Use docs/_index.md, git ls-files, or a narrow subdirectory instead of scanning all of HQ.'
 owners:                          # liaison-map.yaml rnr — RUN-DOCTOR «같은 실패 서명 2회 = 판정 갈래 = 칸 → BRD · 몸 → GUARDIAN»
   verdict: RUN-DOCTOR
   cell: BRD

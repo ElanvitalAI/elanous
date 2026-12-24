@@ -12,7 +12,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { loadClaudeHandsPolicy, planClaudeHands, claudeParticipation } from '../claude-hands/index.js';
-import { applyOverlay, parseOpsRegistry } from '../ops-values/index.js';
+import { applyOverlay } from '../ops-values/index.js';
+import { readOpsRegistry } from '../ops-values/registry.js';
 import { usageCurveFactor, subscriptionPaceOf, paceRowsWithBudgets, paceUsageLines, mixShowLines, burnOrder, effectiveMix, lintMix, mixedOrder, paceOf, parseMix, parseResetsIn, payerFactors, paceRows, type MixPolicy } from './llm-mix.js';
 import { simulateWeek, type SimWindow } from './llm-mix-sim.js';
 import { pickHandModel, type HandPlan } from '../../seat/model-by-difficulty.js';
@@ -269,11 +270,11 @@ describe('llm-accounts route — accounts of one provider even out', () => {
     const loaded = loadLlmAccountPack();
     const pace = { 'openai-codex:team': { pace: 1.3, state: 'hot', why: 'pace 1.3 > 1.15' }, 'openai-codex:third': { pace: 0.4, state: 'even', why: 'pace 0.4' }, 'openai-codex:default': { pace: 0.2, state: 'even', why: 'pace 0.2' } };
     const d = decideLlmAccounts({ loaded, state: null, events: [], now: new Date(T0), pace });
-    expect(d.route['openai-codex']).toEqual(['default', 'third', 'team']);
+    expect(d.route['openai-codex']).toEqual(['default', 'third', 'fourth', 'team']);
     const team = d.accounts.find(a => a.id === 'openai-codex:team')!;
     expect(team.demote.value).toBe(true);
     expect(team.demote.winner!.why).toBe('mix.yaml pacing: pace 1.3 > 1.15 → demote');
-    expect(decideLlmAccounts({ loaded, state: null, events: [], now: new Date(T0) }).route['openai-codex']).toEqual(['team', 'third', 'default']);
+    expect(decideLlmAccounts({ loaded, state: null, events: [], now: new Date(T0) }).route['openai-codex']).toEqual(['team', 'third', 'fourth', 'default']);
   });
 });
 
@@ -371,7 +372,7 @@ describe('subscription participation curve', () => {
   });
 
   test('ops overlay replaces an existing map with new numeric keys and honors the exact boolean rule', () => {
-    const reg = parseOpsRegistry(parse(readFileSync(join(REPO, 'graphs/policies/ops-values.yaml'), 'utf8')));
+    const reg = readOpsRegistry(join(REPO, 'graphs/policies/ops-values.yaml'));
     const file = 'llm/mix.yaml';
     const base = { rev: 1, by: 'GUARDIAN', why: 'test', until: null, setAt: new Date(T0).toISOString() };
     const result = applyOverlay(reg, file, raw, [

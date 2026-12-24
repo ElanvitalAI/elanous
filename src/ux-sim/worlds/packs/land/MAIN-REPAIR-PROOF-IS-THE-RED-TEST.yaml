@@ -1,0 +1,8 @@
+schema: 1
+world: land
+scenarios:
+  - { id: MAIN-REPAIR-PROVEN, module: src/ux-sim/sim-world/land/main-repair-red-test.ts }
+  - { id: MAIN-REPAIR-NOT-RUN, module: src/ux-sim/sim-world/land/main-repair-red-test.ts }
+  - { id: MAIN-REPAIR-TEST-CHANGED, module: src/ux-sim/sim-world/land/main-repair-red-test.ts }
+  - { id: MAIN-REPAIR-NO-TEST-NAME, module: src/ux-sim/sim-world/land/main-repair-red-test.ts }
+  - { id: MAIN-REPAIR-GREEN-ON-MAIN, module: src/ux-sim/sim-world/land/main-repair-red-test.ts }

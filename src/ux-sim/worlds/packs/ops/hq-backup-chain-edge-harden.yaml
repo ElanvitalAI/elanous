@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HQ-BACKUP-CHAIN-EDGE-HARDEN
+    module: src/ux-sim/sim-world/ops/hq-backup-chain-edge-harden.ts

@@ -6,7 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withConductorLock } from '../../../kit/fleet-conductor/external-goal.js';
-import { conductorLockHolder, loadFleetConductorPolicy, readLedger, releaseLock, runConductorNode, takeLock, type BatchRow, type ConductorDeps, type ConductorPorts, type GoalStatus } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { conductorLockHolder, loadFleetConductorPolicy, readLedger, releaseLock, runConductorNode, takeLock, type BatchRow, type ConductorDeps, type ConductorPorts, type GoalRow, type GoalStatus } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { endedReader, nodeRefill, refillLoop, refillRun, seatsFilled, type EndedBatch } from '../../../kit/fleet-conductor/refill.js';
 import { endTurn, tryTurn, turnHolder, turnPath } from '../../../kit/fleet-conductor/turn.js';
 import { crossVersionStatusMap } from '../../../release-loop/feature-store.js';
@@ -21,7 +21,7 @@ export const goal = (id: string, status: GoalStatus, batch?: string) => ({ id, v
   status, attempts: 0, at: new Date(T0).toISOString(), triedHosts: [], goal: `${id} text\n\n${contractDocumentBlock(CONTRACT)}\n`, files: [`src/${id}.ts`], ...(batch ? { batch, host: 'h1' } : {}) });
 export const batchRow = (id: string, goals: string[], host = 'h1') => ({ id, host, goals, at: new Date(T0 - 1_800_000).toISOString(), state: 'placed', executionPath: 'capsule', account: null });
 
-export function world(root: string, name: string, o: { goals: ReturnType<typeof goal>[]; batches: ReturnType<typeof batchRow>[]; hosts?: string[] }) {
+export function world(root: string, name: string, o: { goals: GoalRow[]; batches: ReturnType<typeof batchRow>[]; hosts?: string[] }) {
   const dir = join(root, name, 'loop-agents', 'fleet-conductor'); mkdirSync(dir, { recursive: true });
   const seen = { launched: [] as string[], ids: [] as string[], ended: [] as string[], refuse: false, asks: 0 };
   const hosts = o.hosts ?? ['h1'];

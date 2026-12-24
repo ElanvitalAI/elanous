@@ -6,7 +6,7 @@ version: 1
 # Every preset intensity is clamped into this range (the status line says when).
 intensity:
   min: 0
-  max: 5
+  max: 30
 
 # Spot lights over the back wall and the name board, scaled to the booth:
 #   position = panel centre x · wall height + height_offset_m · depth × (0.5 − inset_depth_ratio) toward the panel side
@@ -17,22 +17,39 @@ spot_geometry:
   distance_depth_ratio: 1.5
   distance_target_ratio: 2
 
+# environment = strength of the soft room light · surroundings = how bright the hall around the booth is (0..1).
+# signs = light of its own of every picture and text (0..1), like a lit panel: readable in the dark hall too.
+# The sun shines from the front, high above: its direction is over the name board, so no beam shadow falls on the pictures.
 presets:
-  # The M1 look (the values renderer.ts used before presets) — the studio opens with it.
+  # The studio opens with this one.
   - id: exhibition-hall
-    exposure: 1
-    hemisphere: { sky: '#ffffff', ground: '#d4d7de', intensity: 2.4 }
-    sun: { color: '#ffffff', intensity: 1.1, position: [0, 1, 0] }
+    exposure: 1.0
+    environment: 0.42
+    surroundings: 0.92
+    signs: 0.2
+    hemisphere: { sky: '#ffffff', ground: '#cfc8bd', intensity: 1.15 }
+    sun: { color: '#fff6e8', intensity: 1.5, position: [0.45, 1.5, 0.35] }
+    spot: { color: '#fff1da', intensity: 5, angle_deg: 48, penumbra: 0.9 }
   - id: warm
-    exposure: 1
-    hemisphere: { sky: '#fff1dc', ground: '#d8c7b0', intensity: 2.0 }
-    sun: { color: '#ffd8a8', intensity: 1.0, position: [0.4, 1, 0.3] }
+    exposure: 1.0
+    environment: 0.3
+    surroundings: 0.7
+    signs: 0.25
+    hemisphere: { sky: '#ffe9cc', ground: '#b99c7c', intensity: 0.95 }
+    sun: { color: '#ffcf94', intensity: 1.5, position: [0.7, 1.3, 0.35] }
+    spot: { color: '#ffe8cb', intensity: 3.5, angle_deg: 46, penumbra: 0.85 }
   - id: evening-spot
-    exposure: 1
-    hemisphere: { sky: '#c9d3e6', ground: '#3a3f4b', intensity: 0.6 }
-    sun: { color: '#aab6d0', intensity: 0.3, position: [-0.3, 1, 0.2] }
-    spot: { color: '#fff4e0', intensity: 3.5, angle_deg: 35, penumbra: 0.4 }
+    exposure: 1.0
+    environment: 0.24
+    surroundings: 0.32
+    signs: 0.55
+    hemisphere: { sky: '#aebbd6', ground: '#2e323c', intensity: 0.55 }
+    sun: { color: '#b3c0de', intensity: 0.35, position: [-0.3, 1.5, 0.4] }
+    spot: { color: '#fff0d6', intensity: 22, angle_deg: 52, penumbra: 0.9 }
   - id: daylight
-    exposure: 1
-    hemisphere: { sky: '#eaf4ff', ground: '#cfd6df', intensity: 2.8 }
-    sun: { color: '#ffffff', intensity: 1.6, position: [0.6, 1, 0.8] }
+    exposure: 1.05
+    environment: 0.5
+    surroundings: 1
+    signs: 0.12
+    hemisphere: { sky: '#e6f1ff', ground: '#c9cdd2', intensity: 1.35 }
+    sun: { color: '#ffffff', intensity: 2.4, position: [0.55, 1.25, 0.6] }

@@ -19,6 +19,12 @@ test('supervisors/GOAL-GUARDIAN-TAILNET-STATUS-ENOBUFS-HOLD-PROOF sim scenario p
       recorder: { event: (kind: string, data: unknown) => { events.push({ kind, data }); } }, random: () => 0.5, device: () => { throw new Error('no device'); } } as unknown as SimWorldScenarioContext;
     const result = await simWorldScenarios[0]!.run(ctx);
     expect(result, JSON.stringify(events)).toEqual({ ok: true });
+    for (const row of ['C1', 'E1', 'U1']) {
+      const proof = events.find(event => event.kind === 'row-incident-proof' && (event.data as { row: string }).row === row);
+      expect(proof, `${row}: expected an independent incident proof, observed ${JSON.stringify(proof)}`).toMatchObject({
+        data: { row, bytes: 1_050_834, selfFailure: null, since: null, pool: expect.arrayContaining(['minih']) },
+      });
+    }
     expect(events).toContainEqual({ kind: 'stopped-backend', data: { sshCalls: TEST_POOL.length, held: false, refreshed: true } });
     expect(events).toContainEqual({
       kind: 'tailnet-status-overflow', data: { code: 'ENOBUFS', status: null, stdoutBytes: 0 },
@@ -30,7 +36,7 @@ test('live status memo preserves transient peers across a failed refresh and pul
   const { chmodSync, writeFileSync } = require('node:fs') as typeof import('node:fs');
   const { netBlipWorld } = require('../machine-infra/availability-net-blip.js') as typeof import('../machine-infra/availability-net-blip.js');
   const { liveTailnetProbeError, liveTransientPeer, resetTailnetMemo, hqNetworkDegraded, liveAvailabilityPolicy } = require('../../../kit/resource-facts/availability.js') as typeof import('../../../kit/resource-facts/availability.js');
-  const root = mkdtempSync(join(tmpdir(), 'sim-tailnet-memo-'));
+  const root = mkdtempSync('/tmp/sim-tailnet-memo-');
   const oldPath = process.env.PATH;
   const oldNow = Date.now;
   try {

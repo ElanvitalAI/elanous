@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-CLOSED-PR-CLAIMABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 SC-412",
+      "reason": "Closed repairs are not offered or retained; an open successor retains its author's work. U1 is a documented product gap."
+    }
+  }
+}

@@ -51,7 +51,7 @@ esac
           return spawnSync(file, args, { ...options, timeout: options.timeout / 1000 });
         }) as typeof spawnSync;
         const root = join(dir, host);
-        const result = onboardHost(root, host, { requester: 'sim', reason: 'Reboot recovery' });
+        const result = await onboardHost(root, host, { requester: 'sim', reason: 'Reboot recovery' });
         const incidents = readFileSync(join(root, 'receipts.jsonl'), 'utf8').trim().split('\n')
           .map(line => JSON.parse(line)).filter(row => row.kind === 'onboard-incident');
         const observed = result.outcome === 'registered'

@@ -459,6 +459,11 @@ export function createWakeupScheduler(deps: WakeupSchedulerDeps): WakeupSchedule
     const capped = loopCapError('cancel');
     if (capped) return { ok: false, error: capped, capped: true };
     if (writeRefused) return { ok: false, error: writeRefused };
+    // RELEASE of a nested savepoint is not a commit. Refuse before touching either store,
+    // since the caller can roll its transaction back even after the file has been replaced.
+    if (deps.registryDb && deps.sessionId && deps.registryDb.inTransaction) {
+      return { ok: false, error: 'cancel-all requires an independent registry transaction; retry after the current transaction ends' };
+    }
     const previous = [...entries.entries()];
     // The file is what a restart restores from, so its atomic replace is the one commit point: the registry rows are
     // retired and committed first. A stop before the file save brings every wake back (restore re-registers the rows);

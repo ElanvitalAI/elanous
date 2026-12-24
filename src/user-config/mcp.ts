@@ -70,6 +70,7 @@ function parseMcpServerSpec(raw: unknown): McpServerSpec | undefined {
     typeof r.enabled === 'boolean' ? r.enabled : undefined;
   // ⛔ 권한 필드 — 네 반환 경로 «전부»에 실어야 한다(하나만 빠져도 그 조합에서 허가가 죽는다).
   const authorizedTools = parseMcpAuthorizedTools(r.authorizedTools);
+  const askTools = parseMcpAuthorizedTools(r.askTools);
   const handshakeTimeoutMs = parseMcpHandshakeTimeoutMs(r.handshakeTimeoutMs);
   // An invalid OS restriction must not silently permit spawning everywhere.
   if (r.os !== undefined && (!Array.isArray(r.os) || !r.os.every(v => typeof v === 'string' && v.length > 0))) return undefined;
@@ -122,6 +123,7 @@ function parseMcpServerSpec(raw: unknown): McpServerSpec | undefined {
       ...spreadIfDefined('enabled', enabled),
       ...spreadIfDefined('handshakeTimeoutMs', handshakeTimeoutMs),
       ...spreadIfDefined('authorizedTools', authorizedTools),
+      ...spreadIfDefined('askTools', askTools),
     };
   }
 
@@ -147,6 +149,7 @@ function parseMcpServerSpec(raw: unknown): McpServerSpec | undefined {
       ...spreadIfDefined('enabled', enabled),
       ...spreadIfDefined('handshakeTimeoutMs', handshakeTimeoutMs),
       ...spreadIfDefined('authorizedTools', authorizedTools),
+      ...spreadIfDefined('askTools', askTools),
     };
   }
 
@@ -161,6 +164,7 @@ function parseMcpServerSpec(raw: unknown): McpServerSpec | undefined {
     ...spreadIfDefined('enabled', enabled),
     ...spreadIfDefined('handshakeTimeoutMs', handshakeTimeoutMs),
     ...spreadIfDefined('authorizedTools', authorizedTools),
+    ...spreadIfDefined('askTools', askTools),
   };
 }
 

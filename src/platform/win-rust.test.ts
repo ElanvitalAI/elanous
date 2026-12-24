@@ -11,10 +11,13 @@ const empty: OnboardingDeps = {
   exists: () => false, run: () => null,
 };
 
-test('native onboarding omits Rust even when already installed', () => {
+test('native onboarding has one optional Rust row before and after installation', () => {
   const pc = windows('clean');
   for (const probe of [empty, pc.rustHost.probe]) {
-    expect(buildOnboardingReport(probe).tools.filter(t => t.tool === 'rust')).toHaveLength(0);
+    const rows = buildOnboardingReport(probe).tools.filter(t => t.tool === 'rust');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.optional).toBe(true);
+    expect(rows[0]?.fix).toBeUndefined();
     if (probe === empty) pc.fix();
   }
 });

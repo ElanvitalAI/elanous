@@ -1,12 +1,12 @@
 import { inspectPipelineGraph, PIPELINE_EDGES_BY_NODE, pipelineGraphVersion, PIPELINE_GRAPH_ID, type PipelineGraphDefect } from './pipeline-shape.js';
 import { readdirSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import type * as TS from 'typescript';
 import tsApi from './lazy-typescript.js';
 import { GOAL_TYPES, type GoalType } from './goal-author.js';
 import type { GraphRunContractSpec } from './graph-run-contract.js';
 import { edgeMapOf, loadGraphTemplates, type GraphEdgeSpec, type GraphNodeContract, type GraphNodeKind, type GraphNodeSpec, type GraphTemplateSpec } from './graph-yaml.js';
+import { defaultGraphsDir } from './graphs-dir.js';
 
 /** ⭐ RFC §5 «3단계» — 템플릿을 «데이터»로 둔다(RFC §4.1 어휘).
  *
@@ -268,9 +268,7 @@ export function implementLoopUnitEquivalence(flattened: GraphTemplateSpec): Impl
  *    「못 읽었다」를 조용히 「없다」로 만들지 않기 위해서다(로더가 오류를 값으로 낸다).
  *  📌 뿌리는 «인자»로 온다 — 격리(`--root`)가 되려면 이 모듈이 cwd 를 «안 봐야» 한다.
  *    그래서 기본 뿌리만 여기서 정하고, 다른 뿌리는 `loadGraphTemplatesFrom(dir)` 로 받는다. */
-export function defaultGraphsDir(): string {
-  return join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'graphs');
-}
+export { defaultGraphsDir };
 
 export type DiscardedGraphNodeField = Exclude<keyof GraphNodeSpec, 'nodeId' | 'kind' | 'maxVisits' | 'journeyStage' | 'recipe' | 'contract'>;
 

@@ -449,6 +449,11 @@ export async function observe(root: string, now: number, config: Config, io: Obs
         remember('source unmeasured');
         return null;
       }
+      if (name === 'idle' && typeof value === 'object' && value !== null &&
+          'unmeasuredSeats' in value && Array.isArray(value.unmeasuredSeats) && value.unmeasuredSeats.length) {
+        probes[name] = { ms: elapsed(), ok: false, error: `partial idle observation: ${value.unmeasuredSeats.join(',')}`.slice(0, 200) };
+        return value; // Keep measured holders, but do not cache a partial sample as complete.
+      }
       probes[name] = { ms: elapsed(), ok: true };
       if (limit) {
         const tmp = `${cache}.${crypto.randomUUID()}.tmp`;

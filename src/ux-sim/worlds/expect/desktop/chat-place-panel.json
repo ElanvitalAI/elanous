@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-PLACE-PANEL": {
+      "expect": "green",
+      "reason": "0.4.27 CHAT-PLACE-PANEL — one panel shows where the chat works; each line opens what it names; a folder-less chat shows the line as empty, not as an error.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

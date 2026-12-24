@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-486830": {
+      "expect": "green",
+      "reason": "Synthetic mail is routed once, the proof is discoverable, and E4 retries after a head change or scene supply.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

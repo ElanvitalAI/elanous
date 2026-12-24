@@ -49,6 +49,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const { designFiles, ...rest } = actual;
     const expected = { outcomes: ['done', 'done'], status: 200, references: [{ boardId: 'board', frameId: 'frame', mediaRef, provider: 'synthetic' }], gitStatus: '', tracked: '', files: 1, picture: 'synthetic picture' };
     ctx.recorder.event('design.generated-reference', { actual, expected, filesValid });
-    return filesValid && JSON.stringify(rest) === JSON.stringify(expected) ? { ok: true } : { ok: false, diff: `generated reference: ${JSON.stringify(actual)} expected ${JSON.stringify(expected)} with only the board, ignore, and reference files` };
+    const failures: string[] = [];
+    const check = (row: string, part: string, observed: unknown, wanted: unknown) => {
+      if (JSON.stringify(observed) !== JSON.stringify(wanted)) failures.push(`${row} ${part}: expected ${JSON.stringify(wanted)}, observed ${JSON.stringify(observed)}`);
+    };
+    check('C1', '생성 작업 결과를 디자인 프로젝트 저장소에 mediaRef로 참조', Array.isArray(actual.references) ? actual.references[0] : actual.references, expected.references[0]);
+    check('C1', '디자인 프로젝트 저장소의 git 추적 파일', actual.tracked, expected.tracked);
+    check('E1', '같은 결과에 대한 참조 생성은 멱등', actual.files, expected.files);
+    check('U1', '합성 gen-job done 사건의 결과를 참조 1줄로 기록하고 git 상태를 바꾸지 않음', [actual.files, actual.gitStatus], [expected.files, expected.gitStatus]);
+    check('C1', '생성 작업 완료 결과', actual.outcomes, expected.outcomes);
+    check('C1', '디자인 프로젝트 응답 상태', actual.status, expected.status);
+    check('C1', '생성 작업 결과 파일 내용', actual.picture, expected.picture);
+    check('C1', '디자인 프로젝트 파일 구성', filesValid, true);
+    const combined = filesValid && JSON.stringify(rest) === JSON.stringify(expected);
+    if (!combined && failures.length === 0) failures.push(`C1 생성 작업 결과 전체: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(actual)}`);
+    return combined ? { ok: true } : { ok: false, diff: failures.join('\n') };
   },
 }];

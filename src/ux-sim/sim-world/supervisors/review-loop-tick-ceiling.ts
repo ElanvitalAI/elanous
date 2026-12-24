@@ -55,6 +55,9 @@ export async function runReviewCeilingTick(stateRoot: string, options: {
   let authorFailures = 0;
   let observedFacts: readonly string[] = [];
   const slots = liveReviewLoopDeps(env, {
+    // be4954c7c1 bounds snapshot caps to policy ceiling (8); these cases supply their own capacity.
+    // At or below that ceiling the snapshot itself is read, so a tick that ignores it still turns these cases red.
+    ...(options.slots > 8 ? { reviewCap: () => options.slots } : {}),
     slotRoot: join(stateRoot, 'review-slots'),
     now: () => now.getTime(),
     resolveRepo: () => ({ root: null, slug: null }),
@@ -179,7 +182,8 @@ export const simWorldScenarios: SimWorldScenario[] = [
       await tick('mixed', { slots: 8, knob: 5, completed: 2 }, 5, 7);
       await tick('recovery', { slots: 8, recovery: true }, 8);
       await tick('slow-author', { slots: 8, waits: 3, slowAuthor: true, completed: 1 }, 1, 2);
-      await tick('deadline', { slots: 8, expireAfterStart: true }, 1);
+      // loop-tick-budget.yaml `start_min_per_tick`: these starts go through even when the time is spent; not one more does.
+      await tick('deadline', { slots: 8, expireAfterStart: true }, loadTickBudgetPolicy('review-loop').startMinPerTick ?? 1);
       return { ok: true };
     },
   },

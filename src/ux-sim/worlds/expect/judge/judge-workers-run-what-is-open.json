@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-WORKERS-RUN-WHAT-IS-OPEN": {
+      "expect": "green",
+      "greenSince": "JUDGE-WORKERS-RUN-WHAT-IS-OPEN",
+      "reason": "The judge workers run the evidence a landed or held cell still lacks, once per landed head, and nothing that cannot change a verdict. A held cell stays unsigned."
+    }
+  }
+}

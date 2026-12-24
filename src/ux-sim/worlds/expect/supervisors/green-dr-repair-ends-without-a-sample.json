@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GREEN-DR-REPAIR-ENDS-WITHOUT-A-SAMPLE": {
+      "expect": "green",
+      "reason": "Pending repairs expire and hand over without readings; readable receipts still verify.",
+      "greenSince": "SC-2807"
+    }
+  }
+}

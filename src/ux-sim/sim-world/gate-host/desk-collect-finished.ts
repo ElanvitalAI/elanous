@@ -1,9 +1,10 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
-import { dispatchOnce, fileDeskStore, finish, submit, type Job } from '../../../kit/gate-desk/index.js';
+import { cancel, dispatchOnce, fileDeskStore, finish, submit, type Job } from '../../../kit/gate-desk/index.js';
 import { launchScript, runStates } from '../../../kit/gate-desk/detached.js';
-import { deskRoot, jobKindsPath, loadJobKinds, runJobOnce } from '../../../kit/gate-desk/live.js';
+import { deskRoot, jobKindsPath, liveDispatch, loadJobKinds, runJobOnce } from '../../../kit/gate-desk/live.js';
+import { recordWorldEvents } from '../../../resource-ledger/resource-ledger.js';
 import { setOpsValue } from '../../../kit/ops-values/live.js';
 import { processBorn } from '../../../kit/gate-desk/runner.js';
 import type { SimWorldScenario } from '../types.js';
@@ -156,7 +157,46 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     const before = pass('before'), raised = await set(48), after = pass('after'), tooMany = await set(500), kept = pass('kept'), low = await set(20), lowered = pass('lowered');
     const r = { shipped, before, raised: raised.ok, after, tooMany: tooMany.ok, kept, low: low.ok, lowered };
     recorder.event('desk-pass', r);
-    return { ok: before === shipped && raised.ok && after === 48 && !tooMany.ok && kept === 48 && low.ok && lowered === AT_WORK, diff: JSON.stringify(r) };
+    const oldDir = process.env.ELANOUS_STATE_DIR, oldSource = process.env.ELANOUS_STATE_DIR_SOURCE, oldLedger = process.env.RESOURCE_FACTS_LEDGER;
+    try {
+      const liveState = join(universeRoot, 'live-state'); mkdirSync(liveState, { recursive: true });
+      process.env.ELANOUS_STATE_DIR = liveState; process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
+      const store = fileDeskStore(deskRoot(liveState), () => t0);
+      process.env.RESOURCE_FACTS_LEDGER = join(liveState, 'hosts.jsonl');
+      recordWorldEvents(Array.from({ length: 80 }, (_, i) => ({ event: 'world-actor' as const, at: new Date(t0).toISOString(), by: 'loop:guardian', actor: { id: `host:scene-${i}`, kind: 'host' as const, mode: 'owner' as const, registered: true, host: `scene-${i}`, owner: 'RES', meta: { health: 'healthy', registryState: 'active', registryHealth: 'ready', roles: ['gate'], ncpu: 64, load1: 0, memAvailGb: 256, diskFreeMb: 1000000, factsAt: new Date(t0).toISOString(), readiness: { verdict: 'ready', at: new Date(t0).toISOString(), failed: [] } } } })), process.env.RESOURCE_FACTS_LEDGER);
+      const boundary = { room: () => Array.from({ length: 80 }, (_, i) => ({ host: `scene-${i}`, free: 1 })), laneCap: () => 1000, launch: () => 2_147_483_647 };
+      let serial = 0;
+      const livePass = (count: number) => {
+        const kinds = loadJobKinds(jobKindsPath(), liveState);
+        for (let i = 0; i < count; i++) {
+          const n = ++serial;
+          submit(store, kinds, { kind: i % 2 ? 'receipt-probe' : 'pregate-light', by: `scene-${n}`, params: { pr: String(n), host: `scene-${n}`, main: 'main', head: String(n).padStart(40, '0') } }, t0);
+        }
+        const report = liveDispatch(liveState, t0, boundary);
+        const jobs = store.open();
+        return { launched: report.launched.length, running: jobs.filter(j => j.status === 'running').length, queued: jobs.filter(j => j.status === 'queued').length, kinds: [...new Set(report.launched.map(j => j.kind))].length, waiting: report.waiting?.slice(0, 2), stalled: report.stalled };
+      };
+      const clear = () => { for (const j of store.open()) if (j.status === 'running') finish(store, j.key, j.attempt, { rc: 0 }, t0); };
+      const baseline = livePass(32); clear();
+      const lower = await setOpsValue({ key: KEY, value: 20, by: 'OP', why: 'scene lower lane' }, { stateRoot: liveState });
+      const second = livePass(21); clear();
+      // The requester withdraws the excess job before the next pass.
+      for (const j of store.open()) if (j.status === 'queued') cancel(store, j.key, t0);
+      const change = await setOpsValue({ key: KEY, value: 12, by: 'OP', why: 'scene lower again' }, { stateRoot: liveState });
+      const third = livePass(13); clear();
+      liveDispatch(liveState, t0, boundary); clear();
+      const raise = await setOpsValue({ key: KEY, value: 48, by: 'OP', why: 'scene mixed lane' }, { stateRoot: liveState });
+      const mixed = livePass(49);
+      recorder.event('ledger-lane-rows', { baseline, raise: raise.ok, mixed, lower: lower.ok, second, change: change.ok, third });
+      if (!(before === shipped && raised.ok && after === 48 && !tooMany.ok && kept === 48 && low.ok && lowered === AT_WORK)) return { ok: false, diff: `C1 expected original cap ${shipped}, raised 48, refused 500 and lowered ${AT_WORK}; observed ${JSON.stringify(r)}` };
+      if (!raise.ok || mixed.running !== 48 || mixed.queued !== 1 || mixed.kinds !== 2) return { ok: false, diff: `E1 expected 48 running across 2 kinds and 1 queued, observed ${JSON.stringify(mixed)} (ledger accepted ${raise.ok})` };
+      if (baseline.running !== 32 || baseline.queued !== 0 || !lower.ok || second.running !== 20 || second.queued !== 1 || !change.ok || third.running !== 12 || third.queued !== 1) return { ok: false, diff: `U1 expected running/queued 32/0, 20/1, 12/1, observed ${JSON.stringify({ baseline, second, third, lower: lower.ok, change: change.ok })}` };
+      return { ok: true };
+    } finally {
+      if (oldDir === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = oldDir;
+      if (oldSource === undefined) delete process.env.ELANOUS_STATE_DIR_SOURCE; else process.env.ELANOUS_STATE_DIR_SOURCE = oldSource;
+      if (oldLedger === undefined) delete process.env.RESOURCE_FACTS_LEDGER; else process.env.RESOURCE_FACTS_LEDGER = oldLedger;
+    }
   }),
   scene('DESK-COLLECT-FINISHED-CAP', 'With the cap full of live collectors one more is still held', async ({ universeRoot, recorder }) => {
     const r = collectorsStarted(universeRoot, { state: 'running', n: loadJobKinds().desk.admission!.laneCap });

@@ -1,7 +1,7 @@
 'use client';
 
 import type { ReactNode } from 'react';
-import { ExternalLink, FolderTree, Globe, MessageSquare, SquareTerminal, X } from 'lucide-react';
+import { AppWindow, ExternalLink, FolderTree, Globe, MessageSquare, SquareTerminal, X } from 'lucide-react';
 import { STATUS_COLOR } from '@/lib/desktop-home';
 import { stripItemRects, type CellLayout, type CellRect, type CellSpec, type CellStatusView, type DesktopCellLayoutPolicy } from '@/lib/cell-layout';
 import { nativeLine } from './cell-native';
@@ -72,6 +72,7 @@ export function CellArea({ cells, chatSpace = false, focusId, layout, policy, bo
                 {cell.kind === 'chat' ? <MessageSquare className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
                   : cell.kind === 'browser' ? <Globe className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
                   : cell.kind === 'files' ? <FolderTree className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                  : cell.kind === 'screen' ? <AppWindow className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
                   : <SquareTerminal className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />}
                 {cell.attention && <span aria-label="Needs you" data-cell-needs-you className="shrink-0 font-semibold text-amber-600">⚠</span>}
                 <span className="truncate font-medium text-foreground">{label(cell)}</span>

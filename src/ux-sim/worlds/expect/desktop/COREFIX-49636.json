@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COREFIX-49636": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "UAC handoff persists the step and host preparation attempts after failover and on the ordinary host."
+    }
+  }
+}

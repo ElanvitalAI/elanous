@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { buildOnboardingReport } from '../cli/doctor-onboarding.js';
@@ -299,4 +299,43 @@ test('WIN-DOCTOR-STAGING-SWEEP-LOCK: repair() preserves staging directory and wa
   } finally {
     release?.();
   }
+});
+
+/** A first install on Windows on ARM: python.exe stays held after the check ran it, so the first moves of the folder are refused. */
+function heldFirstInstall(refusals: number, code = 'EPERM') {
+  const { host, venv, uv } = fixture();
+  mkdirSync(dirname(uv), { recursive: true });
+  writeFileSync(uv, 'uv');
+  let moves = 0;
+  const run: WindowsPythonRun = (cmd, args) => {
+    if (cmd === uv) {
+      if (args[0] === '--version') return { code: 0, stdout: 'uv 0.12.18' };
+      if (args[0] === 'venv') {
+        mkdirSync(join(args.at(-2)!, 'Scripts'), { recursive: true });
+        writeFileSync(join(args.at(-2)!, 'Scripts', 'python.exe'), 'new');
+      }
+      return { code: 0, stdout: '' };
+    }
+    return args[0] === '--version' ? { code: 0, stdout: 'Python 3.12.12' } : { code: 0, stdout: join(dirname(venv), 'cpython') };
+  };
+  const state = windowsPython({ ...host, run, moveDir(from, to) {
+    if (++moves <= refusals) throw Object.assign(new Error(`${code}: operation not permitted, rename`), { code });
+    renameSync(from, to);
+  } }).repair();
+  return { state, venv, moves: () => moves };
+}
+
+test('WIN-ARM-PYTHON-STEP-WAITS: a folder that is held for a moment after the check is moved when it is let go', () => {
+  const { state, venv, moves } = heldFirstInstall(3);
+  expect(state).toMatchObject({ ok: true });
+  expect(moves()).toBe(4);
+  expect(readFileSync(join(venv, '.elanous-managed'), 'utf8')).toBe('3.12.12');
+});
+
+test('WIN-ARM-PYTHON-STEP-WAITS: a refusal that is not a hold fails at once and says why', () => {
+  const { state, venv, moves } = heldFirstInstall(99, 'EXDEV');
+  expect(moves()).toBe(1);
+  expect(state.ok).toBe(false);
+  expect(state.value).toMatch(/^uv venv · \S+\.venv-staging-\S+ 를 제자리로 옮기지 못함 \(EXDEV\)/);
+  expect(existsSync(venv)).toBe(false);
 });

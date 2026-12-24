@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-438B3B1EBCB0A7254FDF-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-438B3B1EBCB0A7254FDF",
+      "reason": "Runs the named test and exercises repeated recovery placement and synthetic open-PR harvest through real conductor nodes; the synthetic PR is not an actual PR."
+    }
+  }
+}

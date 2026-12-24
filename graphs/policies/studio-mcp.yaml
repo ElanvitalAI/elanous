@@ -1,5 +1,60 @@
 owners: [elanous-desktop, atelier]
-commands: [gen3d, open.in_atelier, booth.place, panel.generate, image, video, booth.render, export.psd]
+commands: [gen3d, open.in_atelier, booth.place, panel.generate, image, video, booth.render, export.psd, promo.make, concept.propose, concept.choose, project.open, project.list, project.save, proposal.make, booth.edit, booth.state]
+# What the chat of Elanous may do by itself. A command is here only when it works inside this PC, costs nothing, sends
+# nothing out and deletes nothing; `changes` and `undo` say so in one line each, and the chat reads them. A command
+# that is not here asks with its price. The paid ones (gen3d · image · video) never belong here.
+# `panel.generate` asked by the chat is drawn on this PC only. Pressed in the window, or asked by another program, it
+# still uses the picture engine the person connected.
+chat_client: elanous-agent # the name the chat of Elanous gives when it connects
+chat:
+  open.in_atelier:
+    changes: { en: Opens Pavilion and puts a file of this PC in the booth. Costs nothing., ko: 파빌리온을 열고 이 PC 의 파일을 부스에 넣습니다. 돈이 들지 않습니다. }
+    undo: { en: Undo in Pavilion takes it out again., ko: 파빌리온의 «되돌리기» 로 뺍니다. }
+  booth.place:
+    changes: { en: Places or moves one thing in the open booth. Costs nothing., ko: 열린 부스에 물건 하나를 놓거나 옮깁니다. 돈이 들지 않습니다. }
+    undo: { en: Undo in Pavilion puts it back., ko: 파빌리온의 «되돌리기» 로 돌아갑니다. }
+  panel.generate:
+    changes: { en: Puts words and brand colours on one panel of the open booth. One call is enough. A copy of the picture is saved in Downloads. Costs nothing., ko: 열린 부스의 패널 하나에 글자와 브랜드 색을 넣습니다. 한 번이면 됩니다. 그림 한 장이 다운로드 폴더에도 저장됩니다. 돈이 들지 않습니다. }
+    undo: { en: Undo in Pavilion brings the former panel back. The saved picture stays., ko: 파빌리온의 «되돌리기» 로 전 패널이 돌아옵니다. 저장한 그림은 남습니다. }
+  booth.render:
+    changes: { en: 'Saves a picture of the open booth in Downloads. The booth does not change. Costs nothing. To show the booth from all sides, call it for corner, front and top.', ko: '열린 부스의 그림을 다운로드 폴더에 저장합니다. 부스는 바뀌지 않습니다. 돈이 들지 않습니다. 한 바퀴 보여 줄 때는 corner, front, top 을 차례로 부릅니다.' }
+    undo: { en: 'Nothing to undo: only a picture is saved.', ko: '되돌릴 것이 없습니다. 그림만 저장됩니다.' }
+  export.psd:
+    changes: { en: Saves one panel as a PSD file in Downloads. The booth does not change. Costs nothing., ko: 패널 하나를 PSD 파일로 다운로드 폴더에 저장합니다. 부스는 바뀌지 않습니다. 돈이 들지 않습니다. }
+    undo: { en: 'Nothing to undo: only a file is saved.', ko: '되돌릴 것이 없습니다. 파일만 저장됩니다.' }
+  concept.propose:
+    changes:
+      en: 'Shows three proposals beside the open booth. The booth does not change until one is chosen. Costs nothing. You write the plans: exactly three, each with another axis word and another look, in the language of the person. colors are three hex colours. props use x and z as fractions of the booth from -0.5 to 0.5 and heightM in metres. Every plan shows every thing the person asked for: name it in `for` with their words, and add one shelf:product-stand. texts hold the exact words for the back wall and the name board. When the answer lists missing things, say so to the person.'
+      ko: '열린 부스 옆에 세 안을 보여 줍니다. 하나를 고르기 전에는 부스가 바뀌지 않습니다. 돈이 들지 않습니다. 안은 채팅이 씁니다. 꼭 세 개이고, axis 와 모습이 서로 달라야 하며, 글은 사람이 쓴 말로 적습니다. colors 는 16진수 색 셋입니다. props 의 x, z 는 부스 크기에 대한 비율(-0.5~0.5)이고 heightM 은 미터입니다. 사람이 달라고 한 것은 모든 안에 넣고 for 에 그 말 그대로 적으며, shelf:product-stand 를 하나 넣습니다. texts 는 뒷벽과 간판에 들어갈 글입니다. 답에 missing 이 있으면 사람에게 그대로 알립니다.'
+    undo: { en: 'Nothing to undo: close the proposals.', ko: '되돌릴 것이 없습니다. 안을 닫으면 됩니다.' }
+  concept.choose:
+    changes: { en: Puts the chosen proposal in the open booth. Costs nothing., ko: 고른 안을 열린 부스에 놓습니다. 돈이 들지 않습니다. }
+    undo: { en: Undo in Pavilion brings the former booth back., ko: 파빌리온의 «되돌리기» 로 전 부스가 돌아옵니다. }
+  promo.make:
+    changes: { en: Saves the promotion pieces of the open booth in Downloads. The booth does not change. Costs nothing., ko: 열린 부스의 홍보물을 다운로드 폴더에 저장합니다. 부스는 바뀌지 않습니다. 돈이 들지 않습니다. }
+    undo: { en: 'Nothing to undo: only files are saved.', ko: '되돌릴 것이 없습니다. 파일만 저장됩니다.' }
+  project.save:
+    changes: { en: 'Saves the open booth as a project under this name in Documents/Pavilion. Another project of that name is not replaced. Costs nothing.', ko: '열린 부스를 이 이름의 프로젝트로 문서 폴더의 Pavilion 안에 저장합니다. 같은 이름의 다른 프로젝트는 바꾸지 않습니다. 돈이 들지 않습니다.' }
+    undo: { en: 'Nothing to undo: only a file is saved.', ko: '되돌릴 것이 없습니다. 파일만 저장됩니다.' }
+  project.open:
+    changes: { en: 'Saves the open booth, then shows the project of this name from Documents/Pavilion. Costs nothing.', ko: '열린 부스를 저장한 뒤 문서 폴더의 Pavilion 에서 이 이름의 프로젝트를 엽니다. 돈이 들지 않습니다.' }
+    undo: { en: 'Open the former project again by its name.', ko: '전 프로젝트의 이름으로 다시 엽니다.' }
+  project.list:
+    changes: { en: 'Reads the names of the projects in Documents/Pavilion. The booth does not change. Costs nothing.', ko: '문서 폴더의 Pavilion 에 있는 프로젝트 이름을 읽습니다. 부스는 바뀌지 않습니다. 돈이 들지 않습니다.' }
+    undo: { en: Nothing to undo., ko: 되돌릴 것이 없습니다. }
+  proposal.make:
+    changes: { en: 'Saves a proposal PDF of the open booth in Downloads. The booth does not change and no file is replaced. Costs nothing.', ko: '열린 부스의 제안서 PDF 를 다운로드 폴더에 저장합니다. 부스는 바뀌지 않고 다른 파일을 덮어쓰지 않습니다. 돈이 들지 않습니다.' }
+    undo: { en: 'Nothing to undo: only a file is saved.', ko: '되돌릴 것이 없습니다. 파일만 저장됩니다.' }
+  booth.edit:
+    changes: { en: 'Changes the open booth in one step: size, light, view, the place, turn or height of a thing, words on a panel, taking a thing away, undo and redo. It makes no new picture and no new 3D model. Costs nothing.', ko: '열린 부스를 한 번에 바꿉니다. 크기, 조명, 보는 각도, 물건의 자리와 방향과 높이, 패널 글자, 물건 빼기, 되돌리기와 다시 하기입니다. 새 그림이나 새 3D 모델은 만들지 않습니다. 돈이 들지 않습니다.' }
+    undo: { en: 'The step undo, or Undo in Pavilion, takes the whole change back.', ko: 'undo 단계나 파빌리온의 «되돌리기» 로 바꾼 것 전부가 돌아갑니다.' }
+  booth.state:
+    changes: { en: 'Reads what stands in the open booth: size, light, view, things with their ids, words on the panels. The booth does not change. Costs nothing.', ko: '열린 부스에 무엇이 있는지 읽습니다. 크기, 조명, 보는 각도, 물건과 그 id, 패널 글자입니다. 부스는 바뀌지 않습니다. 돈이 들지 않습니다.' }
+    undo: { en: Nothing to undo., ko: 되돌릴 것이 없습니다. }
+# Keys refer to jobs in compute-grant.yaml, the source of the price.
+prices:
+  gen3d: image-to-3d-meshy
+  video: image-to-video-higgsfield
 tool_timeout_sec: 600
 default_quality: preview
 qualities: [preview, high]
@@ -64,14 +119,19 @@ seat_jobs:
       high: quality
 app_bridge:
   request_folder: .elanous/studio-commands
-  timeout_ms: 300000
+  timeout_ms: 600000 # the longest wait: a generation with its cost question
+  window_timeout_ms: 300000 # open, place, panel, render, PSD
   poll_ms: 50
   max_message_bytes: 65536
   max_text_length: 2048
+  edit_max_steps: 20
+  # The studios live in the Elanous app; the standalone app answers only where Elanous is not installed.
   install:
     win32:
+      - '{LOCALAPPDATA}/Programs/Elanous/Elanous.exe'
       - '{LOCALAPPDATA}/Programs/{base}/{base}.exe'
     darwin:
+      - '/Applications/Elanous.app/Contents/MacOS/Elanous'
       - '/Applications/{base}.app/Contents/MacOS/{base}'
   files:
     prop: { extensions: [.glb], max_bytes: 52428800 }
@@ -79,7 +139,7 @@ app_bridge:
     brand: { extensions: [.json], max_bytes: 65536 }
   walls: [back, left, right, center]
   side_walls: [left, right]
-  panels: [back, left, right, fascia, counter]
+  panels: [back, left, right, fascia, counter, floor, central-front, central-back, sign]
   psd:
     command: export.psd
     extension: .psd
@@ -88,22 +148,30 @@ app_bridge:
   titles:
     open: { en: Open a studio asset, ko: 스튜디오에서 파일 열기 }
     place: { en: Place a booth prop, ko: 부스 소품 배치 }
+    edit: { en: Change the booth and undo or redo edits, ko: 부스를 바꾸거나 편집을 되돌리고 다시 실행해 주세요 }
+    state: { en: Show what is in the booth and what can be undone, ko: 부스의 현재 모습과 되돌릴 수 있는 편집을 알려 주세요 }
     panel: { en: Generate a brand panel, ko: 브랜드 패널 생성 }
     render: { en: Render the booth as PNG, ko: 부스 PNG 렌더 }
     psd: { en: Export a brand panel as PSD, ko: 브랜드 패널 PSD 내보내기 }
   refusals:
     atelier-not-installed:
-      en: 'Install {app} from the desktop downloads.'
-      ko: '데스크톱 다운로드에서 {app} 설치본을 받으세요.'
+      en: 'No app on this computer takes studio commands. Install the Elanous desktop app.'
+      ko: '이 컴퓨터에 스튜디오 명령을 받을 앱이 없습니다. 엘라누스 데스크톱 앱을 설치하세요.'
     app-timeout:
-      en: The studio did not respond in time.
-      ko: 스튜디오가 제한 시간 안에 응답하지 않았습니다.
+      en: The studio did not respond in time. If the Elanous app is an older version, update it.
+      ko: 스튜디오가 제한 시간 안에 응답하지 않았습니다. 엘라누스 앱이 옛 판이면 새 판으로 업데이트하세요.
     app-busy:
       en: The studio is busy exporting a render. Try again in a moment.
       ko: 스튜디오가 다른 렌더를 내보내는 중입니다. 잠시 후 다시 시도하세요.
     unknown-command:
       en: The studio command is unknown.
       ko: 알 수 없는 스튜디오 명령입니다.
+    project-save:
+      en: The project was not saved. If another project has this name, choose another one.
+      ko: 프로젝트를 저장하지 못했습니다. 같은 이름의 프로젝트가 있으면 다른 이름을 쓰세요.
+    project-open:
+      en: There is no project of this name in Documents/Pavilion, or it cannot be opened. The booth has not changed.
+      ko: 문서 폴더의 Pavilion 에 이 이름의 프로젝트가 없거나 열 수 없습니다. 부스는 바뀌지 않았습니다.
     bad-path:
       en: Choose an existing file with a supported extension and size.
       ko: 지원하는 확장자와 크기의 파일을 선택하세요.
@@ -136,6 +204,7 @@ app_bridge:
       ko: PSD를 저장하거나 엔진을 준비하지 못했습니다.
 image:
   sizes: [1024x1024, 1536x1024, 1024x1536]
+  higgsfield_sizes: [1024x1024]
   title: { en: Generate a PNG image, ko: PNG 이미지 생성 }
   refusals:
     bad-prompt:

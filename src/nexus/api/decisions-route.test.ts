@@ -235,3 +235,22 @@ test('release-proof policy pack: the shipped pwa_confirm values parse; a malform
   expect(() => parseReleaseProofPolicy('version: 1\npwa_confirm:\n  ttl_ms: soon\n  max_pending: 256\n')).toThrow('release-proof policy: pwa_confirm.ttl_ms must be a positive integer');
   expect(() => parseReleaseProofPolicy('version: 2\npwa_confirm:\n  ttl_ms: 1\n  max_pending: 1\n')).toThrow('release-proof policy: version must be 1');
 });
+
+test('an organ card about its own trouble, kept from before the update, is not listed on a PC without a federation; its question about the result is', async () => {
+  const { ledger } = fixture();
+  const raise = (title: string, refs: string[]) => ledger.raise({ title, category: 'scope', scqa: { s: 'situation', c: 'problem' },
+    options: [{ key: 'a', label: 'Retry', consequence: 'tries again' }, { key: 'b', label: 'Stop', consequence: 'stops' }],
+    recommendation: { skipped: true, reason: 'none' }, raisedBy: { agent: 'organ:elanous-design' }, refs });
+  raise('the world refuses a part', ['organ-blocked:elanous-design:18242a21447a#e1', 'decision-kind:organ-part-refused']);
+  raise('a unit keeps failing', ['organ-human:elanous-design:retry:g1:unit-blocked:canvas:1']);
+  raise('Is this page good?', ['organ-human:elanous-design:20261224:g1:sign-off:1']);
+  const titles = async (federation: boolean) => {
+    const response = await handleDecisions(new Request('http://nexus.test/v1/decisions?status=open'), { ledger, authorize: () => true, federation });
+    return ((await response.json()) as { decisions: Array<{ title: string }> }).decisions.map(row => row.title);
+  };
+  const customer = await titles(false), headquarters = await titles(true);
+  expect(customer).toContain('Is this page good?');
+  expect(customer).not.toContain('the world refuses a part');
+  expect(customer).not.toContain('a unit keeps failing');
+  expect(headquarters).toEqual(expect.arrayContaining(['the world refuses a part', 'a unit keeps failing', 'Is this page good?']));
+});

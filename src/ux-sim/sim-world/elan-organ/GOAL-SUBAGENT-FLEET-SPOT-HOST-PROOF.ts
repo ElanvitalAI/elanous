@@ -8,37 +8,47 @@ import { pullPolicy, spotJobs } from '../../../kit/compute-grant/spot-jobs.js';
 import { runSpotHeartbeat } from '../../../kit/compute-grant/spot-cell.js';
 import type { SpotSubagentRuntime } from '../../../kit/compute-grant/spot-subagent-live.js';
 import { runFleetAssignment } from '../../../kit/compute-grant/spot-fleet.js';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { bundleHash } from '../../../kit/compute-grant/spot-hq.js';
 import type { SimWorldScenario } from '../types.js';
 
-export async function proveSpotSubagent(edge: 'run' | 'preempt' | 'missing-deps') {
-  const store = new GrantStore(':memory:'), policy = loadGrantPolicy(), p = policy.spot!;
+export async function proveSpotSubagent(edge: 'run' | 'preempt' | 'missing-deps', shipped = false) {
+  const root = mkdtempSync(join(tmpdir(), 'spot-source-')), repo = join(root, 'repo');
+  const store = new GrantStore(shipped ? join(root, 'relay.sqlite') : ':memory:'), policy = loadGrantPolicy(), p = policy.spot!;
   let now = Date.now();
   const expires = now + p.ttl;
   const jobs = spotJobs(store.db, pullPolicy(p), () => now);
   const relay = makeGrantRelay({ store, policy: () => policy, now: () => now,
     adapters: {}, peer: () => null, record() {}, keyFor: async () => null });
-  const root = mkdtempSync(join(tmpdir(), 'spot-source-')), repo = join(root, 'repo');
   mkdirSync(repo);
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=fixture',
     '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', ...args],
     { env: process.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  git('init', '-q'); git('commit', '--allow-empty', '-qm', 'source');
+  git('init', '-q'); git('commit', '--allow-empty', '-qm', 'source'); git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   const head = git('rev-parse', 'HEAD'), source = join(root, 'source.bundle');
   const ref = 'refs/spot/fixture-goal/' + head;
   git('update-ref', ref, head); git('bundle', 'create', source, ref);
   const base = 'https://relay.invalid';
   const uploads: string[] = [];
-  const job = { id: 'fixture-goal', kind: 'fleet-goal' as const, capsule: 'subagent' as const,
+  let job = { id: 'fixture-goal', kind: 'fleet-goal' as const, capsule: 'subagent' as const,
     host: 'fixture-spot', ref: head, head, main: head, steps: [{ id: 'fixture-cell', goal: 'Inspect fixture', attempts: 2, model: 'hq:fixture' }],
     upload: base + '/upload', save: base + '/save', resume: base + '/resume',
     budget: p.ttl, deadline: expires, bundle_url: base + '/bundle', sha256: bundleHash(source),
     policyHash: sha256('policy'), version: 'fixture' };
-  jobs.admin('enqueue', job);
+  if (shipped) {
+    const bin = join(root, 'bin'); mkdirSync(bin);
+    writeFileSync(join(bin, 'gcloud'), `#!${process.execPath}\nconst fs = require('fs'), a = process.argv.slice(2);\nif (a.includes('describe')) console.log('enforced');\nelse if (a.includes('cp')) fs.copyFileSync(a[a.indexOf('cp')+1], ${JSON.stringify(source)});\nelse if (a.includes('sign-url')) { const x=a[a.indexOf('sign-url')+1]; console.log('https://relay.invalid/' + (x.endsWith('/source') ? 'bundle' : x.endsWith('/result') ? 'upload' : a.includes('--http-verb=PUT') ? 'save' : 'resume')); }\n`, { mode: 0o755 });
+    writeFileSync(join(bin, 'ssh'), `#!${process.execPath}\nconst fs=require('fs'); const {Database}=require('bun:sqlite'); const {spotJobs,pullPolicy}=require(${JSON.stringify(join(import.meta.dir, '../../../kit/compute-grant/spot-jobs.ts'))}); const {loadGrantPolicy}=require(${JSON.stringify(join(import.meta.dir, '../../../kit/compute-grant/policy.ts'))}); const db=new Database(${JSON.stringify(join(root, 'relay.sqlite'))}); const x=JSON.parse(fs.readFileSync(0,'utf8')); const jobs=spotJobs(db,pullPolicy(loadGrantPolicy().spot)); console.log(JSON.stringify(jobs.admin('enqueue',x))); db.close();\n`, { mode: 0o755 });
+    const childEnv = { ...process.env }; delete childEnv.ELANOUS_CONFIG_DIR;
+    try { execFileSync(process.execPath, [join(import.meta.dir, '../enterprise/spot-launch-fixture.ts'), root], { env: { ...childEnv,
+      PATH: bin + ':' + process.env.PATH, ELANOUS_STATE_DIR: join(root, 'state'), ELANOUS_STATE_DIR_SOURCE: 'explicit',
+      ELANOUS_SPOT_GCS_BUCKET: 'gs://fixture-bucket', ELANOUS_SPOT_GCS_SIGNER: 'fixture' }, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch (e) { throw Error(`fixture launch failed: ${String((e as { stderr?: Buffer }).stderr).replace(/\s+/g, ' ')}`); }
+    job = (jobs.admin('result', { id: 'fixture-goal' }) as { job: typeof job }).job;
+  } else jobs.admin('enqueue', job);
   const beats: Array<{ host: string; lease?: string; subagent?: { slots: number; reason: string } }> = [];
   const runs: string[] = [], statuses: number[] = [], drivers: string[] = [];
   let leased = 0;
@@ -130,7 +140,7 @@ export async function proveSpotSubagent(edge: 'run' | 'preempt' | 'missing-deps'
       await host('fixture-replacement', false, true);
       const after = jobs.admin('result', { id: job.id }) as { result: { seat: string }; job: typeof job };
       // WIN-OUTBOUND-PULL-WORKER: the stored envelope also carries its resolved capability requirements.
-      moved = after.result?.seat === 'fixture-replacement' && JSON.stringify({ ...after.job, requirements: undefined }) === JSON.stringify(job);
+      moved = after.result?.seat === 'fixture-replacement' && JSON.stringify({ ...after.job, requirements: undefined }) === JSON.stringify({ ...job, requirements: undefined });
       staleRejected = !jobs.submit({ seat: 'fixture-spot', host: 'fixture-spot', roles: ['fleet-goal'] }, 'result', {
         id: job.id, lease: oldLease, receipt: { id: 'fixture-cell', head }, artifact: { sha256: sha256('late') } });
     }

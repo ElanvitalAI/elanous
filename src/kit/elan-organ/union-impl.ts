@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { withFileLockSync } from '../../storage/file-lock.js';
 import { debug } from '../../debug/log.js';
 import { isQuotaWording, parseResetAt } from '../../llm/quota-reset.js';
 import { isSameResponseModel } from '../../llm/response-model.js';
@@ -12,6 +14,27 @@ import { codeSliceBody, loadHeteroBodyContract } from '../hetero-body/contract.j
 import { independentOf, memberAvoids } from './union-placement.js';
 import type { ElanBrain } from './brain.js';
 import type { CaptainPlacement, LiveOrganDeps, LiveUnit } from './live.js';
+
+/** A completed union run has one receipt even when its result is collected again. */
+function appendUnionResult(root: string, row: { kind: string; runId: string; cell: string }): void {
+  const path = join(root, 'union-receipts.jsonl');
+  mkdirSync(root, { recursive: true });
+  withFileLockSync(`${path}.lock`, () => {
+    let text: string;
+    try { text = readFileSync(path, 'utf8'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; text = ''; }
+    if (text && !text.endsWith('\n')) throw Error('Incomplete union receipt ledger');
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      const prior = JSON.parse(line);
+      if (prior.kind === 'union-impl' && prior.runId === row.runId) {
+        if (prior.cell !== row.cell) throw Error('Union run ID belongs to another cell');
+        return;
+      }
+    }
+    appendFileSync(path, `${JSON.stringify(row)}\n`);
+  });
+}
 
 export function unionImplPolicy() {
   const p = raw.impl;
@@ -119,7 +142,7 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
       const avoids = (attempt: number) => memberAvoids(asks(attempt), avoidFor(role), known);
       const nth = ordered.filter(u => u.role === role).indexOf(unit);
       let brain = p.brain(role, index, 0, madeBodies, avoids(0), unit.brain), body: string | undefined;
-      let complete = false, quotaResumes = 0;
+      let complete = false, quotaResumes = 0, promotion: { level: string; reason: string } | undefined;
       /** What an earlier body of this slice committed. The next one starts there, and its work still counts from the commit the slice was cut from. */
       let start = unit.start;
       for (let attempt = 0; attempt < policy.attempts && !complete; attempt++) {
@@ -132,6 +155,7 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
         costs.push(cost);
         let handle: Awaited<ReturnType<LiveOrganDeps['start']>> | undefined;
         try {
+          if (promotion && (!body || body === 'subagent')) throw Error('L3 promotion requires a non-subagent body');
           const launch = () => inTurn(async () => {
             if ((using.get(brain.route) ?? 0) >= policy.max_per_brain) return { refused: `${brain.route} already runs ${policy.max_per_brain} members`, busy: true as const };
             lease = `${runId}-${unit.id}-${attempt}-q${quotaResumes}${launches++ ? `-w${launches}` : ''}`;
@@ -168,6 +192,10 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
           }
           if ('refused' in opened) { quotaReason = opened.refused; if (opened.busy) { queued = true; next = 'queue'; } noRoom = !!opened.busy; throw Error(opened.refused); }
           const { host, base } = opened;
+          if (promotion) {
+            appendReceiptRow(join(root, 'union-receipts.jsonl'), { kind: 'union.member.promotion', organ: runId, slot: lease, unit: unit.id, from: 'subagent', level: promotion.level, body, reason: promotion.reason });
+            promotion = undefined;
+          }
           startedAt = new Date(clock.now()).toISOString();
           debug.log('union', 'member-start', { cell, runId, unit: unit.id, role, attempt, host, route: brain.route, base, start });
           const running = opened.handle;
@@ -187,7 +215,7 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
           try { p.git(['merge', '--no-edit', d.head]); }
           catch (error) { try { p.git(['merge', '--abort']); } catch { /* nothing to abort */ } throw error; }
           pushUnion(p.git, branch);
-          rows.push({ unit: unit.id, verb, role, body: end.bodyKind, member: body, host: hash(host), pid: end.pid, ladderLevel: attempt, brain: end.selectedBrain ?? brain.model, brainMeasured: end.brainMeasured === true, gbHours: end.gbHours ?? null, ok: true, commit: d.head, startedAt, endedAt: new Date(clock.now()).toISOString() });
+          rows.push({ unit: unit.id, verb, role, body: end.bodyKind, member: end.memberBody ?? body, host: hash(host), pid: end.pid, ladderLevel: attempt, brain: end.selectedBrain ?? brain.model, brainMeasured: end.brainMeasured === true, gbHours: end.gbHours ?? null, ok: true, commit: d.head, startedAt, endedAt: new Date(clock.now()).toISOString() });
           debug.log('union', 'member-end', { cell, runId, unit: unit.id, role, host, ok: true, brain: end.selectedBrain, commit: d.head });
           if (role === 'make') { madeHosts.add(host); madeBodies.add(end.bodyKind); }
           complete = true;
@@ -218,6 +246,7 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
           if (last) {
             next = stuck ? 'needs-human' : noRoom ? 'queue' : attempt ? 'needs-human' : autopsies.at(-1); throw stuck ?? error;
           }
+          if (startedAt && body === 'subagent' && /^L3 required:/i.test(quotaReason ?? '')) promotion = { level: 'L3', reason: quotaReason! };
         } finally {
           if (held) using.set(held, using.get(held)! - 1);
           release();
@@ -268,12 +297,14 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
   }
   const memberBodies: Record<string, number> = {};
   for (const r of rows) if (r.ok && r.member) memberBodies[r.member] = (memberBodies[r.member] ?? 0) + 1;
+  const elapsed = now() - started;
+  const elapsedMs = Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : null;
   const receipt = { kind: 'union-impl', memberBodies, foldersLeft, cell, runId, branch, status: partial ? 'PARTIAL' : queued ? 'QUEUED' : failure ? 'FAIL' : 'PASS',
     members: rows.filter(r => r.ok).map(r => ({ host: r.host, pid: r.pid, body: r.body, member: r.member, ladderLevel: r.ladderLevel, brain: r.brain, brainMeasured: r.brainMeasured, gbHours: r.gbHours })),
     hosts: new Set(rows.filter(r => r.ok).map(r => r.host)).size, verbs: rows, placements: placements.map(p => ({ ...p, host: hash(p.host!) })),
-    cost: unionCostReceipt(costs, now() - started),
+    elapsedMs, cost: unionCostReceipt(costs, elapsedMs ?? Number.NaN),
     pr, prUrl: acceptance?.url, acceptance, failure, next, autopsies, leasesLeft: leases.size, at: new Date().toISOString() };
-  appendReceiptRow(join(root, 'union-receipts.jsonl'), receipt);
+  appendUnionResult(root, receipt);
   debug.log('union', 'implementation', { cell, runId, status: receipt.status, hosts: receipt.hosts, pr, leasesLeft: receipt.leasesLeft });
   return { ...receipt, ok: !failure };
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-MIRROR-SMALL-COPY-GOES-ON": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Real local backup copies overlap safely, recover locks and pin the mirror base."
+    }
+  }
+}

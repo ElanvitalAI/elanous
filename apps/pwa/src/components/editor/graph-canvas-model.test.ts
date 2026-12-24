@@ -43,6 +43,9 @@ import { act, create } from 'react-test-renderer';
 import { ReactFlow } from '@xyflow/react';
 import { GraphCanvasEditor, type GraphCanvasContext } from './GraphCanvasEditor';
 import { groupBoxes } from './graph-groups';
+import { runGraph } from '../../../../../src/graph-runner/runner';
+import { emptyGraphCapabilityRegistry } from '../../../../../src/graph-runner/capabilities';
+import { registerDesignGenJob } from '../../../../../src/graph-runner/capability-providers/genjob-design';
 
 function threeNodeLine(): CanvasGraph {
   let graph = emptyGraph('cge-demo');
@@ -53,15 +56,33 @@ function threeNodeLine(): CanvasGraph {
   return setTerminal(connect(graph, 'B', 'C'), 'C', true);
 }
 
+describe('provider selection in v2 YAML', () => {
+  test('changes and clears only the provider, preserving other fields and refusing unrelated edits', () => {
+    const source = `apiVersion: elanous.dev/graph/v2\ngraph: { id: demo }\nentry: image\nnodes:\n  - id: image\n    type: media/generate\n    with: { size: square, provider: alpha }\n  - id: other\n    type: gate\nedges: []\n`;
+    const original = fromYaml(source);
+    const picked = updateNode(original, 'image', { extra: { with: { provider: 'beta', size: 'square' } } });
+    expect(parseYaml(toYaml(picked)).nodes).toEqual([
+      { id: 'image', type: 'media/generate', with: { provider: 'beta', size: 'square' } },
+      { id: 'other', type: 'gate' },
+    ]);
+    const cleared = updateNode(picked, 'image', { extra: { with: { size: 'square' } } });
+    expect(parseYaml(toYaml(cleared)).nodes[0].with).toEqual({ size: 'square' });
+    expect(() => toYaml(updateNode(picked, 'other', { kind: 'prompt' }))).toThrow('CANVAS-EDIT-DIFF');
+    const noOtherConfig = fromYaml(source.replace('size: square, ', ''));
+    const clearedOnly = updateNode(noOtherConfig, 'image', { extra: {} });
+    expect(parseYaml(toYaml(clearedOnly)).nodes[0].with).toEqual({});
+  });
+});
+
 describe('design generation palette', () => {
   test('adds the capability even without a provider and keeps the options and media field', () => {
     expect(designGenCard()).toEqual({ label: 'Design', cost: 'cost not told', connect: 'Connect a design provider' });
     expect(designGenCard({ installed: true, costWords: '2 credits' })).toEqual({ label: 'Design', cost: '2 credits', connect: null });
     const { graph, id } = addDesignGenNode(emptyGraph('demo'), { options: { size: 'square' } });
-    expect(graph.nodes[0]).toMatchObject({ id, kind: 'extract', extra: { requires: 'gen-job.generate@1', with: { provider: 'design', options: { size: 'square' }, result: 'mediaRef' } } });
+    expect(graph.nodes[0]).toMatchObject({ id, kind: 'extract', extra: { requires: 'generation.design@1', with: { kind: 'screen', ask: '$input.ask', size: 'square' } } });
     const yaml = toYaml(graph);
     expect(parseYaml(yaml).apiVersion).toBe('elanous.dev/graph/v2');
-    expect(fromYaml(yaml).nodes[0]).toMatchObject({ id, kind: 'extract', extra: { requires: 'gen-job.generate@1', with: { provider: 'design', options: { size: 'square' }, result: 'mediaRef' } } });
+    expect(fromYaml(yaml).nodes[0]).toMatchObject({ id, kind: 'extract', extra: { requires: 'generation.design@1', with: { kind: 'screen', ask: '$input.ask', size: 'square' } } });
   });
 });
 
@@ -535,4 +556,33 @@ describe('unit views (CGE-UNITS)', () => {
     // Still-folded intake has no box — nothing to fit and nothing opened.
     expect(boxes.some((box) => box.group === 'intake')).toBe(false);
   });
+});
+
+test('design palette graph runs its registered generation provider and stores the file', async () => {
+  const { mkdtempSync, writeFileSync, rmSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const root = mkdtempSync(join(tmpdir(), 'design-canvas-'));
+  try {
+    const file = join(root, 'graph.yaml');
+    writeFileSync(file, toYaml(addDesignGenNode(emptyGraph('design-canvas')).graph));
+    writeFileSync(join(root, 'recipes.yaml'), '{}\n');
+    const jobs = new Map<string, { provider: string; jobId: string }>();
+    let submitted: unknown;
+    const registry = registerDesignGenJob(emptyGraphCapabilityRegistry(), {
+      findSystem: async () => null,
+      submit: async value => { submitted = value; return { jobId: 'job-1' }; },
+      poll: async () => ({ state: 'done', resultId: 'result-1' }),
+      fetch: async () => ({ bytes: new TextEncoder().encode('generated design'), mime: 'text/plain' }),
+      cost: async () => ({ usd: null, credits: null, payer: 'owner' }),
+    }, {
+      now: Date.now, sleep: async () => {},
+      store: async bytes => { writeFileSync(join(root, 'result.txt'), bytes); return { mediaRef: 'media:result' }; },
+      ledger: { load: key => jobs.get(key) ?? null, save: (key, value) => { jobs.set(key, value); }, clear: key => { jobs.delete(key); } },
+      log: () => {},
+    }, { pollMs: 1, timeoutMs: 100 });
+    const state = await runGraph(file, { runId: 'one', input: { ask: 'A shop' }, deps: { root: join(root, 'state'), capabilityProviders: registry } });
+    expect(state.status).toBe('done');
+    expect(submitted).toMatchObject({ kind: 'screen', ask: 'A shop' });
+    expect(readFileSync(join(root, 'result.txt'), 'utf8')).toBe('generated design');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

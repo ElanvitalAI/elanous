@@ -90,3 +90,15 @@ test('an edit in the middle that keeps the size, the head and the tail is seen',
   utimesSync(path, later, later);
   expect(read(path).map(e => (e as { id: string }).id)).toEqual(['a', 'n', 'z']);
 });
+
+const lastOfId = { name: 'last-of-id', key: (row: import('./resource-ledger.js').ResourceLedgerEvent) => row.event === 'llm-override' && row.id !== 'skip' ? row.id : null };
+const readLast = (path: string) => readResourceLedgerKinds(['llm-override'], path, lastOfId).map(e => `${e.id}:${e.why}`);
+
+test('only the last row of each key: the same as from all rows, across appends, a rewrite and a shorter file; the full list beside it stays whole', () => {
+  const path = ledger(clear('a', '1') + clear('skip') + clear('b', '1') + clear('a', '2'));
+  expect(readLast(path)).toEqual(['b:1', 'a:2']);
+  appendFileSync(path, clear('skip') + clear('b', '3')); expect(readLast(path)).toEqual(['a:2', 'b:3']);
+  expect(readResourceLedgerKinds(['llm-override'], path)).toHaveLength(6);
+  writeFileSync(path, clear('z', '1') + clear('z', '2') + clear('y', '1') + clear('x', '1') + clear('w', '1') + clear('v', '1') + clear('u', '1')); expect(readLast(path)).toEqual(['z:2', 'y:1', 'x:1', 'w:1', 'v:1', 'u:1']);
+  writeFileSync(path, clear('q', '9')); expect(readLast(path)).toEqual(['q:9']);
+});

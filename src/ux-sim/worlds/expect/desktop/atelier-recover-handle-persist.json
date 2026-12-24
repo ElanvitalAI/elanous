@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-RECOVER-HANDLE-PERSIST": {
+      "expect": "green",
+      "reason": "Closing and reopening the canvas window on the same weave restores recoverable paid video and 3D handles from the app-private store and recovers them with no new charge.",
+      "greenSince": "2026-12-16"
+    }
+  }
+}

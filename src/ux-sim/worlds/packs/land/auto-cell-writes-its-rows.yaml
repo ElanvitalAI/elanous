@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: AUTO-CELL-WRITES-ITS-ROWS
+    module: src/ux-sim/sim-world/land/auto-cell-writes-its-rows.ts

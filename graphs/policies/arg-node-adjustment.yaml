@@ -4,6 +4,7 @@ max_added_nodes: 1
 verify_window_ms: 1200000
 # M5-ARG-AB-GRAPH-VARIANT: paired A/B comparison of baseline vs ARG-adjusted graph variant.
 ab:
+  pre_work: { graph: body-wrap, entry: pick, work: work, terminals: [failed, up] }
   min_trials: 1
   max_trials: 5
   tie_band: 0.1

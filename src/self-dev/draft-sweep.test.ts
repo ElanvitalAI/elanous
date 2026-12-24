@@ -1770,7 +1770,7 @@ describe('runDraftSweep — unobserved runs (🅢 lead decision 2026-09-28)', ()
   });
 
   it('never closes a keep-, approval- or release-hold-labelled draft, however idle and unobserved', async () => {
-    const hold = PR_LABELS.find((entry) => entry.axis === 'addon' && entry.sweep.action === 'none')!.name;
+    const hold = PR_LABELS.find((entry) => entry.name === 'elanous:release-hold')!.name;
     const fixture = make([draft(4, { labels: [keep], updatedAt: idle(500) }), draft(5, { labels: [approval], updatedAt: idle(500) }),
       draft(6, { labels: [hold, stalled], updatedAt: idle(500) }),
       draft(7, { labels: [hold, approval], updatedAt: idle(500) })], [

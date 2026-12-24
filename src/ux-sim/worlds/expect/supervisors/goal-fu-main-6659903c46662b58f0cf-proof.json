@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-6659903C46662B58F0CF-PROOF": {
+      "expect": "green",
+      "reason": "The reported HEAL test passes and removing the repaired pty probe makes its real lifecycle assertion fail.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

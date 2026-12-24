@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-55291-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The deferred-close regression and synthetic same-head receipt decisions pass.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

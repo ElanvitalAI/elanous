@@ -19,4 +19,10 @@ kinds:
     carry: receipt-carry
     # GREEN-OUTLIVES-MAIN: the PR's own files and their paired tests decide. An always-ratchet main gained since runs alone.
     max_behind: { from: land-train.yaml, key: freshness.max_behind }
+    # GREEN-ON-MANY-MAINS: main takes 15 PRs while one check runs, so some file its tests read has always moved, and the check was asked for again
+    # without end (12-24: #51905 GREEN on 20 mains in a row, nothing landed by this lane for 4 h). A head that was GREEN on this many different mains in
+    # a row, with none of its own files touched by main, lands on the last one; the check after landing measures it again. Gate code too, when its full
+    # review has core 0, DIRECTOR's EDGE stands on that head, the GREENs ran every test they reached and no test or rule that measures it is taken back
+    # (DIRECTOR 12-24, steady-green.ts). Security, money, deletion and a customer's PC never.
+    steady_greens: 3
     paths: pr-own

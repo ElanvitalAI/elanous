@@ -107,6 +107,8 @@ stage_shares:
   ship: { graphs: [fleet-ship], max_children: 1, dedicated: true, own_cpu_group: true }
   # SPOT-RECLAIM-SIGNAL-MOVES-WORK-NOW: a server that is taken back leaves 30 s to 2 min; the loop that hears of it waits in no line.
   move: { graphs: [fleet-spot-move], max_children: 1, dedicated: true }
+  # CONDUCTOR-LENDS-A-CHUNK: one round a minute for the chunk that runs; a captain without a lease stops, so it waits in no line.
+  lend: { graphs: [fleet-lend], max_children: 1, dedicated: true }
 idle_cpu_percent: 15
 idle_window_sec: 300
 sample_sec: 30

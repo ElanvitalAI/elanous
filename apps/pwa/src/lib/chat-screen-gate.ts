@@ -75,7 +75,7 @@ export type ScreenSubmitResult =
   | { readonly state: 'card'; readonly card: ScreenChatCard }
   | { readonly state: 'stopped'; readonly card: ScreenChatCard };
 
-const IRREVERSIBLE_WORDS = /\b(delete|remove|erase|send|pay|purchase|submit|post)\b/gi;
+const IRREVERSIBLE_WORDS = /\b(?:delete|remove|erase|send|pay|purchase|submit|post)\b|삭제|제거|지우|보내|전송|결제|구매|제출|게시/gi;
 
 /** Recognize the narrow, explicit list form, not arbitrary prose. The original request still goes to the planner. */
 export function extractConjoinedFillValues(text: string): string[] | null {
@@ -104,8 +104,9 @@ export function hasConcreteFillValues(text: string): boolean {
 /** A plain request to put values into Excel («fill this table into Excel»). The daemon's planner decides whether it really is one. */
 export function parseFillRequest(text: string): ScreenInstruction | null {
   const say = text.trim();
-  if (say.startsWith(SCREEN_PREFIX) || say.length > 4000 || !/엑셀|\bexcel\b/i.test(say)) return null;
-  if (!/채워|채우|넣|적어|적고|입력|써|\b(?:fill|put|enter|write|type)\b/i.test(say) || !hasConcreteFillValues(say)) return null;
+  if (say.startsWith(SCREEN_PREFIX) || say.length > 4000 || !/엑셀|\bexcel\b/i.test(say) && !(/\bsheet\b/i.test(say) && /https?:\/\//i.test(say))) return null;
+  // A named page brings the values itself; without one the sentence must carry them.
+  if (!/채워|채우|넣|적어|적고|입력|써|\b(?:fill|put|enter|write|type)\b/i.test(say) || !hasConcreteFillValues(say) && !/https?:\/\//i.test(say)) return null;
   return { app: 'EXCEL', say, irreversible: [] };
 }
 export function parseScreenCommand(text: string, _via: ScreenVia = 'text'): ScreenInstruction | null {

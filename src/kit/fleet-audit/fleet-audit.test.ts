@@ -61,6 +61,11 @@ test('ledger and summary text', () => {
     '6축 평균 70 (↓20) · 최저 w 39',
     '보기만 함: w 위반 2h10m («open-cell: 권한 밖 ×3»)',
     '조치(지난 창): owner-card:w', '빨강 아님', '원장: L.md']);
+  const withRoom = summaryLines(v, { a: 90 }, { hour: '2026-11-28T08', red: false, redSinceMin: null, ledger: 'L.md', actsLastHour: 'owner-card:w', bodyRoom: 'body room: subagent 0 (below RAM floor ×1)' }, P);
+  expect(withRoom.length).toBeLessThanOrEqual(P.summaryLinesMax);
+  expect(withRoom).toContain('body room: subagent 0 (below RAM floor ×1)');
+  expect(withRoom).toContain('원장: L.md');
+  expect(withRoom.some(l => l.startsWith('보기만 함:'))).toBe(true);
 });
 
 test('an agent with no v2 card reads tick and KPI from its tick file (listed) · never watch-only on a guessed breach start', () => {

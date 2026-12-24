@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parse } from 'yaml';
 import { remoteScript } from '../../self-implement/gate-remote.js';
 import { scenePackageInstallLine, scenePackagesAtCommit, scenePackagesField, withScenePackages } from './scene-packages.js';
 
@@ -55,4 +56,11 @@ test('E4-SCENE-DESKTOP-DEPS: gate-desk execScene wraps its run callback (the rea
   expect(body).toMatch(/run: sp\.withScenePackages\(\(args\) => git\(args\), buildSha, `\$\{world\}\/\$\{scene\}`/u);
   expect(body.indexOf('sp.withScenePackages(')).toBeGreaterThan(body.indexOf('sr.runNamedScene('));
   expect(body).not.toMatch(/scenePackagesAtCommit\(/u);
+});
+
+
+test('Pavilion concept scene declares its desktop dependency for isolated runs', () => {
+  const pack = parse(readFileSync(join(import.meta.dir, '../worlds/packs/desktop/PAVILION-CONCEPT-BY-WORDS.yaml'), 'utf8'));
+  const scene = pack.scenarios.find((item: { id: string }) => item.id === 'PAVILION-CONCEPT-BY-WORDS');
+  expect(scenePackagesField(scene?.packages)).toEqual(['apps/desktop']);
 });

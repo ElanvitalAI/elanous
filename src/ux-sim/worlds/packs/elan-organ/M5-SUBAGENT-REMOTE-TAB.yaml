@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: M5-SUBAGENT-REMOTE-TAB
+    module: src/ux-sim/sim-world/elan-organ/m5-subagent-remote-tab.ts

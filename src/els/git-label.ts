@@ -42,7 +42,9 @@ export function labelWatches(root: string, git: { gitDir: string; commonGitDir: 
   const work: LabelWatch = { dir: root, recursive: true, matters: file => !/^\.git(?:\/|$)/.test(file) };
   if (!git) return [work];
   // `refs` and not `refs/remotes`: a repository gets that folder with its first fetch, after the watch began.
-  return [work, ...[...new Set([git.gitDir, git.commonGitDir])].map(dir => ({ dir, recursive: false, matters: inGit('') })),
+  const ownGit = { dir: git.gitDir, recursive: false, matters: inGit('') };
+  const commonGit = { dir: git.commonGitDir, recursive: false, matters: (file: string) => /^(?:config|packed-refs)$/.test(file) };
+  return [work, ownGit, ...(git.gitDir === git.commonGitDir ? [] : [commonGit]),
     { dir: join(git.commonGitDir, 'refs'), recursive: true, matters: inGit('refs/') }];
 }
 
@@ -84,6 +86,17 @@ export function createGitLabels(
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const resting = (entry: WorktreeLabel): boolean => entry.running || !entry.dirty || now() - entry.probedAt < probeGapMs;
+  const scheduleChange = (cwd: string, entry: WorktreeLabel): void => {
+    if (!entry.dirty || entry.running || entry.due !== undefined) return;
+    const delay = Math.max(0, probeGapMs - (now() - entry.probedAt));
+    entry.due = setTimeout(() => {
+      entry.due = undefined;
+      entry.probedAt = -Infinity;
+      queue.add(cwd);
+      drain();
+    }, delay);
+    entry.due.unref?.();
+  };
 
   const drain = (): void => {
     timer = undefined;
@@ -100,8 +113,10 @@ export function createGitLabels(
       const entry: WorktreeLabel = existing ?? { running: false, dirty: true, probedAt: 0, close: () => {} };
       if (!existing) {
         worktrees.set(root, entry);
-        entry.close = watchRoot(root, () => { entry.dirty = true; });
+        entry.close = watchRoot(root, () => { entry.dirty = true; scheduleChange(cwd, entry); });
       }
+      clearTimeout(entry.due);
+      entry.due = undefined;
       entry.running = true;
       entry.dirty = false;
       entry.probedAt = now();
@@ -113,6 +128,7 @@ export function createGitLabels(
           // Keep the last answer; a subsequent filesystem event permits a retry.
         } finally {
           entry.running = false;
+          scheduleChange(cwd, entry);
         }
       })();
     }

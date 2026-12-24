@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { stringify as stringifyYaml } from 'yaml';
+import { graphDocument } from '../graph-v2/graph-document.js';
 import { parseGraphTemplateYaml, type GraphTemplateSpec, type GraphUnitShape } from '../self-implement/graph-yaml.js';
 
 export interface ShapedGraphUnit {
@@ -20,10 +21,9 @@ export function shapeGraphUnit(source: string, unit: GraphTemplateSpec, shape: G
   if (shape.fanoutMax !== undefined && (!points.fanoutMax || shape.fanoutMax < points.fanoutMax.min || shape.fanoutMax > points.fanoutMax.max))
     throw new Error(`unit shape fanout is outside declared range: ${unit.graphId}`);
 
-  const raw = parseYaml(source);
+  const raw = graphDocument(source, label);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`unit source is not a graph map: ${label}`);
   const document = raw as Record<string, unknown>;
-  if (document.apiVersion === 'elanous.dev/graph/v2') throw new Error(`unit shape requires a lowered v1 graph source: ${label}`);
   if (!Array.isArray(document.nodes) || !Array.isArray(document.edges)) throw new Error(`unit shape source has no nodes or edges: ${label}`);
   let nodes = document.nodes as Record<string, unknown>[];
   let edges = document.edges as Record<string, unknown>[];

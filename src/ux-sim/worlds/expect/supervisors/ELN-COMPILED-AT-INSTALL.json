@@ -50,6 +50,41 @@
       "expect": "green",
       "reason": "The build that ran when a newer version was installed compiles that one too.",
       "greenSince": "2026-12-24"
+    },
+    "supervisors/ELN-COMPILED-AHEAD": {
+      "expect": "green",
+      "reason": "A version compiled before the switch is used at once, the old one keeps its file until then, and the build after the switch finds it done.",
+      "greenSince": "2026-12-24"
+    },
+    "supervisors/ELN-COMPILED-AHEAD-BUSY": {
+      "expect": "green",
+      "reason": "Load does not hold back the build the switch waits for: 11 minutes from source for a build of 43 s, 12-24.",
+      "greenSince": "2026-12-24"
+    },
+    "supervisors/ELN-COMPILED-AHEAD-LATE": {
+      "expect": "green",
+      "reason": "A build that is not ready in time lets the switch go on from source.",
+      "greenSince": "2026-12-24"
+    },
+    "supervisors/ELN-COMPILED-AHEAD-LITTLE-MEMORY": {
+      "expect": "green",
+      "reason": "Without room for the build the switch does not wait.",
+      "greenSince": "2026-12-24"
+    },
+    "supervisors/ELN-COMPILED-AHEAD-ON-TIME": {
+      "expect": "green",
+      "reason": "A stuck builder does not delay the switch beyond its deadline.",
+      "greenSince": "2026-12-24"
+    },
+    "supervisors/ELN-COMPILED-AHEAD-NO-CHILD-LEFT": {
+      "expect": "green",
+      "reason": "A timed-out builder and its child and grandchild all stop.",
+      "greenSince": "2026-12-24"
+    },
+    "supervisors/ELN-COMPILED-BEFORE-SWITCH": {
+      "expect": "green",
+      "reason": "The installer compiles while the old version is current, and switches also when the builder fails.",
+      "greenSince": "2026-12-24"
     }
   }
 }

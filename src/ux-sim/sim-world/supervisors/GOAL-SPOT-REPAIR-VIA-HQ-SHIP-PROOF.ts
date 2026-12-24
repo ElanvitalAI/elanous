@@ -45,7 +45,7 @@ echo '{"stage":"worktree-completed","ok":true}'`], cwd, env);
     assert.equal(git(cwd, 'rev-parse', 'HEAD'), process.env.ELANOUS_REPAIR_HEAD);
     const scope = JSON.parse(readFileSync(join(env.TMPDIR!, 'repair-gate.json'), 'utf8'));
     assert.equal(scope.base, git(cwd, 'rev-parse', 'main'));
-    assert(env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL);
+    assert.deepEqual([env.ELANOUS_PAID_FALLBACK, env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL], ['0', undefined]);   // told not to pay, and no paid spare named
     return start(['sh', '-ec', `echo fixed >> repair.txt
 grep -q fixed repair.txt
 echo '{"stage":"${process.env.SIM_STAGE}","ok":${process.env.SIM_STAGE === 'worktree-completed'}}'`], cwd, env);

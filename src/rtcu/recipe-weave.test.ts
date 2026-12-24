@@ -1,10 +1,13 @@
 // COEVO-WEAVE-RECIPE-GRAPH — recipe ↔ weave subgraph · repair rows from edge results. Expected values are literals.
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { parse as parseYaml } from 'yaml';
+import { playWeave } from '../graph-v2/play/play.js';
+import { parseScreenRecordings } from '../graph-v2/play/screen-recording.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRecipeStore, recipeId, recipeKey } from '../graph-runner/capability-providers/computer-use-recipe.js';
-import { recipeRepairs, recipeToWeave, weaveToRecipe } from './recipe-weave.js';
+import { recipeRepairs, recipeToWeave, screenRunRecipeDraft, weaveToRecipe } from './recipe-weave.js';
 import type { EdgeReport } from '../nexus/api/weave-play-wire.js';
 
 const KEY = 'unit-test-signing-key-0123456789abcdef';
@@ -26,6 +29,73 @@ test('round trip: export → import → export is byte-identical · a typed step
     expect(back).toEqual(recipe);
     expect(recipeToWeave(back)).toBe(yaml);
     expect(yaml).toContain('requires: computer-use.run@1');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('signed irreversible step survives round trip and Play stops before it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'recipe-irreversible-'));
+  try {
+    const body = { key: recipeKey('Open display settings', 'FixtureSettings'), goal: 'Open display settings', target_app: 'FixtureSettings', revision: 1,
+      steps: [
+        { verb: 'click' as const, target: { layer: 'ax' as const, role: 'button', name: 'Display' }, expect: { title: 'Settings' } },
+        { verb: 'click' as const, target: { layer: 'ax' as const, role: 'button', name: 'Resolution' }, expect: { title: 'Display' }, irreversible: true },
+      ], done: { title: 'Resolution' } };
+    const store = createRecipeStore(dir, KEY);
+    expect(store.save({ id: recipeId(body), ...body })).toBe(true);
+    const recipe = store.load(body.key)!;
+    expect(recipe.steps[1]?.irreversible).toBe(true);
+    const yaml = recipeToWeave(recipe);
+    expect(parseYaml(yaml).nodes[1].irreversible).toBe(true);
+    expect(weaveToRecipe(yaml, KEY)).toEqual(recipe);
+    expect(recipeToWeave(weaveToRecipe(yaml, KEY))).toBe(yaml);
+    const recordings = parseScreenRecordings(readFileSync(join(import.meta.dir, '../graph-v2/play/fixtures/weave-screen-action.screen.json'), 'utf8'));
+    const out = await playWeave({ yaml, root: dir, screenRecordings: recordings });
+    if (!out.ok) throw new Error(out.error + ' ' + JSON.stringify(out.lines));
+    expect(out.play.status).toBe('paused');
+    expect(out.play.pausedAt).toBe('step-2');
+    expect(out.detail.calls.filter(c => c.nodeId === 'step-2')).toHaveLength(0);
+    const resumed = await playWeave({ yaml, root: dir, screenRecordings: recordings, continuePlayId: out.play.playId });
+    if (!resumed.ok) throw new Error(resumed.error);
+    expect(resumed.play.status).toBe('done');
+    expect(resumed.detail.calls.filter(c => c.nodeId === 'step-2')).toHaveLength(1);
+    expect(() => weaveToRecipe(yaml.replace('irreversible: true', 'irreversible: false'), KEY)).toThrow();
+    const firstBody = { ...body, revision: 2, steps: [{ ...body.steps[0]!, irreversible: true }, body.steps[1]!] };
+    expect(store.save({ id: recipeId(firstBody), ...firstBody })).toBe(true);
+    const firstRecipe = store.load(body.key)!;
+    const first = await playWeave({ yaml: recipeToWeave(firstRecipe), root: dir, screenRecordings: recordings });
+    if (!first.ok) throw new Error(first.error);
+    expect(first.play.status).toBe('paused');
+    expect(first.play.pausedAt).toBe('step-1');
+    expect(first.detail.calls).toHaveLength(0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a weave exported before «Submit» was a word that asks still comes in, and asks from then on', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'recipe-older-export-'));
+  try {
+    const body = { key: recipeKey('Submit the form', 'Fixture'), goal: 'Submit the form', target_app: 'Fixture', revision: 1,
+      steps: [{ verb: 'click' as const, target: { layer: 'ax' as const, role: 'button', name: 'Submit' }, expect: { title: 'Form' } }], done: { title: 'Done' } };
+    const store = createRecipeStore(dir, KEY);
+    expect(store.save({ id: recipeId(body), ...body })).toBe(true);
+    const recipe = store.load(body.key)!;
+    const yaml = recipeToWeave(recipe);
+    const older = yaml.replace(/^ *irreversible: true\n/m, '');
+    expect(older).not.toBe(yaml);
+    expect(weaveToRecipe(older, KEY)).toEqual(recipe);
+    expect(recipeToWeave(weaveToRecipe(older, KEY))).toBe(yaml);
+    expect(() => weaveToRecipe(yaml.replace('irreversible: true', 'irreversible: false'), KEY)).toThrow();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('screen draft asks the person for typed and masked steps and refuses remaining private values', () => {
+  const { dir, recipe } = signed();
+  try {
+    const draft = screenRunRecipeDraft(recipe, new Set([1]));
+    expect('yaml' in draft).toBe(true);
+    if (!('yaml' in draft)) throw new Error(draft.error);
+    expect(draft.yaml).not.toContain('Plan');
+    expect(draft.yaml.match(/The person types this/g)?.length).toBe(2);
+    expect((screenRunRecipeDraft({ ...recipe, goal: 'Plan' }))).toEqual({ error: 'The draft could not be made without a private value.' });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

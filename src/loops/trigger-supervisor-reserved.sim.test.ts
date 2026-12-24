@@ -118,8 +118,9 @@ test('shipped pack: supervisor_reserve lists the supervisor loops; a malformed b
   // is 1800 s (the bounded tick) — a member, no longer a batch in the ordinary share
   expect(p.reserve!.graphs).toContain('gate-desk-agent');
   expect(classifyReserve(p, [{ graphId: 'land-graph', goalDeadlineMin: 30 }]).reserve!.graphs).toContain('land-graph');
-  // TRIGGER-OP-ORGANS-RESERVE: the OP organ's judges (OP 10:50 audit: bottleneck-doctor deferred · last-tick 47 min old)
-  expect(p.reserve!.graphs).toEqual(expect.arrayContaining(['bottleneck-doctor', 'op-landing-auditor', 'op-ceo-tick']));
+  // LEAD-CONSOLIDATE-9 retired bottleneck-doctor after its observations moved to stage-meter (#48828, #49137).
+  expect(p.reserve!.graphs).not.toContain('bottleneck-doctor');
+  expect(p.reserve!.graphs).toEqual(expect.arrayContaining(['op-landing-auditor', 'op-ceo-tick']));
   // TRIGGER-RESERVE-CARVE → SUPERVISOR-RESERVE-RESHAPE (12-11): two fixed shares inside hq_max (partition) — ordinary runs keep a floor
   expect(p.reserve!.mode).toBe('partition');
   expect(p.reserve!.slots).toBeLessThan(p.hqMax);

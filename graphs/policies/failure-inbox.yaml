@@ -24,7 +24,6 @@ failure_route_p50_min: 5
 failure_quick_min: 15
 failure_structural_min: 30
 failure_close_p50_min: 60
-failure_retro_days: 7
 failure_open_over_4h: 0
 # A failure seen this many times gets one STRUCTURAL P0 cell (promoteRepeatFailures).
 repeat_structural_min: 3

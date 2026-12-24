@@ -1,6 +1,8 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runFedKpiCli } from '../../../fed-state/fed-cli.js';
+import { resetEffectiveInstanceRoot } from '../../../instance/resolve.js';
+import assert from 'node:assert/strict';
 import type { SimWorldScenario } from '../types.js';
 
 const H = 3_600_000;
@@ -37,7 +39,64 @@ async function fedLine(root: string, ledger: string, outputs: number): Promise<s
   }
 }
 
+// Exercise the capsule-outcome reader through the same real CLI, not the separate
+// output/GBh ledger measured by the original scenarios below.
+async function checkCapsuleOutput(root: string, scenario: 'proof' | 'empty' | 'excluded'): Promise<void> {
+  const previous = process.env.ELANOUS_STATE_DIR;
+  const previousSource = process.env.ELANOUS_STATE_DIR_SOURCE;
+  process.env.ELANOUS_STATE_DIR = root;
+  process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
+  resetEffectiveInstanceRoot();
+  try {
+    const dir = join(root, 'loop-agents', 'fleet-conductor');
+    mkdirSync(dir, { recursive: true });
+    const good = { goal: 'ok', class: 'pr', body: 'subagent', level: 'L1', wallMin: 60, peakRssMb: 512, diskMb: 256 };
+    const outcomes = scenario === 'empty'
+      ? [{ ...good, class: 'agent-fail' }]
+      : scenario === 'excluded' ? [good, { ...good, goal: 'missing-disk', diskMb: null }] : [good];
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ batches: { b: {
+      at: '2026-12-20T11:10:00.000Z', finishedAt: '2026-12-20T11:30:00.000Z', executionPath: 'subagent', outcomes,
+    } } }));
+    const output: string[] = [];
+    const deps = { now: () => new Date('2026-12-20T12:00:00.000Z'), observeIdle: async () => null, print: (s: string) => output.push(s) };
+    assert.equal(await runFedKpiCli({ window: '1h', json: true }, deps), 0);
+    const json = JSON.parse(output.pop()!);
+    assert.equal(json.capsuleOutput.provenance, 'available');
+    assert.equal(json.capsuleOutput.excluded, scenario === 'excluded' ? 1 : 0);
+    assert.deepEqual(json.capsuleOutput.total, scenario === 'empty'
+      ? { rows: 1, usableOutputs: 0, memoryGbHours: 0.5, diskGbHours: 0.25, outputPerMemoryGbHour: 0, outputPerDiskGbHour: 0 }
+      : { rows: 1, usableOutputs: 1, memoryGbHours: 0.5, diskGbHours: 0.25, outputPerMemoryGbHour: 2, outputPerDiskGbHour: 4 });
+    assert.equal(await runFedKpiCli({ window: '1h' }, deps), 0);
+    const text = output.pop()!;
+    assert.ok(text.includes(scenario === 'empty'
+      ? 'Usable output per GB·h: mem=0 (0/0.5) · disk=0 (0/0.25)'
+      : 'Usable output per GB·h: mem=2 (1/0.5) · disk=4 (1/0.25)'));
+    if (scenario === 'empty') assert.ok(text.includes('note=no usable output in window'));
+    if (scenario === 'excluded') assert.ok(text.includes('excluded=1'));
+  } finally {
+    if (previous === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = previous;
+    if (previousSource === undefined) delete process.env.ELANOUS_STATE_DIR_SOURCE; else process.env.ELANOUS_STATE_DIR_SOURCE = previousSource;
+    resetEffectiveInstanceRoot();
+  }
+}
+
+const proofScene: SimWorldScenario = {
+  id: 'SUBAGENT-KPI-OUTPUT-PER-GBH',
+  title: 'Capsule output per GB hour via real fed KPI',
+  async run(ctx) {
+    const now = Date.now();
+    const original = await fedLine(join(ctx.universeRoot, 'existing-output'), row('original', 'L0', 'subagent', 0.16, 0, now), 1);
+    assert.ok(original.includes('L0/subagent'));
+    assert.ok(original.includes('output=1'));
+    await checkCapsuleOutput(join(ctx.universeRoot, 'capsule-proof'), 'proof');
+    await checkCapsuleOutput(join(ctx.universeRoot, 'capsule-empty'), 'empty');
+    await checkCapsuleOutput(join(ctx.universeRoot, 'capsule-excluded'), 'excluded');
+    return { ok: true };
+  },
+};
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
+  proofScene,
   {
     id: 'GOAL-SUBAGENT-KPI-OUTPUT-PER-GBH-PROOF',
     title: 'fed kpi shows usable output per memory and disk GB·h by level and body',
@@ -55,6 +114,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         throw new Error(line);
       }
       if (!line.includes('output=2')) throw new Error(line);
+      await checkCapsuleOutput(root, 'proof');
       return { ok: true };
     },
   },
@@ -67,6 +127,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const line = await fedLine(root, row('a', 'L1', 'subagent', 0.2, 0.01, now), 0);
       ctx.recorder.event('fed.kpi.output-per-gbh', { line });
       if (!line.includes('output=0') || !line.includes('note: no output in window')) throw new Error(line);
+      await checkCapsuleOutput(root, 'empty');
       return { ok: true };
     },
   },
@@ -84,6 +145,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       ctx.recorder.event('fed.kpi.output-per-gbh', { line });
       if (!line.includes('excluded=1')) throw new Error(line);
       if (line.includes('L2a/subagent')) throw new Error(line);
+      await checkCapsuleOutput(root, 'excluded');
       return { ok: true };
     },
   },

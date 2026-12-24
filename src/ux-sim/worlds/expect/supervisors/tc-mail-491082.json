@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-491082": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-491082",
+      "reason": "The requested hourly health hand test exercises recovery and the real E4 dispatcher resumes after a new head or supplied scene."
+    }
+  }
+}

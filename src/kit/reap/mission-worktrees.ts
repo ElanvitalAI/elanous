@@ -3,6 +3,8 @@ import { basename, join } from 'node:path';
 import type { HandWtAgeDeps } from './hand-wt-age.js';
 import { matchesBusyEntry } from './hygiene.js';
 import { startsOf, type AskOrigin } from './origin-saved.js';
+import { saveMissionWork } from './mission-save.js';
+import { ignoredWork } from './worktree-reclaim.js';
 
 type Status = { status: string; updated: number };
 
@@ -48,6 +50,15 @@ function touched(dir: string, cutoff: number): boolean {
   return false;
 }
 
+/** Why a fleet checkout holds files that go with it. Files git ignores count as in a hand folder: git calls such a checkout clean. */
+export function checkoutHolds(tree: string, deps: HandWtAgeDeps): string | null {
+  const status = deps.git(['--no-optional-locks', 'status', '--porcelain', '-z', '--ignored=matching', '--untracked-files=all'], tree);
+  if (status.status !== 0) return 'fleet-tree-unreadable';
+  if (status.stdout.split('\0').some(row => row && !row.startsWith('!! '))) return 'fleet-checkout-dirty';
+  const ignored = ignoredWork(tree, status.stdout);
+  return !ignored ? 'ignored-unreadable' : ignored.length ? 'ignored-files' : null;
+}
+
 /** A dead capsule launcher cannot vouch for mission state or for commits awaiting harvest. */
 export function missionProtection(tree: string, records: ReturnType<typeof missionIndex>, deps: HandWtAgeDeps, ask: AskOrigin,
   idle?: { born: number; mtime: number; cutoff: number; capped: boolean }): string | null {
@@ -64,9 +75,8 @@ export function missionProtection(tree: string, records: ReturnType<typeof missi
   const gitDir = join(tree, '.git');
   const entry = lstatSync(gitDir);
   if ((!entry.isDirectory() && !entry.isFile()) || existsSync(join(gitDir, 'worktrees'))) return 'mission-shared-or-unknown';
-  const status = deps.git(['--no-optional-locks', 'status', '--porcelain'], tree);
-  if (status.status) return 'fleet-tree-unreadable';
-  if (status.stdout.trim()) return 'fleet-checkout-dirty';
+  const holds = checkoutHolds(tree, deps);
+  if (holds) return holds;
   // Linked trees share their branches with the source repository. A clone loses its entire ref store.
   const origin = ask(tree, startsOf(tree, entry.isDirectory(), deps));
   return origin === 'saved' ? null : origin === 'unasked' ? 'origin-unasked' : 'mission-unpublished';
@@ -75,6 +85,7 @@ export function missionProtection(tree: string, records: ReturnType<typeof missi
 export function reapMissionWorktrees(o: {
   fleet: string; records: ReturnType<typeof missionIndex>; cutoff: number; apply: boolean; cap: number;
   busy: readonly string[]; deps: HandWtAgeDeps; ask: AskOrigin; removed: string[]; keep: (why: string) => void; mayGo: (path: string) => boolean;
+  saveToOrigin: boolean; saveMaxBytes: number; originTimeoutMs: number;
 }): void {
   const { fleet, deps, keep } = o;
   if (!existsSync(fleet)) return;
@@ -101,7 +112,13 @@ export function reapMissionWorktrees(o: {
         const why = missionProtection(tree, o.records, deps, o.ask, {
           born: st.birthtimeMs, mtime: st.mtimeMs, cutoff: o.cutoff, capped: o.removed.length >= o.cap,
         });
-        if (why) { keep(why); continue; }
+        if (why) {
+          if (o.saveToOrigin && why === 'fleet-checkout-dirty' && o.apply && o.mayGo(tree)) {
+            if (deps.busyPaths().some(b => matchesBusyEntry(tree, b))) { keep('busy'); continue; }
+            keep(saveMissionWork(tree, deps, o.ask, o.saveMaxBytes, o.originTimeoutMs));
+          } else keep(why);
+          continue;
+        }
         if (!o.mayGo(tree)) continue;
         if (o.apply) {
           if (deps.busyPaths().some(b => matchesBusyEntry(tree, b))) { keep('busy'); continue; }

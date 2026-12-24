@@ -1,4 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { liveRailIo } from '../../../kit/stage-ledger/rail-live.js';
+import { openRequest } from '../../../kit/stage-ledger/rail.js';
+import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { renderUpdateAllWave, runUpdateAllStep, type StepResult, type UpdateAllGraphPorts, type UpdateAllStep } from '../../../els/update-all-graph.js';
@@ -45,11 +48,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     let installFails = false;
     let requests = 0;
     const alerts: string[] = [];
+    let railDetail = '';
     const now = () => new Date(clock);
     const ports: UpdateAllGraphPorts = {
       wave, now, runId: 'initial', input: { launch: 'cli', actor: sender, sender, expectedDesired: desired },
       liveActor: () => null,
-      rail: { open: () => ({ ok: true, id: 'sim-request' }), close: () => {} },
+      rail: { open: () => ({ ok: true, id: 'sim-request' }), close: (_id, _actor, result) => { railDetail = result.detail; } },
       incidents: null,
       sliceMs: 5000,
       deps: (getSender, options) => ({
@@ -99,6 +103,40 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return edge;
     }
 
+    // U1: the actual CLI, not the injected rail shell, encounters another run's live lock.
+    const cliRoot = join(ctx.universeRoot, 'cli-home');
+    const cliWave = fileWaveIo(cliRoot);
+    const { io: actualRail, errors: railErrors } = liveRailIo({ stateRoot: cliRoot, host: 'sim-local' });
+    if (!actualRail) return { ok: false, diff: `Rail policy expected available, observed errors ${JSON.stringify(railErrors)}.` };
+    const first = await runUpdateAllStep('actor', { ...ports, wave: cliWave, runId: 'first-live-run', now: () => new Date(),
+      rail: { open: (actor, target) => openRequest(actualRail, { kind: 'update-all', door: 'els update-all', actor, target }), close: () => {} } });
+    if (first.outcome !== 'ok') return { ok: false, diff: `First wave expected actor ok, observed ${first.outcome}: ${first.detail}.` };
+    const fixture = cliWave.read();
+    if (!fixture) return { ok: false, diff: 'First wave expected a ledger, observed none.' };
+    cliWave.write({ ...fixture, rows: [{ tab: 'local:w/t/WAIT', seat: 'WAIT', result: 'waiting', detail: 'turn boundary' }] });
+    cliWave.enqueue('OP', desired);
+    const protectedFiles = ['els/update-all/wave.json', 'els/update-all/pending.json', 'els/update-all/history.jsonl', 'stage-ledger/rail.jsonl'];
+    const snapshot = () => protectedFiles.map(path => existsSync(join(cliRoot, path)) ? readFileSync(join(cliRoot, path), 'utf8') : null);
+    const before = snapshot();
+    // An explicit tree bin bypasses the optional read gate: this scene must exercise the shipped CLI process.
+    const child = spawnElanousSync(['side', 'update-all'], {
+      bin: join(repo, 'bin/elanous.mjs'), stateDir: cliRoot, cwd: cliRoot, encoding: 'utf8', timeout: 45000,
+      env: { ...process.env, HOME: cliRoot, ELANOUS_HOME: cliRoot, ELANOUS_STATE_DIR: cliRoot,
+        ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_CONFIG_DIR: cliRoot, ELANOUS_SKIP_LOGIN_ENV: '1' },
+    });
+    if (child.status !== 75 || !child.stderr.includes('another update-all run holds the wave')) {
+      return { ok: false, diff: `Held CLI expected rc 75 and an in-progress refusal, observed rc ${child.status} and stderr ${JSON.stringify(child.stderr)}.` };
+    }
+    const expectedBusySummary = 'busy 1 · updated 0 · carried 1 · skipped 0 · failed 0';
+    if (!child.stderr.includes(expectedBusySummary)) {
+      return { ok: false, diff: `Held CLI summary expected ${JSON.stringify(expectedBusySummary)}, observed stderr ${JSON.stringify(child.stderr)}.` };
+    }
+    const after = snapshot();
+    if (JSON.stringify(after) !== JSON.stringify(before)) {
+      const changed = protectedFiles.filter((_path, index) => before[index] !== after[index]);
+      return { ok: false, diff: `The first wave's files expected unchanged, observed changes in ${changed.join(', ')}.\n${JSON.stringify({ before, after })}` };
+    }
+
     for (let tick = 1; tick <= 10; ++tick) {
       busy = tick < 10;
       const runId = `tick-${tick}`;
@@ -111,7 +149,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const carryLine = output.stdout.includes('Carried to the next tick: 1 seat(s) at their turn boundary (MK)');
       if (output.rc !== 0 || receipt?.rc !== 0 || edge !== 'els-restart' || carryLine !== busy
         || JSON.stringify(carried) !== (busy ? '["MK"]' : '[]')) {
-        return { ok: false, diff: `tick ${tick}: rc=${output.rc}, wave rc=${receipt?.rc}, carried=${carried}, rail edge=${edge}` };
+        return { ok: false, diff: `Tick ${tick} expected rc 0, wave rc 0, edge els-restart and carried ${busy ? 'MK' : 'none'}, observed rc ${output.rc}, wave rc ${receipt?.rc}, edge ${edge}, carried ${carried.join(',') || 'none'}, carry line ${carryLine}.` };
+      }
+      if (tick === 1 && receipt) {
+        const expectedWaiting = 'updated 0 · carried 1 · skipped 0';
+        if (!railDetail.startsWith(expectedWaiting + ' · ') || railDetail.includes(' · failed ')) {
+          return { ok: false, diff: `Waiting rail summary expected ${JSON.stringify(expectedWaiting)} with no failed count, observed ${JSON.stringify(railDetail)}.` };
+        }
+        // E1: two waiting rows (only one represented in waits), one completed and one failed.
+        const mixedIo = fileWaveIo(join(ctx.universeRoot, 'mixed'));
+        mixedIo.write({ ...receipt, actor: 'OP', railRequestId: 'mixed-request', lock: { runId: 'mixed', at: now().toISOString() },
+          rows: [
+            { tab: 'local:w/t/DONE', seat: 'DONE', result: 'updated', detail: '' },
+            { tab: 'local:w/t/WAIT', seat: 'WAIT', result: 'waiting', detail: 'turn boundary' },
+            { tab: 'local:w/t/WAIT2', seat: 'WAIT2', result: 'waiting', detail: 'turn boundary' },
+            { tab: 'local:w/t/FAIL', seat: 'FAIL', result: 'failed', detail: 'disk full' },
+          ] });
+        let detail = '';
+        const result = await runUpdateAllStep('report', { ...ports, wave: mixedIo, runId: 'mixed',
+          rail: { open: ports.rail.open, close: (_id, _actor, r) => { detail = r.detail; } } });
+        const expected = 'updated 1 · carried 2 · skipped 0 · failed 1';
+        if (!detail.startsWith(expected + ' · ') || result.outcome !== 'fail') {
+          return { ok: false, diff: `Mixed rail summary expected ${JSON.stringify(expected)} and fail, observed ${JSON.stringify(detail)} and ${result.outcome}.` };
+        }
       }
       if (tick === 9) {
         // Replay a receipt persisted by a version that recorded a carry as rc 1.
@@ -119,20 +179,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         wave.write(earlier);
         const replay = renderUpdateAllWave(wave.read(), actor, cwd);
         const replayEdge = await railUpdate('earlier-receipt', replay);
-        if (replay.rc !== 0 || replayEdge !== 'els-restart') return { ok: false, diff: `earlier receipt: rc=${replay.rc}, edge=${replayEdge}` };
+        if (replay.rc !== 0 || replayEdge !== 'els-restart') return { ok: false, diff: `Earlier receipt expected rc 0 and edge els-restart, observed rc ${replay.rc} and edge ${replayEdge}.` };
 
         installFails = true;
         const failedActor = await runWave({ ...ports, runId: 'install-failure' });
         const failed = renderUpdateAllWave(wave.read(), failedActor, cwd);
         if (failed.rc !== 1 || !failed.stdout.includes('simulated install failure')
-          || !failed.stdout.includes('Carried to the next tick:')) return { ok: false, diff: 'Install failure with a carry must report rc 1 and both reasons' };
+          || !failed.stdout.includes('Carried to the next tick:')) return { ok: false, diff: `Install failure with a carry expected rc 1 and both reasons, observed rc ${failed.rc} and stdout ${JSON.stringify(failed.stdout)}.` };
         installFails = false;
 
         wave.write({ ...earlier, lock: { runId: 'active-run', at: now().toISOString() } });
         const other = await runWave({ ...ports, runId: 'overlap' });
         const overlap = renderUpdateAllWave(wave.read(), other, cwd);
         if (other.outcome !== 'busy' || overlap.rc !== 75 || wave.read()?.lock?.runId !== 'active-run'
-          || !overlap.stderr.includes('another update-all run holds the wave')) return { ok: false, diff: 'Concurrent run lost its busy refusal or lock' };
+          || !overlap.stderr.includes('another update-all run holds the wave')) return { ok: false, diff: `Concurrent run expected busy, rc 75, active-run lock and refusal, observed ${other.outcome}, rc ${overlap.rc}, lock ${wave.read()?.lock?.runId} and stderr ${JSON.stringify(overlap.stderr)}.` };
         wave.write(earlier);
       }
       clock += 120_000;
@@ -140,7 +200,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     const missing = renderUpdateAllWave(fileWaveIo(join(ctx.universeRoot, 'empty')).read(), null, cwd);
     if (missing.rc !== 1 || missing.stderr !== 'els update-all: graph produced no wave ledger\n') {
-      return { ok: false, diff: 'Missing wave must fail closed with rc 1' };
+      return { ok: false, diff: `Missing wave expected rc 1 and no-ledger error, observed rc ${missing.rc} and stderr ${JSON.stringify(missing.stderr)}.` };
     }
     ctx.recorder.event('rail.summary', { alerts, requests, carried: Object.keys(wave.read()?.waits ?? {}) });
     if (alerts.length !== 0 || requests !== 1) return { ok: false, diff: `Expected 0 rail alerts and 1 migrate request, got ${alerts.length} and ${requests}` };

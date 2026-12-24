@@ -142,6 +142,8 @@ try:
     if not installed:
         raise RuntimeError('ssh or installed version unavailable')
     if installed == sha:
+        if wanted() != sha:
+            raise RuntimeError('desired changed during version read')
         event('READY', 'already current', sha, installed)
         sys.exit(0)
     q = run([sys.executable, str(phase), '--json'], 15)

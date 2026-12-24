@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-HOLD-OWNER-EXPIRY": {
+      "expect": "red",
+      "reason": "Historical holds are classified, but hold expiry and TRAIN-MANAGER prescriptions remain to be implemented.",
+      "redReason": "expired hold prescription not implemented"
+    }
+  }
+}

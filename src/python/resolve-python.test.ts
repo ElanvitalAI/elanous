@@ -124,7 +124,7 @@ describe('Windows python discovery', () => {
       runUv: () => ({ status: uvInstalled ? 0 : 1, stdout: uvInstalled ? uv : '' }) };
     expect(resolvePython(afterInstall)).toBeNull();
     expect(evaluatePythonEnv({ platform: 'win32', resolution: null, declared: null, probe: null, venvExists: false }).remedy)
-      .toBe('uv python install 3.12');
+      .toBe('elanous doctor --fix --yes');
     uvInstalled = true;
     expect(resolvePython(afterInstall)).toEqual({ path: uv, source: 'managed' });
   });
@@ -187,7 +187,8 @@ describe('Windows python discovery', () => {
       probePath: () => ({ version: [3, 12, 0], missing: [] }), runUv: () => { throw new Error('should not run'); } }))
       .toEqual({ path, source: 'path' });
     const missing = evaluatePythonEnv({ platform: 'win32', resolution: null, declared: '3.12.12', probe: null, venvExists: false });
-    expect(missing).toMatchObject({ status: 'manual', remedy: 'uv python install 3.12' });
+    // A computer with no Python has no uv either: the advice must be a command that is there.
+    expect(missing).toMatchObject({ status: 'manual', remedy: 'elanous doctor --fix --yes' });
     expect(missing.evidence).toContain('pyenv-win');
     expect(missing.remedy).not.toContain('pyenv');
     expect(evaluatePythonEnv({ platform: 'win32', resolution: { path, source: 'path' }, declared: '3.12.12', probe: { version: [3, 10, 0], missing: [] }, venvExists: false }).remedy)

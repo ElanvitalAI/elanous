@@ -13,7 +13,7 @@
     },
     "fleet/GOAL-WORK-LIMITS-REAL-CHILD-PROOF-ON-PURPOSE": {
       "expect": "green",
-      "reason": "L2: the floor raises built-in numbers only.",
+      "reason": "The shared floor also applies to explicit and environment silence limits.",
       "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS"
     }
   }

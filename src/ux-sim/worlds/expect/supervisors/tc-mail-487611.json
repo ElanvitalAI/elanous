@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-487611": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The inventory watch routes its repair to landing and requires a fresh, measurable healthy signal before closing."
+    }
+  }
+}

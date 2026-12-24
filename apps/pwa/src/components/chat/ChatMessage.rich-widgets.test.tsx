@@ -9,6 +9,25 @@ const msg = (o: Partial<ChatMessage>): ChatMessage => ({ id: 'm-rich', role: 'as
 const QUOTE = 'Item,Qty,Amount\nDesk,2,2400\nChair,4,600\nTotal,6,3000\n';
 
 describe('rich widgets in the chat', () => {
+  it('CHAT-DRAWS-TABLES-AND-PAGES: a whole page in the answer is drawn in the closed frame · a piece of HTML, a page still arriving and a page the person pasted stay code', () => {
+    const page = '<!doctype html>\n<html><head><title>주간 매출: 12/21</title></head><body><h1>매출</h1></body></html>';
+    const draw = (text: string, role: 'assistant' | 'user' = 'assistant') => renderToStaticMarkup(<ChatMessageView message={msg({ role, text, blocks: [{ kind: 'text', text }] })} />);
+    const shown = draw('보고서입니다.\n\n```html-page\n' + page + '\n```');
+    expect(shown).toContain('data-elanous-chat-page="card"');
+    expect(shown).toContain('주간 매출 12 21.html');
+    expect(shown).toContain('data-elanous-chat-page-code');
+    // code somebody asked for stays code, one press from being drawn
+    const code = draw('```html\n' + page + '\n```');
+    expect(code).toContain('data-elanous-chat-page-draw');
+    expect(code).not.toContain('<iframe');
+    // half a page is never drawn
+    const half = draw('```html-page\n' + page.slice(0, 70));
+    expect(half).toContain('data-elanous-chat-page-writing');
+    expect(half).not.toContain('<iframe');
+    for (const other of ['```html\n<div>one part</div>\n```', '```html\n' + page.slice(0, 70), '```js\n' + page + '\n```']) expect(draw(other)).not.toContain('data-elanous-chat-page');
+    for (const fence of ['html', 'html-page']) expect(draw('```' + fence + '\n' + page + '\n```', 'user')).not.toContain('data-elanous-chat-page');
+  });
+
   it('a browsed page: the screenshot shows in the answer, click opens the viewer', () => {
     const html = renderToStaticMarkup(<ChatMessageView message={msg({
       text: 'Here is the page.',

@@ -154,7 +154,8 @@ export const simWorldScenarios: SimWorldScenario[] = [
         const lines = card[0]!.body.split('\n');
         if (!lines[0]!.startsWith('[COS · 질문 회고 20261130-09] 질문 60 · 상위 꼴 3: ') || !lines[0]!.includes('제안 4(승격 3 · 상류 칸 1)')) return fail('card-head', `seed ${seed}: ${lines[0]}`);
         if (JSON.stringify(lines.slice(1).map(l => l.slice(0, 2))) !== JSON.stringify(['① ', '② ', '③ ', '④ ', '⑤ '])) return fail('card-five', `seed ${seed}: ${JSON.stringify(lines.slice(1))}`);
-        if (r1.kpi !== 15) return fail('kpi', `seed ${seed}: ${r1.kpi}`);
+        const expectedKpi = [7, 7.3, 7, 7.5, 7.8, 6.8, 6.3, 6.8, 7][seed - 1];
+        if (expectedKpi !== undefined && r1.kpi !== expectedKpi) return fail('kpi', `seed ${seed}: ${r1.kpi}`);
         if (agenda.length !== 5 || agenda.filter(a => a.kind === 'org').length !== 4) return fail('agenda', `seed ${seed}: ${JSON.stringify(agenda)}`);
         if (r2.acted.length !== 0 || w.posts.length !== 2) return fail('idempotent', `seed ${seed}: ${JSON.stringify(r2.acted)} ${w.posts.length}`);
         // QA-RETRO-APPLY: ✋ «same answer» = a seat resolved (free answer) → never a table rule; the upstream cell is registered

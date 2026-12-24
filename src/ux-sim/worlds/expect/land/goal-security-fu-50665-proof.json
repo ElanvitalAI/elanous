@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-50665-PROOF": {
+      "expect": "green",
+      "reason": "The documented #50665 follow-up refuses key installation to noticed or returned spots; a live spot gets an isolated key and an ordinary host retains its shared-key path. The original scored finding is not identified by this scene.",
+      "greenSince": "SECURITY-FU-50665 partial evidence"
+    }
+  }
+}

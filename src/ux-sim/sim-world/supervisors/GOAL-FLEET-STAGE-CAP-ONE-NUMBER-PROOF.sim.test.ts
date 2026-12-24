@@ -32,7 +32,7 @@ function relaySpot(f: HostFact, host: string): HostFact {
 function world(goals: number, cap: ConductorPorts['implementationCap'] | undefined, extra: Partial<ConductorPorts> = {}, shape: (f: HostFact) => HostFact = f => f, edit: (g: Record<string, unknown>, i: number) => void = () => {}) {
   const root = mkdtempSync(join(tmpdir(), 'stage-cap-one-'));
   const host = 'pad-16', out = 'pad-full';
-  const fact = shape({ ...missionFact(host, +now, false), paid: false, ncpu: 16, load1: 1, memAvailGb: 92, loadAt: now.toISOString() });
+  const fact = shape({ ...missionFact(host, +now, false), paid: false, ncpu: 16, load1: 1, memAvailGb: 92, diskFreeMb: 400 * 1024, loadAt: now.toISOString() });
   const loaded = { ...missionFact(out, +now, false), paid: false, ncpu: 16, load1: 40, memAvailGb: 92, loadAt: now.toISOString() };
   const inputs = { facts: [fact, loaded], evidence: [fact, loaded], slots: null };
   const launches: string[] = [];

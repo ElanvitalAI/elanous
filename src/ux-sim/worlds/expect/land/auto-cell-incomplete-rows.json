@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/AUTO-CELL-INCOMPLETE-ROWS": {
+      "expect": "green",
+      "reason": "The judge waits for missing edge or event rows.",
+      "greenSince": "AUTO-CELL-WRITES-ITS-ROWS"
+    }
+  }
+}

@@ -295,9 +295,10 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
     ? facts.pending
     : facts.pending.filter(u => Date.parse(u.since) >= windowFrom);
 
+  const formationScope = spec.form.source.startsWith('seat-cells:') ? 'seat-cells snapshot' : `${spec.form.windowMin}m`;
   // ── formation ──
   if (st.phase === 'dormant') {
-    if (!inWindow.length || (!facts.sourceFormation && inWindow.length < spec.form.unitsAtLeast)) return finish(null, null, `dormant · ${inWindow.length} unit(s) in ${spec.form.windowMin}m < ${spec.form.unitsAtLeast}`);
+    if (!inWindow.length || (!facts.sourceFormation && inWindow.length < spec.form.unitsAtLeast)) return finish(null, null, `dormant · ${inWindow.length} unit(s) in ${formationScope} < ${spec.form.unitsAtLeast}`);
     const conv = facts.members.convener;
     if (conv !== 'up') {
       const why = `formation rule fired (${inWindow.length} units) but the convener is ${conv ?? 'unobserved'}`;
@@ -309,7 +310,7 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
     delete st.stoppingReason;
     delete st.stoppingSince;
     st.channel = { name: `organ.${spec.id}.g${gen}`, topics: [...spec.signals.topics], subscribers: [...spec.signals.subscribers], signals: 0 };
-    mv({ kind: 'convene', by: 'convener', units: inWindow.map(u => u.id), why: facts.sourceFormation ?? `${inWindow.length} units in ${spec.form.windowMin}m ≥ ${spec.form.unitsAtLeast}` });
+    mv({ kind: 'convene', by: 'convener', units: inWindow.map(u => u.id), why: facts.sourceFormation ?? `${inWindow.length} units in ${formationScope} ≥ ${spec.form.unitsAtLeast}` });
     mv({ kind: 'open-channel', by: 'convener', why: `${st.channel.name} · topics ${st.channel.topics.length} · subscribers ${st.channel.subscribers.join(',')}` });
     for (const u of inWindow) st.units[u.id] = { done: false, slot: null, files: [...(u.files ?? [])], everSplit: false, ...(u.role ? { role: u.role } : {}) };
     for (const v of spec.verbs) if (!v.call) missing.push({ kpi: backlogKpi, organ: `verb:${v.verb}`, why: `${verbVia(v)} — the task Elans cannot run this step` });

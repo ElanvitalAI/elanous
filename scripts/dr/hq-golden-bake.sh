@@ -171,7 +171,10 @@ verify_worker(){
     return "$rc"
   }
   tip=$(git -C "$REPO" show -s --format=%ct origin/main) || return 1
-  bun "$T/golden-worker.ts" verify "$tip" "$ELNV" <<<"$answer"
+  # One line per image: every check, its answer, and what failed. Read it to see what the next image must hold.
+  local said rc=0; said=$(bun "$T/golden-worker.ts" verify "$tip" "$ELNV" <<<"$answer") || rc=$?
+  [ -z "$said" ] || jq -c --arg image "$IMG" --arg family "$FAMILY" --arg sha "$SHA" '{image:$image,family:$family,sha:$sha} + .' <<<"$said" >> "${LEDGER%/*}/image-checks.jsonl" || ledger_error
+  return "$rc"
 }
 GU=${GOLDEN_USER:-$(bun "$T/golden-worker.ts" user)}
 BOOTR=skip

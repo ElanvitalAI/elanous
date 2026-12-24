@@ -476,10 +476,16 @@ describe.concurrent('root command help dispatch', () => {
   // ⚠️ 2026-09-21 `#19291` 재작성으로 `setup` 은 단계 인자·답변 파일(`--config`)을 받지 않는다 — 옛 계약을 재던 시험을 지금 계약으로.
   test('setup prints the non-TTY onboarding refusal without a stack trace, and --non-interactive reports without prompting', async () => {
     const home = await mkdtemp(join(tmpdir(), 'elanous-setup-home-'));
+    const fakeBin = join(home, 'bin');
+    mkdirSync(fakeBin);
+    // The real setup checks gh authentication; never let this CLI test contact GitHub.
+    if (process.platform !== 'win32') {
+      writeFileSync(join(fakeBin, 'gh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    }
     // ⏱️ 동시 describe 안이므로 비동기 spawn — stdin 은 TTY 가 아닌 빈 입력(/dev/null)이다(옛 'pipe' 와 같은 «비-TTY»).
     const invokeSetup = (...args: string[]) => spawnRealCliBytes([process.execPath, elanous, '--test', 'setup', ...args], {
       cwd,
-      env: { ...process.env, HOME: home },
+      env: { ...process.env, HOME: home, PATH: process.platform === 'win32' ? fakeBin : `${fakeBin}:${process.env.PATH ?? ''}` },
       timeoutMs: 120_000,
     });
 

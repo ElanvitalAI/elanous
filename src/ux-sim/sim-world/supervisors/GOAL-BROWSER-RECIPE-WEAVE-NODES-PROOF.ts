@@ -75,6 +75,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return simWorldFailure(`The Play did not visit all five step nodes with zero inputs: ${visits.join('/')}`);
     if (readPlay(ctx.universeRoot, playId)?.status !== 'done')
       return simWorldFailure('The green Play is not readable back under its play id');
+    // U1's execution order at the actual Play capability boundary; recordings are previews, not live browser actions.
+    const wholeCalls = whole.detail.calls.filter(c => c.key === 'computer-use.run@1');
+    if (JSON.stringify(wholeCalls.map(c => [c.nodeId, c.answer, c.ok])) !== JSON.stringify([
+      ['step-1', 'replay', true], ['step-2', 'replay', true], ['step-3', 'replay', true],
+      ['step-4', 'replay', true], ['step-5', 'replay', true],
+    ])) return simWorldFailure(`U1 ordered Play capability calls: ${JSON.stringify(wholeCalls)}`);
+
+    // E1: start inside the graph, reusing the recorded prefix without executing it, and stop before step-5.
+    const interval = await playWeave({ yaml, root: ctx.universeRoot, screenRecordings, by: 'recipe-weave',
+      playId: `${RUN_ID}-interval`, from: 'step-2', recordedPlayId: playId, stopBefore: 'step-5' });
+    if (!interval.ok || interval.play.status !== 'paused' || interval.play.pausedAt !== 'step-5')
+      return simWorldFailure(`E1 interval did not pause before step-5: ${interval.ok ? `${interval.play.status}@${interval.play.pausedAt}` : interval.error}`);
+    const intervalCalls = interval.detail.calls.filter(c => c.key === 'computer-use.run@1');
+    if (JSON.stringify(intervalCalls.map(c => [c.nodeId, c.answer, c.ok])) !== JSON.stringify([
+      ['step-2', 'replay', true], ['step-3', 'replay', true], ['step-4', 'replay', true],
+    ])) return simWorldFailure(`E1 ordered interval capability calls: ${JSON.stringify(intervalCalls)}`);
 
     // 4) 부분 실행 — stop before the last step (넘김), then continue to done.
     const partialId = `${RUN_ID}-partial`;

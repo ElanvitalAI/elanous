@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-2AF999DDEACC-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The real self-triage source has no source diagnostics and the live path records a synthetic diff."
+    }
+  }
+}

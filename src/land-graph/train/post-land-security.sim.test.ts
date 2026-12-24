@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { OpsValueStore } from '../../kit/ops-values/store.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendLedger, postLandSecurityStatus, readLedger, tickLand, type LandDeps, type TerraReview } from '../land-graph.js';
@@ -22,12 +23,33 @@ test('three train lands feed one check-scored post-land review and one security 
       'fi',
       'exit 0',
     ].join('\n'));
+    const repo = join(root, 'repo');
+    mkdirSync(repo);
+    const git = (...args: string[]) => {
+      const r = Bun.spawnSync(['git', '-c', 'user.name=Sim', '-c', 'user.email=sim@example.invalid', ...args], { cwd: repo });
+      if (r.exitCode) throw new Error(r.stderr.toString());
+      return r.stdout.toString().trim();
+    };
+    git('init', '-qb', 'main');
+    writeFileSync(join(repo, 'base'), 'base'); git('add', '.'); git('commit', '-qm', 'base');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const heads = ['one', 'two', 'three'].map(name => {
+      writeFileSync(join(repo, `${name}.ts`), name); git('add', '.'); git('commit', '-qm', name);
+      return git('rev-parse', 'HEAD');
+    });
+    const store = OpsValueStore.open(root)!;
+    try {
+      for (const [key, value] of [['system_share_pct', 100], ['system_lands.named', 'other'], ['system_lands.left', 9]] as const)
+        store.set(`land-train.yaml#${key}`, value, 'OP', 'sim', null, new Date().toISOString());
+    } finally { store.close(); }
     const policy = parseLandTrainPolicy(loadLandTrainPolicyFile());
+    let paceNow = Date.now();
+    const pacing = { spacingMs: 30_000, now: () => paceNow, cooldownUntil: () => 0, wait: async (ms: number) => { paceNow += ms; } };
     const live = livePorts(policy, {
-      stateRoot: root, seatState: root, tools: root, repo: root,
+      stateRoot: root, seatState: root, tools: root, repo,
       ledgerFile: join(root, 'train.jsonl'), landLock: join(root, 'land.lock'),
       predictorFile: join(root, 'predictor.json'), knowhowFile: join(root, 'knowhow.md'),
-    }, () => {});
+    }, () => {}, undefined, pacing);
     const main = 'a'.repeat(40);
     const commit = 'b'.repeat(40);
     const clock = Date.parse('2026-12-07T12:48:00Z');
@@ -40,9 +62,9 @@ test('three train lands feed one check-scored post-land review and one security 
       review: async () => { throw new Error('unexpected pre-land review'); },
     };
     const queue: Car[] = [
-      { pr: 101, head: '1'.repeat(40), files: ['src/auth/login.ts'], changedLines: 10, priorRefusals: 0, receipt: 'green' },
-      { pr: 102, head: '2'.repeat(40), files: null, reviewRequired: false, changedLines: 10, priorRefusals: 0, receipt: 'green' },
-      { pr: 103, head: '3'.repeat(40), files: ['src/example.ts'], changedLines: 10, priorRefusals: 0, receipt: 'green' },
+      { pr: 101, head: heads[0]!, files: ['src/auth/login.ts'], changedLines: 10, priorRefusals: 0, receipt: 'green' },
+      { pr: 102, head: heads[1]!, files: null, reviewRequired: false, changedLines: 10, priorRefusals: 0, receipt: 'green' },
+      { pr: 103, head: heads[2]!, files: ['src/example.ts'], changedLines: 10, priorRefusals: 0, receipt: 'green' },
     ];
     const out = await runLandTrain(queue, ports, policy, { root });
     expect(out.landed.map(row => row.pr).sort()).toEqual([101, 102, 103]);
@@ -52,7 +74,7 @@ test('three train lands feed one check-scored post-land review and one security 
     renameSync(`${ledger}.before`, ledger);
     const sec = loadSecurityReviewPolicy();
     const lands = readLedger(root).filter(r => r.event === 'landed').sort((a, b) => a.pr - b.pr);
-    expect(lands.map(r => [r.pr, r.head])).toEqual([[101, '1'.repeat(40)], [103, '3'.repeat(40)]]);
+    expect(lands.map(r => [r.pr, r.head])).toEqual([[101, heads[0]!], [103, heads[2]!]]);
     expect(lands[0]!.why).toBe('security-review: skipped (temp-HQ policy) · land-train');
     expect(lands[1]!.why).toStartWith('land-train ');
     expect(lands.every(r => !!r.doneAt)).toBe(true);

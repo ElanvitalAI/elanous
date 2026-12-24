@@ -7,7 +7,7 @@ import { isRoutePurpose, type RoutePurpose } from '../kit/resource-facts/route.j
 import { gatewayHost } from '../kit/compute-grant/spot-hq.js';
 import { gatePlacement } from '../kit/gate-desk/placement.js';
 import { KNOB, knobOf, liveKnobLookup } from '../kit/resource-facts/cap-knobs.js';
-import { readOpReviewOverCapAllow, JUD_SIGN_OUTBOX_FILE } from './review-transfer.js';
+import { readOpReviewOverCapAllow, readOpReviewOverCapReason, REVIEW_OVERCAP_REASONS_ENV, JUD_SIGN_OUTBOX_FILE } from './review-transfer.js';
 import { PR_VIEW_FIELDS, prViewFile } from './pr-view-rest.js';
 import { overlapToSend } from './review-context-pack.js';
 import { readFileSync } from 'node:fs';
@@ -225,10 +225,10 @@ const q = (s: string): string => `'${s.replace(/'/gu, `'\\''`)}'`;
 const rpath = (s: string): string => `"${s.replace(/["\\`]/gu, '\\$&')}"`;
 
 /** The remote command: the same `self review` argv, marked as placed (no second hop), in the policy's checkout and universe. */
-export function remoteReviewCommand(p: ReviewPlacementPolicy, reviewArgv: readonly string[], overCapAllow: readonly number[] = [], outbox?: string, brain?: PlacedReviewBrain, slotToken?: string): string {
+export function remoteReviewCommand(p: ReviewPlacementPolicy, reviewArgv: readonly string[], overCapAllow: readonly number[] = [], outbox?: string, brain?: PlacedReviewBrain, slotToken?: string, overCapReasons: Readonly<Record<string, string>> = {}): string {
   // REVIEW-REMOTE-HQ-VERDICTS: the HQ's own grants travel with the call (the remote never reads its seat-state for them)
   // REVIEW-REMOTE-OUTBOX: the body's ledger rows go to this call's outbox (never the review host's ledgers)
-  return `cd ${rpath(p.remoteCwd)} && ${REVIEW_PLACED_ENV}=1${brain ? ` ${REVIEW_BRAIN_ENV}=${q(JSON.stringify(brain))}` : ''}${slotToken ? ` ELANOUS_REVIEW_SLOT_TOKEN=${q(slotToken)}` : ''} ${brain?.reviewer === 'terra' && !brain.relay ? `ELANOUS_CODEX_ACCOUNT=${q(brain.account)} ` : ''}ELANOUS_REVIEW_OVERCAP_ALLOW=${q(overCapAllow.join(','))}${outbox ? ` ELANOUS_REVIEW_OUTBOX=${rpath(outbox)}` : ''} ${rpath(p.remoteEntry)} --config-dir ${rpath(p.remoteConfigDir)} self review ${reviewArgv.map(q).join(' ')}`;
+  return `cd ${rpath(p.remoteCwd)} && ${REVIEW_PLACED_ENV}=1${brain ? ` ${REVIEW_BRAIN_ENV}=${q(JSON.stringify(brain))}` : ''}${slotToken ? ` ELANOUS_REVIEW_SLOT_TOKEN=${q(slotToken)}` : ''} ${brain?.reviewer === 'terra' && !brain.relay ? `ELANOUS_CODEX_ACCOUNT=${q(brain.account)} ` : ''}ELANOUS_REVIEW_OVERCAP_ALLOW=${q(overCapAllow.join(','))}${Object.keys(overCapReasons).length ? ` ${REVIEW_OVERCAP_REASONS_ENV}=${q(JSON.stringify(overCapReasons))}` : ''}${outbox ? ` ELANOUS_REVIEW_OUTBOX=${rpath(outbox)}` : ''} ${rpath(p.remoteEntry)} --config-dir ${rpath(p.remoteConfigDir)} self review ${reviewArgv.map(q).join(' ')}`;
 }
 
 /** REVIEW-DELTA-FAIL-BLAMES-REVIEWER ③: a review run's failure that is a real sign-in fault on the host that ran it (the vendor CLI's
@@ -282,6 +282,8 @@ export interface PlacementRunDeps {
   readonly hosts: () => { localCap: number | null; hosts: readonly PlacementHost[] };
   /** REVIEW-REMOTE-HQ-VERDICTS: the caller host's OP over-cap allowlist (traffic.json) · null = none readable (no grant). */
   readonly overCapAllow: () => readonly number[] | null;
+  /** REVIEW-CAP-REASON-FROM-LEDGER: OP's written reason for an allowed PR. */
+  readonly overCapReason?: (pr: number) => string | undefined;
   /** REVIEW-REMOTE-OUTBOX: tar of the caller's ledger rows for these PRs (what the body reads before it writes) · null = none. */
   readonly seedOutbox: (prs: readonly number[]) => Buffer | null | Promise<Buffer | null>;
   /** Append the returned rows to the caller's ledgers (exact-row dedupe · retry-safe) and sign/save the JUD rows here. */
@@ -448,7 +450,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
   let dispatchRefused = false;
   // Host selection can fall through to a different reviewer even on a first review or explicit pick.
   if (sticky && independencePolicy && pr !== undefined && decision) {
-    const families = decision.authorFamilies ?? sticky.authors(pr, independencePolicy);
+    const families = sticky.authors(pr, independencePolicy);
     if (families === null) {
       d.fail?.(`#${pr}: author families unavailable for review placement`);
       return EX_TEMPFAIL;
@@ -634,17 +636,6 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     // since #43687 · terra since 12-09 (the codex accounts with room were signed in on the HQ only).
     const localSlots = reviewer ? i.policy.localSlots?.[reviewer] ?? 0 : 0; // REVIEW-NO-HARDCODED-REVIEWERS B4: per reviewer only (the claude-acp alias field is gone)
     const acpException = facts.localCap === 0 && localSlots > 0 && d.isHq?.();
-    if (!i.loopBody && acpException && localBrain && i.runLocal) {
-      const release = d.claimLocalAcp?.(localSlots, reviewer);
-      if (release) {
-        d.log('decision', { kind: 'local', host: i.localHost, reviewer, account: localBrain.account, why: `local ${reviewer} slot`, prs });
-        try {
-          const code = await runLocal(localBrain);
-          if (code === null) continue;
-          return code;
-        } finally { release(); }
-      }
-    }
     const noBrainWhy = (host: string) => {
       if (!reviewer || accountOn(host)) return undefined;
       // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ②: a blocked reviewer is not «no account» — name the block itself
@@ -667,6 +658,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
       return code;
     }
     const refusals: string[] = [];
+    let preflightRefusals = 0;
     if (placed.kind === 'remote') {
       for (const host of placed.hosts) {
         const brain = brainOn(host);
@@ -677,6 +669,17 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
           if (code === null) continue review;
           return code;
         }
+        // This separate SSH command cannot start a review. A 127 here is safe to
+        // distinguish from a 127 returned by the review itself after it started.
+        if (!i.loopBody && acpException && localBrain && i.runLocal) {
+          const probe = await d.ssh(host, `cd ${rpath(i.policy.remoteCwd)} && if test -x ${rpath(i.policy.remoteEntry)}; then exit 0; else exit 127; fi`, { timeoutMs: i.policy.sshConnectTimeoutSec * 1000 });
+          if (probe.rc !== 0) {
+            if (probe.rc === 127) preflightRefusals++;
+            refusals.push(`${host}: preflight ${probe.rc ?? 'unavailable'}`);
+            d.log('host-refused', { host, rc: probe.rc, reviewer, prs, why: 'remote executable preflight' });
+            continue;
+          }
+        }
         const outboxId = d.callId();
         const outbox = outboxPath(outboxId);
         const handoff = brain && reserveReassignment(brain, { host, outboxId });
@@ -684,6 +687,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
         const files = prs.length ? d.localFiles(prs) : null;
         const sent = files ? await d.ssh(host, `mkdir -p ${rpath(remoteDir)} && tar -C ${rpath(remoteDir)} -xf - --keep-newer-files 2>/dev/null`, { input: files }) : undefined;
         const allow = (d.overCapAllow() ?? []).filter(n => prs.includes(n));
+        const allowReasons = Object.fromEntries(allow.flatMap(n => { const why = d.overCapReason?.(n); return why ? [[String(n), why]] : []; }));
         // REVIEW-REMOTE-OUTBOX: a per-call outbox seeded with the caller's rows for these PRs
         const seed = await d.seedOutbox(prs);
         const stageRows = rpath(`${outbox}/${OUTBOX_LEDGERS[0]}`);
@@ -700,7 +704,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
         const relayJson = Boolean(brain?.relay) && !structured;
         const userJson = argv.includes('--json');
         const wantJson = structured || relayJson;
-        const command = remoteReviewCommand(i.policy, wantJson && !userJson ? [...argv, '--json'] : argv, allow, outbox, brain, i.env.ELANOUS_REVIEW_SLOT_TOKEN);
+        const command = remoteReviewCommand(i.policy, wantJson && !userJson ? [...argv, '--json'] : argv, allow, outbox, brain, i.env.ELANOUS_REVIEW_SLOT_TOKEN, allowReasons);
         const done = d.trackBody?.(host, outboxId, prs);
         const run = async () => i.loopBody
           ? (sent && sent.rc !== 0 || seeded.rc !== 0) ? { rc: null } : await i.loopBody(host, command, outbox, !lostBodies.size && placed.hosts.length > 1)
@@ -794,6 +798,20 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
           else if (relayJson && !userJson) d.out?.(r.stdout); // the caller streamed no output of its own — hand back what the body said
         }
         return rc;
+      }
+    }
+    // Prefer a registry-selected body, including credential-less relay bodies, over
+    // the bounded HQ lane. If none can be reached, retain the existing HQ lane.
+    // Never replay after an ambiguous body execution or an unknown probe result.
+    if (!i.loopBody && (placed.kind === 'wait' || placed.kind === 'remote' && preflightRefusals === placed.hosts.length) && acpException && localBrain && i.runLocal) {
+      const release = d.claimLocalAcp?.(localSlots, reviewer);
+      if (release) {
+        d.log('decision', { kind: 'local', host: i.localHost, reviewer, account: localBrain.account, why: `local ${reviewer} slot`, prs });
+        try {
+          const code = await runLocal(localBrain);
+          if (code === null) continue;
+          return code;
+        } finally { release(); }
       }
     }
     if (i.loopBody && facts.localCap === null) {
@@ -1059,6 +1077,7 @@ export function livePlacementDeps(stateRoot: string, o: { readonly loopRoute?: '
       return { localCap, hosts: hosts.filter(h => !spotDrain(stateRoot, h.host)) };
     },
     overCapAllow: () => readOpReviewOverCapAllow(),
+    overCapReason: pr => readOpReviewOverCapReason(pr),
     seedOutbox: async (prs) => { const views = await readPrViews(prs); let open = null; try { open = overlapToSend(stateRoot, process.cwd(), prs); } catch { /* the review says «not measured» */ } return seedOutboxTar(stateRoot, prs, views, open); },
     mergeOutbox: async (tar, run) => {
       const { mkdtempSync, rmSync } = require('node:fs') as typeof import('node:fs');

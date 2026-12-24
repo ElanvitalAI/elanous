@@ -45,6 +45,7 @@ export interface MergedPrs { readonly prs: ReadonlySet<number>; readonly complet
  * verdicts · per board: cells · lanes · open blocks · the roster and priority ledgers. Each is read once, on first use.
  */
 export interface WorkNextContext {
+  readonly handPool?: { readonly model: string | null; unknownRecorded: boolean };
   readonly now: number;
   readonly hostDisk?: () => WorkNextDiskSnapshot;
   readonly ladder: ReturnType<typeof loadFederationLadder>;
@@ -138,7 +139,9 @@ export function liveWorkNextContext(now: number = Date.now(), io: WorkNextContex
     if (openPrs !== undefined) return openPrs;
     try {
       if (io.readOpenPrs) { openPrs = parsePrs(io.readOpenPrs()); prState = { mode: 'fresh', ageSec: 0 }; return openPrs; }
-      const got = io.readWorkPullPrs ? io.readWorkPullPrs() : readWorkPullOpenPrs(resolveGhTarget(undefined, liveGhTargetDeps()), cli().WORK_NEXT_CHILD_TIMEOUT_MS, { fileOnly: io.localPrsOnly === true });
+      const deadline = Number(process.env.ELANOUS_HQ_DEADLINE_MS);
+      const remaining = Number.isFinite(deadline) && deadline > 0 ? Math.max(1, deadline - Date.now()) : Infinity;
+      const got = io.readWorkPullPrs ? io.readWorkPullPrs() : readWorkPullOpenPrs(resolveGhTarget(undefined, liveGhTargetDeps()), Math.min(cli().WORK_NEXT_CHILD_TIMEOUT_MS, remaining), { fileOnly: io.localPrsOnly === true });
       openPrs = parsePrs(got.prs);
       prState = got.state;
       if (prState.mode !== 'fresh') debug.log('pool', 'work-pull-pr-facts-degraded', { ...prState });

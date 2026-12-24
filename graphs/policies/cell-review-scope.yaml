@@ -1,0 +1,6 @@
+# A person reads the first five cells admitted by a terra none classification.
+# Add each read cell here; after those reads, explicitly turn person_reads_first off.
+person_reads_first: true
+read_by_person: []
+# The model that classifies an unknown promise. An answer of any other model does not count.
+classifier_model: terra

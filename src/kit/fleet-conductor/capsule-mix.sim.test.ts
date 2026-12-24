@@ -26,11 +26,11 @@ const pick = (o: { zai?: 'open' | 'full' } = {}): P => (provider) => provider ==
 const brain = (route: string, payer: string, account: string | null = null, next: string[] = []): MissionBrain =>
   ({ door: 'native', agent: payer, route, payer, model: null, account, pace: 0.4, why: 'sim', next });
 
-test('⑤ spot host → OpenRouter brain env (secret lease), or the relay session with it as the fallback', () => {
+test('⑤ spot host → OpenRouter brain env (secret lease), or the relay session alone: a spare that costs credits is not named to it', () => {
   expect(accountPinFor(true, acc, pick())).toEqual({
     account: null, why: 'preemptible host · openrouter z-ai/glm-5.3 · openrouter credits · HQ relay not used: no relay facts', env: { ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'z-ai/glm-5.3' } });
   expect(accountPinFor(true, acc, pick(), { url: 'http://100.64.0.9:7841', backend: 'claude', why: 'up' }).env).toEqual({
-    ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'hq:claude', ELANOUS_BRAIN_RELAY_URL: 'http://100.64.0.9:7841', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'z-ai/glm-5.3' });
+    ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'hq:claude', ELANOUS_BRAIN_RELAY_URL: 'http://100.64.0.9:7841' });
 });
 
 describe('⑦ llm pick by payer — `--provider zai` reaches the GLM plan', () => {

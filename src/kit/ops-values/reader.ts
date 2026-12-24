@@ -1,15 +1,16 @@
 // OPS-VALUES-LEDGER-DOORS — reader side: the registry file · the derived snapshot (build · write · `show` check) · the read-only
 // ledger resolve (memoised by the world.db mtimes) · reader rev records · THE reader hook withOpsValues (never throws · no ledger =
 // the YAML as written). Split from live.ts for review size (r1e · no behaviour change); live.ts re-exports both halves.
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { runtimeRoot } from '../../instance/cli-bin.js';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { logDiagnostic } from '../../mss/logging/diagnostic-sink.js';
-import { requiresMoneyApproval, getPath, applyOverlay, cacheChecksum, parseOpsRegistry, rowLive, type OpsCache, type OpsRegistry, type OpsValueRow } from './index.js';
+import { requiresMoneyApproval, getPath, applyOverlay, cacheChecksum, rowLive, type OpsCache, type OpsRegistry, type OpsValueRow } from './index.js';
 import { opsLedgerPath, OpsValueStore } from './store.js';
+import { readOpsRegistry } from './registry.js';
 
 export const repoRoot = runtimeRoot;
 export const policiesDir = (root = repoRoot()): string => join(root, 'graphs', 'policies');
@@ -23,16 +24,57 @@ const mtime = (p: string): number => { try { return statSync(p).mtimeMs; } catch
 const host = (): string => hostname().split('.')[0]!.toLowerCase();
 
 // ── registry ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
-let regMemo: { path: string; m: number; reg: OpsRegistry | null; error: string | null } | null = null;
-/** The registry now (memoised by mtime). Absent / broken = null with the reason — readers then read plain YAML (no overlay). */
-export function loadOpsRegistry(path = opsRegistryPath()): { reg: OpsRegistry | null; error: string | null } {
-  const m = mtime(path);
-  if (regMemo?.path === path && regMemo.m === m) return regMemo;
-  let reg: OpsRegistry | null = null; let error: string | null = null;
-  if (m < 0) error = `${path} missing`;
-  else { try { reg = parseOpsRegistry(parse(readFileSync(path, 'utf8'))); } catch (e) { error = e instanceof Error ? e.message : String(e); } }
-  regMemo = { path, m, reg, error };
-  return regMemo;
+type LoadedRegistry = { reg: OpsRegistry | null; error: string | null };
+let regMemo: { path: string; sig: string; result: LoadedRegistry } | null = null;
+
+function opsRegistrySig(path: string): string {
+  const parts: string[] = [];
+  try { const s = statSync(path); parts.push(`base@${s.mtimeMs}:${s.size}`); }
+  catch (e) { parts.push(`base@${(e as NodeJS.ErrnoException).code ?? 'ERR'}`); }
+  const dir = join(dirname(path), 'ops-values');
+  const walk = (folder: string): void => {
+    let entries;
+    try { entries = readdirSync(folder, { withFileTypes: true }); }
+    catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? 'ERR';
+      if (folder === dir && code === 'ENOENT') {
+        try { parts.push(`dir@broken:${lstatSync(dir).mtimeMs}`); } catch { parts.push('dir@missing'); }
+        return;
+      }
+      parts.push(`dir@${relative(dir, folder) || '.'}:${code}`);
+      return;
+    }
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      const file = join(folder, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (entry.name.endsWith('.yaml')) {
+        const name = relative(dir, file).split('\\').join('/');
+        try { const s = statSync(file); parts.push(`${name}@${s.mtimeMs}:${s.size}`); }
+        catch (e) { parts.push(`${name}@${(e as NodeJS.ErrnoException).code ?? 'ERR'}`); }
+      }
+    }
+  };
+  walk(dir);
+  return parts.join('|');
+}
+
+/** Memoised by the legacy file and every piece's path, mtime and size; retries once if files change mid-read. */
+export function loadOpsRegistry(path = opsRegistryPath()): LoadedRegistry {
+  let sig = opsRegistrySig(path);
+  if (regMemo?.path === path && regMemo.sig === sig) return regMemo.result;
+  const readOnce = (): LoadedRegistry => {
+    try { return { reg: readOpsRegistry(path), error: null }; }
+    catch (e) { return { reg: null, error: e instanceof Error ? e.message : String(e) }; }
+  };
+  let result = readOnce();
+  let after = opsRegistrySig(path);
+  if (after !== sig) {
+    sig = after;
+    result = readOnce();
+    after = opsRegistrySig(path);
+  }
+  regMemo = after === sig ? { path, sig, result } : null;
+  return result;
 }
 
 // ── derived snapshot (observation only in this PR) ───────────────────────────────────────────────────────────────────────
@@ -110,10 +152,11 @@ function recordReader(stateRoot: string, file: string, rev: number, applied: num
 
 /**
  * THE reader hook: the parsed YAML document of `file` (path under graphs/policies, e.g. `burst-actuators.yaml` · `llm/hands.yaml`)
- * with every live ledger value of that file on top. No registry / no ledger = `doc` unchanged (the YAML default). Never throws.
+ * with every live ledger value on top. A missing registry or ledger uses the YAML default; an invalid registry fails loudly.
  */
 export function withOpsValues(file: string, doc: unknown, opts: { stateRoot?: string; registryPath?: string; now?: Date | number; requiredKey?: string; readonly?: boolean } = {}): unknown {
-  const { reg } = loadOpsRegistry(opts.registryPath);
+  const { reg, error } = loadOpsRegistry(opts.registryPath);
+  if (!reg && error && !error.startsWith('ENOENT:')) throw new Error(`ops-values registry: ${error}`);
   // Strict readers must distinguish a missing overlay from an explicit YAML default.
   if (opts.requiredKey && !reg?.keys.some(k => k.pattern === opts.requiredKey)) return undefined;
   if (!reg || !reg.keys.some(k => k.file === file)) return doc;

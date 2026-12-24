@@ -6,7 +6,7 @@ import { resourceFacts } from '../kit/resource-facts/facts.js';
 import { updateAllRetiredSeats } from './update-all.js';
 import { readFileSync } from 'node:fs';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
-import { closeRequest, openRequest, terminalOf } from '../kit/stage-ledger/rail.js';
+import { closeInterruptedRequest, closeRequest, openRequest, terminalOf } from '../kit/stage-ledger/rail.js';
 import { liveActor, liveRailIo } from '../kit/stage-ledger/rail-live.js';
 import { liveUpdateAllIncidentDoor } from './update-all-incident.js';
 import { fileWaitingSinceIo } from './remote-waiting-since.js';
@@ -15,8 +15,8 @@ import { fileWaveIo } from './update-all-wave.js';
 import { readSeatUpdateHold } from './seat-update-hold.js';
 import { requestEls } from './client.js';
 import { elsSocketPath } from './server.js';
-
-const DOOR = 'graph els-update-all';
+import { ELS_WAVE_DOOR as DOOR } from './update-all-door.js';
+import { startedHere } from '../version/node-script.js';
 
 function graphContext(): { runId: string; input: UpdateAllGraphInput } {
   const path = process.env.ELANOUS_GRAPH_CONTEXT;
@@ -36,6 +36,7 @@ function liveRail(): RailPort {
       return r.ok ? { ok: true, id: r.id } : { ok: false, reason: r.reason, incidentKey: r.incidentKey };
     },
     close: (id, actor, r) => { if (io) closeRequest(io, { id, kind: 'update-all', door: DOOR, actor }, r); },
+    recoverInterrupted: (id, actor) => !!io && closeInterruptedRequest(io, { id, kind: 'update-all', door: DOOR, actor }),
   };
 }
 
@@ -80,7 +81,7 @@ async function main(): Promise<void> {
   process.stdout.write(`${JSON.stringify({ outcome: result.outcome, step, ...(result.detail ? { detail: result.detail } : {}) })}\n`);
 }
 
-if (import.meta.main) {
+if (startedHere(import.meta)) {
   main().catch(error => {
     process.stderr.write(`els update-all graph node: ${error instanceof Error ? error.message : String(error)}\n`);
     process.stdout.write(`${JSON.stringify({ outcome: 'error', error: error instanceof Error ? error.message : String(error) })}\n`);

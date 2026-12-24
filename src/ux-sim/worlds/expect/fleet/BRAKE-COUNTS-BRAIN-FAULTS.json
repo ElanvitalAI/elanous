@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BRAKE-COUNTS-BRAIN-FAULTS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Work that a goal or a server ended holds no brain back; no answer five times on one server closes that server; one result opens it."
+    }
+  }
+}

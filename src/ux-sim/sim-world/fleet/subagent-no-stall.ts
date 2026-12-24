@@ -20,7 +20,7 @@ import { options, slowHost, SLOW_MS } from './subagent-no-stall-hands.js';
 const GOALS = ['one', 'two', 'three', 'four'], account = new AsyncLocalStorage<string>();
 
 /** One batch of four subagents · `hands` 0 = the folder work stays on the loop, as before. */
-export async function noStallScene(root: string, hands: number, die = false, pollMs = 5) {
+export async function noStallScene(root: string, hands: number, die = false, pollMs = 5, ids = GOALS) {
   const previous = getTestStateRoot(); setTestStateRoot(join(root, 'state'));
   const repo = join(root, 'repo'); mkdirSync(repo, { recursive: true });
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -28,19 +28,21 @@ export async function noStallScene(root: string, hands: number, die = false, pol
   writeFileSync(join(root, 'die'), '');
   const before = process.env.NO_STALL_DIE; if (die) process.env.NO_STALL_DIE = join(root, 'die');
   const store = new WorkerRegistryStore(':memory:'), accounts: (string | undefined)[] = [], folders = new Set<string>();
-  let longest = 0, last = performance.now();
+  let longest = 0, onLoop = 0, last = performance.now();
   const pulse = setInterval(() => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; }, 5);
+  // Without threads the loop does every checkout in one stretch: a quarter as slow shows it (two engines took 52 s of the test's 60, 12-25).
+  const slow = slowHost(false, hands ? SLOW_MS : SLOW_MS / 4);
   try {
     const driver = createSubagentCapsuleFleetDriver(new AgentRegistry(), body => {
       accounts.push(account.getStore()); folders.add(body.cwd);
       return { definition: { name: 'part', tools: [], systemPrompt: 'Make.', omitInheritedContext: true }, provider: testFakeLlmProvider, tools: [] };
-    }, slowHost(), options, { read: () => undefined }, hands ? createResidenceHands(hands, new URL('./subagent-no-stall-hands.ts', import.meta.url)) : undefined);
+    }, { ...slow, git: (cwd, args, ms) => { if (args[0] === 'worktree' && args[1] === 'add') onLoop++; return slow.git(cwd, args, ms); } }, { ...options, env: {} }, { read: () => undefined }, hands ? createResidenceHands(hands, new URL('./subagent-no-stall-hands.ts', import.meta.url)) : undefined);
     const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: 'no-stall', repo }), universe: 'sim',
       stateRoot: join(root, 'state'), configDir: join(root, 'config'), prodRoot: join(root, 'prod'), stateDirSource: 'sim' }, loadElanWorkdirPolicy());
-    const result = await account.run('third', () => runFleetBatch({ goals: GOALS.map(id => ({ id, goal: `Make ${id}.`, isolationTags: ['verb:make'], files: [id] })),
-      kind: 'subagent', params: { repo, workdir }, owner: 'sim', fleet: createWorkerFleet({ store, drivers: [driver] }),
+    const result = await account.run('third', () => runFleetBatch({ goals: ids.map(id => ({ id, goal: `Make ${id}.`, isolationTags: ['verb:make'], files: [id] })),
+      kind: 'subagent', params: { repo, workdir, base: 'HEAD' }, owner: 'sim', fleet: createWorkerFleet({ store, drivers: [driver] }),
       host: { hostname: 'synthetic', totalRamMb: 65536, freeRamMb: 65536, cpus: 32 }, policy: { ...loadFleetBatchPolicy(), refuseLocalOnHq: false }, sleep: () => Bun.sleep(pollMs) }));
-    return { longest: Math.round(longest), together: result.maxConcurrent, states: result.envelopes.map(e => e.state), said: result.envelopes.map(e => e.summary), accounts, folders: folders.size,
+    return { longest: Math.round(longest), onLoop, together: result.maxConcurrent, states: result.envelopes.map(e => e.state), said: result.envelopes.map(e => e.summary), accounts, folders: folders.size,
       left: git('worktree', 'list', '--porcelain').split('\n').filter(l => l.startsWith('worktree ')).length - 1 };
   } finally {
     clearInterval(pulse); store.close(); setTestStateRoot(previous ?? null);
@@ -53,16 +55,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'SUBAGENT-NO-STALL', title: 'Four subagents share one process; slow folder work never holds its event loop, and each keeps its own account and folder',
   async run(ctx) {
     const inline = await noStallScene(join(ctx.universeRoot, 'inline'), 0), got = await noStallScene(join(ctx.universeRoot, 'hands'), 2);
-    // One checkout on the loop holds it for at least SLOW_MS, whatever else the host is doing: the inline run must show that, the threaded run must not.
-    return judge(inline.longest >= SLOW_MS && got.longest < SLOW_MS && got.together >= 2 && got.folders === 4 && got.accounts.every(a => a === 'third') && got.accounts.length === 4
+    // Counted, not timed: with threads no checkout runs on the loop. A stall under SLOW_MS was asked of the clock before; on a server with work of its own the loop
+    // stood 2.0 s with no checkout on it and the scene was red (four times, 12-24 and 12-25). The inline run shows what the loop looks like when it does the work.
+    return judge(inline.onLoop > 0 && inline.longest >= SLOW_MS && got.onLoop === 0 && got.longest < inline.longest && got.together >= 2 && got.folders === 4 && got.accounts.every(a => a === 'third') && got.accounts.length === 4
       && JSON.stringify(got.states) === JSON.stringify(inline.states) && got.left === inline.left, { inline, got });
   },
 }, {
   id: 'SUBAGENT-NO-STALL-LATE-COLLECT', title: 'A goal that ended and was cleaned before the batch looked again still reports how it ended',
   async run(ctx) {
-    // The shipped batch looks every 2 s; a clean folder is gone long before that.
-    const pollMs = loadFleetBatchPolicy().pollMs;
-    const inline = await noStallScene(join(ctx.universeRoot, 'inline'), 0, false, pollMs), got = await noStallScene(join(ctx.universeRoot, 'hands'), 2, false, pollMs);
+    // A clean folder is gone well within half a second; two goals show the late look as well as four.
+    const pollMs = 500, two = GOALS.slice(0, 2);
+    const inline = await noStallScene(join(ctx.universeRoot, 'inline'), 0, false, pollMs, two), got = await noStallScene(join(ctx.universeRoot, 'hands'), 2, false, pollMs, two);
     const plain = (said: string[]) => said.map(s => s.replace(/[0-9a-f]{7,40}(-[0-9a-f]{3,12})*/g, '#'));
     return judge(JSON.stringify(got.states) === JSON.stringify(inline.states) && JSON.stringify(plain(got.said)) === JSON.stringify(plain(inline.said)), { inline, got });
   },
@@ -79,7 +82,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     try {
       const got = await codeMemberScene(join(ctx.universeRoot, 'repair'), 'push-red', { hands: createResidenceHands(1, new URL('./subagent-no-stall-hands.ts', import.meta.url)),
         opened: () => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n') : []) });
-      return judge(got.ok, got);
+      return judge(got.ok && got.state === 'done', got);
     } finally { if (before === undefined) delete process.env.NO_STALL_OPENED; else process.env.NO_STALL_OPENED = before; }
   },
 }];

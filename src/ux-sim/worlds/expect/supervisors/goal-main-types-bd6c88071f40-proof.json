@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-BD6C88071F40-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Partial: train verdict annotation and real train KPI path; test-context types and full type checking remain unmeasured.",
+      "productFiles": ["src/fed-state/fed-cli.ts"]
+    }
+  }
+}

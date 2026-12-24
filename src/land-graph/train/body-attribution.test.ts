@@ -25,7 +25,7 @@ test('real intake carries explicit producer and records refused review before bo
       landLock: join(root, 'land.lock'), predictorFile: join(root, 'predictor.json'), knowhowFile: join(root, 'knowhow.md') };
     const pr: PrInfo = { number: 1, head, base: 'main', state: 'OPEN', draft: false, title: 'Synthetic', author: 'sim', files: [file], body: 'Body: subagent' };
     let fail = false;
-    const d = { stateRoot: root, now: () => new Date(now), prNow: async () => pr,
+    const d = { stateRoot: root, now: () => new Date(now), prNow: async () => pr, listPrs: async () => [pr],
       receipt: () => ({ dir: join(root, 'green'), head, host: 'sim', focused: [], rawDir: root }),
       reviewHold: () => fail ? { admit: false, cls: 'review-fail', why: 'Synthetic core defect' }
         : { admit: true, via: 'clear' },

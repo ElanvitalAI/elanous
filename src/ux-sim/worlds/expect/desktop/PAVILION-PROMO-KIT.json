@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PAVILION-PROMO-KIT": { "expect": "green", "reason": "Shared facts and booth render drive seven promo layouts with print bleed and word-safe text.", "greenSince": "2026-12-24" }
+  }
+}

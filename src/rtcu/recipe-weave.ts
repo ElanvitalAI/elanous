@@ -15,6 +15,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { looksIrreversible } from './recipe-renames.js';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import {
   parseRecipe, type Recipe, type RecipeStep,
@@ -35,10 +36,11 @@ export function recipeToWeave(recipe: Recipe): string {
     id: stepNode(i),
     type: 'computer-use',
     requires: SCREEN_ACTION_CONTRACT,
+    ...(s.irreversible !== undefined ? { irreversible: s.irreversible } : looksIrreversible(s.verb, s.target.name, [s.expect.title]) ? { irreversible: true } : {}),
     with: {
       goal: `${recipe.goal} — ${describe(s)}`,
       target_app: recipe.target_app,
-      step: { verb: s.verb, layer: s.target.layer, role: s.target.role, name: s.target.name, ...(s.target.anchor && { anchor: s.target.anchor }), expect_title: s.expect.title, ...(s.verb === 'type' ? { text: s.text } : {}) },
+      step: { verb: s.verb, layer: s.target.layer, role: s.target.role, name: s.target.name, ...(looksIrreversible(s.verb, s.target.name, [s.expect.title]) && s.irreversible !== undefined ? { irreversible: s.irreversible } : {}), ...(s.target.anchor && { anchor: s.target.anchor }), expect_title: s.expect.title, ...(s.verb === 'type' ? { text: s.text } : {}) },
       ...(i === 0 ? { recipe: { id: recipe.id, key: recipe.key, goal: recipe.goal, revision: recipe.revision, done_title: recipe.done.title, sig: recipe.sig } } : {}),
     },
   }));
@@ -55,6 +57,29 @@ export function recipeToWeave(recipe: Recipe): string {
   }, { lineWidth: 0 });
 }
 
+/** A screen-run draft is not a signed recipe export: input values are never retained.
+ * Treat every typed step as sensitive because recipe@1 does not retain field visibility. */
+export function screenRunRecipeDraft(recipe: Recipe, maskedSteps: ReadonlySet<number> = new Set()): { yaml: string } | { error: string } {
+  const doc = parseYaml(recipeToWeave(recipe)) as { nodes: Array<Record<string, any>>; edges: Array<Record<string, any>> };
+  const typedValues = recipe.steps.flatMap(step => step.verb === 'type' && step.text ? [step.text] : []);
+  let changed = false;
+  for (let i = 0; i < recipe.steps.length; i++) {
+    if (recipe.steps[i]!.verb !== 'type' && !maskedSteps.has(i)) continue;
+    changed = true;
+    const id = doc.nodes[i]!.id;
+    doc.nodes[i] = { id, type: 'hitl', with: { approval: 'The person types this. Continue?' }, hitl: { options: [
+      { key: 'y', exit: 'approved' }, { key: 'N', exit: 'rejected', default: true },
+    ] } };
+    const next = i + 1 < recipe.steps.length ? doc.nodes[i + 1]!.id : 'done';
+    doc.edges[i] = { from: id, on: 'outcome', map: { approved: next, rejected: 'failed' } };
+  }
+  // The signature is no longer a statement about this edited draft.
+  if (changed && doc.nodes[0]?.with) delete doc.nodes[0].with.recipe;
+  const yaml = stringifyYaml(doc, { lineWidth: 0 });
+  if (typedValues.some(value => yaml.includes(value))) return { error: 'The draft could not be made without a private value.' };
+  return { yaml };
+}
+
 const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /** The recipe a subgraph carries — refused unless every step node is there in chain order and the signature still holds. */
@@ -67,14 +92,23 @@ export function weaveToRecipe(yaml: string, signingKey: string | undefined): Rec
   const steps = nodes.map((n, i) => {
     if (!obj(n) || n.id !== stepNode(i) || n.requires !== SCREEN_ACTION_CONTRACT || !obj(n.with) || !obj(n.with.step)) throw new RecipeWeaveError(`node ${i + 1} is not recipe step ${stepNode(i)}`);
     const s = n.with.step;
-    return { verb: s.verb, target: { layer: s.layer, role: s.role, name: s.name, ...(s.anchor !== undefined ? { anchor: s.anchor } : {}) }, ...(s.verb === 'type' ? { text: s.text } : {}), expect: { title: s.expect_title } };
+    // The card of a step without a mark carries one made from its words; the signed step said nothing.
+    const mark = typeof s.name === 'string' && looksIrreversible(s.verb, s.name, [String(s.expect_title)]) ? s.irreversible : n.irreversible;
+    return { verb: s.verb, target: { layer: s.layer, role: s.role, name: s.name, ...(s.anchor !== undefined ? { anchor: s.anchor } : {}) }, ...(s.verb === 'type' ? { text: s.text } : {}), expect: { title: s.expect_title }, ...(mark !== undefined ? { irreversible: mark } : {}) };
   });
   const target = obj(nodes[0]) && obj(nodes[0].with) ? nodes[0].with.target_app : undefined;
   const recipe = parseRecipe({ schema: 'recipe@1', kind: 'screen', id: meta.id, key: meta.key, goal: meta.goal, target_app: target, revision: meta.revision, steps, done: { title: meta.done_title }, sig: meta.sig }, signingKey);
   if (!recipe) throw new RecipeWeaveError('the subgraph is not this recipe any more (edited, unsigned or signed with another key)');
   // the signature covers the steps; the rest of the graph (entry · terminals · edges · every node's goal and target app) must be
   // exactly what this recipe exports — an edited flow or action input is no recipe either
-  if (!isDeepStrictEqual(doc, parseYaml(recipeToWeave(recipe)))) throw new RecipeWeaveError('the subgraph flow or node inputs were edited after export — not this recipe');
+  // One thing may be missing: the mark we now make from a button's words, on a step whose signature has none. A weave exported
+  // before a word was known lacks it. The recipe we return asks at that step all the same.
+  const exported = parseYaml(recipeToWeave(recipe));
+  recipe.steps.forEach((step, i) => {
+    const node = nodes[i];
+    if (step.irreversible === undefined && obj(node) && !('irreversible' in node)) delete exported.nodes[i].irreversible;
+  });
+  if (!isDeepStrictEqual(doc, exported)) throw new RecipeWeaveError('the subgraph flow or node inputs were edited after export — not this recipe');
   return recipe;
 }
 

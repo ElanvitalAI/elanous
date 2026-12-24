@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-ECBCA6F871719A680743-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-ECBCA6F871719A680743",
+      "reason": "The repaired version-root test passes; the main baseline test copy reproduces the named failure."
+    }
+  }
+}

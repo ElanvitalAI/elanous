@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-7DCD9F156D1B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Six scenario context expressions type-check against the real interface; product reads report missing files."
+    }
+  }
+}

@@ -134,3 +134,15 @@ test('the Workbench canvas cell (desktop cell kind canvas) draws and expands the
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   }
 });
+
+test('the canvas cell of a person without Elan cards shows the Weave editor, not a blank page', async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const daemon = { config: { baseUrl: 'http://device', token: '' }, client: { fetchJson: async () => ({ cards: [] }) } } as never;
+  const client = createNexusClient({ baseUrl: 'http://device', token: '' } as never);
+  let tree!: ReactTestRenderer;
+  await act(async () => {
+    tree = create(<DaemonContext.Provider value={daemon}><NexusProvider client={client} queryClient={new QueryClient()}><CanvasCell empty={<p>weave editor</p>} /></NexusProvider></DaemonContext.Provider>);
+  });
+  expect(JSON.stringify(tree.toJSON())).toContain('weave editor');
+  await act(async () => { tree.unmount(); });
+});

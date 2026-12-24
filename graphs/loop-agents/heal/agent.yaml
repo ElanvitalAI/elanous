@@ -24,6 +24,7 @@ kpis:
   - { name: ready_return_ratio, at_least: $policies.ready_return_min, unit: ratio, from: { file: last-tick.json, path: ready_return_ratio } }
   - { name: hosts_capable_per_bundle, at_least: $policies.hosts_capable_min, unit: hosts, from: { file: last-tick.json, path: hosts_capable_per_bundle } }
 supervises:
+  - { graph: warm-pool-keeper, file: triggers/warm-pool-keeper.yaml, kpis: [] }
   - { graph: heal-agent, kpis: *metrics }
 body:
   entry_node: finish

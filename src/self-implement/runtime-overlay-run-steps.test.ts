@@ -152,7 +152,8 @@ describe('runtimeOverlayRunSteps', () => {
     let now = new Date('2026-12-08T02:00:00.000Z');
     const pregateOpts = { pregateHosts: ['msb1'] as const };
     createRun(stateRoot, { version, quick: true, clock, notesFile, prepDir: out }, now, pregateOpts);
-    for (const step of ['notes', 'roster', 'cut', 'prepare', 'go', 'notes-public']) {
+    // #43408 validates transitive ancestors even when prepare was manually marked.
+    for (const step of ['notes', 'roster', 'cut', 'cut-push', 'prepare', 'go', 'notes-public']) {
       markDone(stateRoot, version, step, 'OP', `verified-${step}`, now, pregateOpts);
     }
 
@@ -271,7 +272,8 @@ describe('runtimeOverlayRunSteps', () => {
     let now = new Date('2026-12-08T02:00:00.000Z');
     const pregateOpts = { pregateHosts: ['msb1'] as const };
     createRun(stateRoot, { version, quick: true, clock, notesFile, prepDir: out }, now, pregateOpts);
-    for (const step of ['notes', 'roster', 'cut', 'prepare', 'go', 'notes-public']) {
+    // #43408 validates transitive ancestors even when prepare was manually marked.
+    for (const step of ['notes', 'roster', 'cut', 'cut-push', 'prepare', 'go', 'notes-public']) {
       markDone(stateRoot, version, step, 'OP', `verified-${step}`, now, pregateOpts);
     }
 

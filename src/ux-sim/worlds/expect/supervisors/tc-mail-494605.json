@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-494605": {
+      "expect": "green",
+      "reason": "CLEAR hand cell, E4 recovery, and synthetic mail intake",
+      "greenSince": "TC-MAIL-494605"
+    }
+  }
+}

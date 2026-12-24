@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/MUST-IS-THE-SYSTEMS": {
+      "expect": "green",
+      "reason": "The must-land list decides whose a PR is; hold, review, conflict, protected paths and a share of 0 decide as before",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-EB2B087DFD99-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The real chat watch declarations emit with a nameable Observation and remain clear across sweeps."
+    }
+  }
+}

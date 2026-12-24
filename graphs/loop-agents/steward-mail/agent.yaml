@@ -170,6 +170,10 @@ soul:
 # supervises (LOOP-AGENT-DEMOTE · D18) — the graphs this supervisor owns (they name loop:steward-mail@2 back)
 # QA-LEDGER-3H-RETRO (대표 11-30 09:3x «질문은 체계 전체의 신호»): COS sees the most questions → it owns the question retro (4h · 21:00 daily)
 supervises:
+  - { graph: flow-council-watch, file: triggers/flow-council-watch.yaml, kpis: [] }
+  - { graph: flow-council, file: triggers/flow-council.yaml, kpis: [] }
+  - { graph: op-core-waiver-audit, file: triggers/op-core-waiver-audit.yaml, kpis: [] }
+  - { graph: supply-refill, file: triggers/supply-refill.yaml, kpis: [] }
   - graph: cos-capacity
     file: ops/cos-capacity.yaml
     kpis: [op_items_per_hour, direct_to_owner_ratio]

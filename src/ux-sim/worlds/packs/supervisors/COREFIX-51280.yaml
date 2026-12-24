@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: COREFIX-51280, module: src/ux-sim/sim-world/supervisors/COREFIX-51280.ts }

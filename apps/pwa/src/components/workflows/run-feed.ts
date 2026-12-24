@@ -39,7 +39,8 @@ export function overlayLedgerFromFeed(
   };
   return {
     runId: feed.runId, graphId: feed.graphId, graphVersion: feed.graphVersion, status: feed.status, startedAt: feed.startedAt,
-    steps: feed.steps, maps: feed.maps, organs,
+    steps: feed.steps, maps: feed.maps, roads: feed.roads, organs,
+    ...(feed.graphWarnings?.length ? { graphWarnings: feed.graphWarnings } : {}),
     organAt: (node, upto) => {
       const lines = genLines[node];
       const ts = tsAt(upto);

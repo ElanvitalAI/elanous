@@ -26,3 +26,17 @@ test('SimKit supervisors/GOAL-IMMUNE-MISSION-HANDOFF-ACK-PROOF checks recipient 
   expect(result.receipt.scenes).toEqual(['GOAL-IMMUNE-MISSION-HANDOFF-ACK-PROOF']);
   expect(result.receipt.totals).toMatchObject({ runs: 1, pass: 1, failures: 0 });
 }, 300_000);
+
+test('IMMUNE-MISSION-HANDOFF-ACK runs its intake, acknowledgement and duplicate-board cases', async () => {
+  const parent = mkdtempSync(join(tmpdir(), 'sim-immune-handoff-sealed-'));
+  tempDirs.push(parent);
+  const result = await runSimKit({
+    ref: 'supervisors/IMMUNE-MISSION-HANDOFF-ACK', seeds: [1], engine: 'both', isolate: 'inline',
+    isolationDeps: { lockParent: parent, portFree: async () => true }, parent,
+    publish: () => null, sourceHead: null,
+  });
+  expect(result.receipt.why).toEqual([]);
+  expect(result.receipt.verdict).toBe('green');
+  expect(result.receipt.scenes).toEqual(['IMMUNE-MISSION-HANDOFF-ACK']);
+  expect(result.receipt.totals).toMatchObject({ runs: 1, pass: 1, failures: 0 });
+}, 300_000);

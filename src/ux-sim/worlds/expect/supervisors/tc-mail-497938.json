@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-497938": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-497938",
+      "reason": "The hand proof is discoverable and E4 reopens for the reported head when the scene appears or the head changes."
+    }
+  }
+}

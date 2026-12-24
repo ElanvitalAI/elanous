@@ -23,7 +23,7 @@ const cases: Record<string, { title: string; run(): Promise<{ got: unknown; want
         if (spec.topology.pattern === 'pipeline') spec.topology.stages.unshift({ name: 'look', body: 'scout' });
         spec.bodies.scout = { needs: { verbs: ['research'], level: 'L1', brain: 'fast' }, only: ['subagent'] };
         spec.placement = { spread: { minHosts: 3, minBodyKinds: 2 }, spot: 'prefer' };
-        spec.goal = 'Something else.'; spec.scope = { paths: ['.'], risk: 'low' }; spec.output = { kind: 'receipt' };
+        spec.goal = 'Something else.'; spec.scope = { paths: ['.'], risk: 'low' };
       }));
       const graph = compileUnionPipeline(r.spec);
       return { got: [r.calls, r.refused, stages(r.spec), r.spec.metadata.name, r.spec.spec.goal, r.spec.spec.scope!.paths, r.spec.spec.output, r.changes.some(c => c.startsWith('placement.spread.minHosts: 2 → 3')), graph.issues],
@@ -35,7 +35,18 @@ const cases: Record<string, { title: string; run(): Promise<{ got: unknown; want
     async run() {
       const kinds = Object.keys(loadUnionComposePolicy().templates);
       const made = await Promise.all(kinds.map(kind => compose(() => 'never asked', { ...mission, kind, vary: false })));
-      return { got: made.map(r => [r.calls, r.modelCalls, r.changes, r.spec.spec.goal]), want: kinds.map(() => [0, 0, [], mission.goal]) };
+      const source = parse(readUnionTemplate('code-pipeline'));
+      source.metadata.version = 7;
+      const versioned = await composeUnion({ ...mission, vary: false }, async () => ({ text: '' }), loadUnionComposePolicy(), () => stringify(source));
+      const invalid: boolean[] = [];
+      for (const metadata of [{ ...source.metadata, name: 'other-template' }, { ...source.metadata, version: 0 }, { ...source.metadata, version: 9007199254740992 }]) {
+        try {
+          await composeUnion({ ...mission, vary: false }, async () => ({ text: '' }), loadUnionComposePolicy(), () => stringify({ ...source, metadata }));
+          invalid.push(false);
+        } catch { invalid.push(true); }
+      }
+      return { got: [made.map(r => [r.calls, r.modelCalls, r.changes, r.spec.spec.goal]), versioned.templateVersion, versioned.spec.metadata.version, invalid],
+        want: [kinds.map(() => [0, 0, [], mission.goal]), 7, 7, [true, true, true]] };
     },
   },
   'CAPTAIN-COMPOSE-NESTED-SHAPE': {
@@ -45,7 +56,7 @@ const cases: Record<string, { title: string; run(): Promise<{ got: unknown; want
         spec.bodies = { one: spec.bodies.maker!, two: spec.bodies.checker! }; spec.topology = parse(shape);
       }))));
       const nested = await compose(edit(spec => { if (spec.topology.pattern === 'pipeline') Object.assign(spec.topology.stages[0]!, { pattern: 'map-reduce' }); }));
-      return { got: [shaped.map(r => r.refused), nested.refused.length > 0, nested.changes, nested.answer?.includes('map-reduce')], want: [UNION_SHAPES.map(() => []), true, [], true] };
+      return { got: [shaped.map(r => r.refused.length > 0), nested.refused.length > 0, nested.changes, nested.answer?.includes('map-reduce')], want: [UNION_SHAPES.map(() => true), true, [], true] };
     },
   },
   'CAPTAIN-COMPOSE-NAMES-A-HOST': {
@@ -68,7 +79,7 @@ const cases: Record<string, { title: string; run(): Promise<{ got: unknown; want
     async run() {
       const cap = loadUnionPolicy().limits.members!.cap;
       const r = await compose(edit(spec => { spec.budgets = { ...spec.budgets, members: cap * 100 }; }));
-      return { got: [r.refused, r.spec.spec.budgets.members, r.clamped], want: [[], cap, [`/spec/budgets/members: ${cap * 100} -> ${cap}`]] };
+      return { got: [r.refused.some(e => e.includes('/spec/budgets/members')), r.changes, r.clamped], want: [true, [], []] };
     },
   },
   'CAPTAIN-COMPOSE-SILENT': {

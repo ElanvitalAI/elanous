@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-SECOND-TALK-GETS-NEXT-TURN": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Two conversations of one body alternate on its one seat; another body still gets a free seat, one that leaves holds nobody, and a very long answer ends in «ask again»."
+    }
+  }
+}

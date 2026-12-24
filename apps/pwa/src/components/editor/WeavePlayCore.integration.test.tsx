@@ -55,6 +55,24 @@ describe('WEAVE-PLAY-CANVAS × WEAVE-PLAY-CORE (real door)', () => {
     } finally { await ed.unmount(); }
   }, 60_000);
 
+  test('three dragged cards inject into their nodes and render ledger details and rate', async () => {
+    const d = await daemon();
+    const ed = await mountEditor(null, d);
+    try {
+      await ed.dropChaos('chaos.cos-down', 'fetch');
+      await ed.dropChaos('chaos.trigger-tick-holder-hung', 'notify');
+      await ed.dropChaos('chaos.loop-agent-killed', 'fetch');
+      const rows = readDrillLedger(drillLedgerPath(d.root, loadChaosCatalog())).filter(r => r.phase === 'verdict');
+      expect(rows).toHaveLength(3);
+      const rendered = text(ed.el('weave.play.chaos.result'));
+      expect(rendered).toContain('Training self-heal 100%');
+      for (const row of rows) {
+        expect(rendered).toContain(`${row.weaveNode} · ${row.monkey} · ${row.verdict}`);
+        expect(rendered).toContain(`Detection: ${row.detectedBy} → Healing: ${row.healedBy} → MTTR: ${row.mttrMin} min`);
+      }
+    } finally { await ed.unmount(); }
+  }, 60_000);
+
   test('the canvas default edge count is the policy default', () => {
     const policy = parseYaml(readFileSync(join(REPO, 'graphs', 'policies', 'weave-play.yaml'), 'utf8')) as { edges: { default_count: number } };
     expect(DEFAULT_EDGE_COUNT).toBe(policy.edges.default_count);

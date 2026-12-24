@@ -10,6 +10,7 @@ import { tickTimeoutMs, TickBudgetExpired } from '../kit/tick-clock/index.js';
 // no fixed model). A candidate that throws or streams nothing is skipped for EXHAUSTED_COOLDOWN_MS (an exhausted provider);
 // when every candidate fails the last error surfaces and the agent folds to its journal ⊕ memory.
 import { debug } from '../debug/log.js';
+import { passedOverLine } from '../session-runtime/retry-policy.js';
 import { withCodexAccountOverride } from '../oauth/codex-account-override.js';
 import { liveVoiceSample, voiceStepSelect, type VoiceSample } from './role-voice-selection.js';
 export { liveVoiceSample, voiceStepSelect, voiceStepSkip } from './role-voice-selection.js';
@@ -93,6 +94,7 @@ export function liveRoleLlmDeps(claudeAcpDeps?: ClaudeAcpVoiceDeps): RoleLlmDeps
           ...(typeof opts.timeoutMs === 'number' ? { timeoutMs: opts.timeoutMs } : {}),
           ...(opts.signal instanceof AbortSignal ? { signal: opts.signal } : {}),
           ...(typeof opts.usageSite === 'string' ? { site: opts.usageSite } : {}),
+          ...(opts.usageSite === 'grid:reader' ? { noTools: true } : {}),
         }, claudeAcpDeps);
       }
       const { streamLLM } = require('../llm.js') as typeof import('../llm.js');
@@ -115,7 +117,9 @@ export function roleLlm(role: string, opts: { maxTokens?: number; site: string; 
     if (!r) return null;
     const seen = new Set<string>();
     const ladder = [r, ...(deps.fallbacks?.(role) ?? [])].filter(c => { const k = `${c.provider}/${c.model}`; if (seen.has(k)) return false; seen.add(k); return true; });
-    const live = ladder.flatMap(c => { try { const p = deps.provider(c.provider, c.model); return p ? [{ ...c, p }] : []; } catch { return []; } });
+    // With only a class code every step of the ladder is the same relay and model: it is asked once, so a refusal (credit used up) ends it.
+    let relays = 0;
+    const live = ladder.flatMap(c => { try { const p = deps.provider(c.provider, c.model); return p && !((p as { classRelay?: true }).classRelay && relays++) ? [{ ...c, p }] : []; } catch { return []; } });
     if (!live.length) return null;
     return {
       async complete(system, user, copts) {
@@ -133,6 +137,7 @@ export function roleLlm(role: string, opts: { maxTokens?: number; site: string; 
         const cap = tickTimeoutMs(opts.timeoutMs ?? Infinity);
         if (cap <= 0) throw new TickBudgetExpired();
         const deadline = Number.isFinite(cap) ? Date.now() + cap : null;
+        const passed = asked.filter(c => !fresh.includes(c)).map(c => `${c.provider}/${c.model}: parked after a failure`);
         for (const c of fresh.length ? fresh : asked) {
           const remaining = deadline ? deadline - Date.now() : null;
           if (deadline && remaining !== null && remaining <= 1_000 && last !== null) break;
@@ -140,10 +145,11 @@ export function roleLlm(role: string, opts: { maxTokens?: number; site: string; 
             const timeoutMs = tickTimeoutMs(deadline && remaining !== null ? Math.max(1_000, remaining) : 120_000);
           if (timeoutMs <= 0) throw new TickBudgetExpired();
             const text = await deps.stream([{ role: 'system', content: system }, { role: 'user', content: user }],
-              { provider: c.p, model: c.model, maxTokens: opts.maxTokens ?? 900, timeoutMs, signal: AbortSignal.timeout(timeoutMs), usageRole: 'coordinator', usageSite: opts.site });
+              { provider: c.p, model: c.model, maxTokens: opts.maxTokens ?? 900, timeoutMs, signal: AbortSignal.timeout(timeoutMs), usageRole: 'coordinator', usageSite: opts.site,
+                ...(passed.length ? { llmCallPassedOver: passedOverLine(passed) } : {}) });
             if (!text.trim()) throw new Error(`${c.provider}/${c.model}: empty stream`);
             return { text, model: `${c.provider}/${c.model}` };
-          } catch (e) { last = e; if (live.length > 1) exhausted.add(`${c.provider}/${c.model}`); }
+          } catch (e) { last = e; passed.push(`${c.provider}/${c.model}: failed ${String(e instanceof Error ? e.message : e).slice(0, 120)}`); if (live.length > 1) exhausted.add(`${c.provider}/${c.model}`); }
         }
         throw last instanceof Error ? last : new Error(String(last));
       },
@@ -160,7 +166,7 @@ export function roleLlm(role: string, opts: { maxTokens?: number; site: string; 
 export const VOICE_PAYS = ['subscription_only', 'credits'] as const;
 export type VoicePay = typeof VOICE_PAYS[number];
 export interface VoiceRoute { readonly id: string; readonly provider: string; readonly model: string; readonly pay: VoicePay | null; readonly accounts: readonly string[] }
-type RouteTable = Readonly<Record<string, { provider: string; model: string; accounts?: readonly string[] }>>;
+type RouteTable = Readonly<Record<string, { provider: string; model: string; accounts?: readonly string[]; cost?: string }>>;
 
 /** A step token: `route:<id>` or `route:<id>@<pay>` (the YAML object `{ route, pay }` normalised). */
 export function voiceStepToken(step: unknown): string | null {
@@ -190,6 +196,24 @@ export function voiceRouteChain(agentModel: string | null | undefined, steps: re
   return out;
 }
 
+/** VOICES-ON-SUBSCRIPTION — the same steps without the paid ones; a codex step with no `pay` may only use its subscription window. */
+export function subscriptionSteps(chain: readonly VoiceRoute[], routes: RouteTable): VoiceRoute[] {
+  return chain.filter(v => v.pay !== 'credits' && routes[v.id]?.cost !== 'credits')
+    .map(v => v.provider === 'openai-codex' ? { ...v, pay: 'subscription_only' as const } : v)
+    .filter((v, i, all) => all.findIndex(o => o.id === v.id && o.pay === v.pay) === i);
+}
+
+/** BASE-VOICES-ASK-THE-OTHER-ACCOUNTS — a chain left with one codex step asks the same model on every subscription account, the one with the
+ *  most room first (the live pace: lower = more room; none read = the declared account first). Longer chains keep their order. */
+export function spreadAccounts(chain: readonly VoiceRoute[], routes: RouteTable, pace: Readonly<Record<string, { readonly pace: number | null }>>): readonly VoiceRoute[] {
+  const [only] = chain;
+  if (chain.length !== 1 || only?.provider !== 'openai-codex') return chain;
+  const others = Object.entries(routes).filter(([id, r]) => id !== only.id && r.model === only.model && r.cost === 'subscription' && r.accounts?.length === 1 && !only.accounts.includes(r.accounts[0]!));
+  const room = (v: VoiceRoute): number => pace[`${v.provider}:${v.accounts[0]}`]?.pace ?? Number.POSITIVE_INFINITY;
+  return [only, ...voiceRouteChain(null, others.map(([id]) => `${id}@${only.pay}`), routes).filter(v => v.provider === only.provider)]
+    .sort((a, b) => (room(a) === room(b) ? 0 : room(a) - room(b)));
+}
+
 export interface VoiceCondition {
   /** a codex account at or above this guardian level = its subscription window is full (uses.yaml loop-voice.subscription_full_at). */
   readonly fullAt: string | null;
@@ -199,17 +223,20 @@ export interface VoiceCondition {
 export interface LoopVoicePolicy { readonly steps: readonly string[]; readonly grades: Readonly<Record<string, readonly string[]>>; readonly agents: Readonly<Record<string, string>>; readonly condition: VoiceCondition;
   readonly brainGradeOverrides?: Readonly<Record<string, string>>;
   /** uses.yaml loop-voice.failed_step_cooldown_min — a step that threw / streamed nothing is parked this long (absent = for the process). */
-  readonly failedStepCooldownMin?: number | null }
+  readonly failedStepCooldownMin?: number | null;
+  /** uses.yaml loop-voice.declared_chain_only — agent ids whose voice asks only the subscription steps of its own grade. */
+  readonly declaredChainOnly?: readonly string[] }
 const stepList = (v: unknown): string[] => (Array.isArray(v) ? v.map(voiceStepToken).filter((x): x is string => !!x) : []);
 /** Pure: uses.yaml loop-voice row → the default steps, the grades, the agent → grade table and the pay condition. */
 export function parseLoopVoice(row: unknown): LoopVoicePolicy {
-  const r = (row && typeof row === 'object' ? row : {}) as { primary?: unknown; fallback?: unknown; grades?: unknown; agents?: unknown; brain_grade_overrides?: unknown; subscription_full_at?: unknown; pay_sample_max_age_min?: unknown; failed_step_cooldown_min?: unknown };
+  const r = (row && typeof row === 'object' ? row : {}) as { primary?: unknown; fallback?: unknown; grades?: unknown; agents?: unknown; brain_grade_overrides?: unknown; subscription_full_at?: unknown; pay_sample_max_age_min?: unknown; failed_step_cooldown_min?: unknown; declared_chain_only?: unknown };
   const grades = r.grades && typeof r.grades === 'object' ? Object.fromEntries(Object.entries(r.grades as Record<string, unknown>).map(([g, v]) => [g, stepList(v)])) : {};
   const agents = r.agents && typeof r.agents === 'object' ? Object.fromEntries(Object.entries(r.agents as Record<string, unknown>).filter(([, v]) => typeof v === 'string').map(([k, v]) => [k.toLowerCase(), v as string])) : {};
   const brainGradeOverrides = r.brain_grade_overrides && typeof r.brain_grade_overrides === 'object' ? Object.fromEntries(Object.entries(r.brain_grade_overrides as Record<string, unknown>).filter(([, v]) => typeof v === 'string')) as Record<string, string> : {};
   const condition = { fullAt: typeof r.subscription_full_at === 'string' ? r.subscription_full_at : null, maxAgeMin: typeof r.pay_sample_max_age_min === 'number' ? r.pay_sample_max_age_min : null };
   const failedStepCooldownMin = typeof r.failed_step_cooldown_min === 'number' && r.failed_step_cooldown_min > 0 ? r.failed_step_cooldown_min : null;
-  return { steps: stepList([r.primary, ...(Array.isArray(r.fallback) ? r.fallback : [])]), grades, agents, brainGradeOverrides, condition, failedStepCooldownMin };
+  const declaredChainOnly = Array.isArray(r.declared_chain_only) ? r.declared_chain_only.filter((x): x is string => typeof x === 'string').map(x => x.toLowerCase()) : [];
+  return { steps: stepList([r.primary, ...(Array.isArray(r.fallback) ? r.fallback : [])]), grades, agents, brainGradeOverrides, condition, failedStepCooldownMin, declaredChainOnly };
 }
 /** The live uses.yaml loop-voice policy (empty = no pack / no row). */
 export function loopVoicePolicy(): LoopVoicePolicy {
@@ -255,6 +282,8 @@ export interface AgentVoiceDeps {
   /** LLM-SUBSCRIPTION-PACING (mix.yaml loop-voice-<grade>): the effective weights (route id → %) for the grade — null = the grade's
    *  own order. Default: the live mix.yaml row when the turn runs on live samples (no `sample` seam). */
   readonly mix?: (grade: string) => Readonly<Record<string, number>> | null;
+  /** BASE-VOICES-ASK-THE-OTHER-ACCOUNTS: pace per account id. Default: the live one when the turn runs on live samples. */
+  readonly pace?: () => Readonly<Record<string, { readonly pace: number | null }>>;
 }
 
 interface ResolvedVoiceCandidate {
@@ -281,9 +310,12 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
   const declaredModel = card.voice.model;
   const model = opts.purpose === 'brain' && declaredModel ? policy.brainGradeOverrides?.[declaredModel] ?? declaredModel : declaredModel;
   const pick = agentVoiceSteps(card.id, model, policy, worldModel);
-  const chain = voiceRouteChain(null, pick.steps, table);
+  const onSubscription = (policy.declaredChainOnly ?? []).includes(card.id.toLowerCase());
+  const named = voiceRouteChain(null, pick.steps, table);
+  const chain = onSubscription ? subscriptionSteps(named, table) : named;
   // A decision brain must never escape its declared grade through the conversational role.
-  if (!chain.length) return { llm: opts.purpose === 'brain' ? null : roleLlm(card.voice.role, opts, deps), chain, grade: pick.grade };
+  const declaredOnly = opts.purpose === 'brain' || onSubscription;
+  if (!chain.length) return { llm: declaredOnly ? null : roleLlm(card.voice.role, opts, deps), chain, grade: pick.grade };
   const levelOrder = vdeps.levelOrder ?? (require('../kit/resource-facts/llm-accounts.js') as typeof import('../kit/resource-facts/llm-accounts.js')).LEVELS;
   const llm: VoiceLlm = {
     async complete(system, user, copts) {
@@ -344,6 +376,12 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
           if (w) turnChain = mixMod.mixedOrder(chain, c => c.id, w, `${card.id}:${Math.floor(nowMs / 60_000)}`).order;
         } catch { turnChain = chain; }
       }
+      if (onSubscription) {
+        let pace: Readonly<Record<string, { readonly pace: number | null }>> = {};
+        try { pace = vdeps.pace?.() ?? (vdeps.sample ? {} : (require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js')).livePaceById(nowMs)); }
+        catch (e) { debug.log('loop-voice', 'pace-unread', { site: opts.site, error: String(e).slice(0, 120) }); }
+        turnChain = spreadAccounts(turnChain, table, pace);
+      }
       // ELAN-BRAIN-ROUTE-COOLDOWN: why each step did not answer (skip · unavailable · parked · failure) — the receipt carries it.
       const trail: string[] = [];
       for (const c of turnChain) {
@@ -351,7 +389,7 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
         if (!sel.ok) { trail.push(`${c.provider}/${c.model}: skip ${sel.skip}`); continue; }
         pushCandidate(c.provider, c.model, sel.account, c.pay);
       }
-      if (opts.purpose !== 'brain') {
+      if (!declaredOnly) {
         const role = deps.resolve(card.voice.role);
         if (role) pushCandidate(role.provider, role.model, null, null);
         for (const fb of deps.fallbacks?.(card.voice.role) ?? []) pushCandidate(fb.provider, fb.model, null, null);
@@ -390,7 +428,8 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
           if (timeoutMs <= 0) throw new TickBudgetExpired();
           const streamed = inScope(c, () => deps.stream(
             [{ role: 'system', content: system }, { role: 'user', content: user }],
-            { provider: c.p, model: c.model, maxTokens: opts.maxTokens ?? 900, timeoutMs, signal: AbortSignal.timeout(timeoutMs), usageRole: 'coordinator', usageSite: opts.site },
+            { provider: c.p, model: c.model, maxTokens: opts.maxTokens ?? 900, timeoutMs, signal: AbortSignal.timeout(timeoutMs), usageRole: 'coordinator', usageSite: opts.site,
+              ...(trail.length ? { llmCallPassedOver: passedOverLine(trail) } : {}) },
           ));
           // BD-BRAIN-BUDGET (OP 12-10 12:3x): an ACP turn (agy) that ignores its abort signal held the bottleneck doctor's brain past
           // the whole ladder budget. With a budget, the candidate loses the race at its timeout and the ladder moves on / fails soft.

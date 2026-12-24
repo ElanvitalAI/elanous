@@ -76,7 +76,7 @@ export function holdsNamed(text: string, holds: readonly Hold[]): Hold[] {
   return holds.filter(h => ids.has(h.id));
 }
 const verdictLine = (c: CellIn, v: Verdict | undefined): string =>
-  `${c.id} [${c.status}${c.owner ? ` · ${c.owner}` : ''}] ${v ? `${v.kind}: ${v.why}` : c.status === 'green' ? `green by ${c.updatedBy ?? '?'}` : 'not judged (no merged PR in evidence)'}`;
+  `${c.id} [${c.status}${c.owner ? ` · ${c.owner}` : ''}] ${v ? `${v.kind}: ${v.why}` : c.status === 'green' ? `green by ${c.updatedBy ?? '?'}` : 'not judged (no merged PR in evidence)'}${(c.body ?? '').split('\n').filter(line => line.startsWith('Repair ') && line.includes(': still open, not proof:')).map(line => `\n  ${line}`).join('')}`;
 
 export function buildVoicePrompt(input: { soulText: string; goalText: string; msg: VoiceMessage; state: VoiceState; cases: readonly Case[]; lessons: readonly { cell: string; text: string }[]; knowhow?: string; /** JUDGE-BUTLER-RIGHTS: declared rights lines (kit/agent-rights rightsPrompt) */ rights?: string; /** SITUATION-AWARE seams (default live kit/liaison) */ primer?: string; situation?: string }): { system: string; user: string } {
   const { state, msg } = input;

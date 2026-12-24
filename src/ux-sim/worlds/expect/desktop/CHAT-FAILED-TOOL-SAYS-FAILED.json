@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-FAILED-TOOL-SAYS-FAILED": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A tool that failed, was refused by the person or by a rule, or gave no answer in time is shown as failed with the reason in plain words, live and after the conversation is opened again."
+    }
+  }
+}

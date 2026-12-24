@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRIAGE-CHECKS-FOLLOW-FREE-ROOM": {
+      "expect": "green",
+      "greenSince": "2026-12-23 TRIAGE-CHECKS-FOLLOW-FREE-ROOM",
+      "reason": "Checks follow measured free room independently of repairs."
+    }
+  }
+}

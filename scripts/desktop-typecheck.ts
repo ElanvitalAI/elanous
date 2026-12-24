@@ -24,8 +24,8 @@ export function desktopDiagnostics(root: string, run: RunCompiler = compile): No
   // 0 = clean, 1 and 2 = it finished and has diagnostics. Anything else (killed, 139) stopped half way: what it printed is not the
   // whole answer, even when every line is known. A Go panic also ends with 2.
   if (status === null || ![0, 1, 2].includes(status) || /^(?:panic:|fatal error:|runtime: )/m.test(output) || (status !== 0 && !all.length)) return `compiler exit ${status}: ${output.trim().slice(-300)}`;
-  // Messages name files by absolute path; the baseline must hold on every host.
-  return all.filter((d) => d.file.startsWith('apps/desktop/')).map((d) => ({ ...d, message: d.message.replaceAll(`${root}/`, '') }));
+  // Messages name files by absolute path, which arrives here as <root>; the baseline names them from the repository.
+  return all.filter((d) => d.file.startsWith('apps/desktop/')).map((d) => ({ ...d, message: d.message.replaceAll('<root>/', '') }));
 }
 
 /** Direct dependencies of the app that are not on disk (own folder, or the root folder a hoisted install uses). */

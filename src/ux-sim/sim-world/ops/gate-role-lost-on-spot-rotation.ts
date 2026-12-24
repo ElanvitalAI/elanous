@@ -78,7 +78,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       if (retired.join(',') !== 'spot-gate-1,spot-gate-2,spot-gate-3,spot-gate-4') return simWorldFailure('rotation', `retired ${retired.join(',')}`);
       if (ledgerRow(on, 'minim5') !== null) return simWorldFailure('op-ledger-unwritten', 'minim5 must start with no OP ledger row');
       if (gateHosts(on).join(',') !== 'minim5') return simWorldFailure('yaml-only', `gate hosts before onboard: ${gateHosts(on).join(',')}`);
-      const r1 = onboardHost(on.root, 'minim5', { requester: 'guardian', reason: 'gate supply after spot rotation' }, deps(on, 'fix-on'));
+      const r1 = await onboardHost(on.root, 'minim5', { requester: 'guardian', reason: 'gate supply after spot rotation' }, deps(on, 'fix-on'));
       if (r1.outcome !== 'registered') return simWorldFailure('onboard-fix-on', JSON.stringify(r1));
       const okRow = loadOnboardLedger(on.root).filter(r => r.host === 'minim5' && r.outcome === 'registered').length;
       const v1 = verdict(on, 'minim5');
@@ -90,7 +90,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       // ── failure path · fix off → RED ──
       ctx.recorder.step('rotation-fix-off');
       const off = world(base, 'fix-off', 4, YAML);
-      const r2 = onboardHost(off.root, 'minim5', { requester: 'guardian', reason: 'gate supply after spot rotation' }, deps(off, 'fix-off'));
+      const r2 = await onboardHost(off.root, 'minim5', { requester: 'guardian', reason: 'gate supply after spot rotation' }, deps(off, 'fix-off'));
       const v2 = verdict(off, 'minim5');
       ctx.recorder.event('gate.verdict', { mode: 'fix-off', color: v2.color, ledgerRow: v2.row, gateAfter: v2.after, outcome: r2.outcome });
       if (v2.color !== 'RED' || v2.row !== 'none' || v2.after.length !== 0) return simWorldFailure('fix-off-red', `expected RED none [] · got ${v2.color} ${v2.row} [${v2.after.join(',')}]`);
@@ -98,7 +98,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       // ── failure path · onboard ledger write fails → failure result, no success record ──
       ctx.recorder.step('ledger-write-fails');
       const bad = world(base, 'write-fails', 4, YAML);
-      const r3 = onboardHost(bad.root, 'minim5', { requester: 'guardian', reason: 'gate supply after spot rotation' }, deps(bad, 'write-fails'));
+      const r3 = await onboardHost(bad.root, 'minim5', { requester: 'guardian', reason: 'gate supply after spot rotation' }, deps(bad, 'write-fails'));
       const rows3 = loadOnboardLedger(bad.root);
       ctx.recorder.event('gate.write-fail', { outcome: r3.outcome, rows: rows3.map(r => r.outcome), ready: loadReady(bad.root).minim5?.state ?? null });
       if (r3.outcome !== 'incident' || r3.step !== 'register' || !r3.reason.includes('injected: ledger append EIO')) return simWorldFailure('write-fail-result', JSON.stringify(r3));
@@ -113,7 +113,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           'arch:arm64,brain:claude,brain:codex,experiment:allowed,os:macos,role:gate,role:test|ready'],
       ] as const) {
         const w = world(base, name, spots, { minim5: [...tags] });
-        const r = onboardHost(w.root, 'minim5', { requester: 'guardian', reason: name }, deps(w, 'fix-on'));
+        const r = await onboardHost(w.root, 'minim5', { requester: 'guardian', reason: name }, deps(w, 'fix-on'));
         const v = verdict(w, 'minim5');
         const retiredN = (resourceFacts({ ledgerPath: w.ledger, policyFile: w.policy, fresh: true, now: NOW }).retiredHosts ?? []).length;
         ctx.recorder.event('gate.size', { name, spots, tags: tags.length, outcome: r.outcome, color: v.color, ledgerRow: v.row, retired: retiredN });
@@ -126,7 +126,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const both = await Promise.all(['minim5', 'minih'].map(h => onboardHostAsync(cc.root, h, { requester: 'guardian', reason: 'concurrent' },
         { actuate: fakeActuateAsync, now: NOW, smokePr: '', spot: false, registryLedgerPath: cc.ledger, policyFile: cc.policy })));
       resetResourceFactsCache(); // restart: a new process reads the ledger again
-      const again = onboardHost(cc.root, 'minim5', { requester: 'guardian', reason: 'restart' }, deps(cc, 'fix-on'));
+      const again = await onboardHost(cc.root, 'minim5', { requester: 'guardian', reason: 'restart' }, deps(cc, 'fix-on'));
       const regs = loadOnboardLedger(cc.root).filter(r => r.outcome === 'registered').map(r => r.host).sort();
       const gates = gateHosts(cc).sort();
       const rows = ['minim5', 'minih'].map(h => { const r = ledgerRow(cc, h); return r ? `${r.tags.join(',')}|${r.health}` : 'none'; });

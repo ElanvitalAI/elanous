@@ -86,7 +86,12 @@ export function createShardCarry(o: {
     record(kind, main, commit, cars, r, now) {
       let p: NoSpinPolicy['carry'];
       try { p = o.policy(); } catch { return; }
-      if (!p.kinds[kind] || !p.verdicts.includes(r.verdict) || cars.some((c) => c.files === null)) return;
+      if (!p.kinds[kind] || cars.some((c) => c.files === null)) return;
+      if (!p.verdicts.includes(r.verdict)) {
+        // Only finished measurements supersede a verdict; infrastructure failures are unmeasured.
+        if (r.verdict === 'red' || r.verdict === 'green') { book = book.filter((row) => row.kind !== kind || !sameCars(row, cars)); save(); }
+        return;
+      }
       book.push({ kind, verdict: r.verdict, detail: r.detail.slice(0, 200), main, commit, at: now, cars: cars.map((c) => ({ pr: c.pr, head: c.head, files: [...(c.files ?? [])] })) });
       if (book.length > p.bookMax) book = book.slice(-p.bookMax);
       save();

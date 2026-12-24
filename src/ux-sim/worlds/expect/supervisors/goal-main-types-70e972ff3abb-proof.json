@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-70E972FF3ABB-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-TYPES-70E972FF3ABB",
+      "reason": "The real judge tick runs and its scene has no type errors."
+    }
+  }
+}

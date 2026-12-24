@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/MAIN-RECEIPT-BOUNDED-READS": {
+      "expect": "green",
+      "reason": "C1/C2/E1/U1: a real two-commit PR with 30 and 300 later commits (three touching its files) passes submit, two real Bun workloads, publishPregate, readPregateReceipt, collectPrFacts and judgeCell. Read counts are equal; removed and reverted product parts retain their exact refusal reasons.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

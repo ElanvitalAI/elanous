@@ -1,9 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Measurement } from './assessment.js';
-
-type Sealed = Measurement & { readonly seal: string };
 
 // JSON round-trip gives the same treatment of undefined and array entries as the stored line.
 function canonical(value: unknown): string {
@@ -13,8 +10,8 @@ function canonical(value: unknown): string {
       : v;
   return JSON.stringify(sort(JSON.parse(JSON.stringify(value))));
 }
-function digest(key: Buffer, record: Measurement): Buffer {
-  const { seal: _seal, ...body } = record as Measurement & { seal?: unknown };
+function digest(key: Buffer, record: object): Buffer {
+  const { seal: _seal, ...body } = record as { seal?: unknown };
   return createHmac('sha256', key).update(canonical(body)).digest();
 }
 function keyAt(root: string): Buffer | null {
@@ -45,18 +42,18 @@ function ensureKey(root: string): Buffer {
   return key;
 }
 
-export function sealRecord(stateRoot: string, record: Measurement): Sealed {
+export function sealRecord<T extends object>(stateRoot: string, record: T): T & { readonly seal: string } {
   return { ...record, seal: digest(ensureKey(stateRoot), record).toString('hex') };
 }
 
-export function sealedOnly(stateRoot: string, records: readonly Measurement[]): { records: Sealed[]; unsealed: number } {
+export function sealedOnly<T extends object>(stateRoot: string, records: readonly T[]): { records: (T & { readonly seal: string })[]; unsealed: number } {
   const key = keyAt(stateRoot);
-  const accepted: Sealed[] = [];
+  const accepted: (T & { readonly seal: string })[] = [];
   for (const record of records) {
-    const seal = (record as Measurement & { seal?: unknown })?.seal;
+    const seal = (record as T & { seal?: unknown })?.seal;
     if (!key || typeof seal !== 'string' || !/^[0-9a-f]{64}$/u.test(seal)) continue;
     const actual = Buffer.from(seal, 'hex');
-    if (timingSafeEqual(actual, digest(key, record))) accepted.push(record as Sealed);
+    if (timingSafeEqual(actual, digest(key, record))) accepted.push(record as T & { readonly seal: string });
   }
   return { records: accepted, unsealed: records.length - accepted.length };
 }

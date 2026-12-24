@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-60066D4BBF8A42A7911B": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "FU-MAIN-60066D4BBF8A42A7911B: failure A71AE16BF9C745BCF4D2 resolves to the ops-ledger one-turn scenario test; the real MsgPost path refuses the old OP→TC ack (no-act-door) and posts it as info mail, which the test now sends; the ticket id stays pinned on re-placement."
+    }
+  }
+}

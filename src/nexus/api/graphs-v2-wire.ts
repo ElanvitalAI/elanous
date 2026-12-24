@@ -22,7 +22,7 @@ export interface GraphImportDropResponse {
 export interface GraphV2Client {
   listGraphsV2(): Promise<{ graphs: Array<{ id: string; hash: string }> }>;
   getGraphV2(id: string): Promise<GraphV2Version>;
-  getGraphV2History(id: string): Promise<{ id: string; rows: GraphV2HistoryRow[] }>;
+  getGraphV2History(id: string): Promise<{ id: string; rows: GraphV2HistoryRow[]; undo?: boolean }>;
   applyGraphV2(id: string, body: { baseYaml: string; nextYaml: string; why?: string }): Promise<GraphV2ApplyResponse>;
   rollbackGraphV2(id: string, body: { toHash?: string; row?: number; why?: string }): Promise<{ ok: true; changed: boolean; hash: string; yaml: string }>;
   importGraphDrop(file: { name: string; text: string }): Promise<GraphImportDropResponse>;

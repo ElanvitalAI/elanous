@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-CAUSE-READS-OLD-LANDINGS": {
+      "expect": "green",
+      "reason": "The shipped stage table names the saved review and the scene on main for old landings.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -101,7 +101,7 @@ export function createQaRetroBody(env: BodyEnv, deps: QaRetroDeps = liveQaRetroD
       const l = deps.ledger(since, end.getTime()); const lands = deps.lands(since, end.getTime());
       const k = kpiOf(l, lands, 0);
       kpi = k.questionsPerLand;
-      facts = [`지난 ${r.windowH}h 질문 ${k.questions} · 착지 ${lands ?? '모름'} · 질문/착지 ${k.questionsPerLand ?? '모름'} · 출처 ${l.sources.map(s => `${s.source} ${s.rows}${s.error ? '!' : ''}`).join(' ')}`];
+      facts = [`지난 ${r.windowH}h 질문 ${k.questions} · ✋ 질문 ${k.handQuestions ?? '모름'} · 착지 ${lands ?? '모름'} · 질문/착지 ${k.questionsPerLand ?? '모름'} · 출처 ${l.sources.map(s => `${s.source} ${s.rows}${s.error ? '!' : ''}`).join(' ')}`];
     } catch (e) { facts = [`원장 읽기 실패 → 모름 (${(e instanceof Error ? e.message : String(e)).slice(0, 100)})`]; }
     const subjects: Subject[] = [
       ...(due.retro ? [{ id: slotName(due.retro), kind: 'retro-due', summary: `${slotName(due.retro)} 회고 없음 — ${r.windowH}h 창 차례` }] : []),

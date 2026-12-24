@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-46690-PROOF": {
+      "expect": "green",
+      "reason": "Real commit entry point reaches the Windows Git spawn boundary and preserves failures.",
+      "greenSince": "WIN-GIT-WORKTREE-SCENE"
+    }
+  }
+}

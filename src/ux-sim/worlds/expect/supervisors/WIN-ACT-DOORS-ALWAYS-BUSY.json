@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WIN-ACT-DOORS-ALWAYS-BUSY": {
+      "expect": "green",
+      "reason": "The act door excludes competing callers and recovers after kernel handle closure, including across real processes.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

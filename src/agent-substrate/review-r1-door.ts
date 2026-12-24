@@ -36,7 +36,7 @@ export function diffSize(diff: string | undefined, files: number): { files: numb
   return { files, lines };
 }
 
-export interface R1CapState { readonly open: number; readonly r1Head: string; readonly lateWarningHead?: string; readonly openCores: readonly string[] }
+export interface R1CapState { readonly open: number; readonly r1Head: string; readonly lateWarningHead?: string; readonly passHead?: string; readonly openCores: readonly string[] }
 
 /** Past the round cap: the PR's r1 cores still open after its latest saved round · null = no r1 evaluation (old cap release). */
 export function r1CapState(pr: string, root: string, owner: string, pol: R1DoorPolicies | null = loadR1DoorPolicies()): R1CapState | null {
@@ -47,6 +47,7 @@ export function r1CapState(pr: string, root: string, owner: string, pol: R1DoorP
   const open = openR1Core(rows, found, pol.same);
   const latest = rows.at(-1);
   return { open: open.length, r1Head: found.row.head, openCores: open,
+    ...(latest && !open.length && String(latest.row.verdict).toLowerCase() === 'pass' ? { passHead: latest.head } : {}),
     ...(latest && !open.length && isLateFindingConfirmation(latest.row) ? { lateWarningHead: latest.head } : {}) };
 }
 

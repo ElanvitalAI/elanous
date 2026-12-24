@@ -16,20 +16,21 @@ export function authorSource(stdout: string) {
 }
 
 /** REVIEW-AUTHORS-REST-FALLBACK: a spent GraphQL quota is not an unknown author. 12-22 14:27–14:57: `pr view` failed for every caller, so
- *  all 13 loop reviews ended before they started while the REST quota was almost untouched. Both reads fail → null (no guess). */
+ *  all 13 loop reviews ended before they started while the REST quota was almost untouched. REVIEW-READS-REST-FIRST: REST is asked first, so
+ *  a review does not spend the shared GraphQL quota (spent again 12-24 01h). Both reads fail → null (no guess). */
 export function readAuthorSource(pr: number, run: (args: string[]) => { readonly ok: boolean; readonly stdout?: unknown }): ReturnType<typeof authorSource> | null {
   const read = (args: string[]): string | null => { const r = run(args); return r.ok ? String(r.stdout ?? '') : null; };
-  const view = read(['pr', 'view', String(pr), '--json', authorFields]);
-  if (view !== null) { try { return authorSource(view); } catch { return null; } }
   const pull = read(['api', `repos/{owner}/{repo}/pulls/${pr}`]);
   const commits = pull === null ? null : read(['api', `repos/{owner}/{repo}/pulls/${pr}/commits?per_page=100`]);
-  if (pull === null || commits === null) return null;
-  try {
+  if (pull !== null && commits !== null) try {
     const p = JSON.parse(pull) as { title?: string; body?: string | null; head: { ref: string; sha: string } };
     const rows = JSON.parse(commits) as Array<{ commit: { message: string } }>;
     return authorSource(JSON.stringify({ headRefName: p.head.ref, headRefOid: p.head.sha, title: p.title ?? '', body: p.body ?? '',
       commits: rows.map(c => ({ messageHeadline: c.commit.message, messageBody: '' })) }));
   } catch { return null; }
+  const view = read(['pr', 'view', String(pr), '--json', authorFields]);
+  if (view === null) return null;
+  try { return authorSource(view); } catch { return null; }
 }
 
 /** Closed assignments still identify authors after the worker has returned the cell.

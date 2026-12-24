@@ -2,9 +2,8 @@
 // terminal — the caller actor (seat · env · a person at the terminal) and the OP terminal approval — then runs the graph and
 // prints the same summary and table from the wave ledger. No new flags: the rail (scripts/rail-update-register.sh) and the
 // release traffic graph call the same `els update-all`, so every caller goes through the same graph.
-import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { terminalOf } from '../kit/stage-ledger/rail.js';
 import { liveActor, liveRailIo } from '../kit/stage-ledger/rail-live.js';
@@ -44,7 +43,7 @@ export async function launchUpdateAllGraph(o: {
     approved, expectedDesired: o.approvedTarget ?? null };
   const state = await o.runGraph(UPDATE_ALL_GRAPH_PATH, { input, quiet: true });
   // The caller-actor step is the graph's entry node (graphs/triggers/els-update-all.yaml entry_node) — read, not hardcoded.
-  const entryNode = (parseYaml(readFileSync(UPDATE_ALL_GRAPH_PATH, 'utf8')) as { entry_node?: unknown } | null)?.entry_node;
+  const entryNode = (readGraphFile(UPDATE_ALL_GRAPH_PATH) as { entry_node?: unknown } | null)?.entry_node;
   const actorNode = typeof entryNode === 'string' ? state.nodes.find(node => node.nodeId === entryNode) : undefined;
   const actorOutcome = actorNode ? parseOutcome(actorNode.output) : null;
   return renderUpdateAllWave(fileWaveIo(elanousStateRoot()).read(), actorOutcome, process.cwd());

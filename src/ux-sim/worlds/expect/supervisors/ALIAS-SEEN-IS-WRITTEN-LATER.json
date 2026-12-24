@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ALIAS-SEEN-IS-WRITTEN-LATER": {
+      "expect": "green",
+      "greenSince": "2026-12-24 GUARDIAN-MAIL-ALIAS-REPLY",
+      "reason": "The next tick repairs the original protected alias receipt without another reply."
+    }
+  }
+}

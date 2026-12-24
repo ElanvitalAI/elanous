@@ -59,8 +59,12 @@ describe('SIM-FEDERATION-DAY', () => {
     const before = runPullWaitingCase('before', 1);
     const after = runPullWaitingCase('after', 1);
     expect([before.idleWithWorkHandMin, before.claims, before.coordinatorCellClaims, before.stewardWakes]).toEqual([1920, 0, 0, 45]);
-    expect([after.idleWithWorkHandMin, after.workNextCalls, after.claims, after.coordinatorCellClaims, after.stewardWakes, after.takeWorkNextNudges]).toEqual([1920, 0, 0, 0, 0, 0]);
+    expect([after.idleWithWorkHandMin, after.workNextCalls, after.claims, after.coordinatorCellClaims, after.stewardWakes, after.takeWorkNextNudges]).toEqual([120, 32, 32, 28, 0, 0]);
     expect([before.doubleClaims, after.doubleClaims]).toEqual([0, 0]);
-    expect([before.cellsGreen, after.cellsGreen]).toEqual([32, 32]);
+    expect([before.cellsGreen, after.cellsGreen]).toEqual([32, 45]);
+    expect(after.claims).toBeGreaterThan(0); // Source: #50567 — free hands must claim work.
+    expect(after.coordinatorCellClaims).toBeGreaterThan(0); // Source: #50567 — include coordinator-held work.
+    expect(after.idleWithWorkHandMin).toBeLessThan(before.idleWithWorkHandMin / 2); // Source: #50567 — at least half less idle makes the improvement clear.
+    expect(after.cellsGreen).toBeGreaterThan(before.cellsGreen);
   });
 });

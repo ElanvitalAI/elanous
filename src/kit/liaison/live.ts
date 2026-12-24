@@ -187,7 +187,7 @@ export function writeSituation(
     } catch { /* unread → unmeasured */ }
     const s = { ...watchNumbers(stateRoot, nowMs), opsInstallLagMin: installLag(nowMs), readyToClaimPerH,
       pickablePerIdle: supply?.pickablePerIdle ?? null, pickableGoals: supply?.pickableGoals ?? null, pickableIdle: supply?.idleBodies ?? null,
-      pickableWhy: supply?.pickableWhy ?? null, pickableFloor: supply?.pickableFloor ?? null, blockResolveP50Min, fleetGoalsDonePerHour, fleetGoalsToPrRatio, ...deskKpi, ...inventory, prescriptionConsumeP50Min: readPrescriptionLatency(stateRoot, nowMs),
+      pickableWhy: supply?.pickableWhy ?? null, pickableFloor: supply?.pickableFloor ?? null, blockResolveP50Min, fleetGoalsDonePerHour, fleetGoalsToPrRatio, ...deskKpi, ...inventory, prescriptionConsumeP50Min: readPrescriptionLatency(stateRoot, nowMs)?.p50Min ?? null,
       ...situationFrom(tp, { openBlocks, judgeWaitMin, openIncidents, reviewWaiting, reviewSlots }), lastInstall, reviewQueue, reviewWaitingOverSlots, reviewDeadRows, ...pipe,
       handSwitch, handSwitchP50: handSwitch?.p50Min ?? null, repairLane, hqStandby, maintenance, ...res, ...(aExecutionKpi !== undefined ? { aExecutionKpi } : {}) };
     mkdirSync(dir, { recursive: true });

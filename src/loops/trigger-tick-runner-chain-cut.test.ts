@@ -42,13 +42,18 @@ test('TRIGGER-TICK-RUNNER-CHAIN-CUT: a real idle CLI tick leaves the graph runne
       env: { HOME: root, NODE_ENV: 'production', ELANOUS_FAST_ROUTER: '1' },
     });
     expect({ code: result.exitCode, stderr: result.stderr }).toMatchObject({ code: 0 });
-    expect(JSON.parse(result.stdout)).toMatchObject({ events: [] });
+    // TRIGGER-LAUNCH-CAP (#45212): even an idle tick emits its one capacity observation, not a launch.
+    const idleEvents = [{ graphId: 'launch-cap', event: 'launch-cap', detail: expect.stringContaining('started 0') }];
+    expect(JSON.parse(result.stdout)).toMatchObject({ events: idleEvents });
     const startup: TickStartup = JSON.parse(readFileSync(report, 'utf8'));
     expect(startup).toMatchObject({ runnerLoaded: false, registryLoadsRunner: false });
     // Source: the board targets roughly 120 project modules, with headroom for CLI bootstrap changes.
     expect(startup.productModules).toBeLessThanOrEqual(150);
     const log = readFileSync(join(root, 'loop-logs', 'elanous-loop-graph-trigger-tick.log'), 'utf8');
-    expect(JSON.parse(log)).toMatchObject({ events: [] });
+    const records = log.trim().split('\n').map(line => JSON.parse(line));
+    expect(records.filter(record => Array.isArray(record.events))).toEqual([
+      expect.objectContaining({ events: idleEvents }),
+    ]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

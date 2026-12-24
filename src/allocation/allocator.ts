@@ -75,7 +75,7 @@ function decideLlm(req: AllocRequest & { resource: Extract<AllocResource, { type
     }
     next = policy.providers[p]?.stepDownTo;
   }
-  if (urgent) return { status: 'granted', mode: 'override', resource: req.resource, reason: `${req.purpose.kind} 은 멈추지 않는다 — ${block.reason}`, alerts: [...alerts, block.reason] };
+  if (urgent && curveFactorFor(first, providerUsedPct(snap, first)) > 0) return { status: 'granted', mode: 'override', resource: req.resource, reason: `${req.purpose.kind} 은 멈추지 않는다 — ${block.reason}`, alerts: [...alerts, block.reason] };
   const resets = parseResetsIn(providerResetsIn(snap, first));
   const conf: AllocBudgetPolicy['providers'][string] = policy.providers[first] ?? {};
   const eta = resets !== undefined ? new Date(now.getTime() + resets)

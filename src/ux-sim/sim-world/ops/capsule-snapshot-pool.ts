@@ -10,8 +10,10 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   mkdirSync,
+  lstatSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -23,7 +25,7 @@ import { invalidateOpsValues } from '../../../kit/ops-values/reader.js';
 import { OpsValueStore } from '../../../kit/ops-values/store.js';
 import { acquireLiveSnapshot } from '../../../worker/capsule-snapshot-live.js';
 import { capsuleWorkspaceRows, createSnapshotPool, snapshotInventory } from '../../../worker/capsule-snapshot-pool.js';
-import type { CapsuleSnapshotSource } from '../../../worker/capsule-snapshot-posix.js';
+import { snapshotFs, type CapsuleSnapshotSource } from '../../../worker/capsule-snapshot-posix.js';
 import type { SimWorldScenario } from '../types.js';
 
 const SHA_A = 'a'.repeat(40);
@@ -80,7 +82,13 @@ function fakeSource(
 if (import.meta.main) {
   const targetState = process.argv[2]!;
   const targetSha = process.argv[3]!;
-  await createSnapshotPool(fakeSource(targetState, { preempt: true }), 'crashed-writer', targetState).acquireSnapshot(targetSha);
+  if (process.argv[4] === 'live-preempt') {
+    await acquireLiveSnapshot(process.argv[5]!, targetSha, 'live-preempt', targetState);
+  } else if (process.argv[4] === 'build') {
+    await createSnapshotPool(fakeSource(targetState), 'traced-writer', targetState).acquireSnapshot(targetSha);
+  } else {
+    await createSnapshotPool(fakeSource(targetState, { preempt: true }), 'crashed-writer', targetState).acquireSnapshot(targetSha);
+  }
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
@@ -102,7 +110,42 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       );
 
       const concurrent = await Promise.all(Array.from({ length: 8 }, () => pool1().acquireSnapshot(SHA_A)));
+      // E1: compare physical snapshot bytes against eight independent cold builds.
+      const poolRoot = join(state1, 'capsule-ws');
+      const freshLeases = [];
+      let freshBytes = 0;
+      let freshSnapshotBytes = 0;
+      for (let i = 0; i < 8; i++) {
+        const freshState = join(base, `fresh-${i}`);
+        mkdirSync(freshState, { recursive: true });
+        freshLeases.push(await createSnapshotPool(fakeSource(freshState, { lockForSha: () => 'lock-v1' }), `fresh-${i}`, freshState).acquireSnapshot(SHA_A));
+        freshBytes += snapshotFs.bytes(join(freshState, 'capsule-ws'));
+        freshSnapshotBytes += snapshotFs.bytes(join(freshState, 'capsule-ws', 'snap', SHA_A));
+      }
+      const snapRoot = join(poolRoot, 'snap');
+      const sharedSnapshotBytes = readdirSync(snapRoot).reduce((sum, name) => sum + snapshotFs.bytes(join(snapRoot, name)), 0);
+      // Also measure the named alternative: eight real independent Git checkouts,
+      // with the same external dependency-install fixture used by the pool.
+      const baselineRepo = join(base, 'baseline-repo');
+      mkdirSync(baselineRepo, { recursive: true });
+      const baselineSource = fakeSource(base, { lockForSha: () => 'lock-v1' });
+      await baselineSource.exportPinned(SHA_A, baselineRepo);
+      const gitBaseline = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, stdio: 'pipe' });
+      gitBaseline(baselineRepo, ['init', '-q']);
+      gitBaseline(baselineRepo, ['add', '.']);
+      gitBaseline(baselineRepo, ['-c', 'user.name=Sim', '-c', 'user.email=sim@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline']);
+      let checkoutBytes = 0;
+      for (let i = 0; i < 8; i++) {
+        const checkout = join(base, `checkout-${i}`);
+        gitBaseline(base, ['clone', '--quiet', '--no-local', baselineRepo, checkout]);
+        await baselineSource.installDependencies(checkout);
+        checkoutBytes += snapshotFs.bytes(checkout);
+      }
+      assertTrue(sharedSnapshotBytes < freshSnapshotBytes && snapshotFs.bytes(poolRoot) < freshBytes && snapshotFs.bytes(poolRoot) < checkoutBytes, 'E1: shared snapshot and pool must consume less disk than eight fresh per-capsule builds and checkouts');
+      await Promise.all(freshLeases.map(lease => lease.release()));
       assertTrue(lineCount(join(state1, 'builds.log')) === 1, 'concurrent 8 requests must build SHA_A exactly once');
+      const invAfter8 = snapshotInventory(state1, SHA_HEAD, SHA_CUT);
+      assertTrue(invAfter8.rows.filter(r => r.snapshot_sha === SHA_A && r.state === 'active').length === 8 && invAfter8.snapshots.find(s => s.sha === SHA_A)?.refs === 8, 'E2: eight concurrent requests must create exactly eight active references before reuse');
       assertTrue(lineCount(join(state1, 'installs.log')) === 1, 'concurrent 8 requests must install deps once');
       assertTrue(new Set(concurrent.map(r => r.dir)).size === 1, 'all 8 leases must point to one shared tree dir');
       assertTrue((statSync(join(concurrent[0]!.dir, 'source.txt')).mode & 0o222) === 0, 'snapshot file must be read-only');
@@ -113,6 +156,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       // Snapshot entries contain only READY + tree (no side counter files)
       const snapEntries = readdirSync(join(state1, 'capsule-ws', 'snap', SHA_A)).sort();
       assertTrue(JSON.stringify(snapEntries) === JSON.stringify(['READY', 'tree']), `unexpected side files in snap dir: ${snapEntries.join(',')}`);
+
+      // C2: inspect every pool entry, not just the snapshot directory. Fixture payload
+      // names are known inputs; row filenames must correspond to the product ledger.
+      const paths = (dir: string, prefix = ''): string[] => readdirSync(dir).flatMap(name => {
+        const rel = prefix ? `${prefix}/${name}` : name;
+        const full = join(dir, name);
+        return [rel, ...(lstatSync(full).isDirectory() ? paths(full, rel) : [])];
+      });
+      const hash1 = createHash('sha256').update('lock-v1').digest('hex');
+      const allowed = new Set([
+        'pool.lock', 'rows', 'snap', `snap/${SHA_A}`, `snap/${SHA_A}/READY`, `snap/${SHA_A}/tree`,
+        `snap/${SHA_A}/tree/bun.lock`, `snap/${SHA_A}/tree/source.txt`, `snap/${SHA_A}/tree/node_modules`,
+        'deps', `deps/${hash1}`, `deps/${hash1}/READY`, `deps/${hash1}/node_modules`,
+        `deps/${hash1}/node_modules/fixture-pkg`, `deps/${hash1}/node_modules/fixture-pkg/index.js`,
+        ...invAfter8.rows.map(row => `rows/${row.id}.json`),
+      ]);
+      const unexpected = paths(poolRoot).filter(path => !allowed.has(path));
+      assertTrue(unexpected.length === 0, `C2: unexpected pool entries may be side counters: ${unexpected.join(',')}`);
 
       // Repeat acquire reuses existing snapshot
       const repeat = await pool1().acquireSnapshot(SHA_A);
@@ -167,6 +228,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assertTrue(!existsSync(join(state2, 'capsule-ws', 'snap', SHA_A)), 'evictable zero-ref snapshot directory must be removed');
       assertTrue(lineCount(join(state2, 'builds.log')) === 4, 'reconcile must not rebuild surviving warm snapshots');
 
+      // E4: main moves from SHA_A to SHA_HEAD while three leases still hold the old head.
+      const stateMove = join(base, 'state-moving-head');
+      mkdirSync(stateMove, { recursive: true });
+      const movingPool = createSnapshotPool(fakeSource(stateMove), 'sim-moving-head', stateMove);
+      const oldHeadLeases = await Promise.all(Array.from({ length: 3 }, () => movingPool.acquireSnapshot(SHA_A)));
+      await movingPool.reconcile(SHA_A, SHA_CUT, []);
+      assertTrue(snapshotInventory(stateMove, SHA_A, SHA_CUT).snapshots.find(s => s.sha === SHA_A)?.refs === 3, 'E4: old main must have three active leases before moving');
+      await movingPool.reconcile(SHA_HEAD, SHA_CUT, []);
+      const moved = snapshotInventory(stateMove, SHA_HEAD, SHA_CUT).snapshots;
+      assertTrue(moved.find(s => s.sha === SHA_A)?.refs === 3 && moved.find(s => s.sha === SHA_A)?.evictable === false && moved.find(s => s.sha === SHA_HEAD)?.ready === true, 'E4: moving main must retain three-reference old head and prewarm new head');
+      await Promise.all(oldHeadLeases.map(lease => lease.release()));
+      assertTrue(snapshotInventory(stateMove, SHA_HEAD, SHA_CUT).snapshots.find(s => s.sha === SHA_A)?.evictable === true, 'E4: old head must become evictable after all three releases');
+      await movingPool.reconcile(SHA_HEAD, SHA_CUT, []);
+      assertTrue(!snapshotInventory(stateMove).snapshots.some(s => s.sha === SHA_A), 'E4: old head must be evicted after its last release');
+
       // Disk budget enforcement during pre-warm
       ctx.recorder.step('prewarm-disk-budget');
       const stateBudget = join(base, 'state-budget');
@@ -203,6 +279,28 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assertTrue(readFileSync(join(recovered.dir, 'source.txt'), 'utf8') === SHA_A, 'recovered snapshot must serve valid pinned content');
       await recovered.release();
 
+      // C3: interrupt actual kernel operations, not an emulated snapshot filesystem.
+      // Warm dependencies first, so the first rename is the new snapshot's READY
+      // publication and the first chmod is the new snapshot tree's sealing.
+      for (const point of ['rename', 'chmod'] as const) {
+        const tracedState = join(base, `state-interrupt-${point}`);
+        mkdirSync(tracedState, { recursive: true });
+        const tracedPool = createSnapshotPool(fakeSource(tracedState), 'trace-setup', tracedState);
+        const setup = await tracedPool.acquireSnapshot(SHA_A);
+        await setup.release();
+        const traced = Bun.spawn(['strace', '-qq', '-e', `trace=${point}`, '-e', `inject=${point}:signal=SIGKILL:when=1`,
+          process.execPath, import.meta.path, tracedState, SHA_B, 'build'], { stdout: 'pipe', stderr: 'pipe' });
+        assertTrue(await traced.exited !== 0, `C3: writer must be interrupted at ${point}`);
+        const interruptedDir = join(tracedState, 'capsule-ws', 'snap', SHA_B);
+        assertTrue(existsSync(join(interruptedDir, 'tree', 'source.txt')) && !existsSync(join(interruptedDir, 'READY')) && !capsuleWorkspaceRows(tracedState).some(r => r.snapshot_sha === SHA_B && r.state === 'active'), `C3: ${point} interruption must not publish or lease a partial tree`);
+        if (point === 'rename') {
+          assertTrue((statSync(join(interruptedDir, 'tree', 'source.txt')).mode & 0o222) === 0 && readdirSync(interruptedDir).some(name => /^READY\.\d+\.tmp$/.test(name)), 'C3: READY publication must rename a temporary marker only after sealing the tree');
+        }
+        const repaired = await tracedPool.acquireSnapshot(SHA_B);
+        assertTrue(readFileSync(join(repaired.dir, 'source.txt'), 'utf8') === SHA_B && lineCount(join(tracedState, 'builds.log')) === 3, `C3: ${point} interrupted tree must be rebuilt`);
+        await repaired.release();
+      }
+
       // 4. Real git repository + live port (`acquireLiveSnapshot`) in universeRoot
       ctx.recorder.step('live-git-port');
       const repoDir = join(base, 'live-repo');
@@ -229,6 +327,30 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assertTrue(snapshotInventory(stateLive).snapshots.find(s => s.sha === headSha)?.refs === 1, 'live lease must register 1 active ledger row');
       await liveLease.release();
       assertTrue(snapshotInventory(stateLive).snapshots.find(s => s.sha === headSha)?.refs === 0, 'releasing live lease must drop refcount to 0');
+
+      // U1: use the shipped live entry, not the fake-source pool, for all eight requests.
+      const stateLiveEight = join(base, 'state-live-eight');
+      const liveEight = await Promise.all(Array.from({ length: 8 }, (_, i) =>
+        acquireLiveSnapshot(repoDir, headSha, `live-eight-${i}`, stateLiveEight)));
+      const liveRows = capsuleWorkspaceRows(stateLiveEight).filter(r => r.verb === 'acquire' && r.state === 'active');
+      assertTrue(liveRows.length === 8 && liveRows.filter(r => r.snapshotHit === false).length === 1 && liveRows.filter(r => r.snapshotHit === true).length === 7 && new Set(liveEight.map(lease => lease.root)).size === 1 && liveEight.every(lease => readFileSync(join(lease.root, 'source.txt'), 'utf8') === 'committed-tree'), 'U1: eight live entry requests must share one actual build and eight ledger leases, not a shadow path');
+      await Promise.all(liveEight.map(lease => lease.release()));
+
+      // Kill the actual live writer from its external tar process after export, before install/seal.
+      const stateLiveCrash = join(base, 'state-live-crash');
+      const binDir = join(base, 'preempt-bin');
+      mkdirSync(binDir, { recursive: true });
+      const tarWrapper = join(binDir, 'tar');
+      writeFileSync(tarWrapper, '#!/bin/sh\n/usr/bin/tar "$@" || exit $?\nkill -KILL "$PPID"\n');
+      chmodSync(tarWrapper, 0o755);
+      const liveChild = Bun.spawn([process.execPath, import.meta.path, stateLiveCrash, headSha, 'live-preempt', repoDir], {
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` }, stdout: 'pipe', stderr: 'pipe',
+      });
+      assertTrue(await liveChild.exited !== 0, 'U1: live writer must be preempted during build');
+      assertTrue(existsSync(join(stateLiveCrash, 'capsule-ws', 'snap', headSha, 'tree', 'source.txt')) && !existsSync(join(stateLiveCrash, 'capsule-ws', 'snap', headSha, 'READY')) && capsuleWorkspaceRows(stateLiveCrash).every(r => r.state !== 'active'), 'U1: preempted live build must leave no READY or active lease');
+      const liveRecovered = await acquireLiveSnapshot(repoDir, headSha, 'live-recovery', stateLiveCrash);
+      assertTrue(readFileSync(join(liveRecovered.root, 'source.txt'), 'utf8') === 'committed-tree' && capsuleWorkspaceRows(stateLiveCrash).some(r => r.owner === 'live-recovery' && r.snapshotHit === false && r.state === 'active'), 'U1: live entry must rebuild the interrupted tree, not serve a shadow result');
+      await liveRecovered.release();
 
       ctx.recorder.event('simkit.metric', {
         tasks: 4,

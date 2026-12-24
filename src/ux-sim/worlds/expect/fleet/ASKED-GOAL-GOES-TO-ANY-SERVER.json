@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ASKED-GOAL-GOES-TO-ANY-SERVER": {
+      "expect": "green",
+      "greenSince": "2026-12-24 ASKED-GOAL-GOES-TO-ANY-SERVER",
+      "reason": "A goal asked for by hand starts on whichever server has room, spots included; a server that is gone or refuses once does not end it."
+    }
+  }
+}

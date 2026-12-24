@@ -25,9 +25,9 @@ test('the manual is exactly the generated section and kind selection is strict',
 
 const good = {
   epoch: '1', tailnet: 'ok', git: 'git', node: 'v' + policy.nodeMinMajor + '.0', bun: '1', repo: '/r', native: 'ok',
-  disk_free_kb: '209715200', mem_total_kb: '67108864', root_free_kb: String(policy.minFreeGb * 1048576),
+  disk_free_kb: '209715200', mem_total_kb: '67108864', root_free_kb: '209715200',
   data_disk: 'ok', tailnet_name: 'ok', gate_runtime: 'ok', gate_mirror: 'ok', pty_spawn: 'ok', remote_peer: 'ok',
-  work_tree: 'true', git_name: 'sim', git_email: 'sim@example.invalid', gh: 'ok', codex: 'ok', brain_login: 'ok',
+  work_tree: 'true', origin_url: 'https://example.invalid/repo.git', git_name: 'sim', git_email: 'sim@example.invalid', gh: 'ok', codex: 'ok', brain_login: 'ok',
   gh_auth: 'ok', pod_host: 'ok', docker_bytes: String(contract.podMinGb! * 1073741824), brain_auth: 'ok', desktop: 'ok', eln_version: '1.0.0',
 };
 async function scene(lane: string, fault = '', active = contract, fixed = false) {
@@ -46,6 +46,7 @@ for (const [lane, id, fault = id, fixed = false] of [
   ['pregate', 'root_disk', 'root_free_kb'], ['pregate', 'data_disk'], ['pregate', 'unheld'], ['pregate', 'tailnet_name'],
   ['pregate', 'gate_mirror'], ['pregate', 'gate_role'], ['tsc', 'pty_spawn'], ['ta-launch', 'impl_role', 'impl_role', true],
   ['ta-launch', 'worker_identity', 'remote_peer'], ['ta-launch', 'git_identity', 'git_name'], ['ta-launch', 'eln_version'],
+  ['ta-launch', 'work_tree', 'origin_url'],
   ['review', 'gh_auth', 'gh_auth', true], ['brain-account', 'brain_login'], ['harness-pod', 'pod_capacity', 'docker_bytes'],
   ['harness-pod', 'pod_capacity', 'pod_host'], ['relay', 'relay_status', 'brain_auth'], ['desktop-real-device', 'desktop'],
 ] as const) test(`${lane}: ${fault} holds until repaired`, async () => {

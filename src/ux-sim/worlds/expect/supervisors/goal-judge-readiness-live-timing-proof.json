@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-JUDGE-READINESS-LIVE-TIMING-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Real judge ticks reuse unchanged readiness and remeasure expired or changed inputs."
+    }
+  }
+}

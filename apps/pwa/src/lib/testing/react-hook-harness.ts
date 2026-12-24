@@ -150,10 +150,16 @@ export function createReactHookHarness(react: ReactModuleLike): ReactHookHarness
     pendingEffects.push({ slot, effect: { fn, deps } });
   }
 
+  function useSyncExternalStore<T>(subscribe: (changed: () => void) => () => void, getSnapshot: () => T): T {
+    const [, changed] = useState(0);
+    useEffect(() => subscribe(() => changed((n) => n + 1)), [subscribe]);
+    return getSnapshot();
+  }
+
   // Any hook the component reaches for that is not implemented here should name
   // itself, not fail as "undefined is not a function" deep inside React.
   const dispatcher = new Proxy({
-    useState, useRef, useMemo, useCallback, useEffect, useLayoutEffect: useEffect,
+    useState, useRef, useMemo, useCallback, useEffect, useLayoutEffect: useEffect, useSyncExternalStore,
     useDebugValue: () => {},
     useId: () => 'harness-id',
     useContext: (context: unknown) => contextValues.get(context),

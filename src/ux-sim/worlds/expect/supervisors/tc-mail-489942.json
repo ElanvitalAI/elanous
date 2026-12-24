@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-489942": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-489942",
+      "reason": "The registered hand proof and synthetic mail exercise E4 resumption on scene supply or head change."
+    }
+  }
+}

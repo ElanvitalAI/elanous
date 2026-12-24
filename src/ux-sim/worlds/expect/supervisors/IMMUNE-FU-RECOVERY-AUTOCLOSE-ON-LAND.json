@@ -4,7 +4,7 @@
     "supervisors/IMMUNE-FU-RECOVERY-AUTOCLOSE-ON-LAND": {
       "expect": "green",
       "greenSince": "2026-12-22",
-      "reason": "Existing landed recovery assertions moved into the registered real-entry scene; five seeds, both engines."
+      "reason": "Recovery observations and existing assertions run through the registered scene; five seeds, both engines."
     }
   }
 }

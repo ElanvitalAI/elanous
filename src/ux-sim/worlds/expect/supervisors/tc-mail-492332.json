@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-492332": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-492332",
+      "reason": "The hand proof is registered and E4 resumes after a supplied scene or a new head."
+    }
+  }
+}

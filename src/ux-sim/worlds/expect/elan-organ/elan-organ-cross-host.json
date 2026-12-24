@@ -3,7 +3,7 @@
   "entries": {
     "elan-organ/M5-CROSS-HOST-LEASE-RECLAIM": {
       "expect": "green",
-      "reason": "One silent writer expires and its unit moves once to the surviving host despite an incomplete census.",
+      "reason": "A silent writer expires and moves once; host loss, body preemption, fanout recovery, remembered lessons and union receipts are exercised in the same scene.",
       "greenSince": "2026-12-21"
     },
     "elan-organ/ELAN-ORGAN-CROSS-HOST": {

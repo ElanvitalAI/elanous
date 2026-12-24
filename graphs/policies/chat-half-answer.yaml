@@ -1,0 +1,2 @@
+# Maximum time between snapshots while an answer is being written.
+interval_ms: 500

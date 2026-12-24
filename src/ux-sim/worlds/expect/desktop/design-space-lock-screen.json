@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-SPACE-LOCK-SCREEN": {
+      "expect": "green",
+      "greenSince": "DESIGN-SPACE-LOCK-SCREEN",
+      "reason": "An administrator chooses a space design on the space page, and a member sees it and inherits it without change permission."
+    }
+  }
+}

@@ -15,7 +15,12 @@ pinInstalledEntry(import.meta.dir);
 // Hide Windows consoles before any CLI or daemon child starts.
 (await import('../src/platform/windows-child-hide.ts')).installWindowsChildHide();
 const { shouldRunCliEntry } = await import('../src/harness/progress-worker-runtime.ts');
-if (!shouldRunCliEntry()) {
+if (process.argv[2] === 'node-script' && Bun.isMainThread) {
+  // A graph node's own script: no command line of ours, no watchdog, as when it was `bun <file>`.
+  const { runNodeScript } = await import('../src/version/node-script.ts');
+  try { await runNodeScript(); }
+  catch (error) { putCompiledAside(import.meta.dir, error); throw error; }
+} else if (!shouldRunCliEntry()) {
   // 워커 문맥: 이 스레드는 하위 조회만 한다 — 대시보드·provider 선택·명령 디스패치를 다시 걸면 관측이 멈춘다.
 } else {
   const { installCliShutdown, needsCliWatchdog, runCliWatchdog } = await import('../src/cli/cli-shutdown.ts');

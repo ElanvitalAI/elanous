@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ONE-MOMENT-FROM-THE-TICK
+    module: src/ux-sim/sim-world/supervisors/ONE-MOMENT-FROM-THE-TICK.ts

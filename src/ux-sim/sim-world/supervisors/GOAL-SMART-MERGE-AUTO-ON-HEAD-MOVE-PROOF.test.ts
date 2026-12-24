@@ -16,7 +16,7 @@ import { boundaries, cloneLand, envOf, makeWorld } from '../land/smart-merge-gra
 import type { SimWorldScenarioContext } from '../types.js';
 import { TrainWorld } from './train-desk.js';
 
-for (const scene of ['disjoint', 'overlap', 'clash']) test(`head move · ${scene}`, async () => {
+for (const scene of ['disjoint', 'overlap', 'clash']) test(`head move · ${scene} · offload replaces the old shared land-finisher room rule`, async () => {
   const world = new TrainWorld(() => ({ end: 'merge', mins: 1 }));
   try {
     const root = world.stateRoot;
@@ -38,8 +38,8 @@ for (const scene of ['disjoint', 'overlap', 'clash']) test(`head move · ${scene
     const p = prs[0]!;
     world.addPr(1, p);
     world.addPr(2, { ...p, number: 2, draft: true });
-    const desk = finisherDesk(world.store, loadJobKinds(), () => world.now);
-    const d = { ...world.deps(), finisherDesk: desk, finisher: { alive: () => true,
+    const desk = finisherDesk(world.store, loadJobKinds(), () => world.now, root, w.land);
+    const d = { ...world.deps(), finisherDesk: desk, incremental: { mainSha: () => main, mainChangedFiles: () => new Set<string>(), receiptFingerprint: () => '' }, finisher: { alive: () => true,
       launchPregate: () => { throw Error('Unexpected full pregate'); }, refresh: () => { throw Error('Legacy refresh'); } } };
     await tickLand(d);
     expect(desk.headMoves!()).toEqual([1]);

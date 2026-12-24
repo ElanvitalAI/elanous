@@ -7,7 +7,7 @@ nodes:
   - { id: summarize, type: gate }
   - { id: route, type: gate }
   - { id: archive, type: store, requires: store.write@1, with: { op: upsert, collection: archive, key: "sample-run", owner: sim-member, ownerScoped: true, value: "$fetch.result" } }
-  - { id: notify, type: notify, requires: notify.channel@1, with: { text: done, kind: notify } }
+  - { id: notify, type: notify, requires: notify.channel@1, with: { text: done, kind: notify, to: owner } }
 edges:
   - { from: intake, to: fetch }
   - { from: fetch, on: outcome, map: { ok: summarize, fail: failed } }

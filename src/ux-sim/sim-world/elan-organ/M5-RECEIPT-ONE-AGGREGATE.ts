@@ -19,6 +19,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(fixture.hosts, 2);
     const parts: OrganPart[] = units.map(part => ({ part, units: [part], outcome: 'done', files: [`${part}.txt`], base: null, evidence: [`member/${part}/receipt.json`] }));
     const graph = resolve(import.meta.dir, '../../../../graphs/work/aggregate-receipt.yaml');
+    const recovery = await fanout[0]!.run(ctx);
+    if (!recovery.ok) return recovery;
     for (const mode of ['complete', 'failed', 'missing', 'unlinked', 'duplicate'] as const) {
       const root = join(ctx.universeRoot, 'receipt', mode);
       const ledger = join(root, 'receipt.jsonl');
@@ -37,13 +39,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual(result.path, ['aggregate', 'receipt', 'done']);
       const rows = readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line));
       assert.equal(rows.length, fixture.receipts);
+      // C1: exactly one passing receipt and five individually linked members.
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].details.aggregate.members.length, 5);
+      assert.deepEqual(rows[0].details.aggregate.members.map((m: { part: string; evidence: string[] }) => [m.part, m.evidence]),
+        units.map(part => [part, [`member/${part}/receipt.json`]]), 'C1: five member links');
       assert.equal(rows[0].status, 'PASS');
+      // U1: the single union goal has five members on the two-host fixture.
+      assert.equal(fixture.goal, 'Union goal 1');
+      assert.equal(fixture.members, 5);
+      assert.equal(fixture.hosts, 2);
+      assert.deepEqual(rows[0].details.aggregate.members.map((m: { part: string; evidence: string[] }) => [m.part, m.evidence]),
+        units.map(part => [part, [`member/${part}/receipt.json`]]), 'U1: five member links');
       assert.equal(rows[0].details.cell, fixture.cell);
       assert.deepEqual(rows[0].details.aggregate.members.map((m: { part: string; evidence: string[] }) => [m.part, m.evidence]), units.map(part => [part, [`member/${part}/receipt.json`]]));
       assert.deepEqual(result.unitCalls?.map(c => [c.unit, c.exit]), [['aggregate', 'done']]);
     }
-    const recovery = await fanout[0]!.run(ctx);
-    if (!recovery.ok) return recovery;
     const world = parse(readFileSync(join(import.meta.dir, 'union-scale-out.facts.yaml'), 'utf8'));
     // The shared rig runs two failing sibling bodies in one persistent store, then
     // starts the same Elan again and checks its product-recalled lesson and dispatch.

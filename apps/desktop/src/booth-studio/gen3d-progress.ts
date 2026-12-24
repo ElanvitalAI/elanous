@@ -106,11 +106,27 @@ export function gen3dEngineOptions(availability: EngineAvailability) {
   });
 }
 
-export function gen3dFallback(reason: string | undefined, panelId: string | null, assetId: string | undefined, line?: string) {
-  const assignment = panelId && assetId ? { type: 'assign' as const, panelId, assetId } : null;
+/** What is said when the wall already holds a picture: the photo does not take its place. */
+const keptKeys: Record<string, string> = {
+  'status.gen3dPhotoConnect': 'status.gen3dKeptConnect',
+  'status.gen3dSetup': 'status.gen3dKeptSetup',
+  'status.gen3dBudget': 'status.gen3dKeptBudget',
+  'status.gen3dFallback': 'status.gen3dKeptFallback',
+  'status.gen3dMeshyExpired': 'status.gen3dKeptExpired',
+  'status.gen3dProviderCreditOut': 'status.gen3dKeptCreditOut',
+};
+
+export function gen3dFallback(reason: string | undefined, panelId: string | null, assetId: string | undefined, line?: string, placed?: string | null) {
   const key = !panelId ? 'status.gen3dSelectPanel' : reason === 'budget' ? 'status.gen3dBudget'
     : reason === 'setup' ? 'status.gen3dSetup' : reason === 'connect' ? 'status.gen3dPhotoConnect' : 'status.gen3dFallback';
+  if (panelId && placed && placed !== assetId) return { assignment: null, key: keptKeys[line ?? key] ?? line ?? key };
+  const assignment = panelId && assetId ? { type: 'assign' as const, panelId, assetId } : null;
   return { assignment, key: line ?? key };
+}
+
+/** The person answered «no» to the cost question: that is not a failure, and nothing in the booth may change. */
+export function gen3dDeclined(reply: unknown): boolean {
+  return (reply as { reason?: string } | undefined)?.reason === 'cancelled';
 }
 
 export function gen3dMeasurements(bounds: { min: readonly number[]; max: readonly number[] }, heightM: number) {
@@ -140,14 +156,15 @@ export async function handleGen3dGenerate(
     reason = result?.reason ?? (reply ? undefined : 'connect');
     line = result?.line;
     await deps.flushProgress();
+    if (gen3dDeclined(reply)) return { state: deps.studio(), key: 'status.gen3dNotMade', declined: true as const };
   } catch {
     reason = 'provider';
   }
   if (deps.hasModel()) return null;
   if (!wallPhoto) return { state: deps.studio(), key: 'status.gen3dConnect' };
   const assetId = await deps.fallbackAsset();
-  const { assignment, key } = gen3dFallback(reason, panelId, assetId, line);
   const state = deps.studio();
+  const { assignment, key } = gen3dFallback(reason, panelId, assetId, line, panelId && state.panels[panelId]?.assetId);
   return { state: assignment ? studioReducer(state, assignment) : state, key };
 }
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-495525": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-495525",
+      "reason": "The hourly health proof is discoverable and E4 resumes on a supplied scene or changed head for the reported message."
+    }
+  }
+}

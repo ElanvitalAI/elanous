@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/READS-AFTER-LANDING": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The real carry door, the pass after landing and the value ledger; the repository, the desk's answer and the reverts are given."
+    },
+    "land/READS-AFTER-LANDING-CHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The real carry door, the pass after landing and the value ledger; the repository, the desk's answer and the reverts are given."
+    },
+    "land/READS-AFTER-LANDING-TIGHTENS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The real carry door, the pass after landing and the value ledger; the repository, the desk's answer and the reverts are given."
+    },
+    "land/READS-AFTER-LANDING-SCENES": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The real pass after landing reads the path policy of the merged commit; the repository and the desk's answer are given."
+    },
+    "land/GREEN-WAITS-FOR-ITS-LANE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The real lane, its live question, the desk's store and the carry door; the repository and the desk's answers are given."
+    }
+  }
+}

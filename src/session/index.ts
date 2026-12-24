@@ -383,6 +383,8 @@ export interface SerializedMessage {
   surfaceRunId?: string;
   toolArgs?: unknown;
   toolResult?: unknown;
+  /** Set when the tool's own answer said it did not do its work (src/acp/tool-outcome.ts). */
+  toolFailure?: import('../acp/tool-outcome.js').ToolFailure;
   tokenEstimate?: number;
   /** Goal-loop iteration reply, not the final assistant answer. */
   goalInterim?: boolean;
@@ -393,6 +395,8 @@ export interface SerializedMessage {
   steerJoined?: boolean;
   /** Persisted only for a completed assistant turn; partial/draft text stays private in basic history. */
   replyFinal?: boolean;
+  /** A crash-recovered answer; turnId makes replay idempotent across another crash. */
+  halfAnswer?: { turnId: string; tools: Array<{ id: string; name: string; state: string }> };
   /** SEAT-REPLY-DELTA-ONLY: the full answer a mail/notice turn wrote before it was folded to its one-line delta
    *  (`content` holds the folded line the screen and the next turn see). */
   replyDeltaFull?: string;
@@ -1322,12 +1326,14 @@ export function forkSessionById(
   sourceId: string,
   opts: { beforeUser?: number; origin?: string } = {},
   root: string = sessionRoot(),
-): LoadedSession | null {
+): (LoadedSession & { draft?: string }) | null {
   const src = historyFromSession(sourceId, root);
   if (!src) return null;
   let messages: ForkSessionMessage[] = src.history;
   let titleMark = '⑂';
+  let draft: string | undefined;
   if (opts.beforeUser !== undefined) {
+    draft = src.history.filter(m => m.role === 'user')[opts.beforeUser - 1]?.content;
     const { items } = truncateBeforeNthUser(
       src.history.map((m) => ({ role: m.role, content: m.content })),
       opts.beforeUser,
@@ -1335,7 +1341,7 @@ export function forkSessionById(
     messages = items as ForkSessionMessage[];
     titleMark = `⑂@u${opts.beforeUser}`;
   }
-  return forkSessionFromHistory({
+  const fork = forkSessionFromHistory({
     messages,
     provider: src.meta.provider,
     model: src.meta.model,
@@ -1345,6 +1351,7 @@ export function forkSessionById(
     origin: opts.origin ?? src.meta.origin,
     title: `${titleMark} ${src.meta.title}`.slice(0, 60),
   }, root);
+  return draft === undefined ? fork : { ...fork, draft };
 }
 
 /** Find the session bound to a Discord channel (S1 · 텔레그램

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/WEAVE-PLAY-CHAOS-YARD-CANVAS": {
+      "expect": "green",
+      "reason": "Three synthetic card drops enter through the canvas and real Play door, displaying ledger verdict details and self-heal rate.",
+      "greenSince": "WEAVE-PLAY-CHAOS-YARD-CANVAS"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: DR-VAULT-TRIGGER-FULL-BUNDLE
+    module: src/ux-sim/sim-world/ops/dr-vault-trigger-full-bundle.ts

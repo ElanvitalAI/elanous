@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PAVILION-CONCEPT-BY-WORDS
+    module: src/ux-sim/sim-world/desktop/pavilion-concept-by-words.ts
+    packages: [apps/desktop]

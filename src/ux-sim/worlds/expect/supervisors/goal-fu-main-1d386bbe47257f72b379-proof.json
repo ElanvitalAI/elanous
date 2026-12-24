@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-1D386BBE47257F72B379-PROOF": {
+      "expect": "green",
+      "reason": "Reproduce the original assertion failure in an isolated copy, run the corrected test, and exercise conductor replacement and simulated open-PR harvest.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

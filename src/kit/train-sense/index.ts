@@ -56,6 +56,7 @@ export function senseCars(prev: SenseState | null, next: Record<string, string>,
   if (!prev || !prev.thoughtAt) return { ...base, think: true, why: 'no sense state' };
   if (changed.length) return { ...base, think: true, why: `${changed.length} changed car(s)` };
   if (prev.carry > 0) return { ...base, think: true, why: `carry ${prev.carry} item(s) from the last think` };
+  if (gone.length) return { ...base, think: true, why: `${gone.length} car(s) left` };
   const ageMin = (nowMs - Date.parse(prev.thoughtAt)) / 60_000;
   if (!Number.isFinite(ageMin) || ageMin >= heartbeatMin) return { ...base, think: true, why: `heartbeat ${heartbeatMin} min` };
   return { ...base, think: false, why: `0 changed cars · think in ${Math.max(0, Math.ceil(heartbeatMin - ageMin))} min` };

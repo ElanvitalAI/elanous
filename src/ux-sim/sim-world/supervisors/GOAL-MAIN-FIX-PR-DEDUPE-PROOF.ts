@@ -32,9 +32,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         closed.push(p.number + ' ' + reason);
       },
     };
-    publishRepair(key, 'evidence', io, 1);
+    publishRepair(key, 'evidence', io);
     open[0]!.branch = 'fleet/main-red-recovered';
-    publishRepair(key, 'retry', io, 2);
+    publishRepair(key, 'retry', io);
     if (open.length !== 1 || pushes[1] !== 'fleet/main-red-recovered') throw Error('Retry did not push to existing PR');
     nodeHarvest({ ...deps, ports: { ...deps.ports,
       readMission: () => ({ status: 'done', summary: 'CHILD_RESULT ' + rows[0]!.goalId + ' pr=27 head=' + head }),

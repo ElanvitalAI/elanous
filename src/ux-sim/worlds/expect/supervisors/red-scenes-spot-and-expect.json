@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RED-SCENES-SPOT-AND-EXPECT": {
+      "expect": "green",
+      "greenSince": "RED-SCENES-SPOT-AND-EXPECT",
+      "reason": "The original four scenes pass and the three named expectation rows are green."
+    }
+  }
+}

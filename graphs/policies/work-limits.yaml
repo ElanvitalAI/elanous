@@ -8,7 +8,7 @@ version: 1
 body_wall_min: null        # one goal in a subagent, a child harness or a mission
 command_default_sec: null  # a command that asks for no time of its own
 command_max_sec: null      # the most a command may ask for
-command_silent_sec: null   # a command that prints nothing this long is stopped
+command_silent_sec: null   # minimum silence limit, including shell option and environment overrides
 # These two are not floors: a value here replaces worker-fleet.yaml batch.room on every host.
 batch_long_percent: null     # percent of a batch's places that bodies past the batch's own time may hold
 batch_memory_floor_mb: null  # free memory under which a batch ends its largest body and queues its goal again

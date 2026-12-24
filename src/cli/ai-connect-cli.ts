@@ -40,7 +40,7 @@ async function liveLoginState(p: AiConnectProvider): Promise<LoginState> {
       if (s !== 'out') return s === 'chatgpt' ? 'signed-in' : 'api-key';
     }
     // Elanous' own ChatGPT sign-in (`eln login chatgpt`) counts too
-    return (await kit.detectVendor('codex')).signedIn ? 'signed-in' : bin ? 'out' : 'not-installed';
+    return (await kit.detectVendor('codex')).signedIn ? 'signed-in' : kit.installedOnPath('codex') ? 'out' : 'not-installed';
   }
   if (p.id === 'grok') {
     const v = await kit.detectVendor('grok');
@@ -115,14 +115,16 @@ export function liveKeyDeps(out: (line: string) => void): KeyConnectDeps {
     vaultIds: async () => (await import('../nexus/config/secrets/index.js')).listSecretIdsAsync(),
     wireTool: async (p, key) => {
       if (p.keyToTool !== 'codex-api-key') return null;
-      const { findOnPath, parseCodexLoginStatus } = await import('../onboarding/subscription-sign-in.js');
+      const { findOnPath, installedOnPath, parseCodexLoginStatus } = await import('../onboarding/subscription-sign-in.js');
       const bin = findOnPath('codex');
+      const byHand = 'Codex CLI could not take the key — run `codex login --with-api-key` and paste it';
+      if (!bin && installedOnPath('codex')) return byHand; // Windows: `codex.cmd` is not started from here
       if (!bin) return 'Codex CLI is not installed — it will use this key once installed (`eln ai key` again).';
       const st = run(bin, ['login', 'status']);
       if (parseCodexLoginStatus(st?.stdout ?? '', st?.code ?? null) === 'chatgpt') return 'Codex CLI stays signed in with ChatGPT — the key is kept in the vault for Elanous.';
       // official API-key sign-in: the key on stdin (never an argument)
       const r = run(bin, ['login', '--with-api-key'], `${key}\n`);
-      return r?.code === 0 ? '✓ Codex CLI signed in with this key' : 'Codex CLI could not take the key — run `codex login --with-api-key` and paste it';
+      return r?.code === 0 ? '✓ Codex CLI signed in with this key' : byHand;
     },
     print: out,
   };

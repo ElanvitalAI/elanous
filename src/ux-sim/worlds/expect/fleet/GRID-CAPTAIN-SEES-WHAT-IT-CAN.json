@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-CAPTAIN-SEES-WHAT-IT-CAN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The captain measures what it can and sends unseen work to a reader."
+    }
+  }
+}

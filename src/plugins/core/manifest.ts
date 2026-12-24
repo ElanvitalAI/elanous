@@ -1,4 +1,8 @@
 import { parseCapabilityDiscovery, parseCapabilityRequirements, type CapabilityDiscoveryMetadata } from './capability-discovery.js';
+import { parse as parseYaml } from 'yaml';
+import { parseAtelierProduct } from '../../atelier-product.js';
+import { isDeepStrictEqual } from 'node:util';
+import { parseStudio, type StudioDeclaration } from './studio.js';
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import type { Keybinding, PluginDependency, SlashCommand } from './types.js';
@@ -230,6 +234,7 @@ export interface PluginModalContribution {
 export type { PluginTaskContribution } from './task-types.js';
 
 export interface PluginManifest extends Partial<CapabilityDiscoveryMetadata> {
+  studio?: StudioDeclaration;
   id: string;
   name: string;
   version: string;
@@ -278,6 +283,8 @@ export interface PluginManifestLoadResult {
   manifest: PluginManifest;
   path: string | null;
   inferred: boolean;
+  /** The manifest wrote `main` itself. Without it `main` is only the default entry, not a promise. */
+  mainDeclared: boolean;
 }
 
 const MANIFEST_FILES = ['plugin.json', join('.elanous-plugin', 'plugin.json'), join('.codex-plugin', 'plugin.json')];
@@ -285,14 +292,25 @@ const CLAUDE_MANIFEST_FILE = join('.claude-plugin', 'plugin.json');
 
 export function loadPluginManifestFromDir(
   pluginDir: string,
-  fallback: { id?: string; name?: string; version?: string; description?: string; main?: string; allowClaudeManifest?: boolean },
+  fallback: { id?: string; name?: string; version?: string; description?: string; main?: string; allowClaudeManifest?: boolean; knownPacks?: Iterable<string> },
 ): PluginManifestLoadResult {
+  const validate = (manifest: PluginManifest): PluginManifest => {
+    // Only a caller that supplies its packs can judge them. Install, market and removal read the declaration as it is.
+    if (manifest.studio && fallback.knownPacks) {
+      const known = new Set(fallback.knownPacks);
+      for (const [i, pack] of manifest.studio.packs.entries()) {
+        if (!known.has(pack)) throw new Error(`studio.packs[${i}]: unknown ${JSON.stringify(pack)}`);
+      }
+    }
+    return manifest;
+  };
   const generated = readPluginYamlGeneratedManifest(pluginDir);
   if (generated) {
     return {
-      manifest: parsePluginManifest(generated, { fallbackId: fallback.id, fallbackMain: fallback.main ?? './plugin.ts' }),
+      manifest: validate(parsePluginManifest(generated, { fallbackId: fallback.id, fallbackMain: fallback.main ?? './plugin.ts' })),
       path: join(pluginDir, 'plugin.yaml'),
       inferred: false,
+      mainDeclared: 'main' in generated,
     };
   }
   const manifestFiles = fallback.allowClaudeManifest ? [...MANIFEST_FILES, CLAUDE_MANIFEST_FILE] : MANIFEST_FILES;
@@ -306,15 +324,26 @@ export function loadPluginManifestFromDir(
     } catch (err: any) {
       throw new Error(`${rel}: invalid JSON: ${err?.message || err}`);
     }
+    // This built-in product's display name has one source: its product policy.
+    // Resolve before the usual manifest validation, and do not silently fall back
+    // when that policy is missing or invalid.
+    if (json && typeof json === 'object' && !Array.isArray(json)
+      && (json as Record<string, unknown>).name === '$atelier-product.display.en') {
+      const raw = json as Record<string, unknown>;
+      if (raw.id !== 'booth-studio') throw new Error('name: atelier product reference requires booth-studio');
+      const productPath = join(pluginDir, '../../graphs/policies/atelier-product.yaml');
+      json = { ...raw, name: parseAtelierProduct(parseYaml(readFileSync(productPath, 'utf8'))).displayName('en') };
+    }
     return {
-      manifest: parsePluginManifest(json, {
+      manifest: validate(parsePluginManifest(json, {
         fallbackId: fallback.id,
         fallbackMain: fallback.main ?? './plugin.ts',
         fallbackVersion: rel === CLAUDE_MANIFEST_FILE ? fallback.version : undefined,
         agentPlugin: rel === join('.codex-plugin', 'plugin.json') || rel === CLAUDE_MANIFEST_FILE,
-      }),
+      })),
       path,
       inferred: false,
+      mainDeclared: 'main' in (json as object), // parsePluginManifest refused anything but an object
     };
   }
 
@@ -332,6 +361,7 @@ export function loadPluginManifestFromDir(
     },
     path: null,
     inferred: true,
+    mainDeclared: false,
   };
 }
 
@@ -352,6 +382,12 @@ export function parsePluginManifest(
   const main = normalizeMain(stringOr(raw.main, opts.fallbackMain ?? './plugin.ts'));
   const activationEvents = stringArrayOr(raw.activationEvents, ['onCommand']);
   const extension = parseElanousExtension(raw.extensions);
+  const topStudio = raw.studio === undefined ? undefined : parseStudio(raw.studio, 'studio');
+  const extensionStudio = extension.studio === undefined ? undefined : parseStudio(extension.studio, 'extensions["ai.elanous"].studio');
+  if (topStudio && extensionStudio && !isDeepStrictEqual(topStudio, extensionStudio)) {
+    throw new Error('studio: conflicts with extensions["ai.elanous"].studio');
+  }
+  const studio = topStudio ?? extensionStudio;
   const contributes = parseContributes({ ...extension.contributes, ...objectOrEmpty(raw.contributes, 'contributes') });
   const capabilities = parseCapabilities(raw.capabilities === undefined
     ? extension.capabilities
@@ -371,6 +407,7 @@ export function parsePluginManifest(
     version,
     ...(description ? { description } : {}),
     ...(discovery ?? {}),
+    ...(studio ? { studio } : {}),
     main,
     activationEvents,
     contributes,
@@ -389,7 +426,7 @@ function objectOrEmpty(value: unknown, label: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function parseElanousExtension(value: unknown): { contributes: Record<string, unknown>; capabilities?: unknown; requires?: unknown } {
+function parseElanousExtension(value: unknown): { contributes: Record<string, unknown>; capabilities?: unknown; requires?: unknown; studio?: unknown } {
   const extensions = objectOrEmpty(value, 'extensions');
   const extension = objectOrEmpty(extensions['ai.elanous'], 'extensions["ai.elanous"]');
   const contributes = objectOrEmpty(extension.contributes, 'extensions["ai.elanous"].contributes');
@@ -401,6 +438,7 @@ function parseElanousExtension(value: unknown): { contributes: Record<string, un
     },
     capabilities: extension.capabilities,
     requires: extension.requires,
+    studio: extension.studio,
   };
 }
 

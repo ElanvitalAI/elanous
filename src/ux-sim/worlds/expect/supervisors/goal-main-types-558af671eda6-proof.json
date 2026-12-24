@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-558AF671EDA6-PROOF": {
+      "expect": "green",
+      "reason": "The two supervisor scenes have no focused TypeScript diagnostics and their real behavior scenarios pass.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

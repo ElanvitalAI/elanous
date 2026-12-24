@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-OLD-FORM-RETIRED": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "New old graphs and replacement are refused; migration and repair pass."
+    }
+  }
+}

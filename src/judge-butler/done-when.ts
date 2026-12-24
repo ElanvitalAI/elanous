@@ -17,7 +17,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { evidencePrRefs } from '../release-loop/green-triage.js';
-import { isDocOnly, noFocusedStage, preexistingOnly } from '../land-graph/receipt-rules.js';
+import { mainReceiptForLanded, mainReceiptFieldsWhy, type MainReceiptFields, type MainReceiptProof, type MainReceiptVerdict, isDocOnly, noFocusedStage, preexistingOnly } from '../land-graph/receipt-rules.js';
 import { bindsCell, ownEvidenceCite, type PrCellBinding } from '../land-graph/cell-link.js';
 import { boundPrs } from '../land-graph/pr-binding.js';
 import { PR_BINDING_POLICY } from '../land-graph/pr-binding-policy.js';
@@ -77,6 +77,8 @@ export interface CellIn {
   readonly id: string; readonly title?: string; readonly status: string; readonly owner?: string; readonly evidence?: string; readonly doneCriterion?: string; readonly updatedAt?: string; readonly updatedBy?: string;
   /** AUTHOR-RESOLVE: the hand writing a coordinator-held cell (board `writer` event) — refusals go to it first. */
   readonly writerSeat?: string; readonly contract?: GoalContract;
+  /** Preserve the same board inputs the cell review command measures. */
+  readonly source?: string; readonly body?: string;
   /** Desk-backed line verified by the live reader against the current cell and landing. */
   readonly verifiedSimE4?: string }
 export type FocusedIn = { readonly pass: number; readonly fail: number } | { readonly exit: number } | null;
@@ -89,6 +91,8 @@ export interface PrFacts {
   readonly landedHead: string | null;
   readonly ledgerHead?: string;
   readonly receipt: ReceiptFacts | null;
+  readonly mainReceiptProof?: MainReceiptProof | null;
+  readonly mainReceiptCheck?: MainReceiptVerdict;
   /** A GREEN receipt exists only on an older head (none counts for the landed head) — named in the refusal reason. */
   readonly olderReceiptHead?: string | null;
   /** RECEIPT-VALIDITY (judge-standards.yaml receipt_validity): the older receipt's delta verdict — names the delta gate in the refusal. */
@@ -132,8 +136,10 @@ export interface PrFacts {
 }
 
 /** The receipt as judged (from the land graph's Receipt · src/cli/land-graph-cli.ts defaultLandDeps().receipt). */
-export interface ReceiptFacts {
+export interface ReceiptFacts extends MainReceiptFields {
   readonly head: string; readonly dir: string; readonly focusedFiles: number; readonly focused: FocusedIn;
+  /** The landed head could not be merged with main by the receipt worker. */
+  readonly mergeMainError?: boolean;
   /** pregate grade (L0 = comment/doc-only, no focused stage) · the focused step exit (null = no focused step). */
   readonly grade?: string; readonly focusedExit?: number | null;
   /** pregate same-host focused-vs-main: head failures that also fail on main (newFailures = head-only names). */
@@ -176,7 +182,21 @@ export function simEvidenceLine(cell: CellIn, policy: Pick<SimEvidencePolicy, 's
 export const isE4Cell = (id: string): boolean => /-E4$/iu.test(id.trim());
 const e4RunId = (line: string): string => /^(?:E4 sim receipt — )(sim-scene-\w+\/\d+)\b/u.exec(line)?.[1] ?? /runId (\S+)/u.exec(line)?.[1] ?? 'evidence-run';
 
-export function judgeCell(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rules: GreenRules = GREEN_RULES): Verdict {
+export function judgeCell(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rules: GreenRules = GREEN_RULES,
+  stampedRows?: (cell: CellIn, facts: ReadonlyMap<number, PrFacts>) => boolean | string): Verdict {
+  const strict = judgeCellResult(cell, facts, rules, false);
+  if (!stampedRows || strict.kind !== 'missing' || !strict.missing.length || strict.missing.some(reason => !/^#\d+ main-receipt-part-lost\b/u.test(reason))) return strict;
+  const candidate = judgeCellResult(cell, facts, rules, true);
+  if (candidate.kind === 'missing' && candidate.missing.some(reason => /^#\d+ main-receipt-scene-checks-lost\b/u.test(reason))) return candidate;
+  if (candidate.kind === 'sign') {
+    const stamps = stampedRows(cell, facts);
+    if (stamps === true) return candidate;
+    if (typeof stamps === 'string') return { ...strict, why: `${strict.why} · ${stamps}`, missing: [...strict.missing, stamps] };
+  }
+  return strict;
+}
+
+function judgeCellResult(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rules: GreenRules, useStamps: boolean): Verdict {
   const refs = evidencePrRefs(cell.evidence ?? '');
   const sim = simEvidenceLine(cell);
   const e4Cell = isE4Cell(cell.id);
@@ -217,6 +237,18 @@ export function judgeCell(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rul
         ? `#${f.pr} receipt ${f.olderReceiptHead.slice(0, 12)} ≠ landed ${landed12}: PR-own delta differs (patch-id) — re-run pregate --light on ${landed12}`
         : `#${f.pr} same-head receipt (pregate --light on ${landed12})`);
       continue;
+    }
+    if (f.receipt.measuredOn !== undefined) {
+      const main = mainReceiptForLanded({ receipt: f.receipt, pr: f.pr, head: f.landedHead, cell: cell.id,
+        proof: f.mainReceiptProof, securityPaths: pathHits,
+        cellContext: `${cell.id} ${cell.title ?? ''}`, stampedRows: useStamps });
+      if (!main.accepted) {
+        const reason = main.reason === 'main-receipt-unmeasured' && f.mainReceiptCheck?.accepted === false
+          && ['main-receipt-read-too-long', 'main-receipt-budget'].includes(f.mainReceiptCheck.reason) ? f.mainReceiptCheck.reason : main.reason;
+        const detail = reason === f.mainReceiptCheck?.reason && f.mainReceiptCheck?.accepted === false ? f.mainReceiptCheck.detail : main.detail;
+        missing.push(`#${f.pr} ${reason}${detail ? ` ${detail}` : ''}`); continue;
+      }
+      if (main.rewrittenLines) whys.push(`#${f.pr} main receipt accepted: ${main.rewrittenLines} rewritten lines, all rows proven on main`);
     }
     if (f.receipt.head !== f.landedHead) { missing.push(`#${f.pr} receipt head ${f.receipt.head.slice(0, 12)} ≠ landed ${landed12} (re-run pregate on the landed head)`); continue; }
     if (f.receipt.reusedFrom && !rules.sameHead.includes('patch-id')) { missing.push(`#${f.pr} receipt reused by patch-id from ${f.receipt.reusedFrom.slice(0, 12)} — green_rules.same_head has no patch-id (re-run pregate on ${landed12})`); continue; }
@@ -259,6 +291,6 @@ export function judgeCell(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rul
 export const signWithoutE4 = (v: Verdict): boolean => v.kind === 'sign' && v.e4 === null;
 
 export const RULES_VERSION: string = (() => {
-  const src = [SECURITY4_PATHS.map(p => `${p.cls}:${p.re.source}`).join('|'), isNonExecutablePath.toString(), judgeCell.toString(), simEvidenceLine.toString(), JSON.stringify(GREEN_RULES), isE4Cell.toString(), bindsCell.toString(), boundPrs.toString(), ownEvidenceCite.toString(), JSON.stringify(PR_BINDING_POLICY), JSON.stringify(SIM_POLICY.syntheticAsLive)].join('\n');
+  const src = [SECURITY4_PATHS.map(p => `${p.cls}:${p.re.source}`).join('|'), isNonExecutablePath.toString(), judgeCell.toString(), judgeCellResult.toString(), mainReceiptForLanded.toString(), mainReceiptFieldsWhy.toString(), simEvidenceLine.toString(), JSON.stringify(GREEN_RULES), isE4Cell.toString(), bindsCell.toString(), boundPrs.toString(), ownEvidenceCite.toString(), JSON.stringify(PR_BINDING_POLICY), JSON.stringify(SIM_POLICY.syntheticAsLive)].join('\n');
   return new Bun.CryptoHasher('sha256').update(src).digest('hex').slice(0, 12);
 })();

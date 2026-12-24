@@ -36,7 +36,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     Object.assign(batches, { 'batch-cut': { id: 'batch-cut', host: 'synthetic-a', state: 'harvested', ship: true, executionPath: 'capsule', goals: ['cut'] } });
     writeFileSync(ledgerPath({ dir }), JSON.stringify({ goals, batches, pregates: {} }));
     const asked: string[] = [];
-    const ports = { mail: (id: string) => { asked.push(id); return true; }, hosts: () => [],
+    const ports = { mail: (id: string) => { asked.push(id); return true; }, hosts: () => ['synthetic-a', 'synthetic-b'],
       fetchCheckpoints: () => ({ ok: true, refs: [{ goal: 'cut', head: 'a'.repeat(40), base: null, reason: 'tool limit' }] }) } as unknown as ConductorPorts;
     const checkpoint = parseSpotCheckpointPolicy(parse(readFileSync('graphs/policies/spot-checkpoint.yaml', 'utf8'))).policy!;
     const d = { dir, policy: loadFleetConductorPolicy(), checkpoint, ports, deferChores: true, now: new Date('2026-12-23T01:00:00Z'), runId: 'scene' };

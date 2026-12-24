@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-STALE-CELLS-AWAITING-DISPATCH-2612222357": {
+      "expect": "green",
+      "greenSince": "HEAL-FIX-STALE-CELLS-AWAITING-DISPATCH-2612222357",
+      "reason": "The watch wakes dispatch for stale work; a failed host is isolated, other work proceeds, and the host returns at expiry with diagnostics retained."
+    }
+  }
+}

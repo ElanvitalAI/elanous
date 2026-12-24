@@ -94,6 +94,7 @@ export interface EditorHarness {
   click(node: ReactTestInstance): Promise<void>;
   change(node: ReactTestInstance, value: string): Promise<void>;
   settle(ms?: number): Promise<void>;
+  dropChaos(card: string, node: string): Promise<void>;
   unmount(): Promise<void>;
 }
 
@@ -137,6 +138,18 @@ export async function mountEditor(door: FakePlayDoor | null, daemon: EditorDaemo
     click: async (node) => { await act(async () => { node.props.onClick(); }); await settle(); },
     change: async (node, value) => { await act(async () => { node.props.onChange({ target: { value } }); }); await settle(); },
     settle,
+    dropChaos: async (card, node) => {
+      const data = new Map<string, string>();
+      const dataTransfer = { setData: (type: string, value: string) => data.set(type, value), getData: (type: string) => data.get(type) ?? '', get types() { return [...data.keys()]; }, effectAllowed: '', dropEffect: '' };
+      const target = tree.root.findAll(n => typeof n.type === 'string' && n.props['data-testid'] === `canvas-node-${node}`);
+      if (target.length !== 1) throw new Error(`canvas node ${node}: ${target.length}`);
+      await act(async () => {
+        all(`weave.play.card.${card}`)[0]!.props.onDragStart({ dataTransfer });
+        target[0]!.props.onDragOver({ dataTransfer, preventDefault() {} });
+        target[0]!.props.onDrop({ dataTransfer, preventDefault() {}, stopPropagation() {} });
+      });
+      await settle(50);
+    },
     unmount: async () => {
       await act(async () => { tree.unmount(); });
       if (hadWindow) g.window = priorWindow; else delete g.window;

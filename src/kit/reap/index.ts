@@ -13,8 +13,10 @@ import {
 import { spawnSync } from 'node:child_process';
 import { homedir, hostname } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { tickTimeoutMs } from '../tick-clock/index.js';
+// This file is also sent to servers as one program on stdin (gitLockProgram), where a relative import cannot be found: load those where they are used,
+// or send them along as gitLockProgram does with ./seen-path and file-lock.
 import type { GitHygienePolicy } from '../git-ref-hygiene/host.js';
+import { seenPath } from './seen-path.js';
 
 export const reapTtlMs = 2 * 60 * 60_000; // 출처: 내부 문서 `RFC-ONE-RUNTIME` (2h default test-universe TTL)
 export const orphanMinAgeMs = 2 * 60 * 60_000; // 출처: 내부 문서 `RFC-ONE-RUNTIME` (2h unregistered orphan threshold)
@@ -134,11 +136,138 @@ export function planReap(
   return out;
 }
 
+// ELS-ORPHAN-HOLDER-REAP-REST (parent ELS-ORPHAN-HOLDER-REAP C1): els holders (pane PTY owners, src/els/holder.ts argv
+// `--state-root … --pane …`) that lost their parent, sit on a tmp test state root, and are unknown to the els journal.
+// Fresh orphans get one grace window; a production state root is structurally out (never planned, join or not).
+
+export interface HolderReapCandidate extends ReapCandidate { readonly pane: string }
+
+const argValue = (command: string, flag: string): string | null =>
+  new RegExp(String.raw`(?:^|\s)--${flag}[ =]([^\s]+)`, 'u').exec(command)?.[1] ?? null;
+
+/** The els-holder argv shape on a tmp state root (never the production root). Anything else -> null. */
+export function parseHolderCommand(command: string): { readonly stateRoot: string; readonly pane: string } | null {
+  const pane = argValue(command, 'pane');
+  const stateRoot = argValue(command, 'state-root');
+  if (!pane || !stateRoot || productionRootPattern.test(command)) return null;
+  // Test-universe root = an OS tmp dir, or a cell test tree (`cx*-els-*`, the registered els-test-tree detector —
+  // the sim/test isolation tmpdir is a workspace-local `…/tmp`, not /tmp).
+  const isTestRoot = new RegExp(String.raw`(?:^|/)${tmpDirPattern}|/cx[\w-]*-els-[\w.-]*/`, 'u').test(stateRoot);
+  return isTestRoot ? { stateRoot, pane } : null;
+}
+
+export interface HolderReapPlanOpts {
+  /** The els-journal join is the load-bearing wall: a pane the journal knows is alive. join:false = the cell defect. */
+  readonly join?: boolean;
+  readonly minAgeMs?: number;
+  readonly self?: ReadonlySet<number>;
+}
+
+/** Pure: plan exact-PID reap candidates for orphan els holders. `journalIds` = pane ids the els server still owns. */
+export function planHolderReap(
+  procs: readonly Proc[],
+  journalIds: ReadonlySet<string>,
+  nowMs: number,
+  opts: HolderReapPlanOpts = {},
+): HolderReapCandidate[] {
+  const join = opts.join ?? true;
+  const minAgeMs = opts.minAgeMs ?? orphanMinAgeMs;
+  const alive = new Set(procs.map(p => p.pid));
+  const out: HolderReapCandidate[] = [];
+  for (const p of procs) {
+    if (p.pid <= 1 || opts.self?.has(p.pid)) continue;
+    const holder = parseHolderCommand(p.command);
+    if (!holder) continue;
+    if (p.ppid !== 1 && alive.has(p.ppid)) continue; // parent still around -> not an orphan
+    if (p.ageMs < minAgeMs) continue; // fresh orphans wait one grace window (field gap: etime ~2h orphans sat below planReap's 2h line)
+    if (join && journalIds.has(holder.pane)) continue; // the journal still knows this pane -> alive
+    out.push({ pid: p.pid, pgid: p.pgid, ageMs: p.ageMs, cpu: p.cpu, command: p.command.slice(0, 200), pane: holder.pane,
+      why: `orphan els holder pane ${holder.pane} root ${holder.stateRoot} ${Math.round(p.ageMs / 60_000)}m` }); // 출처: parent ELS-ORPHAN-HOLDER-REAP C1
+  }
+  return out;
+}
+
+export interface HolderReapReceipt {
+  readonly host: string;
+  readonly by: string;
+  readonly at: string;
+  readonly planned: readonly HolderReapCandidate[];
+  readonly killed: readonly number[];
+  readonly skipped: readonly number[];
+  readonly alreadyReaped: readonly number[];
+  /** true = the els journal (or the process table) was unreadable -> nothing was reaped (fail closed). */
+  readonly unknownJournal: boolean;
+  readonly unknownProcs: boolean;
+}
+
+/** Plan orphan holders, de-duplicate against recent audit, kill by exact PID, audit one row each — under the shared reap lock. */
+export async function holderReapOnce(
+  input: {
+    readonly stateRoot: string;
+    readonly host: string;
+    readonly by: string;
+    readonly nowMs: number;
+    /** Grace period supplied by the caller's policy. */
+    readonly minAgeMs: number;
+    readonly procs?: readonly Proc[];
+    readonly self?: ReadonlySet<number>;
+    readonly windowMs?: number;
+  },
+  deps: {
+    readonly kill?: (host: string, cands: readonly ReapCandidate[]) => { killed: number[]; skipped: number[] };
+    readonly ps?: () => readonly Proc[] | null;
+  } = {},
+): Promise<HolderReapReceipt> {
+  const at = new Date(input.nowMs).toISOString();
+  const nothing: Omit<HolderReapReceipt, 'unknownProcs'> = { host: input.host, by: input.by, at, planned: [], killed: [], skipped: [], alreadyReaped: [], unknownJournal: true };
+  const procs = input.procs ?? (deps.ps ? deps.ps() : listProcs(input.host));
+  if (!procs) return { ...nothing, unknownJournal: false, unknownProcs: true };
+  // A remote process table cannot be checked against this host's filesystem.
+  if (input.host !== shortHost() && !input.procs) return { ...nothing, unknownProcs: false };
+  const { loadJournal, elsJournalPath } = require('../../els/journal.js') as typeof import('../../els/journal.js');
+  const { elsSocketPath, elsSocketTaken } = require('../../els/protocol.js') as typeof import('../../els/protocol.js');
+  const candidates = planHolderReap(procs, new Set(), input.nowMs, { minAgeMs: input.minAgeMs, self: input.self });
+  const eligible = new Set<number>();
+  let unknownJournal = false;
+  for (const candidate of candidates) {
+    const holder = parseHolderCommand(procs.find(p => p.pid === candidate.pid)!.command)!;
+    try {
+      // A missing journal is not positive proof of a removed pane: loadJournal treats ENOENT as empty.
+      lstatSync(elsJournalPath(holder.stateRoot));
+      if (loadJournal(elsJournalPath(holder.stateRoot)).panes.some(p => p.id === holder.pane)) continue;
+      if (await elsSocketTaken(elsSocketPath(holder.stateRoot)) === 'live') continue;
+      eligible.add(candidate.pid);
+    } catch { unknownJournal = true; }
+  }
+  return withReapLock(input.stateRoot, () => {
+    // Re-read the journal immediately before acting in case a pane was claimed while probing.
+    const planned = candidates.filter(c => {
+      if (!eligible.has(c.pid)) return false;
+      const holder = parseHolderCommand(procs.find(p => p.pid === c.pid)!.command)!;
+      try {
+        lstatSync(elsJournalPath(holder.stateRoot));
+        return !loadJournal(elsJournalPath(holder.stateRoot)).panes.some(p => p.id === holder.pane);
+      } catch { unknownJournal = true; return false; }
+    });
+    const recent = recentReaps(input.stateRoot, input.nowMs, input.windowMs ?? recentReapWindowMs);
+    const alreadyReaped: number[] = [];
+    const actionable: HolderReapCandidate[] = [];
+    for (const c of planned) { if (recent.has(`${input.host}:${c.pid}`)) alreadyReaped.push(c.pid); else actionable.push(c); }
+    const res = actionable.length ? (deps.kill ?? killExact)(input.host, actionable) : { killed: [], skipped: [] };
+    const byPid = new Map(actionable.map(c => [c.pid, c] as const));
+    for (const pid of res.killed) {
+      const c = byPid.get(pid);
+      auditReap(input.stateRoot, { at, host: input.host, pid, pgid: c?.pgid ?? pid, pane: c?.pane ?? '', why: c?.why ?? 'reaped', command: c?.command.slice(0, 120) ?? '', by: input.by }); // 출처: parent ELS-ORPHAN-HOLDER-REAP C1 «1행 원장»
+    }
+    return { host: input.host, by: input.by, at, planned, killed: res.killed, skipped: res.skipped, alreadyReaped, unknownJournal, unknownProcs: false };
+  });
+}
+
 export const reaperRegistryPath = (stateRoot: string): string => join(stateRoot, 'res', 'reaper', 'registry.jsonl');
 export const reaperAuditPath = (stateRoot: string): string => join(stateRoot, 'res', 'reaper', 'audit.jsonl');
 export const reaperLockPath = (stateRoot: string): string => join(stateRoot, 'res', 'reaper', 'reap.lock');
 
-const shortHost = (): string => hostname().split('.')[0]!.toLowerCase();
+export const shortHost = (): string => hostname().split('.')[0]!.toLowerCase();
 
 /** Register a test-universe process group for TTL-bounded cleanup (fail-open). */
 export function registerTestUniverse(
@@ -188,6 +317,7 @@ const lockStaleMs = 2 * 60_000; // 출처: 내부 문서 `RFC-ONE-RUNTIME`
 
 /** The one local-or-ssh shell door of the reaper (BatchMode · bounded) — GUARDIAN-LOAD-ACT-BODY reads its process table here too. */
 export function runShell(host: string, script: string, capMs = defaultRunTimeoutMs): { ok: boolean; out: string } {
+  const { tickTimeoutMs } = require('../tick-clock/index.js') as typeof import('../tick-clock/index.js');
   const timeoutMs = tickTimeoutMs(capMs); // inside a round: never past its end
   if (timeoutMs <= 0) return { ok: false, out: '' };
   const local = host === shortHost();
@@ -337,12 +467,13 @@ interface GitLockResult {
 }
 
 /** Reuse the gate mirror and fleet repository inventory from Git hygiene. */
-export function loadGitLockPolicy(): (GitLockPolicy & { transport: GitHygienePolicy['transport'] }) | null {
+export function loadGitLockPolicy(): (GitLockPolicy & { transport: GitHygienePolicy['transport']; removeTags: readonly string[] }) | null {
   const { parse } = require('yaml') as typeof import('yaml');
   const doc = parse(readFileSync(resolve(import.meta.dir, '../../../graphs/policies/git-hygiene.yaml'), 'utf8')) as GitHygienePolicy & {
     git_lock_stale_min?: number;
     git_lock_names?: string[];
     git_lock_worktree_names?: string[];
+    git_lock_remove_tags?: string[];
   };
   if (doc.git_lock_stale_min === undefined) return null;
   const { loadRemoteUniversePolicy } = require('../../worker/remote-universe.js') as typeof import('../../worker/remote-universe.js');
@@ -352,6 +483,7 @@ export function loadGitLockPolicy(): (GitLockPolicy & { transport: GitHygienePol
     transport: doc.transport,
     names: doc.git_lock_names ?? [],
     worktreeNames: doc.git_lock_worktree_names ?? [],
+    removeTags: doc.git_lock_remove_tags ?? [],
   };
 }
 
@@ -404,7 +536,7 @@ function usesRepo(procs: readonly GitProcess[], paths: readonly string[]): boole
       if (isAbsolute(value)) return [value];
       return p.cwd && (!value.startsWith('-')) ? [resolve(p.cwd, value)] : [];
     })].filter((path): path is string => Boolean(path));
-    return paths.some(root => locations.some(path => inside(root, canonicalPath(path)))
+    return paths.some(root => locations.some(path => inside(root, seenPath(path)))
       // ps flattens argv, so a path containing whitespace can lose its quoting.
       || (/\s/u.test(root) && new RegExp(`(?:^|[\\s='"])${root.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}(?:[\\s/'"]|$)`, 'u').test(p.command)));
   });
@@ -509,6 +641,27 @@ function reapGitLocksOnHost(input: GitLockInput, processes: () => readonly GitPr
   return result;
 }
 
+/** A machine that nobody marked may hold a person's folders: its locks are listed, never removed. */
+export function removesGitLocks(host: { readonly hq: boolean; readonly preemptible?: boolean; readonly tags?: readonly string[] } | undefined, removeTags: readonly string[]): boolean {
+  return !!host && (host.hq || !!host.preemptible || removeTags.some(tag => host.tags?.includes(tag)));
+}
+
+/** The whole program another server runs: this file, the lock it needs, and one call. */
+export function gitLockProgram(input: Pick<GitLockInput, 'host' | 'by' | 'apply' | 'policy'>, stateDir: string): string {
+  const carried = (file: string): string => JSON.stringify('data:text/javascript;base64,' + Buffer.from(
+    new Bun.Transpiler({ loader: 'ts' }).transformSync(readFileSync(join(import.meta.dir, file), 'utf8'))).toString('base64'));
+  const seenImport = /^import \{ seenPath \} from '\.\/seen-path\.js';$/mu;
+  const own = readFileSync(import.meta.path, 'utf8');
+  if (!seenImport.test(own)) throw new Error('the lock clean-up cannot be sent: its ./seen-path import was not found');
+  return `import { withFileLockSync as hostLock } from ${carried('../../storage/file-lock.ts')};\n`
+    + own.replace(seenImport, () => `import { seenPath } from ${carried('seen-path.ts')};`)
+    + `\nconsole.log(JSON.stringify(reapGitLocks({ ...${JSON.stringify(input)}, stateRoot: join(homedir(), ${JSON.stringify(stateDir)}), home: homedir(), nowMs: Date.now() },
+      listGitProcesses, (root, fn) => {
+        mkdirSync(dirname(reaperLockPath(root)), { recursive: true });
+        return hostLock(reaperLockPath(root), fn, { breakDeadHolder: true, staleMs: lockStaleMs });
+      })));\n`;
+}
+
 /** Run the same filesystem and process checks on the host that owns the repository. */
 export function reapHostGitLocks(host: string, stateRoot: string, by: string, apply: boolean): GitLockResult {
   const failed = (reason: string): GitLockResult => ({ candidates: [], removed: [], errors: [{ reason }] });
@@ -517,21 +670,12 @@ export function reapHostGitLocks(host: string, stateRoot: string, by: string, ap
     if (stateRoot !== prodInstanceRoot()) return { candidates: [], removed: [], errors: [] };
     const policy = loadGitLockPolicy();
     if (!policy) return { candidates: [], removed: [], errors: [] };
-    const input = { host, by, apply, policy };
+    const { resourceFacts } = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
+    const input = { host, by, apply: apply && removesGitLocks(resourceFacts().hosts.find(h => h.host === host), policy.removeTags), policy };
     if (host === shortHost()) return reapGitLocks({ ...input, stateRoot, home: homedir(), nowMs: Date.now() });
     if (!/^[a-z0-9][a-z0-9._-]*$/iu.test(host)) return failed('invalid host alias');
     const stateDir = relative(homedir(), stateRoot);
-    const lockSource = new Bun.Transpiler({ loader: 'ts' }).transformSync(
-      readFileSync(join(import.meta.dir, '../../storage/file-lock.ts'), 'utf8'),
-    );
-    const lockUrl = 'data:text/javascript;base64,' + Buffer.from(lockSource).toString('base64');
-    const source = `import { withFileLockSync as hostLock } from ${JSON.stringify(lockUrl)};\n`
-      + readFileSync(import.meta.path, 'utf8')
-      + `\nconsole.log(JSON.stringify(reapGitLocks({ ...${JSON.stringify(input)}, stateRoot: join(homedir(), ${JSON.stringify(stateDir)}), home: homedir(), nowMs: Date.now() },
-        listGitProcesses, (root, fn) => {
-          mkdirSync(dirname(reaperLockPath(root)), { recursive: true });
-          return hostLock(reaperLockPath(root), fn, { breakDeadHolder: true, staleMs: lockStaleMs });
-        })));\n`;
+    const source = gitLockProgram(input, stateDir);
     const transport = policy.transport;
     const response = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', `ConnectTimeout=${transport.connect_timeout_sec}`, '--', host, 'bun run -'], {
       input: source, encoding: 'utf8', timeout: transport.host_timeout_ms, maxBuffer: transport.max_output_bytes,

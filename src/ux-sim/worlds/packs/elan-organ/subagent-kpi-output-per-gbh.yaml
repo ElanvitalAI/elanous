@@ -1,6 +1,8 @@
 schema: 1
 world: elan-organ
 scenarios:
+  - id: SUBAGENT-KPI-OUTPUT-PER-GBH
+    module: src/ux-sim/sim-world/elan-organ/subagent-kpi-output-per-gbh.ts
   - id: GOAL-SUBAGENT-KPI-OUTPUT-PER-GBH-PROOF
     module: src/ux-sim/sim-world/elan-organ/subagent-kpi-output-per-gbh.ts
   - id: GOAL-SUBAGENT-KPI-OUTPUT-PER-GBH-NO-OUTPUT

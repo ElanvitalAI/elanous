@@ -4,7 +4,7 @@
 
 import { existsSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
-import { gcloudSearchPaths } from '../cli/role-cli.js';
+import { gcloudSearchPaths } from './gcloud-paths.js';
 
 export type CliBinName = 'gcloud' | 'aws' | 'az' | 'wrangler' | 'gh';
 

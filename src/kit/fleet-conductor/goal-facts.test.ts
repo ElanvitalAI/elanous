@@ -11,3 +11,11 @@ test('recovery retry replaces the embedded failure snapshot with current inbox e
   expect(text).not.toContain('pending');
   expect(text).toContain('Cell title: RECOVERY');
 });
+
+test('a conflict with main is the cause of its own PR; the same words of another failure stay one cause', () => {
+  const row = (id: string, line: string, ref: string) => [id, { status: 'routed', line, ref, goalId: id }] as const;
+  const r = goalFactReader({ failureFacts: () => new Map([row('A', 'merge-tree conflict with main ⊕ main', '101'), row('B', 'merge-tree conflict with main ⊕ main', '#102'), row('C', 'merge-conflict', '101'),
+    row('D', 'held', '103'), row('E', 'held', '104'), row('F', 'merge conflict with main: src/a.ts', 'seat')]) as never });
+  expect(['A', 'B', 'C', 'D', 'E', 'F'].map(r.clash)).toEqual([101, 102, 101, null, null, null]);
+  expect(r.cause('A')).not.toBe(r.cause('B')); expect(r.cause('A')).toBe(r.cause('C')); expect(r.cause('D')).toBe(r.cause('E'));
+});

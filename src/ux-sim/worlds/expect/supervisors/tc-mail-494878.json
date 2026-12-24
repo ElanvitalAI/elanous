@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-494878": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-494878",
+      "reason": "The registered hand proof runs and E4 resumes after scene supply or a new head; the exact mail is filed."
+    }
+  }
+}

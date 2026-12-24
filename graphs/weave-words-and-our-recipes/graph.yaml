@@ -1,0 +1,22 @@
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: weave-words-and-our-recipes
+  version: 1.0.0
+  layer: flow
+  purpose: Exercise shipped handler and command recipes safely.
+entry: handler
+nodes:
+  - id: handler
+    type: agent
+    recipe: handler:kit-trigger-lock-simulation
+  - id: command
+    type: agent
+    recipe: cmd:echo
+edges:
+  - from: handler
+    on: done
+    to: command
+  - from: command
+    on: ok
+    to: done
+terminal: [done]

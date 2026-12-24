@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-057C1E1B38D9C0782D5D-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-057C1E1B38D9C0782D5D",
+      "reason": "Runs the release tool test and exercises conductor recovery and harvest with a simulated open PR; external PR publication is not measured."
+    }
+  }
+}

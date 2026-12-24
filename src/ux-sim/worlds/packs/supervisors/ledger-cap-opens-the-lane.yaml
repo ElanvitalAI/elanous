@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LEDGER-CAP-OPENS-THE-LANE
+    module: src/ux-sim/sim-world/supervisors/ledger-cap-opens-the-lane.ts

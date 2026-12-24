@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-LEFT-HOSTS-EACH-CASE-SPEAKS": {
+      "expect": "green",
+      "greenSince": "RAIL-LEFT-HOSTS-EACH-CASE-SPEAKS",
+      "reason": "Each failing case is reported, without attributing an e1-only failure to c1."
+    }
+  }
+}

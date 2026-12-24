@@ -50,7 +50,7 @@ export interface LiveUnit {
 
 /** An artifact a department Elan produced (elanous/elan-artifact@1 envelope). */
 export type LiveArtifact = ArtifactEnvelope;
-export interface LiveElanEnd { /** Folders the body could not clean. */ readonly left?: number; readonly billing?: 'subscription' | 'credit'; readonly minutes?: number | null; /** The model that worked. */ readonly selectedBrain?: string; /** false = the body did not name it; selectedBrain is the one asked for. */ readonly brainMeasured?: boolean; readonly gbHours?: number | null; readonly bodyKind?: string; readonly code?: import('../../worker/code-deliverable.js').CodeDeliverable; readonly pid?: number; readonly verdict: 'done' | 'failed'; readonly reason: string; readonly artifacts: readonly LiveArtifact[] }
+export interface LiveElanEnd { /** Folders the body could not clean. */ readonly left?: number; readonly billing?: 'subscription' | 'credit'; readonly minutes?: number | null; /** The model that worked. */ readonly selectedBrain?: string; /** false = the body did not name it; selectedBrain is the one asked for. */ readonly brainMeasured?: boolean; readonly gbHours?: number | null; readonly bodyKind?: string; /** Worker-measured execution driver, distinct from the model provider. */ readonly memberBody?: string; readonly code?: import('../../worker/code-deliverable.js').CodeDeliverable; readonly pid?: number; readonly verdict: 'done' | 'failed'; readonly reason: string; readonly artifacts: readonly LiveArtifact[] }
 export interface LiveElanRequest {
   readonly organ: string; readonly lease: string; readonly role: string; readonly template: string;
   readonly brain: ElanBrain; readonly units: readonly LiveUnit[]; readonly goal: string;
@@ -73,6 +73,8 @@ export interface LiveOrganDeps {
     open(need: OrganNeed, brain: ElanBrain, start: () => Promise<LiveElanHandle | { readonly refused: string; readonly busy?: boolean; readonly permanent?: boolean }>): Promise<{ readonly body: string; readonly host?: string | null; readonly handle: LiveElanHandle } | { readonly refused: string; readonly busy?: boolean; readonly permanent?: boolean }>;
     /** Give the lease back (a reaped / dissolved slot) — the door's ledger row is closed. */
     release(organ: string, lease: string, previousBody?: string): void;
+    /** True only when the current member's ledger row is known to have expired. */
+    expired?(lease: string, body: string, now: Date): boolean;
   };
   /** startElan (src/loop-agent/v5/elan-life.ts) for this template with this brain and this lease's own workdir body. */
   start(req: LiveElanRequest): Promise<LiveElanHandle | { readonly refused: string; readonly busy?: boolean; readonly permanent?: boolean }>;
@@ -179,7 +181,7 @@ export interface LiveOrganResult {
   readonly asks: readonly AskRow[];
 }
 
-interface Running { lease: string; role: string; elan: string; brain: ElanBrain; units: string[]; handle: LiveElanHandle; settled: null | { end: LiveElanEnd } | { died: string } }
+interface Running { lease: string; role: string; elan: string; body: string; brain: ElanBrain; units: string[]; handle: LiveElanHandle; settled: null | { end: LiveElanEnd } | { died: string } }
 
 /** Drive one live organ from its unit list to dissolution (or maxTicks). */
 /** The delivery contract of a role's part, from the organ YAML: each artifact it owes (package.parts) and the facts the captain's
@@ -315,7 +317,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
       // busy = the world host has no room now (capacity) — the slot waits and spends no task-Elan run; any other refusal spends one
       return opened.busy ? { wait: opened.refused } : null;
     }
-    const r: Running = { lease: need.lease, role, elan: opened.handle.elan, brain, units: units.map(u => u.id), handle: opened.handle, settled: null };
+    const r: Running = { lease: need.lease, role, elan: opened.handle.elan, body: opened.body, brain, units: units.map(u => u.id), handle: opened.handle, settled: null };
     running.set(need.lease, r);
     history.push({ lease: need.lease, role, elan: r.elan, brain, end: 'running' });
     const placement = { slot: r.lease, units: r.units, body: opened.body, host: opened.host ?? null,
@@ -399,6 +401,15 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
     }
 
     for (const r of [...running.values()]) {
+      // A silent member may never settle. Consult the door before accepting even a
+      // late success; an unreadable ledger is not evidence of expiry.
+      let expired = false;
+      try { expired = deps.door.expired?.(r.lease, r.body, now) === true; }
+      catch (error) { deps.log?.('elan.organ.lease-read-failed', { organ: spec.id, lease: r.lease, why: String(error) }); }
+      if (expired) {
+        try { r.handle.stop?.('lease-expired'); } catch { /* the old body may already be gone */ }
+        r.settled = { died: 'lease-expired' };
+      }
       if (!r.settled) continue;
       running.delete(r.lease);
       // the Elan ended (done · failed · died): its lease row goes back to the door at once — a re-split takes a NEW lease
@@ -421,7 +432,9 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
         await autopsy(r.lease, r.role, reason, now.toISOString());
       }
       if ('died' in r.settled) {
-        members[r.lease] = 'down'; failureReasons[r.lease] = r.settled.died; h.end = 'died';
+        members[r.lease] = 'down';
+        if (r.settled.died !== 'lease-expired') failureReasons[r.lease] = r.settled.died;
+        h.end = 'died';
         factsQueue.push({ kind: 'ended', slot: r.lease, elan: r.elan, role: r.role, units: r.units, verdict: 'died', reason: r.settled.died });
         continue;
       }
@@ -559,6 +572,8 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
       let raised: ReturnType<NonNullable<LiveOrganDeps['human']>['ask']> | undefined;
       try { raised = deps.human?.ask(q); } catch (e) { raised = { refused: e instanceof Error ? e.message : String(e) }; }
       if (raised && 'id' in raised) deps.markBlockedNotified?.(gen, unit, raised.id);
+      // told to the log only: the unit counts as told, or it would hold the organ open for ever and be told again every tick
+      if (raised && 'delegated' in raised) deps.markBlockedNotified?.(gen, unit, raised.delegated);
       emit([{ v: 1, seq: seq + 1, at, organ: spec.id, gen, type: 'human.needed', node: q.node, unit, ask: reason,
         ...(raised && 'id' in raised ? { decision: raised.id } : {}), ...(raised && 'refused' in raised ? { refused: raised.refused } : {}) }]);
     }

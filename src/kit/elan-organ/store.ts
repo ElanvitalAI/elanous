@@ -83,6 +83,19 @@ export async function runOrganTick(spec: OrganSpec, stateRoot: string, facts: Or
       throw new Error('Organ generation already in progress');
     }
     if (expectedGeneration !== undefined && ((prev?.generation ?? 0) !== expectedGeneration || (expectedPhase !== undefined && (prev?.phase ?? 'dormant') !== expectedPhase))) throw new OrganGenerationFenced();
+    const owner = prev?.phase === 'active' ? prev.generationOwner : undefined;
+    const caller = facts.generationOwner;
+    const changingOwner = !!owner && !!caller && (owner.host !== caller.host || owner.pid !== caller.pid || owner.start !== caller.start);
+    // A locally confirmed dead process may resume without a host census. Never
+    // infer a remote process death from a local PID or from missing host facts.
+    if (changingOwner && !(owner.host === caller.host && organOwnerGone(owner))) {
+      if (facts.hosts?.[owner.host] !== 'down' || facts.hosts?.[caller.host] !== 'up') throw new OrganGenerationFenced();
+      const election = await organTick(spec, prev, { ...facts, pending: null }, readHandBoard(stateRoot), now, { retryPolicy });
+      const captain = election.state.captain;
+      const body = election.state.slots.find(s => s.id === captain?.key)?.body;
+      const captainHost = facts.placement?.[body ?? captain?.key ?? ''];
+      if (!election.moves.some(m => m.kind === 'elect') || captainHost !== caller.host) throw new OrganGenerationFenced();
+    }
     let r = await organTick(spec, prev, facts, readHandBoard(stateRoot), now, { ...deps, retryPolicy });
     writeJson(handBoardPath(stateRoot), r.board);
     const gen = r.note?.generation ?? r.state.generation;
@@ -160,11 +173,14 @@ export function confirmOrganSlotStopped(slot: import('./tick.js').OrganSlot, org
 
 /** Select the fate of an active generation while holding the same board lock as a tick. */
 function selectOrganGenerationOnce(stateRoot: string, id: string, resume: boolean, now: Date,
-  stop: OrganGenerationStop, expected: OrganState | null, staleOnly: boolean): OrganEventLine | null {
+  stop: OrganGenerationStop, expected: OrganState | null, staleOnly: boolean,
+  selectedOwner?: Omit<NonNullable<OrganState['generationOwner']>, 'runId'> & { runId?: string }): OrganEventLine | null {
   const lock = takeBoardLock(organsStateRoot(stateRoot), 'generation selection');
   try {
     const state = readOrganState(stateRoot, id);
     if (state?.generation !== expected?.generation || state?.phase !== expected?.phase) throw new OrganGenerationFenced();
+    if (selectedOwner && (state?.generationOwner?.host !== expected?.generationOwner?.host ||
+        state?.generationOwner?.pid !== expected?.generationOwner?.pid || state?.generationOwner?.start !== expected?.generationOwner?.start)) throw new OrganGenerationFenced();
     if (!state || state.phase !== 'active') return null;
     if (staleOnly && !staleOrganOwner(stateRoot, state, now)) throw new Error(liveOrganRefusal(state));
     const reason = staleOnly ? STALE_ORGAN_OWNER : resume ? 'explicit --resume' : 'superseded by new mission';
@@ -194,6 +210,11 @@ function selectOrganGenerationOnce(stateRoot: string, id: string, resume: boolea
       rmSync(organChannelPath(stateRoot, id, state.generation), { force: true });
       writeJson(organStatePath(stateRoot, id), { ...dormantState(id), generation: state.generation, lastTickAt: now.toISOString() });
     }
+    if (resume && selectedOwner) {
+      // Transfer while holding the tick lock: only this selected process may
+      // subsequently tick the generation, including before its first write.
+      writeJson(organStatePath(stateRoot, id), { ...state, generationOwner: { ...selectedOwner, runId: selectedOwner.runId ?? `${id}/g${state.generation}` } });
+    }
     appendOrganEvent(stateRoot, line);
     return line;
   } finally { lock.release(); }
@@ -203,14 +224,15 @@ export type OrganGenerationStop = (slot: import('./tick.js').OrganSlot, state: O
 
 /** Retry only an acknowledged stop, re-reading the ledger on each attempt. */
 export function selectOrganGeneration(stateRoot: string, id: string, resume: boolean, now: Date,
-  stop: OrganGenerationStop, sleep: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms)), staleOnly = false): OrganEventLine | null | Promise<OrganEventLine | null> {
+  stop: OrganGenerationStop, sleep: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms)), staleOnly = false,
+  selectedOwner?: Omit<NonNullable<OrganState['generationOwner']>, 'runId'> & { runId?: string }): OrganEventLine | null | Promise<OrganEventLine | null> {
   const initial = readOrganState(stateRoot, id);
   const confirmed = new Set<string>();
   const confirm: OrganGenerationStop = (slot, state, reason) => {
     const key = `${slot.id}:${slot.body}`;
     if (!confirmed.has(key)) { stop(slot, state, reason); confirmed.add(key); }
   };
-  try { return selectOrganGenerationOnce(stateRoot, id, resume, now, confirm, initial, staleOnly); }
+  try { return selectOrganGenerationOnce(stateRoot, id, resume, now, confirm, initial, staleOnly, selectedOwner); }
   catch (e) {
     if (!(e instanceof Error) || !e.message.startsWith('waiting for previous Elans to exit:')) throw e;
     const policy = loadOrganRetryPolicy();
@@ -219,7 +241,7 @@ export function selectOrganGeneration(stateRoot: string, id: string, resume: boo
       let last = e;
       for (let i = 0; i < policy.maxPerUnit; i++) {
         await sleep(interval);
-        try { return selectOrganGenerationOnce(stateRoot, id, resume, new Date(), confirm, initial, staleOnly); }
+        try { return selectOrganGenerationOnce(stateRoot, id, resume, new Date(), confirm, initial, staleOnly, selectedOwner); }
         catch (err) {
           if (!(err instanceof Error) || !err.message.startsWith('waiting for previous Elans to exit:')) throw err;
           last = err;

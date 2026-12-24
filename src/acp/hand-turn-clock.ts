@@ -132,7 +132,9 @@ function dirtyFiles(cwd: string, gitMs: number): { root: string; paths: string[]
   if (!top.ok) return null;
   const root = top.stdout.trim();
   const status = runGit(root, ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all'], gitMs);
-  return status.ok ? { root, paths: status.stdout.split('\0').map((entry) => entry.slice(3)).filter(Boolean) } : null;
+  if (!status.ok) return null;
+  const entries = status.stdout.split('\0').filter(Boolean);
+  return { root, paths: entries.map((entry) => entry.slice(3)) };
 }
 
 /** Changed files of a worktree: path -> last write (null = the file is gone). */

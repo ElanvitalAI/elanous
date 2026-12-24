@@ -10,6 +10,7 @@
 export const HOST_SIDE_CODES: readonly string[] = ['host-room', 'host-draining', 'host-unfit', 'mission-door', 'brain-wait', 'body-environment', 'place-time'];
 export interface LaunchWait {
   readonly since: string; readonly at: string; readonly code: string; readonly why: string; readonly hosts?: readonly string[];
+  /** The unnamed-cause question was sent successfully. */ readonly asked?: true;
   /** its event was written */ readonly said?: true;
   /** its one step was taken: it goes first at the next tick */ readonly first?: true;
 }

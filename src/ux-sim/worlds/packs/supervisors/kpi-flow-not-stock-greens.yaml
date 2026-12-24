@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: KPI-FLOW-NOT-STOCK-GREENS
+    module: src/ux-sim/sim-world/supervisors/KPI-FLOW-NOT-STOCK-GREENS.ts

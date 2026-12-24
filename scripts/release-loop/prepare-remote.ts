@@ -88,6 +88,7 @@ export function prepareRemote(o: { version: string; sha: string; out: string; ho
     throw new Error(`${o.out} holds another prepare (${String(m.sourceCommit).slice(0, 12)}) — move it aside`);
   }
   const attempts: Attempt[] = [];
+  const errors = new Set<string>();
   const script = remotePrepareScript({ mirror: o.mirror, sha: o.sha, version: o.version, leakHomeUser: process.env.ELANOUS_LEAK_HOME_USER?.trim() || hqUser(), ...(o.redactions ? { redactionsB64: Buffer.from(o.redactions).toString('base64') } : {}) });
   for (const host of o.hosts) {
     // freshness: the host mirror has no forge access (0.4.10: «correct access rights» on two gate hosts) — the HQ pushes the cut as a
@@ -125,6 +126,19 @@ export function prepareRemote(o: { version: string; sha: string; out: string; ho
       attempts.push({ host, outcome, detail });
       log(`PREPARE_REMOTE host=${host} outcome=${outcome} ${detail}`);
       cleanup();
+      // Compare only actual pulled prepare logs, never transport transcripts or host resource failures.
+      const file = / · log=(.+)$/u.exec(detail)?.[1];
+      if (!infra && file) {
+        const contents = readFileSync(file, 'utf8');
+        const line = contents.split(/\r?\n/u).find(l => /\berror\b/iu.test(l))?.trim();
+        if (line && !/no space left on device|disk full|connection (?:lost|closed|reset)/iu.test(contents)) {
+          if (errors.has(line)) {
+            log(`PREPARE_REMOTE repeated error: ${line}`);
+            return { ok: false, attempts };
+          }
+          errors.add(line);
+        }
+      }
       continue;
     }
     const incoming = `${o.out}.incoming`;

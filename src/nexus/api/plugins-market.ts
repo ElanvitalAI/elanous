@@ -1,7 +1,12 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { listWizardDrafts, saveWizardDraft, type WizardResearchDraft } from '../../plugins/maker/wizard-generate.js';
 import { dirname, join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { loadPluginManifestFromDir } from '../../plugins/core/manifest.js';
+import { knownPackIds } from '../../plugins/core/known-packs.js';
+import { isDeclarationOnlyStudio, listStudios } from '../../plugins/core/studio.js';
+import { BUILTIN_DIR, USER_DIR } from '../../plugins/core/host.js';
+import { mayUseStudio } from '../../members/studio-access.js';
 import { debug } from '../../debug/log.js';
 import { OFFICIAL_INDEX_KEYS } from '../../market/official-keys.js';
 import { verifyIndex, type MarketplaceIndex } from '../../market/signed-index.js';
@@ -148,6 +153,45 @@ export async function handlePluginWizardSave(req: Request, opts: MetaApiOpts, ro
 export function handlePluginsGet(req: Request, opts: MetaApiOpts, root?: string): Response {
   if (!checkAuth(req, opts)) return jsonResponse({ error: 'unauthorized' }, 401);
   return jsonResponse(listInstalledPlugins(root));
+}
+
+export async function handleStudiosGet(req: Request, opts: MetaApiOpts, root?: string, pluginDirs: readonly string[] = [BUILTIN_DIR, USER_DIR]): Promise<Response> {
+  if (!checkAuth(req, opts)) return jsonResponse({ error: 'unauthorized' }, 401);
+  try {
+    const stateRoot = root ?? elanousStateRoot();
+    const ledgerPath = join(stateRoot, 'plugins', 'installed.json');
+    let ledger: unknown = [];
+    try { ledger = JSON.parse(readFileSync(ledgerPath, 'utf8')); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    if (!Array.isArray(ledger) || !ledger.every(row => row && typeof row.market === 'string' && typeof row.name === 'string' && typeof row.version === 'string')) throw new Error('invalid plugin ledger');
+    const registered = new Set(ledger.map(row => `${row.market}/${row.name}/${row.version}`));
+    const manifests = new Map<string, ReturnType<typeof loadPluginManifestFromDir>['manifest']>();
+    const scan = (path: string, id: string, installed = false) => {
+      try {
+        if (!statSync(path).isDirectory()) return;
+        const loaded = loadPluginManifestFromDir(path, { id, main: './plugin.ts', allowClaudeManifest: installed });
+        if (!loaded.manifest.studio || (installed && loaded.manifest.id !== id)) return;
+        if (!existsSync(join(path, loaded.manifest.main)) && !isDeclarationOnlyStudio(loaded, existsSync(join(path, 'plugin.ts')))) return;
+        if (!installed || !manifests.has(loaded.manifest.id)) manifests.set(loaded.manifest.id, loaded.manifest);
+      } catch { /* invalid declarations are not offered */ }
+    };
+    for (const dir of pluginDirs) {
+      let entries: string[];
+      try { entries = readdirSync(dir); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
+      for (const entry of entries) scan(join(dir, entry), entry);
+    }
+    for (const item of listInstalledPlugins(stateRoot)) {
+      if (registered.has(`${item.market}/${item.name}/${item.version}`)) scan(item.path, item.name, true);
+    }
+    const known = new Set(knownPackIds(undefined, root));
+    return jsonResponse({ studios: listStudios(manifests.values()).map(studio => ({
+      ...studio, accessDecision: mayUseStudio(studio.access),
+      ...studio, missingPacks: studio.packs.filter(pack => !known.has(pack)),
+    })) });
+  } catch {
+    return jsonResponse({ error: 'studio discovery failed' }, 500);
+  }
 }
 
 const MARKET_NAME = /^[a-z0-9][a-z0-9-]{1,39}$/;

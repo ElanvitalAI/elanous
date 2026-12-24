@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { SimWorldScenario } from '../types.js';
+import { simWorldFailure, type SimWorldScenario } from '../types.js';
 import { recoveryProof } from './GOAL-FU-RECOVERY-67CD20316B0A2508C7EA-12-PROOF.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -40,14 +40,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('repair.ancestry', { negative, unreadable });
       const cell = 'FU-RECOVERY-B24E49D9C85E338560A7-2219';
       const opened = await recoveryProof(root, 'OPEN', cell);
-      assert.equal(opened.first, 1);
-      assert.equal(opened.second, 2);
-      assert.notEqual(opened.batches[0], opened.batches[1]);
-      assert.deepEqual([opened.views.includes(50101), opened.status, opened.pr], [true, 'done', 50101]);
+      assert.equal(opened.first, 1, `First placement expected 1, observed ${opened.first}.`);
+      assert.equal(opened.second, 2, `Second placement expected 2, observed ${opened.second}.`);
+      assert.notEqual(opened.batches[0], opened.batches[1], `Retry batch expected a different batch from ${opened.batches[0]}, observed ${opened.batches[1]}.`);
+      assert.deepEqual([opened.views.includes(50101), opened.status, opened.pr], [true, 'done', 50101], `Open PR expected viewed=true, status=done, pr=50101; observed viewed=${opened.views.includes(50101)}, status=${opened.status}, pr=${opened.pr}.`);
+      // Synthetic PR, doctor and server answers enter the shipped graph through its ports.
+      // C1 + U1: recoveryProof asserts the wait, alternate host, final cause, card and another shipped round.
       const closed = await recoveryProof(root, 'CLOSED', cell);
-      assert.deepEqual([closed.views.includes(50101), closed.status, closed.pr], [true, 'carded', undefined]);
-      ctx.recorder.event('repair.placement-harvest', { opened, closed });
+      assert.deepEqual([closed.views.includes(50101), closed.status, closed.pr], [true, 'carded', undefined], `Closed PR expected viewed=true, status=carded, pr=undefined; observed viewed=${closed.views.includes(50101)}, status=${closed.status}, pr=${closed.pr}.`);
+      const one = await recoveryProof(root, 'CLOSED', cell, 'one');
+      assert.deepEqual([one.views.includes(50101), one.status, one.pr], [true, 'carded', undefined], `One-server closed PR expected viewed=true, status=carded, pr=undefined; observed viewed=${one.views.includes(50101)}, status=${one.status}, pr=${one.pr}.`);
+      ctx.recorder.event('repair.placement-harvest.synthetic', { opened, closed, one });
       return { ok: true };
+    } catch (error) {
+      return simWorldFailure(error instanceof Error ? error.message : String(error));
     } finally { rmSync(root, {recursive: true, force: true}); }
   },
 }];

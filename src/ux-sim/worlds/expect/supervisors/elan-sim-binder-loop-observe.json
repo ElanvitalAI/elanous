@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-SIM-UNBOUND-KIND-UNSUPPORTED": {
+      "expect": "green",
+      "reason": "A lint-clean kind without a simulation binder is unsupported and exits 2.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

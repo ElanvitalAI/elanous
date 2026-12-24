@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { debug } from '../debug/log.js';
 import { listNodeKinds, type GraphKind } from '../graph-kinds/registry.js';
 import { nodeKindBrief } from '../graph-kinds/catalog.js';
@@ -240,7 +241,7 @@ export function listWizardTemplates(dir = defaultGraphsDir()): TemplateEntry[] {
   const seen = new Set<string>(out.map((t) => t.id));
   for (const file of walkYaml(dir)) {
     let text: string;
-    try { text = readFileSync(file, 'utf8'); } catch { continue; }
+    try { text = oldFormText(readFileSync(file, 'utf8'), file); } catch { continue; }
     let raw: Record<string, unknown> | null;
     try { raw = parseYaml(text) as Record<string, unknown> | null; } catch { continue; }
     if (!raw || typeof raw.graph_id !== 'string' || seen.has(raw.graph_id)) continue;

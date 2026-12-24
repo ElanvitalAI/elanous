@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNDO-MEASURES-RUN-BY-THEMSELVES-REST-C0": {
+      "expect": "green",
+      "greenSince": "UNDO-MEASURES-RUN-BY-THEMSELVES-REST-C0",
+      "reason": "The registered supervisor policy device admits and refuses synthetic work, and the existing undo measurement scene remains green."
+    }
+  }
+}

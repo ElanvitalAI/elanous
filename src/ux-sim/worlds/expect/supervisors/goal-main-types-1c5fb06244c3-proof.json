@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-1C5FB06244C3-PROOF": {
+      "expect": "green",
+      "reason": "Recovery grid checks preserve ES2022 compatibility and explicit absence.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

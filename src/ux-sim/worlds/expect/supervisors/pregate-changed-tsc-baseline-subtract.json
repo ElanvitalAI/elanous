@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-CHANGED-TSC-BASELINE-SUBTRACT": {
+      "expect": "green",
+      "greenSince": "0.4.26 PREGATE-CHANGED-TSC-BASELINE-SUBTRACT",
+      "reason": "Synthetic promotions compare the same installed dependencies against main."
+    }
+  }
+}

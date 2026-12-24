@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-487097": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "WATCH changes the inventory repair and verifies the same signal."
+    }
+  }
+}

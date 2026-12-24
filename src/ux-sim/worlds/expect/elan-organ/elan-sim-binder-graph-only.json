@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-BINDER-GRAPH-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "cell": "ELAN-SIM-BINDER-GRAPH-ONLY",
+      "reason": "Graph-only gate desk runs the real planner after a sleeping tick without a body call. Guardian and bottleneck doctor remain unbound."
+    }
+  }
+}

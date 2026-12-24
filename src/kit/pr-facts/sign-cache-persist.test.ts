@@ -11,7 +11,8 @@ import { indexLandLedger } from '../../land-graph/ledger-index.js';
 import { simSceneIndex } from '../requirement-judge/sim-evidence-scenes.js';
 import { stageLedgerPath } from '../stage-ledger/index.js';
 import { createFreshFacts } from './port.js';
-import { loadPrFactsCachePolicy, prFactsCacheRulesHash, signingCache } from './sign-cache.js';
+import { loadPrFactsCachePolicy, signingCache } from './sign-cache.js';
+import { currentRuleReads, policyDocuments, readPolicy, readsMatch, withRuleReads } from './rule-reads.js';
 
 const PRS = [101, 102, 103, 104];
 const H = (n: number) => String(n).padStart(40, 'a');
@@ -192,7 +193,7 @@ describe('JUDGE-CACHE-MISS-UNCHANGED-HEAD', () => {
     expect(freshReads(w.outcomes, mark).sort()).toEqual(PRS);
   });
 
-  test('the rules epoch follows the policy meaning, not its comments', () => {
+  test('section digests follow policy meaning, not comments or mapping order', () => {
     const a = mkdtempSync(join(tmpdir(), 'jb-rules-a-'));
     const b = mkdtempSync(join(tmpdir(), 'jb-rules-b-'));
     const c = mkdtempSync(join(tmpdir(), 'jb-rules-c-'));
@@ -201,19 +202,22 @@ describe('JUDGE-CACHE-MISS-UNCHANGED-HEAD', () => {
       writeFileSync(join(dir, 'graphs/policies/judging.yaml'), judging);
       writeFileSync(join(dir, 'graphs/policies/judge-standards.yaml'), 'y: [1]\n');
     }
-    expect(prFactsCacheRulesHash(a)).toBe(prFactsCacheRulesHash(b)!);
-    expect(prFactsCacheRulesHash(a)).not.toBe(prFactsCacheRulesHash(c)!);
-    expect(prFactsCacheRulesHash(mkdtempSync(join(tmpdir(), 'jb-rules-none-')))).toBeNull();
+    const reads = withRuleReads(a, () => { (readPolicy('judging.yaml', '') as Record<string, unknown>).x; return currentRuleReads()!; });
+    expect(readsMatch(reads, policyDocuments(b))).toBe(true);
+    expect(readsMatch(reads, policyDocuments(c))).toBe(false);
+    expect(() => policyDocuments(mkdtempSync(join(tmpdir(), 'jb-rules-none-')))).toThrow();
   });
 
-  test('a rule that no PR fact reads keeps the collected facts', () => {
-    const hash = (judging: string) => {
+  test('unread sections do not invalidate a recorded read', () => {
+    const root = (judging: string) => {
       const dir = mkdtempSync(join(tmpdir(), 'jb-rules-live-')); mkdirSync(join(dir, 'graphs/policies'), { recursive: true });
       writeFileSync(join(dir, 'graphs/policies/judging.yaml'), judging); writeFileSync(join(dir, 'graphs/policies/judge-standards.yaml'), 'y: [1]\n');
-      return prFactsCacheRulesHash(dir)!;
+      return dir;
     };
-    expect(hash('x: 1\nlive_proof: { kinds: [mac] }\n')).toBe(hash('x: 1\nlive_proof: { kinds: [mac], device_kinds: [mac] }\n'));
-    expect(hash('x: 1\nlive_proof: { kinds: [mac] }\n')).not.toBe(hash('x: 2\nlive_proof: { kinds: [mac] }\n'));
+    const a = root('x: 1\nlive_proof: { kinds: [mac] }\n');
+    const reads = withRuleReads(a, () => { (readPolicy('judging.yaml', '') as Record<string, unknown>).x; return currentRuleReads()!; });
+    expect(readsMatch(reads, policyDocuments(root('x: 1\nlive_proof: { kinds: [mac], device_kinds: [mac] }\n')))).toBe(true);
+    expect(readsMatch(reads, policyDocuments(root('x: 2\nlive_proof: { kinds: [mac] }\n')))).toBe(false);
   });
 
   test('the refresh interval is a judging.yaml policy value', () => {

@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/ONLY-WHAT-CAN-BOARD-NO-PLACE": {
+      "expect": "green",
+      "reason": "Lines that cannot board take no place in a look",
+      "greenSince": "2026-12-24"
+    },
+    "land/ONLY-WHAT-CAN-BOARD-NEWER-IS-READ": {
+      "expect": "green",
+      "reason": "A PR in doubt is read",
+      "greenSince": "2026-12-24"
+    },
+    "land/ONLY-WHAT-CAN-BOARD-ITS-OWN-PLACE": {
+      "expect": "green",
+      "reason": "A PR whose hold ends rides where its line stands",
+      "greenSince": "2026-12-24"
+    },
+    "land/ONLY-WHAT-CAN-BOARD-CHECK-RUNS": {
+      "expect": "green",
+      "reason": "A PR whose head is checked again is read when that check ends",
+      "greenSince": "2026-12-24"
+    },
+    "land/ONLY-WHAT-CAN-BOARD-ENDED-LEAVE": {
+      "expect": "green",
+      "reason": "Ended PRs are looked for between two rides",
+      "greenSince": "2026-12-24"
+    },
+    "land/ONLY-WHAT-CAN-BOARD-READING-FAILED": {
+      "expect": "green",
+      "reason": "A finished review wakes its PR also when the first reading fails",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

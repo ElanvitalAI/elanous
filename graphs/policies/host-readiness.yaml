@@ -42,13 +42,20 @@ sweep:
   path_prefix: '$HOME/.bun/bin:/opt/homebrew/bin'
 
 checks:
+  mirror_clean: { required: true, when: [bake, start] }
+  source_managed: { required: true, when: [bake, start] }
+  source_whole: { required: true, when: [bake, start] }
+  history_whole: { required: true, when: [bake, start] }
   tailnet: { required: true }
   bun: { required: true }
   # node: 본부 게이트 호스트의 메이저 이상(12-19 측정: 게이트 호스트 v25 · v26).
   node: { required: true, min_major: 25 }
   git: { required: true }
   # 저장소 체크아웃: 이 중 처음으로 있는 것 (HOME 기준)
-  repo_fresh: { required: true, max_lag_h: 72 }
+  # A rented worker reads main from its own copy. Measured 12-24 03:55 on 25 servers: copies that get checks were 0 to 33 min and 0 to 35
+  # merges behind, five without checks 145 min and 174 merges. Past refresh_* HQ sends the missing commits (30 min of main = 36 merges, 250 KB);
+  # a copy past stop_min gets no new work until it is fresh. max_lag_h judges a checkout without such a copy.
+  repo_fresh: { required: true, max_lag_h: 72, refresh_min: 30, refresh_merges: 40, stop_min: 60 }
   repo: { required: true, paths: [source/elanous-agent, source/elanous-ready, elanous-hq/repo.git] }
   # node_modules: 위에서 고른 그 체크아웃의 node_modules 에서 node 로 네이티브 모듈을 로드한다(다른 디렉터리 것은 세지 않는다)
   # SPOT-IMAGE-NODE-PTY-MISSING (12-19): some spot images lacked node-pty AND bufferutil (websocket ← telegram · bun build resolves it)
@@ -58,7 +65,7 @@ checks:
     required: true
     mission_scratch_stale_hours: 6
     mission_scratch_max_mib: 1024
-    min_free_gb: 20
+    # How much must be free: the stop line of the host's class in host-room.yaml.
     # Probe on the worker. A directory left behind by an unmounted volume is not a data disk.
     data_mount: /data
     pregate_work_root: auto

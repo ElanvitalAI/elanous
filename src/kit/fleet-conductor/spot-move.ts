@@ -8,22 +8,24 @@
 //    The turn of a round lasts minutes, so the move does not wait for it: it holds just the goals it moves (moved-goals.ts).
 //    A window ends only when the next listener is there: for 41-137 s between two windows nobody listened (5 of 5 on 12-23).
 // 세 얼굴: 관측 = `spot-move` events (heard, stopped, handed and placed seconds) ⊕ spot-move.json / 판단 근거 = the word in the last copy and the
-//          server count of `move.per_hour` / 수복과 인계 = one bad move switches it off, GUARDIAN is told, and the minute nodes move the work.
+//          server count of `move.per_hour` / 수복과 인계 = a bad move stops its own server only: GUARDIAN is told, and the minute nodes have its work.
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { bodyStopped, NOT_STARTED } from '../../worker/spot-checkpoint.js';
 import { askUrgent, endUrgent, withTurn } from './turn.js';
-import { conductorLockHolder, event, nodeExecution, nodeHarvest, nodeResumeElsewhere, placeOnly, readCheckpointState, readLedger, saveLedger, writeCheckpointState, type BatchRow, type ConductorDeps } from './graph-nodes.js';
+import { handoverHandlers, type HandoverAsk, type SavedWork } from '../handover/index.js';
+import { conductorLockHolder, event, markInterrupted, nodeExecution, nodeHarvest, nodeResumeElsewhere, sideStarter, placeOnly, readCheckpointState, readLedger, saveLedger, writeCheckpointState, type BatchRow, type ConductorDeps } from './graph-nodes.js';
 import { checkpointRow, type PulledRef } from './spot-checkpoint-hq.js';
 import { cloudLine, type CloudLinePolicy } from './cloud-notices.js';
+import { defaultGraphsDir } from '../../self-implement/graph-templates.js';
 import { copyHosts, noteCopy } from './mission-copy.js';
-import { claimGoal, noteMoved, pruneMoved, releaseGoal } from './moved-goals.js';
+import { claimGoal, noteMoved, pruneMoved, releaseGoal, isUnsure, noteUnsure } from './moved-goals.js';
 
-export interface MovePolicy { readonly loopSec: number; readonly handoverSec: number; readonly saveSec: number; readonly retrySec: number; readonly afterSec: number; readonly turnSec: number; readonly silentSec: number; readonly restart: number; readonly perHour: readonly number[]; readonly goodToWiden: number; readonly aws?: CloudLinePolicy }
+export interface MovePolicy { readonly loopSec: number; readonly handoverSec: number; readonly saveSec: number; readonly retrySec: number; readonly afterSec: number; readonly turnSec: number; readonly lineSec: number; readonly silentSec: number; readonly restart: number; readonly perHour: readonly number[]; readonly goodToWiden: number; readonly aws?: CloudLinePolicy }
 export interface SpotNotice { readonly noticeAt: string; readonly goneBy: string; readonly provider?: string }
 /** One running body of a server: a mission is stopped and copied by HQ's question, a capsule does both itself. */
 export interface SpotBody { readonly batch: string; readonly goal: string; readonly missionId?: string }
-interface MoveState { readonly restart: number; readonly step: number; readonly moves: ReadonlyArray<{ readonly at: string; readonly host: string; readonly goals: number; readonly sec: number | null; readonly open?: true; /** the process that moves it */ readonly pid?: number }>; readonly off?: string }
+interface MoveState { readonly restart: number; readonly step: number; readonly moves: ReadonlyArray<{ readonly at: string; readonly host: string; readonly goals: number; readonly sec: number | null; readonly open?: true; /** the process that moves it */ readonly pid?: number; /** the error that ended it; its server is left to the minute nodes for an hour */ readonly failed?: string }>; }
 export const MOVE_FILE = 'spot-move.json';
 /** The one listener: who wrote this file last. Every other loop closes its connections and only ends the moves it began. */
 export const LISTENER_FILE = 'spot-move-listener.json';
@@ -54,9 +56,10 @@ const saveState = (d: ConductorDeps, s: MoveState): void => {
   const path = join(d.dir, MOVE_FILE), tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(s)); renameSync(tmp, path);
 };
-/** May one more server be moved now? The first step is one server an hour, then three, then all of them. */
+/** May one more server be moved now? The first step is one server an hour, then three, then all of them.
+ *  A move that failed is not counted: one server must not keep the work of the others where it is. */
 export const mayMove = (s: MoveState, p: MovePolicy, now: number): boolean =>
-  !s.off && (!p.perHour[s.step] || s.moves.filter(m => now - Date.parse(m.at) < 3_600_000).length < p.perHour[s.step]!);
+  !p.perHour[s.step] || s.moves.filter(m => !m.failed && now - Date.parse(m.at) < 3_600_000).length < p.perHour[s.step]!;
 
 const rowsOf = (d: ConductorDeps): BatchRow[] => Object.values(readLedger(d).batches).filter(b => b.state === 'placed' && !b.gateway && !b.adopted && d.ports.preemptible?.(b.host) === true);
 export const bodiesOn = (d: ConductorDeps, host: string): Array<SpotBody & { readonly mission: boolean }> => {
@@ -106,26 +109,108 @@ export function neverStarted(text: unknown, goal: string): boolean {
  *  placed: reading every open PR again took 26 of 46 seconds on 12-23. */
 export const besideRound = (d: ConductorDeps, ledgerFile: string, only: ReadonlySet<string>): ConductorDeps => ({ ...d, ledgerFile, only, cellBusy: undefined, ports: { ...d.ports, openPrs: () => [] } });
 
-/** The goals whose body said it stopped start elsewhere beside the round that holds the ledger: on a copy of it, each goal held by this run alone. */
-function startBeside(d: ConductorDeps, host: string, goals: readonly string[], sec: () => number): { handed: string[]; placed: string[] } {
+interface Beside { readonly handed: string[]; readonly placed: string[] }
+type Mover = { readonly own: ConductorDeps; readonly start: ReturnType<typeof sideStarter> };
+export const BODY_HANDOVER = join(defaultGraphsDir(), 'units/fleet/body-handover.yaml');
+
+/** The next body of one goal. A start that does not say whether it happened stops this goal only: `noteUnsure` keeps every run away from it. */
+async function startOne(d: ConductorDeps, m: Mover, host: string, goal: string, was: string): Promise<true | string> {
+  try {
+    const said = await m.start(goal, was);
+    if (said !== true) return said;
+    const after = readLedger(m.own), g = after.goals[goal]!;
+    noteMoved(d, goal, was, g, after.batches[g.batch!]!);
+    return true;
+  } catch (e) {
+    if (!noteUnsure(d, goal, was)) return `it did not start: ${String(e).slice(0, 200)}`;
+    event(d, { kind: 'spot-move', step: 'start-unsure', host, goals: [goal], why: String(e).slice(0, 300) });
+    d.ports.mail(`spot-move-unsure:${goal}@${was}`, d.policy.cards.from, 'GUARDIAN', `[FLEET-CONDUCTOR] ${goal} left ${host}, and its next body may or may not run: ${String(e).slice(0, 300)}. No run starts another one; the harvest asks that server in a few minutes. Everything else goes on. Record: ${join(d.dir, 'events.jsonl')}`);
+    throw e;
+  }
+}
+
+/** HANDOVER-STOPPED-BODY: subagents whose last copy says that they stopped go on through handover@1, side by side, each in one next body. What
+ *  happens to one of them does not stop the others. */
+async function handOver(d: ConductorDeps, m: Mover, host: string, goals: readonly string[], since: number, sec: () => number, graph: string): Promise<Beside> {
+  const l = readLedger(d), handed: string[] = [], placed: string[] = [], from = new Map<string, string>();
+  /** its last copy, when it is of this batch on this server */
+  const copyOf = (id: string) => { const c = readCheckpointState(d).goals[id]; return c?.host === host && Date.parse(c.at) >= Date.parse(l.batches[l.goals[id]?.batch ?? '']?.at ?? '') ? c : null; };
+  const ports = handoverHandlers<{ readonly goal: string }>({
+    now: () => d.ports.clock?.() ?? Date.now(),
+    receive: (saved, { work }) => copyOf(work)?.head === saved.head,   // the row is written after HQ fetched the commit
+    ended: ({ work }) => bodyStopped(copyOf(work)?.reason),
+    // The seat itself is taken by the placement when it starts.
+    place: (_saved, { work }) => d.ports.hosts(d.policy.placement.purpose).some(h => h !== host && !d.ports.drain?.(h) && !d.ports.goingAway?.(h)) ? { goal: work } : null,
+    own: ({ work, turn }) => {
+      const was = l.goals[work]!.batch!, notice = d.ports.drain?.(host);
+      if (!notice || !claimGoal(d, work, was, host)) return null;
+      from.set(work, was);
+      const now = readLedger(d), b = now.batches[was];   // read again: from the claim on no other run gives this goal a body
+      if (now.goals[work]?.batch !== was || now.goals[work]!.status !== 'placed' || b?.state !== 'placed' || b.host !== host || b.unread) return null;
+      const copy = readLedger(m.own);
+      copy.goals[work] = now.goals[work]!; copy.batches[was] ??= b;
+      markInterrupted(m.own, copy, b, b.goals.filter(id => copy.goals[id]?.batch === was && copy.goals[id]?.status === 'placed'), [work], notice, readCheckpointState(d));
+      saveLedger(m.own, copy); nodeExecution(m.own); handed.push(work);
+      event(d, { kind: 'spot-move', step: 'handed', host, goals: [work], sec: sec(), beside: true });
+      return turn + 1;
+    },
+    start: async (_place, _saved, _turn, { work }) => { const said = await startOne(d, m, host, work, from.get(work)!); if (said === true) placed.push(work); return said; },
+    record: row => { event(d, { kind: 'handover', host, ...row }); },
+  });
+  const one = async (work: string, n: number): Promise<void> => {
+    const root = `${m.own.ledgerFile!}.run${n}`; let asked = false;
+    try {
+      const run = await runGraph(graph, { input: { ask: 'Hand over a stopped body of a server that is taken back', context: { host, work }, prior: {} }, quiet: true, deps: { root, inProcessHandlers: { ...ports,
+        'fleet-handover-pick': async () => {
+          const c = copyOf(work), evidence = { host };
+          if (asked) return { ok: true, outcome: 'done', result: {}, evidence };
+          asked = true;
+          const turn = l.goals[work]?.attempts ?? 0, saved: SavedWork | null = c?.base ? { work, base: c.base, head: c.head, turn, at: Date.parse(c.at), stopped: true } : null;
+          return { ok: true, outcome: 'next', result: { work, saved, leaving: { why: 'its server is being taken back', since }, turn } satisfies HandoverAsk as unknown as Record<string, unknown>, evidence };
+        } } } });
+      if (run.status !== 'done') throw new Error(`${run.path.at(-1) ?? 'start'}: ${run.nodes.at(-1)?.error ?? run.status}`);
+    } catch (e) { event(d, { kind: 'spot-move', step: 'handover-stopped', host, goals: [work], why: String(e).slice(0, 300) }); }   // nothing is lost: the ledger's turn places it
+    finally { rmSync(root, { recursive: true, force: true }); }
+  };
+  const { runGraph } = await import('../../graph-runner/runner.js');
+  try { await Promise.all(goals.map(one)); }
+  finally { for (const [id, was] of from) releaseGoal(d, id, was); }   // not placed: the ledger's turn puts it first in line
+  return { handed, placed };
+}
+
+/** Missions, and goals whose batch ended before they began. The old way beside the unit; a later piece moves them into it. */
+async function restBeside(d: ConductorDeps, m: Mover, host: string, goals: readonly string[], sec: () => number): Promise<Beside> {
   const l = readLedger(d), from = new Map(goals.flatMap(id => { const g = l.goals[id]; return g?.batch && g.status === 'placed' && claimGoal(d, id, g.batch, host) ? [[id, g.batch] as const] : []; }));
   if (!from.size) return { handed: [], placed: [] };
-  const ledgerFile = join(d.dir, 'moved', `${process.pid}-${host}.ledger`), own: ConductorDeps = besideRound(d, ledgerFile, new Set(from.keys())), placed: string[] = [];
+  const placed: string[] = [];
+  try {
+    const now = readLedger(d), copy = readLedger(m.own);   // read again: from the claim on no other run gives these goals a body
+    for (const [id, was] of from) { copy.goals[id] = now.goals[id]!; if (now.batches[was]) copy.batches[was] ??= now.batches[was]!; }
+    saveLedger(m.own, copy);
+    const handed = nodeResumeElsewhere({ ...m.own, only: new Set(from.keys()) }, host, true).moved as string[];
+    event(d, { kind: 'spot-move', step: 'handed', host, goals: handed, sec: sec(), beside: true });
+    if (handed.length) nodeExecution(m.own);
+    await Promise.all(handed.map(async id => { if (await startOne(d, m, host, id, from.get(id)!).catch(() => false) === true) placed.push(id); }));
+    return { handed, placed };
+  } finally { for (const [id, was] of from) releaseGoal(d, id, was); }
+}
+
+/** The goals that may start elsewhere now do so beside the round that holds the ledger, all at the same time, on one copy of it. A subagent that
+ *  stopped goes through handover@1. */
+export async function startBeside(d: ConductorDeps, host: string, goals: readonly string[], since: number, sec: () => number, graph = BODY_HANDOVER): Promise<Beside> {
+  if (!goals.length) return { handed: [], placed: [] };
+  const l = readLedger(d), s = readCheckpointState(d), interrupted = d.ports.drain?.(host)?.signal === 'interrupt';
+  const stopped = goals.filter(id => { const b = l.batches[l.goals[id]?.batch ?? ''], c = s.goals[id]; return interrupted && b?.executionPath !== 'mission' && !b?.unread && !!c?.base && c.host === host && bodyStopped(c.reason); });
+  const ledgerFile = join(d.dir, 'moved', `${process.pid}-${host}.ledger`), own = besideRound(d, ledgerFile, new Set(goals)), m: Mover = { own, start: sideStarter(own, d.policy.move!.lineSec) };
   try {
     mkdirSync(join(d.dir, 'moved'), { recursive: true });
-    saveLedger(own, readLedger(d));   // read again: from the claim on no other run gives these goals a body
-    const handed = nodeResumeElsewhere(own, host, true).moved as string[];
-    event(d, { kind: 'spot-move', step: 'handed', host, goals: handed, sec: sec(), beside: true });
-    if (handed.length) { nodeExecution(own); placeOnly(own, new Set(handed)); }
-    const after = readLedger(own);
-    for (const id of handed) {
-      const g = after.goals[id], batch = after.batches[g?.batch ?? ''];
-      if (g?.status === 'placed' && batch && batch.id !== from.get(id)) { noteMoved(d, id, from.get(id)!, g, batch); placed.push(id); }
-    }
-    return { handed, placed };
+    saveLedger(own, l);
+    const all = await Promise.allSettled([stopped.length ? handOver(d, m, host, stopped, since, sec, graph) : { handed: [], placed: [] }, restBeside(d, m, host, goals.filter(id => !stopped.includes(id)), sec)]);
+    for (const r of all) if (r.status === 'rejected') throw r.reason;
+    const done = all.flatMap(r => r.status === 'fulfilled' ? [r.value] : []);
+    return { handed: done.flatMap(r => r.handed), placed: done.flatMap(r => r.placed) };
   } finally {
-    for (const [id, was] of from) releaseGoal(d, id, was);   // not placed: the ledger's turn puts it first in line
-    for (const f of [ledgerFile, `${ledgerFile}.execution`]) rmSync(f, { force: true });
+    for (const f of [ledgerFile, `${ledgerFile}.execution`, `${ledgerFile}.${process.pid}.tmp`]) rmSync(f, { recursive: true, force: true });
     pruneMoved(d.dir);
   }
 }
@@ -139,12 +224,13 @@ export async function moveServer(fresh: () => ConductorDeps, p: MovePolicy, host
   event(start, { kind: 'spot-move', step: 'heard', host, goneBy: notice.goneBy, heardSec, goals: all.map(b => b.goal) });
   let copiedSec: number | null = null;
   try { for (;;) {
-    const d = fresh(), waiting = bodiesOn(d, host);
+    const d = fresh(), open = () => bodiesOn(d, host).filter(b => !isUnsure(d, b.goal, b.batch)), waiting = open();   // an unsure one waits for the harvest
     if (!waiting.length) break;
     const told = (): string[] => { const s = readCheckpointState(d), l = readLedger(d);
       return waiting.filter(b => { const c = s.goals[b.goal]; return c?.host === host && c.at >= l.batches[b.batch]!.at && bodyStopped(c.reason); }).map(b => b.goal); };
     const missions = waiting.filter(b => b.mission && !told().includes(b.goal));
-    const got = await d.ports.stopAndSave?.(host, missions);
+    // 12-24 09:03: HQ had the word of the stop after 45 s, and one more look at the server took 10 s for nothing.
+    const known = told().length === waiting.length, got = known ? null : await d.ports.stopAndSave?.(host, missions);
     if (got) noteCopies(d, host, got.refs, new Date(clock()));
     const off = d.ports.machineEnded?.(host, notice.noticeAt) === true;
     // a batch that wrote its result can still have a tool at work: nodeResumeElsewhere asks its folders
@@ -152,9 +238,9 @@ export async function moveServer(fresh: () => ConductorDeps, p: MovePolicy, host
     const late = clock() > Date.parse(notice.goneBy);   // its time is over: the old conditions decide
     if (told().length || off || over || late) {
       copiedSec ??= sec();
-      const quick = startBeside({ ...d, now: new Date(clock()) }, host, [...told(), ...wrote.filter(w => neverStarted(w.text, w.goal)).map(w => w.goal)], sec);
+      const quick = await startBeside({ ...d, now: new Date(clock()) }, host, [...told(), ...wrote.filter(w => neverStarted(w.text, w.goal)).map(w => w.goal)], said, sec);
       handed.push(...quick.placed); placed.push(...quick.placed);
-      if (!bodiesOn(d, host).length) break;
+      if (!open().length) break;
       askUrgent(start);   // kept until the turn was ours
       // short, then the way beside the round is tried again: a goal that another run held a moment ago, or a seat that is free now
       const r = await withTurn(start, Math.min(p.turnSec, p.retrySec * 5) * 1000, () => {
@@ -171,7 +257,7 @@ export async function moveServer(fresh: () => ConductorDeps, p: MovePolicy, host
       if (r.ok && r.value) { handed.push(...r.value.moved); placed.push(...r.value.placed); }
       else event(d, { kind: 'spot-move', step: 'ledger-busy', host, sec: sec(), ...(r.ok ? {} : { holder: r.late }) });
     }
-    if (!bodiesOn(fresh(), host).length || late && clock() > Date.parse(notice.goneBy) + p.afterSec * 1000) break;
+    if (!open().length || late && clock() > Date.parse(notice.goneBy) + p.afterSec * 1000) break;
     // a body needs a moment to stop, and a minute node can hold the ledger
     await new Promise(r => setTimeout(r, p.retrySec * (late ? 5000 : 1000)));
   } } finally { endUrgent(start); }
@@ -192,6 +278,7 @@ export async function moveLoop(fresh: () => ConductorDeps, p: MovePolicy, next?:
     const d = fresh(), s = readState(d, p), now = d.ports.clock?.() ?? Date.now();
     asked.set(host, Date.now());
     if (!bodiesOn(d, host).length || !mayMove(s, p, now)) return;
+    if (s.moves.some(m => m.failed && m.host === host && now - Date.parse(m.at) < 3_600_000)) return;   // the minute nodes have it
     if (s.moves.some(m => m.open && m.host === host && m.pid !== undefined && m.pid !== self && alive(m.pid))) return;   // the listener before this one moves it
     moves++;
     // its place in the hour is taken before it starts, so two servers at the same moment are two
@@ -204,9 +291,11 @@ export async function moveLoop(fresh: () => ConductorDeps, p: MovePolicy, next?:
       saveState(d, { ...was, moves: all, step });
     }).catch(e => {
       fault(e);
-      saveState(d, { ...readState(d, p), off: String(e).slice(0, 300) });
-      d.ports.mail(`spot-move-off:${p.restart}`, d.policy.cards.from, 'GUARDIAN', `[FLEET-CONDUCTOR] moving work off a server that is taken back stopped itself: ${String(e).slice(0, 300)}. The minute nodes move it meanwhile. Repair that, then raise fleet-conductor.yaml#move.restart by one.`);
-      event(d, { kind: 'spot-move', step: 'off', host, why: String(e).slice(0, 300) });
+      // This server only. Its other goals are for the minute nodes; every other server is moved as before.
+      const was = readState(d, p), why = String(e).slice(0, 300);
+      saveState(d, { ...was, moves: was.moves.map(m => m.at === at && m.host === host ? { at, host, goals: 0, sec: null, failed: why } : m) });
+      d.ports.mail(`spot-move-failed:${host}`, d.policy.cards.from, 'GUARDIAN', `[FLEET-CONDUCTOR] moving the work of ${host}, which is being taken back, ended with an error: ${why}. The minute nodes have that server; every other server is moved as before.`);
+      event(d, { kind: 'spot-move', step: 'failed', host, why });
     }));
   };
   /** A notice was heard. Its server gets nothing new from here, also when nothing of the fleet is on it or the hour's number is used. */

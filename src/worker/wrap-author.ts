@@ -37,7 +37,7 @@ const MOST = 8, LONGEST = 300;   // not-policy: what fits next to a goal
 const flat = (text: string): string => text.replace(/\s+/gu, ' ').trim().slice(0, LONGEST);
 /** An assertion that stands on three lines is the same one when it is named on one: only spaces and line ends may differ. */
 const oneLine = (text: string): string => text.replace(/\s+/gu, ' ').trim();
-const contractOf = (goal: string): GoalContract | null => { const c = contractFromGoal({ goal }); return 'value' in c ? c.value : null; };
+export const contractOf = (goal: string): GoalContract | null => { const c = contractFromGoal({ goal }); return 'value' in c ? c.value : null; };
 /** Secrets, money, deletion, customers: what counts as done there is changed by a person only. The rules every goal of the fleet carries
  *  (fleet-conductor.yaml) name secrets and deletion too; they say nothing about this goal. */
 export const guarded = (goal: string): boolean => !!contractOf(goal)?.core.some(c => !['none', 'unknown'].includes(c.security4))
@@ -129,24 +129,30 @@ export const authorWords = (a: Pick<Authored, 'lines' | 'notes'>): string => [
 ].join('\n');
 
 export interface WrongLine { readonly line: DoneLine; readonly why: string; readonly instead: string }
+export interface ConditionRead { readonly no: string | null; readonly wrong?: WrongLine; readonly proofs: ReadonlyMap<string, { readonly file: string; readonly assert: string }>; /** Why a line has no proof. */ readonly open: ReadonlyMap<string, string> }
 /** Reads what the body handed in: `no` = the words for it, null when every line has a proof · `wrong` = the first line it says is wrong. */
-export function readConditions(dir: string, lines: readonly DoneLine[], read: (file: string) => string | null): { readonly no: string | null; readonly wrong?: WrongLine } {
-  if (!lines.length) return { no: null };
+export function readConditions(dir: string, lines: readonly DoneLine[], read: (file: string) => string | null): ConditionRead {
+  const proofs = new Map<string, { file: string; assert: string }>(), whys = new Map<string, string>();
+  if (!lines.length) return { no: null, proofs, open: whys };
   let given: Record<string, { file?: unknown; assert?: unknown; wrong?: unknown; instead?: unknown } | undefined> = {};
   try { given = (JSON.parse(readFileSync(join(dir, SELF_CHECK), 'utf8')) as { conditions?: typeof given }).conditions ?? {}; } catch { /* the check of the cuts says what is wrong with the file */ }
   const open: string[] = [], used = new Map<string, string>();
+  let wrong: WrongLine | undefined;
   for (const line of lines) {
     const g = given[line.id];
     if (typeof g?.wrong === 'string' && typeof g.instead === 'string' && g.wrong.trim() && g.instead.trim()) {
-      const wrong = { line, why: flat(g.wrong), instead: flat(g.instead) };
-      return { no: `condition-wrong: ${line.id} «${line.text}» · ${wrong.why}`, wrong };
+      wrong ??= { line, why: flat(g.wrong), instead: flat(g.instead) };
+      whys.set(line.id, `the worker says the line is wrong: ${flat(g.wrong)}`);
+      continue;
     }
     const file = typeof g?.file === 'string' ? g.file : '', text = typeof g?.assert === 'string' ? oneLine(g.assert) : '', key = `${file}\0${text}`;
     const why = !file || !text ? 'no proof is named' : !/(?:^|\/)src\/ux-sim\/|\.test\.[cm]?[jt]sx?$/u.test(file) || file.includes('..') ? `${file} is no scene and no test`
       : text.length < 12 || !oneLine(read(file) ?? '').includes(text) ? `that assertion is not in ${file}` : used.has(key) ? `the same assertion stands for ${used.get(key)}` : null;
-    if (why) open.push(`- ${line.id}: ${line.text} (${why})`); else used.set(key, line.id);
+    if (why) open.push(`- ${line.id}: ${line.text} (${why})`); else { used.set(key, line.id); proofs.set(line.id, { file, assert: text }); }
+    if (why) whys.set(line.id, why);
   }
-  return { no: open.length ? `conditions: ${open.length} of ${lines.length} lines have no proof. Do the work of these lines only, and prove each:\n${open.join('\n')}\n${authorWords({ lines, notes: [] })}` : null };
+  if (wrong) return { no: `condition-wrong: ${wrong.line.id} «${wrong.line.text}» · ${wrong.why}`, wrong, proofs, open: whys };
+  return { proofs, open: whys, no: open.length ? `conditions: ${open.length} of ${lines.length} lines have no proof. Do the work of these lines only, and prove each:\n${open.join('\n')}\n${authorWords({ lines, notes: [] })}` : null };
 }
 
 /** A line changes once, and only when a brain of another company agrees. null = changed; else why it stays. */

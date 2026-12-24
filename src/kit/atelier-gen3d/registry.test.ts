@@ -20,3 +20,10 @@ test('explicit choice takes priority and never falls through', async () => {
   expect((await pickEngine(order, engines, undefined, 'higgsfield')).engine).toBeNull();
   expect((await pickEngine(order, engines, undefined, 'unknown')).engine).toBeNull();
 });
+
+test('automatic selection prefers an own key over an earlier class seat', async () => {
+  const personal: Gen3dEngine<undefined> = { ...engine('meshy', true), availability: () => ({ ok: true, source: 'own-key' }) };
+  const engines = [engine('runpod', true), personal];
+  expect((await pickEngine(['runpod', 'meshy'], engines, undefined)).engine?.id).toBe('meshy');
+  expect((await pickEngine(['runpod', 'meshy'], engines, undefined, 'runpod')).engine?.id).toBe('runpod');
+});

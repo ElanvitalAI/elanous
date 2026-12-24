@@ -77,10 +77,19 @@ describe('bulletin-write node', () => {
     await bulletinWrite(ctx('live'), { now: fixed, facts: facts(null, { phase: null, idleSeats: null, handsUp: null }), recipients: () => [],
       post: () => ({ status: 0, stdout: '', stderr: '' }), enqueueTurn: () => {} });
     const text = readFileSync(NOW_FILE(), 'utf8');
-    expect(text).toContain('- 국면: (측정 실패 · op-pulse 상태)');
-    expect(text).toContain('- 착지: (측정 실패 · main 커밋 수)');
-    expect(text).toContain('- 유휴 자리: (측정 실패 · els ls)');
-    expect(text).toContain('- ✋ OP 미읽음: (측정 실패 · 우편 원장)');
+    expect(text).toContain('- 국면: (못 잼 · op-pulse 상태)');
+    expect(text).toContain('- 착지: (못 잼 · main 커밋 수)');
+    expect(text).toContain('- 유휴 자리: (못 잼 · els ls)');
+    expect(text).toContain('- ✋ OP 미읽음: (못 잼 · 우편 원장)');
+  });
+
+  test('invalid numeric and empty phase readings stay unmeasured', async () => {
+    await bulletinWrite(ctx('shadow'), { now: fixed, facts: facts(Number.POSITIVE_INFINITY, { phase: '', handsUp: -1 }), recipients: () => [] });
+    const text = readFileSync(NOW_FILE(), 'utf8');
+    expect(text).toContain('- 국면: (못 잼 · op-pulse 상태)');
+    expect(text).toContain('- 착지: (못 잼 · main 커밋 수)');
+    expect(text).toContain('- ✋ OP 미읽음: (못 잼 · 우편 원장)');
+    expect(text).not.toContain('Infinity');
   });
 
   // OP-OBSERVE-LANDED (11-27 22:39 live): «착지: +0 (… main 총 0)» while 8 PRs had landed — 0 was a broken read.
@@ -88,7 +97,7 @@ describe('bulletin-write node', () => {
     const deps = { now: fixed, recipients: () => ['TC'], post: () => ({ status: 0, stdout: '', stderr: '' }), enqueueTurn: () => {} };
     await bulletinWrite(ctx('live'), { ...deps, facts: facts(0) });
     const text = readFileSync(NOW_FILE(), 'utf8');
-    expect(text).toContain('- 착지: (측정 실패 · main 커밋 수)');
+    expect(text).toContain('- 착지: (못 잼 · main 커밋 수)');
     expect(text).not.toContain('main 총 0');
     expect(existsSync(join(dir, 'state', 'loops', 'op-bulletin-state.json'))).toBe(false);
   });
@@ -161,6 +170,6 @@ describe('bulletin-write node', () => {
     expect(graph.nodes.some((n) => n.recipe === 'cmd:trigger-wake')).toBe(false);
     expect(graph.loop.goal).toEqual({ kind: 'file-mtime', path: '{seatState}/OPS/BULLETIN-NOW.md' });
     const recipes = parseYaml(readFileSync(join(REPO, 'graphs/triggers/recipes.yaml'), 'utf8')) as Record<string, { command: string }>;
-    expect(recipes['trigger-bulletin-write']!.command).toContain('trigger-nodes.ts" bulletin-write');
+    expect(recipes['trigger-bulletin-write']!.command).toContain('trigger-nodes.ts bulletin-write');
   });
 });

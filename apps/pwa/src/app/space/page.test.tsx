@@ -399,7 +399,8 @@ test('desktop fallback displays the confirmed company and role and retries only 
     await mount(async path => {
       if (path === '/v1/apps') return { apps: [] };
       throw new Error('Space details unavailable');
-    }, async (_path, init) => {
+    }, async (path, init) => {
+      if (path.startsWith('/v1/design/boards?space=')) return Response.json({ ok: true, defaultSystemId: null, canLock: false, systems: [] });
       calls.push(init?.method ?? 'GET');
       if (calls.length === 1) {
         expect(JSON.parse(String(init?.body))).toEqual({ code: 'JOIN-K', consentAdminVisibility: true });

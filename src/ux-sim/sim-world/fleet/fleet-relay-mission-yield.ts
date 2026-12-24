@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createMissionOutStore, runMissionOutWorker } from '../../../agent-mission/mission-out.js';
 import { RELAY_OFF, type RelayPolicy } from '../../../llm/brain-relay/policy.js';
@@ -20,7 +20,7 @@ const relayPolicy: RelayPolicy = {
   }])),
 };
 
-export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' | 'recover' | 'blocked' | 'claim' | 'claim-only' | 'stuck' | 'prose' | 'dirty' | 'empty-end' | 'empty-answer' | 'ship-retry' | 'ship-refused', finalText = 'Here is the change.',
+export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' | 'recover' | 'blocked' | 'claim' | 'claim-only' | 'stuck' | 'prose' | 'dirty' | 'empty-end' | 'empty-answer' | 'ship-retry' | 'ship-refused' | 'ship-wait', finalText = 'Here is the change.',
   hqShip?: (body: Record<string, unknown>) => Promise<Response>) {
   const cwd = join(root, 'work');
   mkdirSync(cwd, { recursive: true });
@@ -56,8 +56,8 @@ export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' 
       shipRepos.push(request.repo);
       if (hqShip) return await hqShip(request);
       // RELAY-SHIP-STAGE-FAIL: HQ's worker step fails (the 12-21 fetch from the wrong repository) — once, or on every attempt
-      if (mode === 'ship-refused' || (mode === 'ship-retry' && shipRepos.length === 1)) {
-        return Response.json({ error: { code: 'shipment-worker-failed', detail: 'fetch: fatal: couldn\'t find remote ref' } }, { status: 502 });
+      if (mode === 'ship-refused' || mode === 'ship-wait' || (mode === 'ship-retry' && shipRepos.length === 1)) {
+        return Response.json({ error: { code: 'shipment-worker-failed', detail: 'fetch: fatal: couldn\'t find remote ref' } }, { status: mode === 'ship-refused' ? 400 : 502 });
       }
       shipments.push({
         content: git('show', `${request.branch}:greeting.txt`),
@@ -90,7 +90,7 @@ export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' 
         event = { type: 'tool_call', id: 'commit', name: 'RunShell', args: { command: 'git add greeting.txt && git -c user.name=Sim -c user.email=sim@example.invalid commit -qm greeting' } };
       } else event = { type: 'text', delta: 'Here is the code:\n```\nHello\n```' };
     }
-    if (mode === 'dirty' || mode === 'ship-retry' || mode === 'ship-refused') {
+    if (mode === 'dirty' || mode === 'ship-retry' || mode === 'ship-refused' || mode === 'ship-wait') {
       event = seen.length === 1 ? { type: 'tool_call', id: 'write', name: 'WriteFile', args: { path: 'greeting.txt', content: 'Hello\n' } }
         : { type: 'text', delta: 'Wrote greeting.txt.' };
     }
@@ -117,14 +117,16 @@ export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' 
   }) as typeof fetch;
   await runMissionOutWorker(root, record.missionId, undefined, {
     relay: {
-      env, relayPolicy, slotsDir: join(root, 'slots'), sleep: async ms => { waits.push(ms); },
+      env, relayPolicy, slotsDir: join(root, 'slots'), spawnSender: () => {}, sleep: async ms => { waits.push(ms); },
       relay: { url: () => 'http://hq.invalid', token: () => 'sim', fetch: fetchRelay,
         log(event, data) { if (event === 'mission-final') facts.push(data); if (event === 'mission-ship') shipRows.push(data); } },
     },
   });
   const result = store.read(record.missionId);
+  const pendingPath = join(root, 'agent-missions', 'ship-queue', `${record.missionId}.json`);
+  const pending = existsSync(pendingPath) ? JSON.parse(readFileSync(pendingPath, 'utf8')) : null;
   return {
-    missionId: record.missionId, facts, prompts, seen, shipments, status: result?.status, error: result?.error, shipRepos, shipRows, waits,
+    missionId: record.missionId, facts, prompts, seen, shipments, status: result?.status, error: result?.error, shipRepos, shipRows, waits, pending,
     gitDir: git('rev-parse', '--path-format=absolute', '--git-common-dir'),
     receipt: result?.status === 'completed' ? readFileSync(output, 'utf8') : '',
   };

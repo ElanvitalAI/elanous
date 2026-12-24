@@ -7,10 +7,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { simWorldScenarios } from '../../ux-sim/sim-world/fleet/spot-work-checkpoint';
+import { rig } from '../../ux-sim/sim-world/fleet/spot-edge-conductor';
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types';
 import { checkpointMessage, parseCheckpointMessage, snapshotCheckpoint, parseInstanceAction, parseSpotCheckpointPolicy, pollInterruption, startCapsuleCheckpointer } from '../../worker/spot-checkpoint';
+import { nodePull, readCheckpointState, readLedger, type ConductorPorts } from './graph-nodes';
 import { conductorTestDir } from './conductor-test-dir.js';
-import { checkpointPass, emptyCheckpointState, hostsDue, liveFetchCheckpoints, pruneCheckpoints, resumeFor, resumeGoalText, resumeRefOf } from './spot-checkpoint-hq';
+import { checkpointPass, emptyCheckpointState, hostsDue, liveFetchCheckpoints, pruneCheckpoints, resumeFor, resumeGoalText, resumeRefOf, stuckPulls } from './spot-checkpoint-hq';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -34,7 +36,7 @@ test('pack yaml ⊕ expect fragment ⊕ trigger ⊕ recipe name the scene and th
   const trig = parse(readFileSync('graphs/triggers/spot-checkpoint.yaml', 'utf8')) as { loop: { owner: string; trigger: { cron: string } }; nodes: { recipe?: string }[] };
   expect([trig.loop.owner, trig.loop.trigger.cron, trig.nodes[0]!.recipe]).toEqual(['GUARDIAN', '* * * * *', 'cmd:fleet-conductor-checkpoint']);
   const recipes = parse(readFileSync('graphs/triggers/recipes.yaml', 'utf8')) as Record<string, { command: string }>;
-  expect(recipes['fleet-conductor-checkpoint']!.command).toContain('graph-nodes.ts" checkpoint');
+  expect(recipes['fleet-conductor-checkpoint']!.command).toContain('graph-nodes.ts checkpoint');
 });
 
 test('policy: shipped values · the store through the host layout · bad keys listed', () => {
@@ -188,6 +190,25 @@ test('HQ pull under notice on two hosts: the first fetch times out → the secon
   expect(s.goals.GB?.reason).toBe('interruption-notice action=terminate time=t');
 });
 
+test('CHECKPOINT-NAMES-LIVE-MAIN: a new server sends its own work only, also while HQ\'s own main stands still', () => {
+  const root = mkdtempSync(join(tmpdir(), 'spot-ckpt-live-')); dirs.push(root);
+  const [hq, spot, store] = ['hq', 'spot', 'store'].map(n => join(root, n)) as [string, string, string];
+  const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env, ...G } }).trim();
+  execFileSync('git', ['init', '-q', '-b', 'main', hq]);
+  git(hq, 'commit', '-q', '--allow-empty', '-m', 'where the branch stands still');
+  let tip = git(hq, 'rev-parse', 'HEAD');
+  for (let i = 0; i < 20; i++) tip = git(hq, 'commit-tree', 'HEAD^{tree}', '-p', tip, '-m', `landed ${i}`);
+  git(hq, 'update-ref', 'refs/remotes/origin/main', tip);
+  execFileSync('git', ['init', '-q', '-b', 'main', spot]);
+  git(spot, 'fetch', '-q', hq, 'refs/remotes/origin/main:refs/remotes/origin/main');
+  const head = git(spot, 'commit-tree', `${tip}^{tree}`, '-p', tip, '-m', checkpointMessage('G-1', 'interval', tip));
+  git(spot, 'update-ref', 'refs/elanous-checkpoint/G-1', head);
+  expect(liveFetchCheckpoints('spot-a', { policy: shipped(), storeAbs: store, objectsFromAbs: hq, remoteRepo: 'x', url: () => spot }))
+    .toMatchObject({ ok: true, refs: [{ goal: 'G-1', head }] });
+  const held = Object.fromEntries(git(store, 'count-objects', '-v').split('\n').map(l => l.split(': ')));
+  expect(Number(held.count) + Number(held['in-pack'])).toBe(1);   // the checkpoint commit · with refs/heads/main alone the 20 landed ones come again
+});
+
 test('HQ pull (real git fetch into the bare store): a ref deleted on the spot is pruned from the store and its row dropped', () => {
   const root = mkdtempSync(join(tmpdir(), 'spot-ckpt-fetch-')); dirs.push(root);
   const spot = join(root, 'spot'); const hqCo = join(root, 'hq'); const store = join(root, 'store');
@@ -215,4 +236,53 @@ test('HQ pull (real git fetch into the bare store): a ref deleted on the spot is
   expect(second).toEqual({ ok: true, refs: [] });
   const r = checkpointPass({ ledger, state: s, policy: policy.hq, now: new Date('2026-12-11T12:05:00Z'), ports: { goingAway: () => false, fetchCheckpoints: () => second } });
   expect([r.events.map(e => e.kind), Object.keys(s.goals), g(store, ['for-each-ref']).trim()]).toEqual([['checkpoint-dropped'], [], '']);
+});
+
+test('CHECKPOINT-PULL-STUCK-TOLD: failures in a row are counted from the first · a read ends them · a server without work is forgotten', () => {
+  const hq = shipped().hq, at = (min: number) => new Date(Date.UTC(2026, 11, 24, 3, min));
+  const ledger = { batches: { b1: { host: 'spot-a', state: 'placed', ship: true, goals: ['G1'] } }, goals: { G1: { status: 'placed', host: 'spot-a' } } };
+  const s = emptyCheckpointState();
+  let up = false;
+  const pull = (min: number) => checkpointPass({ ledger, state: s, policy: hq, now: at(min), ports: { goingAway: () => false,
+    fetchCheckpoints: () => (up ? { ok: true, refs: [] } : { ok: false, detail: 'fetch: timed out' }) } }).events.map(e => e.kind);
+  const stuck = (min: number, l: Parameters<typeof stuckPulls>[0] = ledger) => stuckPulls(l, s, hq, at(min)).map(x => [x.host, x.failed, x.since, x.why]);
+  pull(0); pull(10);
+  expect(stuck(10)).toEqual([]);
+  pull(20);
+  expect(stuck(20)).toEqual([['spot-a', 3, at(0).toISOString(), 'fetch: timed out']]);
+  s.hosts['spot-a']!.told = true; pull(30);
+  expect([stuck(30)[0]![1], s.hosts['spot-a']!.told]).toEqual([4, true]);   // one letter for the whole row
+  up = true;
+  expect(pull(40)).toEqual(['checkpoint-pull-back']);
+  expect([stuck(40), s.hosts['spot-a']!.failed]).toEqual([[], undefined]);
+  up = false; pull(50);
+  expect(stuck(50, { batches: {}, goals: {} })).toEqual([]);
+  expect(s.hosts['spot-a']).toBeUndefined();
+});
+
+test('CHECKPOINT-PULL-STUCK-TOLD: the minute pull sends GUARDIAN one letter for the whole row, a refused letter goes again, and the goal stays where it is', () => {
+  const root = mkdtempSync(join(tmpdir(), 'spot-ckpt-stuck-')); dirs.push(root);
+  const letters: string[] = []; let up = false, back = false;
+  const r = rig(root, 'CELL', () => true, {
+    fetchCheckpoints: () => (up ? { ok: true, refs: [] } : { ok: false, detail: 'fetch: timed out' }),
+    mail: (key: string, _from: string, to: string) => letters.push(`${to} ${key}`) > 1,   // the first letter is refused
+    drain: () => (back ? { signal: 'interrupt', time: '2026-12-24T04:30:00Z' } : null),
+  } as unknown as Partial<ConductorPorts>, shipped());
+  const deps = (min: number) => r.d(new Date(Date.UTC(2026, 11, 24, 3, min)));
+  const l = readLedger(deps(0));
+  Object.assign(l.goals.CELL!, { status: 'placed', host: 'spot-a', batch: 'b1' });
+  l.batches.b1 = { id: 'b1', host: 'spot-a', at: deps(0).now.toISOString(), goals: ['CELL'], state: 'placed', ship: true } as unknown as typeof l.batches[string];
+  writeFileSync(join(r.dir, 'ledger.json'), JSON.stringify(l));
+  const row = (min: number) => readCheckpointState(deps(min)).hosts['spot-a'];
+  for (const min of [0, 10, 20]) nodePull(deps(min));
+  expect([row(20)!.stuck, row(20)!.told]).toEqual([true, undefined]);   // the page names it although the letter was refused
+  for (const min of [30, 40, 50]) nodePull(deps(min));
+  const key = `GUARDIAN checkpoint-pull-stuck:spot-a:${deps(0).now.toISOString()}`;
+  expect(letters).toEqual([key, key]);
+  expect(readCheckpointState(deps(50)).hosts['spot-a']).toMatchObject({ failed: 6, told: true });
+  expect(readLedger(deps(50)).goals.CELL).toMatchObject({ status: 'placed', host: 'spot-a' });
+  back = true; nodePull(deps(53));
+  expect([row(53)!.stuck, letters.length]).toEqual([undefined, 2]);   // the cloud takes the server back: the page is quiet, its goals move
+  back = false; up = true; nodePull(deps(56));
+  expect(row(56)).toEqual({ pulledAt: deps(56).now.toISOString(), ok: true, refs: 0 });
 });

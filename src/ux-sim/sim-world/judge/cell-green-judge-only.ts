@@ -7,10 +7,24 @@ import { runTick, type ButlerPorts } from '../../../judge-butler/body.js';
 import { fileMemory } from '../../../judge-butler/memory.js';
 import type { PrFacts } from '../../../judge-butler/done-when.js';
 import type { GoalContract } from '../../../kit/goal-contract/index.js';
+import type { BoardJudgmentInput, SplitJudgment } from '../../../kit/requirement-judge/index.js';
 import type { SimWorldScenario } from '../types.js';
 
 const proof = { kind: 'sim', ref: 'supervisors/P0-FIX-MERGE-PULLS-RAIL', status: 'exists' } as const;
-const contract: GoalContract = { contract: 'goal-contract@1', core: [{ id: 'C1', claim: 'A cell is guarded', security4: 'none', proof }], sim: { device: 'supervisors', status: 'exists' }, edges: [{ id: 'E1', case: 'Retry', expect: 'pinned', proof }], universe: [{ id: 'U1', universe: 'test', event: 'Write a cell', proof }] };
+const contract: GoalContract = { contract: 'goal-contract@1', core: [{ id: 'C1', claim: 'The repair cell closes after the install', security4: 'none', proof }], sim: { device: 'supervisors', status: 'exists' }, edges: [{ id: 'E1', case: 'Before the install, the cell remains yellow', expect: 'pinned', proof }], universe: [{ id: 'U1', universe: 'test', event: 'A landing emits a rail request', proof }] };
+// A fake brain answers only these three questions, citing the actual assertion in the referenced scene.
+const rowQuotes: Record<string, string> = {
+  C1: 'return JSON.stringify(result) === JSON.stringify(expectedRepairRailReplay)',
+  E1: 'return JSON.stringify(result) === JSON.stringify(expectedRepairRailReplay)',
+  U1: 'return JSON.stringify(result) === JSON.stringify(expectedRepairRailReplay)',
+};
+const judgeCriterion = async (input: BoardJudgmentInput): Promise<SplitJudgment> => {
+  const row = input.requirements[0];
+  const quote = row && rowQuotes[row.id];
+  if (!input.sceneReview || input.requirements.length !== 1 || !row || !quote || !input.evidence.some(e => e.id === 'SCENE' && e.text.includes(quote)))
+    return { trusted: false, status: 'yellow', card: { to: 'JUD', reason: 'Unexpected scene review' } };
+  return { trusted: true, policyVersion: 'test', requirements: [{ id: row.id, classification: 'must', fulfilled: true, evidenceIds: ['SCENE'], reason: quote }] };
+};
 const version = '9.9.9';
 const id = 'SIM-CONTRACT-GUARD';
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -39,6 +53,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         // The synthetic receipt is bound to the actual referenced scene source.
         simSourceAt: (head, path, pr) => head === h && pr === 40494 && path === 'src/ux-sim/sim-world/supervisors/p0-fix-merge-pulls-rail.ts'
           ? readFileSync(resolve(import.meta.dir, '../supervisors/p0-fix-merge-pulls-rail.ts'), 'utf8') : null,
+        judgeCriterion,
         sign: (cell, evidence, expected, attribution) => { setItemIfSnapshot(version, cell, { status: 'green', evidence }, 'JUDGE-BUTLER', expected as Pick<ChecklistItem, 'title' | 'status' | 'evidence' | 'doneCriterion' | 'contract' | 'doneProof'>, attribution); },
         expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null };
       const result = await runTick({ now: new Date('2026-12-12T00:00:00Z'), version, cells: [read()], prFacts: pf, holds: [], blocks: [], hands: [] }, ports);

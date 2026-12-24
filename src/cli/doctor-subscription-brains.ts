@@ -12,7 +12,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
 import { ACP_LLM_BACKENDS, SUBSCRIPTION_BRAIN_REF, type AcpLlmBackendId, type SubscriptionWindow } from '../llm/acp-llm/backends.js';
-import { claudeStatusPlan, detectVendor, findOnPath, isWsl, loadSubscriptionSignInPolicy, vendorBinary } from '../onboarding/subscription-sign-in.js';
+import { claudeStatusPlan, detectVendor, findOnPath, installedOnPath, isWsl, loadSubscriptionSignInPolicy, vendorBinary } from '../onboarding/subscription-sign-in.js';
 
 type BrainCli = AcpLlmBackendId | 'codex' | 'grok' | 'glm' | 'openrouter';
 
@@ -181,11 +181,11 @@ function defaultRun(name: string, args: readonly string[], sourceEnv: NodeJS.Pro
 
 function defaultInstalled(cli: AcpLlmBackendId, env: NodeJS.ProcessEnv = process.env, isolatedEnv = false): boolean {
   // The vendor CLI itself (`claude` — the person's own or the one bundled with elanous · `agy`), not the ACP adapter.
-  return resolveCliBinary(cli, env, isolatedEnv) !== null;
+  return resolveCliBinary(cli, env, isolatedEnv) !== null || installedOnPath(cli, env);
 }
 
 function defaultOnPath(cli: AcpLlmBackendId, env: NodeJS.ProcessEnv = process.env): boolean {
-  return findOnPath(cli, env) !== null;
+  return installedOnPath(cli, env);
 }
 
 function defaultNativeAppInstalled(cli: AcpLlmBackendId, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): boolean | null | undefined {

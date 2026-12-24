@@ -50,6 +50,8 @@ export interface SpotCheckpointPolicy {
     readonly timeoutSec: number;
     readonly budgetSec: number;
     readonly afterLostMin: number;
+    /** failed pulls in a row on one server before the guardian and the page of runs are told */
+    readonly tellAfterFailures: number;
     readonly resumeWaitMin: number;
     readonly resumeRefPrefix: string;
     readonly resumePreface: string;
@@ -101,7 +103,7 @@ export function parseSpotCheckpointPolicy(doc: unknown, layout?: HostLayout): { 
           widenCopies: num(widen, 'copies', `${at}.widen`, 1), widen: { copySec: num(widen, 'copy_sec', `${at}.widen`, 1), copyMb: num(widen, 'copy_mb', `${at}.widen`, 1), hqSec: num(widen, 'hq_sec', `${at}.widen`, 1) } };
       })(sec(h.mission_copy, 'hq.mission_copy')),
       noticeEveryMin: num(h, 'notice_every_min', 'hq'), gitSsh: str(h, 'git_ssh', 'hq'), timeoutSec: num(h, 'timeout_sec', 'hq', 1),
-      budgetSec: num(h, 'budget_sec', 'hq', 1), afterLostMin: num(h, 'after_lost_min', 'hq'), resumeWaitMin: num(h, 'resume_wait_min', 'hq'), resumeRefPrefix: prefix(h, 'resume_ref_prefix', 'hq'), resumePreface: str(h, 'resume_preface', 'hq'),
+      budgetSec: num(h, 'budget_sec', 'hq', 1), afterLostMin: num(h, 'after_lost_min', 'hq'), tellAfterFailures: num(h, 'tell_after_failures', 'hq', 1), resumeWaitMin: num(h, 'resume_wait_min', 'hq'), resumeRefPrefix: prefix(h, 'resume_ref_prefix', 'hq'), resumePreface: str(h, 'resume_preface', 'hq'),
     },
   };
   if (policy.capsule.refPrefix && policy.capsule.refPrefix === policy.hq.resumeRefPrefix) errors.push('capsule.ref_prefix and hq.resume_ref_prefix must differ');
@@ -247,6 +249,8 @@ export function serverLeaves(): boolean {
 
 /** The reason of the last copy of a body that is no longer there. Only with this word may its goal start elsewhere while the server still runs. */
 export const STOPPED = 'interruption-notice stopped';
+/** A notice stopped the body but the workspace cannot yet be proved free of processes. */
+export const QUIESCENCE_UNCONFIRMED = 'ended unfinished: workspace quiescence unconfirmed; wait for host loss';
 /** The batch heard the notice before this goal had a body: there is nothing to save, and nothing to wait for. */
 export const NOT_STARTED = 'infra_interrupted: this server is being taken back, the goal did not start';
 /** Shell: true once no process has its working folder below `$1`, asked for `$2` seconds. A tool can outlive the body that started it, also with

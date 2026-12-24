@@ -1,4 +1,9 @@
 import { configureFirecrawlKey } from '../setup/firecrawl-key.js';
+import {
+  CREDENTIAL_RECIPE_SERVICES,
+  runCredentialSetupRecipe,
+  writeCredentialSetupRecipes,
+} from '../setup/credential-recipes.js';
 import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -55,6 +60,7 @@ export interface SetupCliDeps extends DoctorOptions {
   applyClaudePluginSetup?: typeof applyClaudePluginSetup;
   prompt?: (message: string) => Promise<string | undefined>;
   promptSecret?: (message: string) => Promise<string | undefined>;
+  readStdinLine?: () => Promise<string>;
   getSecretAsync?: typeof getSecretAsync;
   setSecretAsync?: typeof setSecretAsync;
   setCredentialSlotAsync?: typeof setCredentialSlotAsync;
@@ -656,4 +662,48 @@ export function registerSetupCommand(program: Command, deps: SetupCliDeps = {}):
         setExitCode(1);
       }
     });
+
+  setup.command('credential-recipes')
+    .description('Generate credential setup recipes and store a service credential without printing its value')
+    .option('--service <name>', `Service recipe to run (${CREDENTIAL_RECIPE_SERVICES.join(', ')})`)
+    .option('--value-stdin', 'Read the service credential from stdin without echo')
+    .option('--no-repair', 'Validate without writing the secret value')
+    .option('--json', 'Print the recipe file path or receipt as JSON')
+    .action(async (opts: { service?: string; valueStdin?: boolean; repair?: boolean; json?: boolean }) => {
+      try {
+        const file = writeCredentialSetupRecipes();
+        if (!opts.service) {
+          if (opts.json) out.log(JSON.stringify({ ok: true, file, services: CREDENTIAL_RECIPE_SERVICES }));
+          else out.log(`credential recipes written: ${file} (${CREDENTIAL_RECIPE_SERVICES.join(', ')})`);
+          setExitCode(0);
+          return;
+        }
+        let value: string | undefined;
+        if (opts.valueStdin) {
+          value = await (deps.readStdinLine ?? readStdinLine)();
+        } else if (isStdinTty() || deps.promptSecret) {
+          value = await askSecret(`Credential value for ${opts.service}: `);
+        } else {
+          throw new Error('ELANOUS_CREDENTIAL_RECIPE_TTY_OR_STDIN_REQUIRED');
+        }
+        if (value === undefined) throw new Error('ELANOUS_CREDENTIAL_RECIPE_VALUE_INVALID');
+        const receipt = await runCredentialSetupRecipe(opts.service, value, { repair: opts.repair });
+        if (opts.json) out.log(JSON.stringify(receipt));
+        else out.log(`saved ${receipt.secretId} · stored=${receipt.stored} · value hidden`);
+        setExitCode(0);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'credential recipe failed';
+        const safe = message.startsWith('ELANOUS_CREDENTIAL_RECIPE_') ? message : 'credential recipe failed · value hidden';
+        (out.error ?? out.log)(safe.replace(/\r?\n/g, ' '));
+        setExitCode(1);
+      }
+    });
+}
+
+async function readStdinLine(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '');
 }

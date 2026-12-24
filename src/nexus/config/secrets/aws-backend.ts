@@ -1,3 +1,4 @@
+import { assertNotMyInfoId } from '../../../browser-shared/my-info-policy.js';
 // NEXUS · AWS Secrets Manager backend (Phase N-3.5 PR υ)
 //
 // Wraps `@aws-sdk/client-secrets-manager`. Lazy-imported so the SDK
@@ -61,7 +62,7 @@ export function createAwsBackend(opts: AwsBackendOpts = {}): SecretBackend {
       }
       return { ok: true };
     },
-    async get(id) {
+    async get(id) { assertNotMyInfoId(id);
       const client = await getClient();
       const sdk = await loadSdk();
       try {
@@ -73,6 +74,7 @@ export function createAwsBackend(opts: AwsBackendOpts = {}): SecretBackend {
       }
     },
     async set(id, value) {
+      assertNotMyInfoId(id);
       const client = await getClient();
       const sdk = await loadSdk();
       try {
@@ -92,6 +94,7 @@ export function createAwsBackend(opts: AwsBackendOpts = {}): SecretBackend {
       }) as unknown as { name: string; input: Record<string, unknown> });
     },
     async delete(id) {
+      assertNotMyInfoId(id);
       const client = await getClient();
       const sdk = await loadSdk();
       try {

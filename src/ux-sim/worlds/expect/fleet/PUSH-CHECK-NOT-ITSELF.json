@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PUSH-CHECK-NOT-ITSELF": {
+      "expect": "green",
+      "reason": "A push check calls each earlier check once, never itself.",
+      "greenSince": "2026-12-24 PUSH-CHECK-NOT-ITSELF"
+    }
+  }
+}

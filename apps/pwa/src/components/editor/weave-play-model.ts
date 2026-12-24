@@ -13,7 +13,7 @@
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { runOverlay, type OverlayNodeState, type RunOverlay, type RunOverlayLedger } from '../workflows/run-overlay';
 import type { NodeRunStatus } from '../workflows/run-status-helpers';
-import type { EdgeReport, EdgeRow, PlayAssumptionSet, PlayAssumptionsDoc, PlayOutput, PlayRequest, PlayResponse, PlayResult } from '../../../../../src/nexus/api/weave-play-wire';
+import type { EdgeReport, EdgeRow, PlayAbResponse, PlayAssumptionSet, PlayAssumptionsDoc, PlayOutput, PlayRequest, PlayResponse, PlayResult } from '../../../../../src/nexus/api/weave-play-wire';
 import weavePlayPolicyPack from '../../../../../graphs/policies/weave-play.yaml';
 import { canvasHref } from '../../lib/design/board-flow-view';
 import { addNode, type CanvasFlow, type CanvasGraph, type CanvasNode } from './graph-canvas-model';
@@ -431,11 +431,13 @@ export function playStatusLine(phase: PlayPhase): string {
 // ── session (lifted into GraphEditor · shared by the toolbar control and the result panel) ────────
 
 export interface WeavePlaySession {
+  readonly abReceipt?: PlayAbResponse;
   readonly comparison?: readonly { set: string; response: PlayResponse }[];
   readonly graphId: string;
   /** Bumped every time the canvas opens a graph (A → B → A is three epochs) — a late answer from an older epoch is dropped. */
   readonly epoch: number;
   readonly phase: PlayPhase;
+  readonly chaosTimeline?: NonNullable<PlayResult['chaos']>;
   /** The assumption sets (GET …/play/assumptions — the built-in «기본» when none stored or unreadable). */
   readonly doc: PlayAssumptionsDoc | null;
   readonly docError: string | null;

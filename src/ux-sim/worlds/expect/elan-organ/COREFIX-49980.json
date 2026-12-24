@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/COREFIX-49980": {
+      "expect": "green",
+      "reason": "Accepted canaries block racing and overlapping dispatches.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

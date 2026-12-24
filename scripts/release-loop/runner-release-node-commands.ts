@@ -52,6 +52,7 @@ export const RELEASE_NODE_COMMANDS: Readonly<Record<string, Readonly<{ recipe: s
   'approve-win-signed-upload': { recipe: 'approval:win-signed-upload' },
   publish: { recipe: 'cmd:publish-command', command: 'bun scripts/release-loop/publish-node.ts' },
   'npm-publish': { recipe: 'cmd:npm-publish', command: 'bun scripts/release-loop/npm-publish-node.ts' },
+  'release-published-event': { recipe: 'handler:release-published' },
   'traffic-npm-published': { recipe: 'cmd:traffic-npm-published', command: 'bun scripts/release-loop/traffic-node.ts traffic-npm-published' },
   'release-post-publish-join': { recipe: 'none' },
   'docs-land': { recipe: 'cmd:docs-land', command: 'bun scripts/release-loop/docs-land-node.ts' },

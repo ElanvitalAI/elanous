@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: MAIN-REPAIR-CONTRACT-NO-NEW-SCENE, module: src/ux-sim/sim-world/supervisors/main-repair-contract-names-red-test.ts }
+  - { id: MAIN-REPAIR-GREEN-NEEDS-A-RUN, module: src/ux-sim/sim-world/supervisors/main-repair-contract-names-red-test.ts }
+  - { id: MAIN-REPAIR-SIGNED-ONLY-BY-THE-RECORD, module: src/ux-sim/sim-world/supervisors/main-repair-contract-names-red-test.ts }
+  - { id: MAIN-REPAIR-CLOSED-IS-NOT-A-GREEN-CELL, module: src/ux-sim/sim-world/supervisors/main-repair-contract-names-red-test.ts }
+  - { id: MAIN-REPAIR-OLD-GOAL-KEEPS-ITS-CONTRACT, module: src/ux-sim/sim-world/supervisors/main-repair-contract-names-red-test.ts }
+  - { id: MAIN-REPAIR-LANDING-NEEDS-RECORD, module: src/ux-sim/sim-world/supervisors/main-repair-contract-names-red-test.ts }

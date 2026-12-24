@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CLEAR-SUITE-LARGE-HOST": {
+      "expect": "green",
+      "greenSince": "0.4.27",
+      "reason": "Suite shards use measured large hosts, wait without one, and preserve the active test filename for timeout and memory interruptions."
+    }
+  }
+}

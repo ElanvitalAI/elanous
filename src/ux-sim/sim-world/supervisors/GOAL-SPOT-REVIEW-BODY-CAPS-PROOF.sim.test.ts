@@ -14,6 +14,7 @@ import { placedReviewBrain, REVIEW_BRAIN_ENV, RELAY_REVIEW_ACCOUNT, type ReviewB
   type PlacedReviewBrain } from '../../../agent-substrate/review-brain-placement.js';
 import { loadRelayPolicy } from '../../../llm/brain-relay/policy.js';
 import { type Reviewer, reviewerModel, loadReviewMixPolicy } from '../../../kit/review-mix/index.js';
+import { readOpsRegistry } from '../../../kit/ops-values/registry.js';
 
 const state = isolateReviewState();
 const policyPath = new URL('../../../../graphs/policies/review-host-caps.yaml', import.meta.url);
@@ -118,9 +119,9 @@ test('permanent bodies keep their existing account route', async () => {
 
 test('relay cap is clamped on read and explicit zero remains a stop', () => {
   const doc = parse(readFileSync(policyPath, 'utf8'));
-  const registry = parse(readFileSync(new URL('../../../../graphs/policies/ops-values.yaml', import.meta.url), 'utf8'));
-  const bound = registry.keys['review-host-caps.yaml#placement.relay.cap'];
-  doc.placement.relay.cap = bound.max + 1;
+  const registry = readOpsRegistry(new URL('../../../../graphs/policies/ops-values.yaml', import.meta.url).pathname);
+  const bound = registry.keys.find(k => k.pattern === 'review-host-caps.yaml#placement.relay.cap')!;
+  doc.placement.relay.cap = bound.max! + 1;
   expect(parseReviewPlacementPolicy(doc).relay?.cap).toBe(bound.max);
   doc.placement.relay.cap = 0;
   expect(parseReviewPlacementPolicy(doc).relay?.cap).toBe(0);

@@ -8,6 +8,18 @@ const R: SubjectRules = { cos: ['COS', 'STEWARD-MAIL'], docPrefixes: ['DOC'], ma
 const T = Date.parse('2026-11-30T00:00:00Z');
 const at = (min: number) => new Date(T + min * 60_000).toISOString();
 
+test('hand questions per land excludes other sources and preserves unknown reads', () => {
+  const hands = handRows([1, 2, 3].map(id => ({ id, at: at(id), from: 'HAND-1', to: 'TC', reason: 'WAIT', body: '' })), R);
+  const other = mailRows([{ id: 5, at: at(1), from: 'TC', to: 'OP', kind: 'question', refs: [], body: '' }], R);
+  const make = (error?: string) => buildLedger(at(0), at(180), [{ source: 'hand', rows: hands, error }, { source: 'mail', rows: other }]);
+  const p = readQaRetroPolicy();
+  const retro = (ledger: ReturnType<typeof make>, lands: number | null) => buildRetro({ ledger, lands, promotedRules: 0, policy: p, slot: '20261130-01', hq: 'OP', now: new Date(T) });
+  expect(retro(make(), 2).kpi.questionsPerLand).toBe(1.5);
+  expect(retro(make(), 0).kpi.questionsPerLand).toBeNull();
+  expect(retro(make(), null).kpi.questionsPerLand).toBeNull();
+  expect(retro(make('read failed'), 2).kpi.questionsPerLand).toBeNull();
+});
+
 test('answer subject: COS · auto COS · DOC · machine · seat', () => {
   expect([answerSubject('cos', R), answerSubject('STEWARD-MAIL', R, true), answerSubject('DOC-1', R), answerSubject('LAND-GRAPH', R), answerSubject('TC', R), answerSubject('TC', R, true)])
     .toEqual(['COS', 'auto', 'DOC', 'auto', 'seat', 'auto']);
@@ -108,7 +120,7 @@ test('the shipped policy reads · promotions skip mail shapes, crown topics and 
   ];
   expect(promotionsOf(patternsOf(rows), p.retro).map(x => x.cause)).toEqual(['block:decision:writer']);
   const rt = buildRetro({ ledger: buildLedger(at(0), at(240), [{ source: 'block', rows }]), lands: 3, promotedRules: 0, policy: p, slot: '20261130-01', hq: 'OP', now: new Date(T) });
-  expect([rt.kpi.questions, rt.kpi.questionsPerLand, rt.meeting.length, rt.hypotheses.some(h => h.includes('질문이 구조 필드를 달지 않는다 — 칸 ref 0/3'))]).toEqual([9, 3, 5, true]);
+  expect([rt.kpi.questions, rt.kpi.questionsPerLand, rt.meeting.length, rt.hypotheses.some(h => h.includes('질문이 구조 필드를 달지 않는다 — 칸 ref 0/3'))]).toEqual([9, null, 5, true]);
 });
 
 // QA-UP-LAND-GH-ERROR — self-retry rows (incident.skip · `to` = the graph itself) are answered by the graph's own

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CODE-ELANOUS-AI-LINE-HIDE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 CODE-ELANOUS-AI-LINE-HIDE",
+      "reason": "The real code-applied renderer hides the retry advice; a missing status stays a failure."
+    }
+  }
+}

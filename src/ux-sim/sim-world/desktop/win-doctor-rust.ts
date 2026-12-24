@@ -69,6 +69,7 @@ export function windows(branch: Branch, opts: { home?: string; lang?: string; fa
         if (args[0] === 'cargo' || args[0] === 'rustc') return ok(bin + '\\' + args[0] + '.exe');
       }
       if (cmd === bin + '\\rustup.exe') {
+        if (args[0] === 'toolchain' && args[1] === 'list') return ok(installed ? 'stable-x86_64-pc-windows-msvc' : 'nightly-x86_64-pc-windows-msvc');
         if (args[0] === 'show' && branch === 'gnu') return ok('active toolchain\n----------------\nname: stable-x86_64-pc-windows-gnu\nactive because: default');
         if (args[0] === 'default') return ok(branch === 'gnu' ? 'stable-x86_64-pc-windows-gnu (default)' : 'nightly-x86_64-pc-windows-msvc (default)');
         assert.deepEqual(args, ['run', 'stable-x86_64-pc-windows-msvc', 'rustc', '-V']);
@@ -146,12 +147,96 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'WIN-DOCTOR-RUST',
   title: 'Windows doctor --add rust installs Rust and MSVC with one approval',
   async run(ctx) {
+    // C1/E1/U1: the shipped onboarding verb, not a shadow renderer, reports an optional, non-executable Rust row.
+    const emptyPc = windows('clean');
+    const base = emptyPc.rustHost.probe;
+    const absent: OnboardingDeps = { ...base, run(cmd, args, env) {
+      const result = base.run(cmd, args, env);
+      return result ?? (/^where(?:\.exe)?$/i.test(cmd) ? { code: 1, stdout: '' } : null);
+    } };
+    const entry = async (probe: OnboardingDeps, ...args: string[]) => {
+      const lines: string[] = []; let exit = 0;
+      const program = new Command().exitOverride();
+      registerDoctorCommand(program, { onboardingDeps: probe, out: { log: line => lines.push(line) },
+        err: { error: line => assert.fail(line) }, setExitCode: code => { exit = code; } });
+      await program.parseAsync(['doctor', '--onboarding', '--json', ...args], { from: 'user' });
+      return { report: JSON.parse(lines.join('\n')), exit };
+    };
+    const first = await entry(absent);
+    const firstRows = first.report.tools.filter((t: { tool: string }) => t.tool === 'rust');
+    assert.equal(firstRows.length, 1);
+    assert.equal(firstRows[0].summary, 'Rust missing · elanous doctor --add rust');
+    assert.equal(firstRows[0].optional, true);
+    assert.equal(firstRows[0].fix, undefined);
+    assert.equal(first.exit, 0);
+    assert.equal(first.report.todo, [...first.report.env.filter((e: { id: string }) => e.id !== 'native-ready'), ...first.report.tools]
+      .filter((r: { optional?: boolean; status: string }) => !r.optional && ['fixable', 'human', 'manual', 'missing'].includes(r.status)).length);
+    const plan = planDoctorFixes(emptyPc.deps);
+    assert.ok(!JSON.stringify(plan).match(/rust|build.?tools|visual studio/i));
+    assert.deepEqual(emptyPc.user, []);
+    assert.deepEqual(emptyPc.approvals, []);
+    const plain = async (...args: string[]) => {
+      const lines: string[] = []; let exit = 0;
+      const program = new Command().exitOverride();
+      registerDoctorCommand(program, { ...emptyPc.deps, platform: 'win32', onboardingDeps: absent,
+        localLlmInventory: async () => ({ nodes: [], models: [], at: 0, cached: false, warnings: [] }),
+        probeSubscriptionBrains: async () => [],
+        probeNodeLts: async () => ({ installed: null, latestLts: null, minimumMajor: 0, outdated: false, install: null }),
+        out: { log: line => lines.push(line) }, err: { error: line => assert.fail(line) }, setExitCode: code => { exit = code; } });
+      await program.parseAsync(['doctor', '--json', ...args], { from: 'user' });
+      return { output: JSON.parse(lines.join('\n')), exit };
+    };
+    const normal = await plain();
+    assert.equal(normal.output.rust.summary, 'Rust missing · elanous doctor --add rust');
+    assert.equal(normal.output.rust.optional, true);
+    const fixed = await plain('--fix');
+    assert.equal(fixed.exit, normal.exit);
+    assert.doesNotMatch(JSON.stringify(fixed.output.plan), /rust|build.?tools|visual studio/i);
+    assert.deepEqual(emptyPc.user, []);
+    assert.deepEqual(emptyPc.approvals, []);
+    emptyPc.fix();
+    const installed = await entry(absent);
+    assert.equal(installed.report.tools.find((t: { tool: string }) => t.tool === 'rust').summary, 'Rust stable 9.0.0');
+    const failing = (kind: 'rustup' | 'vswhere' | 'spawn'): OnboardingDeps => ({ ...absent,
+      exists: p => kind === 'vswhere' && p.endsWith('vswhere.exe') ? true : absent.exists(p),
+      run(cmd, args, env) {
+        if (kind === 'spawn' && cmd.endsWith('rustup.exe') && args[0] === 'toolchain') return null;
+        if (kind === 'rustup' && cmd.endsWith('rustup.exe') && args[0] === 'toolchain') return { code: 1, stdout: '' };
+        if (kind === 'vswhere' && cmd.endsWith('vswhere.exe')) return { code: 1, stdout: '' };
+        return absent.run(cmd, args, env);
+      } });
+    for (const kind of ['spawn', 'rustup', 'vswhere'] as const) {
+      const result = await entry(failing(kind));
+      assert.equal(result.report.tools.find((t: { tool: string }) => t.tool === 'rust').summary, 'Rust not measured');
+    }
+    const noLinker = { ...absent, run: (cmd: string, args: string[], env?: Parameters<OnboardingDeps['run']>[2]) =>
+      cmd.endsWith('vswhere.exe') ? { code: 0, stdout: '' } : absent.run(cmd, args, env) };
+    assert.equal((await entry(noLinker)).report.tools.find((t: { tool: string }) => t.tool === 'rust').summary,
+      'Rust is installed, the linker is needed · elanous doctor --add rust');
+    for (const toolchain of ['stable-x86_64-pc-windows-gnu', 'nightly-x86_64-pc-windows-msvc']) {
+      const other = { ...absent, run: (cmd: string, args: string[], env?: Parameters<OnboardingDeps['run']>[2]) =>
+        cmd.endsWith('rustup.exe') && args[0] === 'toolchain' ? { code: 0, stdout: `${toolchain} (default)` } : absent.run(cmd, args, env) };
+      assert.equal((await entry(other)).report.tools.find((t: { tool: string }) => t.tool === 'rust').summary,
+        `Rust installed: ${toolchain} (default) · stable MSVC toolchain missing · elanous doctor --add rust`);
+    }
+    for (const platform of ['darwin', 'linux'] as const) {
+      const report = buildOnboardingReport({ ...absent, platform, procVersion: () => 'Linux' });
+      assert.equal(report.tools.filter(t => t.tool === 'rust').length, 0);
+    }
+    const wsl = await entry({ ...absent, platform: 'linux', procVersion: () => 'Microsoft WSL2', run: () => null });
+    const wslRust = wsl.report.tools.filter((t: { tool: string }) => t.tool === 'rust');
+    assert.equal(wslRust.length, 1);
+    assert.equal(wslRust[0].side, 'wsl');
+    assert.equal(wslRust[0].status, 'fixable');
+    assert.equal(wslRust[0].fix, '/usr/local/bin/elanous-wsl-base-tools');
     for (const branch of ['clean', 'gnu', 'conflict', 'stale', 'checksum', 'existing', 'download', 'absent', 'declined', 'failed', 'arm'] as const) {
       const pc = windows(branch);
       const machinePathBefore = pc.machine.path;
       if (branch === 'clean') pc.registry.raw = '%USERPROFILE%\\bin;C:\\old';
       assert.ok(!planDoctorFixes(pc.deps).items.some(i => String(i.id) === 'rust'));
-      assert.ok(!buildOnboardingReport(pc.rustHost.probe).tools.some(t => t.tool === 'rust'));
+      const rustRows = buildOnboardingReport(pc.rustHost.probe).tools.filter(t => t.tool === 'rust');
+      assert.equal(rustRows.length, 1);
+      assert.equal(rustRows[0]!.optional, true);
       const output: string[] = [];
       let exit = 0;
       const run = liveRustRunner({ ...pc.rustHost.probe.env, PSModulePath: 'pwsh7' }, pc.rustHost.probe.exists,

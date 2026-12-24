@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LOGIN-JOB-PRINT-NO-ANSWER": {
+      "expect": "green",
+      "reason": "The real login job survives three unanswered reads, executes its child, and fails only after repeated confirmed end reports.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

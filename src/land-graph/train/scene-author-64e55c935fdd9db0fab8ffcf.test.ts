@@ -75,3 +75,17 @@ test('SimKit verifies the #48850 retry through the registered rail pack', async 
     rmSync(parent, { recursive: true, force: true });
   }
 }, 30_000);
+
+test('SimKit verifies that the landing line stops when told through the registered supervisors pack', async () => {
+  const parent = mkdtempSync(join(tmpdir(), 'landing-line-'));
+  try {
+    const { receipt } = await runSimKit({
+      ref: 'supervisors/LANDING-LINE-STOPS-WHEN-TOLD', seeds: [1], isolate: 'inline',
+      isolationDeps: { lockParent: parent, portFree: async () => true },
+      parent, publish: () => null, sourceHead: null,
+    });
+    expect(receipt.scenes).toEqual(['LANDING-LINE-STOPS-WHEN-TOLD']);
+    expect(receipt.totals).toMatchObject({ runs: 1, pass: 1, failures: 0 });
+    expect(receipt.verdict).toBe('green');
+  } finally { rmSync(parent, { recursive: true, force: true }); }
+}, 30_000);

@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadFleetConductorPolicy, nodePlace, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { loadFleetConductorPolicy, nodePlace, readLedger, runConductorNode, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { setOpsValue } from '../../../kit/ops-values/live.js';
 import { runBodyWrap, type WrapPorts, type WrapRow } from '../../../worker/body-wrap.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
@@ -45,10 +45,58 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     failureFacts: () => new Map([['BODY-WRAP-EVIDENCE-CELL', { status: 'open', line: '12-22: 9 no-evidence goals took a seat', ref: '#50751', evidence: 'no-evidence before place' }]]),
   } as unknown as ConductorPorts;
 
+  const empty: GoalRow = { ...goal, id: 'EMPTY-NO-EVIDENCE', title: 'Empty work item', done: '', why: '', goal: '' };
+  const separate = (name: string, row: GoalRow): ConductorDeps => {
+    const separateDir = join(root, name, 'fleet', 'conductor');
+    mkdirSync(separateDir, { recursive: true });
+    writeFileSync(join(separateDir, 'ledger.json'), JSON.stringify({ goals: { [row.id]: row }, batches: {}, pregates: {} }));
+    return { dir: separateDir, now: NOW, runId: name, policy, ports };
+  };
+  // The switch is read from the state root corresponding to each conductor directory.
+  for (const name of ['empty', 'existing']) {
+    const stateRoot = join(root, name);
+    await setOpsValue({ key: 'body-wrap.yaml#live', value: '1', by: 'OP', why: 'sim', untilMs: Date.now() + 60_000 }, { stateRoot });
+    await setOpsValue({ key: 'body-wrap.yaml#only_goal', value: 'all', by: 'OP', why: 'sim', untilMs: Date.now() + 60_000 }, { stateRoot });
+  }
+  const emptyDeps = separate('empty', empty);
+  const beforeEmpty = launched.length;
+  const emptyResult = nodePlace(emptyDeps);
+  const emptyLedger = readLedger(emptyDeps);
+  const emptySaved = emptyLedger.goals[empty.id];
+  if (emptyResult.outcome !== 'none' || launched.length !== beforeEmpty || Object.keys(emptyLedger.batches).length !== 0 || emptySaved?.status !== 'card' || !emptySaved.why.toLowerCase().includes('evidence')) {
+    const message = `E1 expected empty goal returned to card with evidence reason and no seat; observed outcome=${emptyResult.outcome}, launches=${launched.length - beforeEmpty}, batches=${Object.keys(emptyLedger.batches).length}, status=${emptySaved?.status}, why=${emptySaved?.why}.`;
+    return { ok: false, reason: 'E1 empty goal was not returned without a seat', diff: message };
+  }
+
+  const existing: GoalRow = { ...goal, id: 'ALREADY-EVIDENCED', title: 'Already evidenced (#50751)', files: ['src/worker/body-wrap.ts'], goal: 'Fix src/worker/body-wrap.ts' };
+  let searches = 0;
+  const existingDeps: ConductorDeps = { ...separate('existing', existing), ports: { ...ports, mergedFiles: () => { searches++; return []; } } };
+  const beforeExisting = launched.length;
+  const existingResult = nodePlace(existingDeps);
+  const existingEvents = readFileSync(join(existingDeps.dir, 'events.jsonl'), 'utf8');
+  if (existingResult.outcome !== 'placed' || launched.length !== beforeExisting + 1 || searches !== 0 || existingEvents.includes('"kind":"body-wrap-evidence"')) {
+    const message = `E2 expected existing evidence placed without collection; observed outcome=${existingResult.outcome}, launches=${launched.length - beforeExisting}, searches=${searches}, collectionEvent=${existingEvents.includes('"kind":"body-wrap-evidence"')}.`;
+    return { ok: false, reason: 'E2 existing evidence did not skip collection', diff: message };
+  }
+  launched.length = 0;
+
+  // U1: both empty jobs enter the same actual placement round.
+  writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [goal.id]: goal, [empty.id]: empty }, batches: {}, pregates: {} }));
   const deps: ConductorDeps = { dir, now: NOW, runId: 'sim-evidence-found', policy, ports };
-  const placed = nodePlace(deps);
+  const placed = await runConductorNode('place', deps);
   if (placed.outcome !== 'placed' || launched.length !== 1) {
     return { ok: false, reason: 'expected goal with found evidence to be placed', diff: JSON.stringify({ placed, launchedCount: launched.length }) };
+  }
+  const mixedLedger = readLedger(deps);
+  const returned = mixedLedger.goals[empty.id];
+  const launchedIds = launched.flat().map(g => g.id);
+  const mixedSent = launched.flat()[0];
+  const mixedEvents = readFileSync(join(dir, 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as { kind?: string; cell?: string; outcome?: string });
+  const foundEvents = mixedEvents.filter(e => e.kind === 'body-wrap-evidence' && e.cell === goal.id && e.outcome === 'found').length;
+  const noneEvents = mixedEvents.filter(e => e.kind === 'body-wrap-evidence' && e.cell === empty.id && e.outcome === 'none').length;
+  if (launchedIds.length !== 1 || launchedIds[0] !== goal.id || !mixedSent?.files?.includes('src/worker/body-wrap.ts') || !mixedSent.goal.includes('12-22: 9 no-evidence goals took a seat') || foundEvents !== 1 || noneEvents !== 1 || returned?.status !== 'card' || returned.why !== 'Evidence search found no files or records; needs further detail.') {
+    const message = `U1 expected one evidence collection per goal, only ${goal.id} launched with file and record, and ${empty.id} returned to card with no-evidence reason; observed launched=${JSON.stringify(launchedIds)}, files=${JSON.stringify(mixedSent?.files)}, goal=${JSON.stringify(mixedSent?.goal)}, found=${foundEvents}, none=${noneEvents}, status=${returned?.status}, why=${returned?.why}.`;
+    return { ok: false, reason: 'U1 mixed round did not return the empty goal', diff: message };
   }
   const sent = launched[0]![0]!;
   const events = readFileSync(join(dir, 'events.jsonl'), 'utf8');
@@ -76,7 +124,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     return { ok: false, reason: 'body-wrap did not attach evidence node before place', diff: JSON.stringify({ ok: walk.ok, repairs: walk.repairs, steps, why: walk.why }) };
   }
   if (!item.goal.includes('src/worker/body-wrap.ts') || !item.goal.includes('12-22: no-evidence record')) {
-    return { ok: false, reason: 'body-wrap evidence node did not attach files and records to goal', diff: item.goal };
+    return { ok: false, reason: 'body-wrap evidence node did not attach files and records to goal', diff: `C1 expected the file src/worker/body-wrap.ts and record 12-22: no-evidence record attached; observed goal=${JSON.stringify(item.goal)}.` };
   }
 
   ctx.recorder.event('body-wrap-evidence', { outcome: 'found', files: sent.files, repairs: walk.repairs });

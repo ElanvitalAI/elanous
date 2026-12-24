@@ -146,7 +146,13 @@ export function sceneImportedTargets(proof: GoalProof, paths: readonly string[],
   // the scene module itself counts when it is a target (a goal that writes its own scene under src/ux-sim)
   const hits = (abs: string): string[] => [...(byStem.has(stem(abs)) ? [byStem.get(stem(abs))!] : []), ...dirs.filter(([dir]) => abs.startsWith(dir)).map(([, path]) => path)];
   try {
-    return new Set([...hits(module), ...new Bun.Transpiler({ loader: 'tsx' }).scanImports(readFileSync(module, 'utf8'))
+    const { readSimWorldExpectTable } = require('../../ux-sim/sim-world/expect-load.js') as typeof import('../../ux-sim/sim-world/expect-load.js');
+    let productFiles: readonly string[] = [];
+    try {
+      const table = readSimWorldExpectTable(resolve(root, relative(ROOT, SIM_WORLD_PACK_DIR()), 'sim-world-expect.json'));
+      productFiles = table.entries[`${world}/${scene}`]?.productFiles ?? [];
+    } catch { /* Missing expectations never add coverage. */ }
+    return new Set([...hits(module), ...productFiles.flatMap(path => hits(resolve(root, path))), ...new Bun.Transpiler({ loader: 'tsx' }).scanImports(readFileSync(module, 'utf8'))
       .filter(ref => ref.path.startsWith('.'))
       .flatMap(ref => hits(resolve(dirname(module), ref.path)))]);
   } catch { return new Set(); }

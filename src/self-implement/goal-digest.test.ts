@@ -297,6 +297,17 @@ describe('명시적 감독 계약 분류와 우선 예산', () => {
     expect(result.text).toContain('이 절에서');
   });
 
+  it('긴 계약에 예산을 우선 배분해도 긴 서술 절의 일부를 남긴다', () => {
+    const source = ['## WHAT TO BUILD', 'c'.repeat(5000), '', '## 배경', 'p'.repeat(5000)].join('\n');
+    const result = supervisorGoalDigest(source, 3000);
+    const sections = splitGoalSections(result.text);
+    const retained = (title: string, char: string) => (sections.find((section) => section.title === title)?.body.match(new RegExp(`${char}+`))?.[0] ?? '').length;
+    expect(retained('WHAT TO BUILD', 'c')).toBeGreaterThan(2300);
+    expect(retained('배경', 'p')).toBeGreaterThan(0);
+    expect(result.text.length).toBeLessThanOrEqual(3000);
+    expect(result.truncatedSections).toEqual(['WHAT TO BUILD', '배경']);
+  });
+
   it('계약 절이 없으면 서술 절에 전체 예산을 배분하고 짧은 입력을 온전히 보존한다', () => {
     const prose = ['## 관측 (제1원칙)', 'a'.repeat(2000), '', '## 배경', 'b'.repeat(2000)].join('\n');
     const short = '## 배경\n짧은 본문';

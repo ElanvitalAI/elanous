@@ -39,6 +39,11 @@ export function rulingStamp(pr: number, file = decisionsFile()): string {
   return rows.some(r => r.kind === 'PROOF-OK' && r.by === 'DIRECTOR' && r.writer === 'DIRECTOR') ? JSON.stringify(rows) : '';
 }
 
+/** DIRECTOR read exactly this head and wrote «REVIEW-<pr>-EDGE»: the newest row DIRECTOR wrote about it is that one (a later PROOF row only sorts it). */
+export function directorEdge(pr: number, head: string, file = decisionsFile()): boolean {
+  return rulingRows(pr, file).filter(r => head.startsWith(r.mark) && r.by === 'DIRECTOR' && r.writer === 'DIRECTOR' && !r.kind.startsWith('PROOF-')).at(-1)?.kind === 'EDGE';
+}
+
 /** DIRECTOR's ruling for exactly this head · null = none that counts here. A finding that doubts the cell's own proof must not be closed
  *  for a signature, so a ruling counts only after its findings were sorted: a «REVIEW-<pr>-PROOF-OK» row for the head, later than
  *  every «REVIEW-<pr>-PROOF-OPEN» row. Only DIRECTOR rules and says there is no doubt (left); anyone may raise one. An unsorted ruling still lets the PR land. */

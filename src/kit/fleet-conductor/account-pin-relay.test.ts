@@ -47,9 +47,9 @@ describe('permanent fleet capsule relay placement', () => {
         ELANOUS_LLM_PROVIDER: 'openrouter',
         ELANOUS_LLM_MODEL: `hq:${first}`,
         ELANOUS_BRAIN_RELAY_URL: 'http://100.64.0.8:7841',
-        ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'fixture/fallback',
       },
     });
+    expect(place(facts).env).not.toHaveProperty('ELANOUS_BRAIN_RELAY_FALLBACK_MODEL');   // the spare costs credits
   });
 
   test('remote keeps the HQ draw, all also relays on HQ, and off keeps the remote draw', () => {

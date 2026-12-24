@@ -1,7 +1,7 @@
 import type { ScaleSupplyLane, ScaleWorkItem, ScaleWorkKind } from '../../kit/loop-scale-out/index.js';
 import { capsuleRepoContext } from './scale-dispatch-capsules.js';
 
-const REASON_KIND: Readonly<Record<string, ScaleWorkKind>> = { sign: 'judge-candidate', signable: 'judge-candidate', missing: 'e4-run', security: 'security-review' };
+const REASON_KIND: Readonly<Record<string, ScaleWorkKind>> = { sign: 'judge-candidate', signable: 'judge-candidate', missing: 'e4-run', hold: 'e4-run', security: 'security-review' };
 
 /** judge-butler: the queue rows its last tick wrote (last-tick.json `queue` · a failed tick leaves the previous rows = still waiting). */
 /** estMs = the work estimate when the body gives none: one lease_ttl_min (the unit a live capsule renews in · the executor learns real ÷ estimate). */
@@ -9,6 +9,7 @@ export function judgeQueueItems(lastTick: unknown, nowMs: number, estMs: number,
   type QueueSnapshotRow = { cell?: string; reason?: string; since?: string; pr?: number; head?: string; evidenceCommandPresent?: boolean; scenePath?: string };
   const tick = lastTick as { scaleQueue?: readonly QueueSnapshotRow[]; queue?: readonly QueueSnapshotRow[] } | null;
   const rows = tick?.scaleQueue ?? tick?.queue ?? [];
+  const asked = new Set<string>();
   return rows.flatMap((r) => {
     const kind = r.reason ? REASON_KIND[r.reason] : undefined;
     if (!r.cell || !kind) return [];
@@ -18,6 +19,13 @@ export function judgeQueueItems(lastTick: unknown, nowMs: number, estMs: number,
     const enq = Number.isFinite(at) ? at : nowMs;
     // Legacy queue snapshots did not carry PR facts; retain their existing shard identity.
     const head = r.head || (!r.pr && r.evidenceCommandPresent && evidenceHead) || enq.toString(16).padStart(12, '0');
+    // An evidence run belongs to the cell. Its pull request has landed, so the open-PR gate would drop a row that carries it; the landed
+    // head still names the run, one per cell, and an answered head is not asked again.
+    if (kind === 'e4-run') {
+      if (asked.has(r.cell)) return [];
+      asked.add(r.cell);
+      return [{ id: `${r.cell}:${kind}`, kind, cell: r.cell, head, ...(r.scenePath ? { scenePath: r.scenePath } : {}), enqueuedAtMs: enq, estDurationMs: estMs, estCostUsd: 0 }];
+    }
     return [{ id: r.pr ? `${r.cell}:${kind}:${r.pr}:${head}` : `${r.cell}:${kind}`, kind, cell: r.cell, head, ...(r.scenePath ? { scenePath: r.scenePath } : {}), ...(r.pr ? { pr: r.pr } : {}), enqueuedAtMs: enq, estDurationMs: estMs, estCostUsd: 0 }];
   });
 }

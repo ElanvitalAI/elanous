@@ -77,7 +77,7 @@ export interface UsageCliDeps {
  *  ⛔ 경로를 «박지» 않고 홈에서 유도한다(대표 상시지시: 새 코드에 절대 경로 금지). */
 function defaultHomes(): Readonly<Record<string, string>> {
   const h = homedir();
-  return { default: join(h, '.codex'), team: join(h, '.codex-new'), third: join(h, '.codex-third') };
+  return { default: join(h, '.codex'), team: join(h, '.codex-new'), third: join(h, '.codex-third'), fourth: join(h, '.codex-fourth') };
 }
 
 function readRunLogs(query: LogQuery): LogStoreRow[] {
@@ -799,7 +799,7 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
     .action((opts: { json?: boolean }, command: Command) => {
       // jud-39528 mustFix ③ — 원장·스냅숏을 읽기 «전»에 Pro+ 권한 확인. 거부 시 일반 라우팅 안내만.
       // MembershipReader(함수)·MembershipResolver(객체) 양쪽을 MembershipResolver로 정규화(r12d — TS2322 수리)
-      const advisorGrant = authorizeRouterFeature('router.subscription_advisor_monthly', { currentTier: typeof deps.advisorMembership === 'function' ? deps.advisorMembership : envMembershipResolver().currentTier });
+      const advisorGrant = authorizeRouterFeature('router.subscription_advisor_monthly', typeof deps.advisorMembership === 'function' ? { currentTier: deps.advisorMembership } : envMembershipResolver());
       if (!advisorGrant.allowed) {
         out.log(`⛔ 구독 조언은 프로 이상 기능입니다 — router.subscription_advisor_monthly:${advisorGrant.reason}`);
         out.log('기본 자동 라우팅(강·중·약)은 모든 등급에서 그대로 쓸 수 있습니다.');

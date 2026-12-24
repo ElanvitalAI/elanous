@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HEALTH-TELLS-THE-DISK
+    module: src/ux-sim/sim-world/supervisors/HEALTH-TELLS-THE-DISK.ts

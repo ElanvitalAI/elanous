@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { addLinkedStepAndFrame, createDesignBoard, DESIGN_DEVICE_SPECS, DESIGN_LAYER_TEXT_MAX, validateDesignBoard, type DesignBoard, type DesignDevice, type DesignLayerKind } from './design-model.js';
+import { answerJson } from './propose-edit.js';
 
 export type PromptPlan = { steps: { title: string; elements: { kind: DesignLayerKind; text: string }[] }[] } | { question: string };
 export class BrainUnavailableError extends Error {
@@ -9,13 +10,14 @@ export class BrainUnavailableError extends Error {
   }
 }
 const question = 'What are the main screens and actions in this flow?';
+const questionKo = '어떤 화면들이 있고, 각 화면에서 무엇을 하나요?';
 const kinds: readonly string[] = ['container', 'text', 'button', 'input', 'image', 'component'];
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= DESIGN_LAYER_TEXT_MAX;
 
 export function parsePlan(raw: string): PromptPlan {
   try {
-    const value: unknown = JSON.parse(raw);
+    const value: unknown = answerJson(raw);
     if (!object(value)) return { question };
     if (text(value.question)) return { question: value.question.trim() };
     if (!Array.isArray(value.steps) || value.steps.length < 3 || value.steps.length > 20) return { question };
@@ -51,13 +53,13 @@ export function boardFromPlan(plan: Extract<PromptPlan, { steps: unknown }>, inp
 }
 
 export async function boardFromPrompt(input: { prompt: string; device: DesignDevice; now: string }, ask: (system: string, user: string) => Promise<string>): Promise<{ board: DesignBoard } | { question: string }> {
+  let raw: string;
+  // A call that failed is «no AI», never a question: the person would answer a question nobody asked.
   try {
-    const raw = await ask('Return JSON only: {"steps":[{"title":"...","elements":[{"kind":"text|button|input|container|image|component","text":"..."}]}]} with at least three steps, or {"question":"..."} if unclear. Use plain English.', input.prompt);
-    const plan = parsePlan(raw);
-    if ('question' in plan) return plan;
-    return { board: boardFromPlan(plan, { title: input.prompt, device: input.device, now: input.now }) };
-  } catch (error) {
-    if (error instanceof BrainUnavailableError || (error instanceof Error && error.message === 'Brain unavailable')) throw error;
-    return { question };
-  }
+    raw = await ask('Return JSON only: {"steps":[{"title":"...","elements":[{"kind":"text|button|input|container|image|component","text":"..."}]}]} with at least three steps, or {"question":"..."} if unclear. Write every title, text and question in the language of the request, in plain words.', input.prompt);
+  } catch { throw new BrainUnavailableError(); }
+  const ownQuestion = /[\uac00-\ud7a3]/u.test(input.prompt) ? questionKo : question;
+  const plan = parsePlan(raw);
+  if ('question' in plan) return plan.question === question ? { question: ownQuestion } : plan;
+  try { return { board: boardFromPlan(plan, { title: input.prompt, device: input.device, now: input.now }) }; } catch { return { question: ownQuestion }; }
 }

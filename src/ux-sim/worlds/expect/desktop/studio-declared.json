@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/STUDIO-DECLARED": {
+      "expect": "green",
+      "reason": "Plugin discovery exposes declared studios, names missing packs, and refuses invalid access modes while retaining legacy plugins.",
+      "greenSince": "2026-12-23"
+    },
+    "desktop/STUDIO-INSTALLS-FROM-MARKET": {
+      "expect": "green",
+      "reason": "A studio plugin without code installs from a signed market, is listed when its packs are known, passes verify and self-test, and is removed.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

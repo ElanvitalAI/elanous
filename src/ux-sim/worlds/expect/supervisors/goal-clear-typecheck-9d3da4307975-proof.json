@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-TYPECHECK-9D3DA4307975-PROOF": {
+      "expect": "green",
+      "reason": "The actual PTY modules pass focused typecheck.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

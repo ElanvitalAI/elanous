@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "elan-organ/COREFIX-49911": {
+      "expect": "green",
+      "reason": "Fleet driver cancellation and failure events for the L2b lifecycle port.",
+      "greenSince": "2026-12-24"
+    },
     "elan-organ/SUBAGENT-MAKE-L2B-PORT-VERIFIED": {
       "expect": "green",
       "reason": "Lifecycle port proof only; live CoW binding awaits CAPSULE-COW-OVERLAY-PATCH.",

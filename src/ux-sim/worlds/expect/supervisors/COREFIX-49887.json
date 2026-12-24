@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49887": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Checks the shipped failure identity scan with escaped names and unreadable tracked files."
+    }
+  }
+}

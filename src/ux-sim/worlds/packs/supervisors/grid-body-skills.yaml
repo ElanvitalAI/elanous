@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GRID-BODY-SKILLS
+    module: src/ux-sim/sim-world/supervisors/grid-body-skills.ts
+  - id: GRID-BODY-SKILLS-BORROWED
+    module: src/ux-sim/sim-world/supervisors/grid-body-skills.ts
+  - id: GRID-SAME-FILES-ONE-LINE
+    module: src/ux-sim/sim-world/supervisors/grid-body-skills.ts
+  - id: GRID-FINISHED-PIECE-HOLDS-ITS-GROUP
+    module: src/ux-sim/sim-world/supervisors/grid-body-skills.ts

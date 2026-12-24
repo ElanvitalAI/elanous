@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-51609": {
+      "expect": "green",
+      "reason": "An approved vault open preserves the unsaved form in the prior agent tab.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -277,7 +277,9 @@ export async function runGen3dOnSeat(opts: { seatsPath: string; imagePath: strin
   const out = (r as { output?: Record<string, unknown> }).output ?? {};
   const name = (opts.imagePath.split(/[\\/]/).pop() ?? 'model').replace(/\.[^.]+$/, '') || 'model';
   const saved = await saveGlb(out.modelUrl, seat, opts.outDir, name, fetchImpl);
-  if (!saved.ok) return saved;
+  // Paid, but the file is not here: the number lets the person ask for the same model again without paying again.
+  const lost = (r as { request_id?: unknown }).request_id;
+  if (!saved.ok) return { ...saved, ...(typeof lost === 'string' ? { requestId: lost } : {}) };
   return { ok: true, glbPath: saved.glbPath, seconds: Math.round((Date.now() - started) / 1000), left: (r as { left?: string }).left, job: opts.job };
 }
 
@@ -372,7 +374,7 @@ export type GpuSource = { kind: 'own-key'; secretRef: string } | { kind: 'grant'
 export function resolveGpuSource(job: string, opts: { ownKeyPresent: boolean; ownSecretRef?: string; seatsPath: string; now?: () => Date }): GpuSource {
   if (opts.ownKeyPresent) return { kind: 'own-key', secretRef: opts.ownSecretRef ?? 'RUNPOD_API_KEY' };
   const now = (opts.now?.() ?? new Date()).getTime();
-  const seat = readSeats(opts.seatsPath).find((s) => s.jobs.includes(job) && Date.parse(s.until) > now);
+  const seat = readSeats(opts.seatsPath).find((s) => s.jobs.includes(job) && (!s.until || Date.parse(s.until) > now));
   return seat ? { kind: 'grant', seat } : { kind: 'local-cpu' };
 }
 

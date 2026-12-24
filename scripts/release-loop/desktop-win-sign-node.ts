@@ -15,6 +15,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../../src/graph-v2/graph-document.js';
 import { resourceFacts } from '../../src/kit/resource-facts/facts.js';
 import { hostsByTag } from '../../src/kit/resource-facts/route.js';
 import type { ResourceFacts } from '../../src/kit/resource-facts/types.js';
@@ -149,6 +150,9 @@ export interface DesktopUploadPlan {
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SAFE_ASSET_RE = /^[\w.+-]+$/;
 const SIGNED_WINDOWS_BUILDER_RE = /(?:^|\/)windows-signed$/;
+
+/** The build step names its unsigned installer `….exe.unsigned`. A receipt of an earlier cut says `….exe`. */
+const UNSIGNED_EXE = /\.exe(?:\.unsigned)?$/;
 
 export function isSignedWindowsBuilder(signing: unknown): signing is string {
   return typeof signing === 'string' && SIGNED_WINDOWS_BUILDER_RE.test(signing.trim());
@@ -366,7 +370,7 @@ export function validateReleaseGraphAgainstSchema(
   schemaPath: string,
 ): { readonly ok: boolean; readonly errors: readonly string[] } {
   const errors: string[] = [];
-  const graph = parseYaml(readFileSync(graphPath, 'utf8')) as Record<string, unknown>;
+  const graph = readGraphFile(graphPath) as Record<string, unknown>;
   const schema = parseYaml(readFileSync(schemaPath, 'utf8')) as {
     apiVersion?: string;
     graphId?: string;
@@ -806,7 +810,8 @@ function signingInput(context: GraphContext, deps: DesktopWinSignDeps) {
     throw new Error('Invalid desktop-build receipt for desktop-win-sign');
   }
   const unsignedAssets = (build?.assets ?? []) as DesktopAssetDigest[];
-  const exeAsset = unsignedAssets.find(a => a.name.endsWith('.exe')) ??
+  const unsignedExe = unsignedAssets.find(a => UNSIGNED_EXE.test(a.name));
+  const exeAsset = unsignedExe ? { ...unsignedExe, name: unsignedExe.name.replace(UNSIGNED_EXE, '.exe') } :
     { name: leasePolicy.installer.replace('{version}', manifest.version) };
   const dmgAsset = unsignedAssets.find(a => a.name.endsWith('.dmg'));
   if (!SAFE_ASSET_RE.test(exeAsset.name) || (dmgAsset && !SAFE_ASSET_RE.test(dmgAsset.name))) {
@@ -1172,10 +1177,10 @@ export async function resolveDesktopUploadPlan(context: GraphContext): Promise<D
   const signOut = context.outputs['desktop-win-sign'];
   const approval = context.outputs['approve-win-signed-upload'];
   const approved = approval?.outcome === 'approved' || approval?.outcome === 'ok';
-  const hasRequiredDesktopFiles = (assets: readonly DesktopAssetDigest[]): boolean =>
+  const hasRequiredDesktopFiles = (assets: readonly DesktopAssetDigest[], exe = /\.exe$/): boolean =>
     assets.length === 3
     && assets.some((asset) => asset.name.endsWith('.dmg'))
-    && assets.some((asset) => asset.name.endsWith('.exe'))
+    && assets.some((asset) => exe.test(asset.name))
     && assets.some((asset) => asset.name === releasePolicy.notice_file);
   if (
     approved
@@ -1197,7 +1202,7 @@ export async function resolveDesktopUploadPlan(context: GraphContext): Promise<D
     }
   }
 
-  if (!hasRequiredDesktopFiles(buildAssets)) {
+  if (!hasRequiredDesktopFiles(buildAssets, UNSIGNED_EXE)) {
     throw new Error('Desktop build must contain both installers and the signing notice');
   }
   if (!(await verifyDir(buildDir, buildAssets))) {

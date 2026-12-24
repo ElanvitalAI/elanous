@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/IMMUNE-RECOVERY-DASHBOARD-ROW": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Recovery dashboard displays closures, missing latency, and mixed counts."
+    }
+  }
+}

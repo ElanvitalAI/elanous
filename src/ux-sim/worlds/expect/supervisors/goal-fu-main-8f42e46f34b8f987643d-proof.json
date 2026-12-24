@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-8F42E46F34B8F987643D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Checks the real supervisor screen and ownership, then simulated retry placement and open PR harvest through conductor nodes."
+    }
+  }
+}

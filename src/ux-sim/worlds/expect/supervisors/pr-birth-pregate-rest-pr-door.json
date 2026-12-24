@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PR-BIRTH-PREGATE-REST-PR-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Five manual ready PRs enter receipt supply through the GitHub snapshot; a draft waits until ready, and a head move queues its new job and cancels the old one."
+    }
+  }
+}

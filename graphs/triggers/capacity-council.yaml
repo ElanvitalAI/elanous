@@ -10,7 +10,7 @@
 graph_id: capacity-council
 version: 1
 supervisors:
-  - { ref: 'loop:tc-super-agent@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:tc-super-agent@2', role: primary, scope: run, authority: [repair, hitl] }
   - { ref: 'loop:guardian@1', role: healer, scope: run, authority: [repair] }
 loop:
   title: TC 파이프라인 용량 회의 — 단계별 처리량 vs 역산 목표 · 가장 앞 빨강 · 기관 KPI · 용량 요청 → 원장 행

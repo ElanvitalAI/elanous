@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"judge/CELL-REVIEW-COMMAND":{"expect":"green","greenSince":"CELL-REVIEW-COMMAND","reason":"The shipped command receives whole current replacement code and touched functions, keeps newer open saved findings, and measures offline dry runs; invalid, restricted and oversized inputs cannot create review evidence."}}}

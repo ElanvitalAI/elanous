@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/STUDIO-FROM-THE-MARKET-REST-C2": {
+      "expect": "green",
+      "reason": "The real market installer rejects altered archives and wrong signatures before code runs, while accepting the valid studio.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

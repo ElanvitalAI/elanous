@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/COREFIX-48869": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Independent review decisions and placement use current author evidence."
+    }
+  }
+}

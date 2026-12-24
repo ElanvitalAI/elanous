@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REVIEW-DELTA-INVALID-RECEIPT-ACP-PATH, module: src/ux-sim/sim-world/supervisors/review-delta-invalid-receipt-acp-path.ts }
+  - { id: REVIEW-DELTA-INVALID-RECEIPT-ACP-PATH-EDGES, module: src/ux-sim/sim-world/supervisors/review-delta-invalid-receipt-acp-path.ts }
+  - { id: REVIEW-DELTA-INVALID-RECEIPT-ACP-PATH-EVENT, module: src/ux-sim/sim-world/supervisors/review-delta-invalid-receipt-acp-path.ts }

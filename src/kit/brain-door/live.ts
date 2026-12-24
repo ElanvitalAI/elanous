@@ -11,10 +11,13 @@
 import { hostname } from 'node:os';
 import { debug } from '../../debug/log.js';
 import { codexRefusedAccount } from '../resource-facts/codex-account-refusal.js';
-import { capOf, brainFor, classifyBrainError, holdOf, holdsOf, paidSuspects, renamedPool, type PaidSuspect, type BrainAsk, type BrainCandidate, type BrainChoice, type BrainNeeds, type DoorFacts, type Tried } from './door.js';
+import { capOf, brainCallError, brainFor, classifyBrainError, holdOf, holdsOf, paidSuspects, renamedPool, type PaidSuspect, type BrainAsk, type BrainCandidate, type BrainChoice, type BrainNeeds, type DoorFacts, type Tried } from './door.js';
 import { loginBan } from './claude-logins.js';
-import { foldBrainFacts, successRates, tailBrainFacts, type BrainBook, type BrainFact, type TailState } from './ledger.js';
+import { foldBrainFacts, successRates, unreadFaults, tailBrainFacts, type BrainBook, type BrainFact, type TailState } from './ledger.js';
 import { loadBrainDoorPolicy, signinOfUsage, type BrainDoorPolicy, type HoldClass, type PaceOrderState } from './policy.js';
+
+/** More than this many reports of one route within the window that sound like a fault and hold no call answer: one line, for a person or an organ to read. */
+const UNREAD = { many: 5, windowMs: 30 * 60_000 };
 
 const short = (h: string) => h.split('.')[0]!.toLowerCase();
 /** This machine's world host name (the HQ identity when set, else the short OS hostname). */
@@ -73,6 +76,8 @@ export function roleAliasRoutes(alias: { readonly alias: string; readonly provid
 interface View { builtAt: number; facts: Omit<DoorFacts, 'book'>; routerUses: Readonly<Record<string, readonly string[]>>; routerRoutes: Readonly<Record<string, { provider: string; accounts: readonly string[]; model: string; cost: string }>> }
 
 export interface DoorIo {
+  /** One line for `eln logs` · absent = written there */
+  warn?(event: string, data: Record<string, unknown>): void;
   readonly ledgerPath: string;
   now(): number;
   /** Build the non-ledger facts (usage · caps · pace · veto · health · router chains). */
@@ -101,6 +106,8 @@ export interface ReportIn {
   readonly candidate: Pick<BrainCandidate, 'id' | 'provider'> & { readonly account?: string | null };
   readonly result: { readonly ok: true } | { readonly ok: false; readonly error: string };
   readonly consumer: string;
+  /** The error is what a finished body wrote about its whole work: only the part its brain call answered may hold the account. */
+  readonly fromBody?: true;
 }
 
 export class BrainDoor {
@@ -215,21 +222,29 @@ export class BrainDoor {
     const { policy } = this.policy();
     const host = r.host ?? thisHost();
     const at = new Date(this.io.now()).toISOString();
+    const said = r.result.ok ? null : r.fromBody ? brainCallError(r.result.error) : r.result.error;
     // A refusal names its account. That one is held: not the vendor, and not the account that was asked for when another was refused.
-    const account = (r.result.ok ? null : codexRefusedAccount(r.result.error)) ?? r.candidate.account;
+    const account = (said ? codexRefusedAccount(said) : null) ?? r.candidate.account;
     const base = { at, by: 'brain-door', host, provider: r.candidate.provider, route: r.candidate.id, consumer: r.consumer.slice(0, 120), ...(account ? { account } : {}) };
     let fact: BrainFact; let out: { class: HoldClass | 'ok'; resetAt: string | null };
     if (r.result.ok) { fact = { event: 'brain-observed', ...base, fact: 'ok' }; out = { class: 'ok', resetAt: null }; }
     else {
-      const c = policy ? classifyBrainError(r.result.error, policy, new Date(this.io.now())) : { class: 'unknown' as HoldClass, resetAt: null };
-      let error = r.result.error;
+      const c = policy && said !== null ? classifyBrainError(said, policy, new Date(this.io.now())) : { class: 'unknown' as HoldClass, resetAt: null };
+      let error = said ?? r.result.error.slice(-300);
       try { error = (require('../../debug/secret-redaction.js') as typeof import('../../debug/secret-redaction.js')).redactSecretText(error); } catch { /* keep */ }
-      fact = { event: 'brain-observed', ...base, fact: 'fail', class: c.class, error: error.slice(0, 300), resetAt: c.resetAt };
+      // Words of a fault without a call's answer: mostly a test name. Many of them for one route can also be a vendor's new wording, so they are counted.
+      const looks = said === null && policy ? classifyBrainError(r.result.error, policy, new Date(this.io.now())).class : 'unknown';
+      fact = { event: 'brain-observed', ...base, fact: 'fail', class: c.class, error: error.slice(0, 300), resetAt: c.resetAt, ...(looks === 'unknown' ? {} : { looksLike: looks }) };
       out = c;
     }
     try { this.io.append(fact); } catch (e) { log('append-failed', { error: String(e).slice(0, 160) }, 'warn'); }
     if (this.tail) foldBrainFacts([fact], this.tail.book);
     else this.tail = { path: this.io.ledgerPath, offset: 0, ino: -1, book: foldBrainFacts([fact]) };
+    if (fact.looksLike) {
+      this.tail = tailBrainFacts(this.io.ledgerPath, this.tail);   // other processes harvest too
+      const n = unreadFaults(this.tail.book, r.candidate.provider, r.candidate.id, this.io.now() - UNREAD.windowMs);
+      if (n === UNREAD.many + 1) (this.io.warn ?? ((event, data) => log(event, data, 'warn')))('unread-faults', { id: r.candidate.id, provider: r.candidate.provider, count: n, minutes: UNREAD.windowMs / 60_000, looksLike: fact.looksLike, sample: fact.error });
+    }
     log(r.result.ok ? 'ok' : 'fail', { host, id: r.candidate.id, provider: r.candidate.provider, class: out.class, resetAt: out.resetAt, consumer: r.consumer });
     return out;
   }
@@ -241,15 +256,18 @@ export class BrainDoor {
 
   /** One finished piece of work: did this brain get it done? Counts in its success rate only. A failure that is the supply's (signed out ·
    *  at its limit · unreachable) says nothing about how well the brain works and is not counted. */
-  worked(r: { readonly host?: string; readonly candidate: ReportIn['candidate']; readonly work: NonNullable<BrainNeeds['work']>; readonly result: ReportIn['result']; readonly consumer: string }): boolean {
+  worked(r: { readonly host?: string; readonly candidate: ReportIn['candidate']; readonly work: NonNullable<BrainNeeds['work']>; readonly result: ReportIn['result']; /** why it failed, as the harvest named it */ readonly cause?: string; readonly consumer: string }): boolean {
     const { policy } = this.policy();
     if (!policy) return false;
+    let fault = false;
     if (!r.result.ok) {
+      if (r.cause && policy.fit?.success.notTheBrain.includes(r.cause)) return false;
       const cls = classifyBrainError(r.result.error, policy, new Date(this.io.now())).class;
       if (cls !== 'unknown' && cls !== 'unusable') return false;
+      fault = cls === 'unusable' || (!!r.cause && policy.fit?.success.brainFaults.includes(r.cause) === true);
     }
     const fact: BrainFact = { event: 'brain-observed', at: new Date(this.io.now()).toISOString(), by: 'brain-door', host: r.host ?? thisHost(), provider: r.candidate.provider, route: r.candidate.id,
-      consumer: r.consumer.slice(0, 120), ...(r.candidate.account ? { account: r.candidate.account } : {}), fact: 'work', work: r.work, done: r.result.ok };
+      consumer: r.consumer.slice(0, 120), ...(r.candidate.account ? { account: r.candidate.account } : {}), fact: 'work', work: r.work, done: r.result.ok, ...(fault ? { fault: true } : {}) };
     try { this.io.append(fact); } catch (e) { log('append-failed', { error: String(e).slice(0, 160) }, 'warn'); }
     if (this.tail) foldBrainFacts([fact], this.tail.book);
     return true;

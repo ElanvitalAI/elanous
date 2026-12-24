@@ -369,8 +369,10 @@ export function fedKpi(opts: { window?: string; now?: Date; path?: string; rubri
     buildAttributedLandFact({ ts, subject: title, commitBody: body, pr, source: 'git:main' }) as Fact) ?? opts.extraLands ?? [];
   const k = computeFedKpi(lands.length ? [...facts, ...lands] : facts, start, end, 'OP', opts.hasWork, liveHandPredicate(), opts.path ? undefined : liveSeatCanon());
   if (!opts.path) k.watchHeal = watchHealKpi(elanousStateRoot(), +end);
-  if (commits) {
-    k.landed = commits.length;
+  // An explicitly supplied Git snapshot is authoritative too: ledger rows can describe
+  // the very same landing (including commits without a PR reference).
+  if (commits || (!opts.path && opts.extraLands !== undefined)) {
+    k.landed = commits?.length ?? opts.extraLands!.filter(f => f.type === 'land' && Date.parse(f.ts) >= +start && Date.parse(f.ts) < +end).length;
     k.landedPerHour = round1(k.landed / k.hours);
     k.handsPerLand = computeHandsPerLand(k.handRaises, k.landed);
   }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-RED-4CEF30044148-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-RED-4CEF30044148",
+      "reason": "The current plugin-only ratchet passes and the historical direct-land source is rejected by the actual scanner and frozen baseline. This does not assert a PR exists or that the historical full test was run."
+    }
+  }
+}

@@ -4,13 +4,14 @@ import type { Command } from 'commander';
 import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { psProcessStartMs } from '../process/ps-start.js';
 import { writeStdoutJson } from '../cli/stdout-json.js';
 import { lintGraphShape, loadGraphShapePolicy } from '../graph-wizard/graph-shape.js';
 import { lintFailureReasonsYaml, loadFailureReasonPolicy } from '../graph-wizard/failure-reason-lint.js';
 import type { GraphVariantPlan } from '../self-implement/graph-variant.js';
 import { debug } from '../debug/log.js';
-import { decideGraphApproval, graphRunAlive, lastJsonObject, latestGraphRun, listGraphRuns, manageGraphRun, readGraphRun, runGraph, type GraphRunOptions, type GraphRunState } from './runner.js';
+import { decideGraphApproval, graphRunAlive, lastJsonObject, latestGraphRun, findGraphRuns, listGraphRunRows, manageGraphRun, readGraphRun, runGraph, type GraphRunOptions, type GraphRunState } from './runner.js';
 import { defaultCapabilityRegistryForGraph } from './plugin-graph-providers.js';
 import { GraphProviderInstallError } from '../plugins/install/plugin-install.js';
 import { importN8nExecuteWorkflow } from '../graph-v2/n8n-import.js';
@@ -81,6 +82,46 @@ export function registerGraphCommands(program: Command, runsDeps: {
   wizard?: import('../graph-wizard/generate.js').GraphWizardDeps;
 } = {}): void {
   const graph = program.command('graph').description('Run a declared command graph or inspect its latest run');
+  graph.command('weave [file]')
+    .description('Show an old graph as Weave, compare what the engine gets, or write the Weave to a new file')
+    .option('--check', 'Compare the rewritten graph')
+    .option('--all', 'Check every operations graph')
+    .option('--out <path>', 'Write it to this new file, only when the engine gets the same')
+    .action(async (file: string | undefined, opts: { check?: boolean; all?: boolean; out?: string }) => {
+      try {
+        const { weaveFromOldForm, checkWeaveFiles, operationsGraphFiles, writeWeaveFile } = await import('../graph-v2/from-old-form.js');
+        if (opts.all) {
+          const roots = file ? [resolve(file)] : [resolve('graphs'), resolve('plugins')];
+          const rows = checkWeaveFiles(operationsGraphFiles(roots), { classifyNonGraphs: true });
+          const words = new Map<string, number>();
+          for (const row of rows) {
+            console.log(JSON.stringify(row));
+            for (const item of row.notCarried) words.set(item.word, (words.get(item.word) ?? 0) + 1);
+          }
+          const same = rows.filter(row => row.status === 'same').length;
+          const refused = rows.filter(row => row.status === 'refused').length;
+          const different = rows.filter(row => row.status === 'different').length;
+          console.log(JSON.stringify({ same, refused, different,
+            other: rows.filter(row => row.status === 'other').length,
+            missing: [...words].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])) }));
+          if (!same || refused || different) process.exitCode = 1;
+        } else {
+          if (!file) throw new Error('file is required unless --all is given');
+          if (opts.check || opts.out) {
+            const row = opts.out ? writeWeaveFile(file, opts.out) : checkWeaveFiles([file])[0]!;
+            console.log(JSON.stringify(row));
+            if (row.status !== 'same') process.exitCode = 1;
+          } else {
+            const result = weaveFromOldForm(readFileSync(file, 'utf8'));
+            process.stdout.write(result.text);
+            if (result.notCarried.length) console.error(JSON.stringify({ notCarried: result.notCarried }));
+          }
+        }
+      } catch (error) {
+        console.error(`graph weave: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 1;
+      }
+    });
   graph.command('play <file>')
     .description('Play a graph with simulated effects and print the result and receipt output hash as JSON')
     .option('--set <name>', 'Select an assumption set')
@@ -185,7 +226,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
     .option('--json', 'Print the validation result as JSON')
     .action((pluginDir: string, opts: { json?: boolean }) => {
       try {
-        const loaded = loadGraphPluginFromDir(resolve(pluginDir));
+        const loaded = loadGraphPluginFromDir(resolve(pluginDir), { beforePublish: true });
         const graphIds = Object.keys(loaded.graphs).sort();
         emitPluginBundleEvent('loaded', { plugin: loaded.plugin.name, graphCount: graphIds.length });
         emitGraphPublishEvent('validated', { plugin: loaded.plugin.name, graphs: graphIds });
@@ -827,7 +868,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
           const { createScheduleSource } = await import('../workflow-runtime/triggers/schedule-source.js');
           const graphFile = resolve(file);
           const source = createScheduleSource();
-          const graphDocument = parseYaml(readFileSync(graphFile, 'utf8')) as { graph_id?: string; loop?: { trigger?: { events?: string[] } } };
+          const graphDocument = readGraphFile(graphFile) as { graph_id?: string; loop?: { trigger?: { events?: string[] } } };
           const cutEventSubscribed = graphDocument.graph_id === 'release-loop'
             && graphDocument.loop?.trigger?.events?.includes('release.cut.due') === true;
           // The CLI tick callback is the graph counterpart of the workflow scheduler's onEmit.
@@ -916,7 +957,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
         if (graphId === 'release-loop' && !releaseGraph) throw new Error('release-loop graph file not found; approval was not recorded');
         if (opts.outcome === 'waived-known-issue') {
           if (!releaseGraph) throw new Error('known-issue waiver requires the release-loop graph');
-          const installed = parseYaml(readFileSync(releaseGraph, 'utf8')) as { edges?: Array<{ from?: string; map?: Record<string, string> }> };
+          const installed = readGraphFile(releaseGraph) as { edges?: Array<{ from?: string; map?: Record<string, string> }> };
           if (installed.edges?.find((edge) => edge.from === KNOWN_ISSUE_ROUTE.approval)?.map?.[KNOWN_ISSUE_ROUTE.outcome] !== KNOWN_ISSUE_ROUTE.passed)
             throw new Error('installed release graph lacks the known-issue waiver edge');
         }
@@ -968,17 +1009,18 @@ export function registerGraphCommands(program: Command, runsDeps: {
     .description('Count completed verb runs by body, hand runtime and observed brain')
     .option('--json', 'Print all cells and receipt diagnostics as JSON')
     .option('--m1', 'Fold hand runtimes into the M1 view: 7 verbs × hand tab and child harness, with missing cells')
-    .action(async (opts: { json?: boolean; m1?: boolean }, command: Command) => {
+    .option('--by-body', 'Show the 7 verbs × 5 bodies view')
+    .action(async (opts: { json?: boolean; m1?: boolean; byBody?: boolean }, command: Command) => {
       const { verbBodyMatrix, renderVerbBodyMatrix, m1VerbBodyView, renderM1VerbBodyView } = await import('./verb-body-matrix.js');
-      const matrix = verbBodyMatrix(runsDeps.root ?? effectiveInstanceRoot());
+      const matrix = verbBodyMatrix(runsDeps.root ?? effectiveInstanceRoot(), !!opts.byBody && !opts.m1);
       const view = opts.m1 ? m1VerbBodyView(matrix) : null;
       const text = view ? (opts.json ? JSON.stringify(view) : renderM1VerbBodyView(view))
         : opts.json ? JSON.stringify(matrix) : renderVerbBodyMatrix(matrix);
       command.configureOutput().writeOut!(text + '\n');
       if (view && !view.complete) process.exitCode = 1;
     });
-  const alive = (state: GraphRunState) => graphRunAlive(state, runsDeps.processStartMs);
-  const row = (state: GraphRunState) => ({
+  const alive = (state: Pick<GraphRunState, 'pid' | 'pidStartedAt'>) => graphRunAlive(state, runsDeps.processStartMs);
+  const row = (state: Pick<GraphRunState, 'runId' | 'graphId' | 'status' | 'path' | 'startedAt' | 'finishedAt' | 'pid' | 'pidStartedAt'>) => ({
     runId: state.runId, graphId: state.graphId, status: state.status,
     lastNode: state.path.at(-1) ?? null, startedAt: state.startedAt ?? null,
     finishedAt: state.finishedAt ?? null, alive: alive(state),
@@ -995,9 +1037,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
       if (opts.follow) process.once('SIGINT', interrupt);
       try {
         if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId) || runId === '.' || runId === '..') throw new Error(`invalid run id: ${runId}`);
-        const { runs: all } = listGraphRuns(runsDeps.root);
-        const exact = all.filter(state => state.runId === runId);
-        const matches = exact.length ? exact : all.filter(state => state.runId.startsWith(runId));
+        const { runs: matches } = findGraphRuns({ runId, prefix: true }, runsDeps.root);
         if (matches.length !== 1) throw new Error(matches.length ? `ambiguous run id: ${runId}` : `no run: ${runId}`);
         const saved = matches[0]!;
         for await (const event of watchGraphRunEvents(runsDeps.root ?? effectiveInstanceRoot(), saved.graphId, saved.runId,
@@ -1020,8 +1060,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
     .option('--outcome <outcome>', 'Filter by outcome')
     .action((runId: string, opts: { to: string; type?: string; node?: string; outcome?: string }) => {
       try {
-        const { runs: all } = listGraphRuns(runsDeps.root);
-        const matches = all.filter(state => state.runId === runId);
+        const { runs: matches } = findGraphRuns({ runId }, runsDeps.root);
         if (matches.length !== 1) throw new Error(matches.length ? `ambiguous run id: ${runId}` : `no run: ${runId}`);
         const saved = matches[0]!;
         const match = { ...(opts.node ? { nodeId: opts.node } : {}),
@@ -1059,7 +1098,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
     .action(async (opts: { graph?: string; state?: string; limit?: string; json?: boolean }) => {
       try {
         if (opts.limit !== undefined && (!/^[1-9]\d*$/.test(opts.limit) || !Number.isSafeInteger(Number(opts.limit)))) throw new Error('--limit must be a positive integer');
-        const { runs: all, unreadable } = listGraphRuns(runsDeps.root);
+        const { runs: all, unreadable } = listGraphRunRows(runsDeps.root, opts.graph);
         const selected = all.filter((state) => (!opts.graph || state.graphId === opts.graph) && (!opts.state || state.status === opts.state))
           .slice(0, opts.limit === undefined ? undefined : Number(opts.limit)).map(row);
         debug.log('graph.runs', 'list', { count: selected.length, unreadable, alive: selected.filter((state) => state.alive === true).length });
@@ -1079,9 +1118,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
           // Without the sink the stop/destroy observation lines never reach the log store (only `graph run` had it).
           await (await import('../domains/standalone-log-sink.js')).registerStandaloneLogSink('graph');
           if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId) || runId === '.' || runId === '..') throw new Error(`invalid run id: ${runId}`);
-          const { runs: all, unreadable } = listGraphRuns(runsDeps.root);
-          const exact = all.filter(state => state.runId === runId);
-          const matches = exact.length ? exact : all.filter(state => state.runId.startsWith(runId));
+          const { runs: matches, unreadable } = findGraphRuns({ runId, prefix: true }, runsDeps.root);
           if (matches.length !== 1) throw new Error(matches.length ? `ambiguous run id: ${runId}\n${matches.map(state => `${state.graphId}/${state.runId}`).join('\n')}` : `no run: ${runId}`);
           const saved = matches[0]!;
           // Stopping a live release root skips the graph's traffic-failed-restore node.
@@ -1127,9 +1164,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
       try {
         await (await import('../domains/standalone-log-sink.js')).registerStandaloneLogSink('graph');
         if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId) || runId === '.' || runId === '..') throw new Error(`invalid run id: ${runId}`);
-        const { runs: all, unreadable } = listGraphRuns(runsDeps.root);
-        const exact = all.filter((state) => state.runId === runId);
-        const matches = exact.length ? exact : all.filter((state) => state.runId.startsWith(runId));
+        const { runs: matches, unreadable } = findGraphRuns({ runId, prefix: true }, runsDeps.root);
         if (matches.length !== 1) {
           if (matches.length) console.error(`ambiguous run id: ${runId}\n${matches.map((state) => `${state.graphId}/${state.runId}`).join('\n')}`);
           else console.error(`no run: ${runId}`);
@@ -1182,9 +1217,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
     .action(async (runId: string, opts: { json?: boolean }) => {
       try {
         if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId) || runId === '.' || runId === '..') throw new Error(`invalid run id: ${runId}`);
-        const { runs: all, unreadable } = listGraphRuns(runsDeps.root);
-        const exact = all.filter((state) => state.runId === runId);
-        const matches = exact.length ? exact : all.filter((state) => state.runId.startsWith(runId));
+        const { runs: matches, unreadable } = findGraphRuns({ runId, prefix: true }, runsDeps.root);
         debug.log('graph.runs', 'status', { count: matches.length, unreadable, alive: matches.filter((state) => alive(state) === true).length });
         if (matches.length !== 1) {
           if (matches.length) console.error(`ambiguous run id: ${runId}\n${matches.map((state) => `${state.graphId}/${state.runId}`).join('\n')}`);

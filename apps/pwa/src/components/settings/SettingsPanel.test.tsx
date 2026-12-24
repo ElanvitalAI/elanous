@@ -22,7 +22,7 @@ test('settings wires all Mermaid choices to the shared persisted preference', ()
 });
 
 test('settings persistence reports a change so an open diagram can update', () => {
-  const oldWindow = globalThis.window;
+  const oldWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const previous = new Map<string, string>();
   const events: string[] = [];
   Object.defineProperty(globalThis, 'window', {
@@ -41,7 +41,8 @@ test('settings persistence reports a change so an open diagram can update', () =
     expect(readMermaidThemePreference()).toBe('forest');
     expect(events).toEqual(['elanous:mermaid-theme-change']);
   } finally {
-    Object.defineProperty(globalThis, 'window', { configurable: true, value: oldWindow });
+    if (oldWindow) Object.defineProperty(globalThis, 'window', oldWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
   }
 });
 

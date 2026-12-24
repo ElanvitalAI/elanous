@@ -42,7 +42,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           open.push({ number: pr, branch, head: publishedHead(), draft: true, body: '' });
           return pr;
         },
-      }, 3);
+      });
       function publishedHead() {
         return git('-C', slowRepo, 'rev-parse', 'HEAD');
       }
@@ -67,7 +67,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           close: () => {},
           push: (branch, prior) => redIo.push(branch, prior),
           create: () => { redCreated = true; return 99; },
-        }, 3);
+        });
       } catch {
         redFailed = true;
       }

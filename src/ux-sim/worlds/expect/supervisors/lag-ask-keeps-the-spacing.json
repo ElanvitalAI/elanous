@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAG-ASK-KEEPS-THE-SPACING": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The lag door measures from HQ install completion and fails open for unreadable records."
+    }
+  }
+}

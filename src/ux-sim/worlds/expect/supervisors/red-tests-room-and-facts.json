@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RED-TESTS-ROOM-AND-FACTS": {
+      "expect": "green",
+      "reason": "The registered organization sensor has a model tier in both phases.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

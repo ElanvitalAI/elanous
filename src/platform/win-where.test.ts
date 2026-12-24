@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { whereHits } from './win-where.js';
+import { whereHits, windowsPathHits } from './win-where.js';
 
 const KO = 'C:\\Users\\홍길동\\AppData\\Local\\elanous\\tools\\node', WIN = 'C:\\Windows\\System32';
 const env = { Path: `${WIN};"${KO}";.;D:\\other`, PATHEXT: '.COM;.EXE;.BAT;.CMD' };
@@ -17,4 +17,15 @@ test('a folder where.exe printed in the PC\'s own character set is found again, 
 
 test('an ASCII answer is taken as it is, without touching the disk', () => {
   expect(whereHits('C:\\nodejs\\node.exe\r\nD:\\node.exe\r\n', 'node', env, () => { throw new Error('disk'); })).toEqual(['C:\\nodejs\\node.exe', 'D:\\node.exe']);
+});
+
+test('a program is found by the ending Windows starts it with, never by the shell script npm puts beside it', () => {
+  const pc = { Path: 'C:\\npm;C:\\Elanous\\bin;C:\\claude', PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+  const on = new Set(['C:\\npm\\codex', 'C:\\npm\\codex.cmd', 'C:\\Elanous\\bin\\eln.cmd', 'C:\\claude\\claude.exe', 'C:\\npm\\only-a-script']);
+  const first = (name: string) => windowsPathHits(name, pc, path => on.has(path))[0];
+  expect(first('eln')).toBe('C:\\Elanous\\bin\\eln.cmd');
+  expect(first('codex')).toBe('C:\\npm\\codex.cmd');
+  expect(first('claude')).toBe('C:\\claude\\claude.exe');
+  expect(first('only-a-script')).toBeUndefined();
+  expect(first('grok')).toBeUndefined();
 });

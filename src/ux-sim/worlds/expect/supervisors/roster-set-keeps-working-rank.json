@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ROSTER-SET-KEEPS-WORKING-RANK": {
+      "expect": "green",
+      "greenSince": "2026-12-24 ROSTER-SET-KEEPS-WORKING-RANK",
+      "reason": "The live conductor roster port follows the working board when the next roster is set."
+    }
+  }
+}

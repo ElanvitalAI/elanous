@@ -20,6 +20,7 @@ export function canaryPolicy(source?: string) {
       p.pass.stage !== 'S10' || p.pass.reason !== 'ok') throw Error('Invalid fleet canary policy');
   return { regressions: new Set<string>(p.regression_reasons), environment: new Set<string>(p.environment_reasons), goals, gates, required: required as number, observeMin: observeMin as number, prWaitMin: prWaitMin as number, file: p.file as string, prefix: p.branch_prefix as string, pass: p.pass,
     minSpot: Math.min(goals.length, Math.max(1, Math.trunc(p.min_spot) || 1)),
+    tell: (p.tell ?? []) as string[],
     trial: { goalsMax: Math.max(1, Math.trunc(p.trial?.goals_max) || 1), failMax: Math.max(1, Math.trunc(p.trial?.fail_max) || 1), files: (p.trial?.files ?? []) as string[],
       waitMin: Math.max(1, Number(p.trial?.wait_min) || 1), tell: (p.trial?.tell ?? []) as string[],
       notVersion: { classes: new Set<string>(p.trial?.not_version?.classes ?? []), reason: new RegExp(p.trial?.not_version?.reason ?? '(?!)', 'i') },

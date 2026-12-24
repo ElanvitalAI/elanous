@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HARVEST-SETTLED-KEYED-BY-HEAD": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "HARVEST-SETTLED-KEYED-BY-HEAD: the settled marker of an unread PR is keyed by pr@head, so a new attempt that reports another head is asked again — one failed HQ view does not seal it, and the next check reclaims the new head; the already-settled head is still read once, not on every harvest."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-467FCA55CFC68FCBF329-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-467FCA55CFC68FCBF329",
+      "reason": "The real named CLI test passes with the repair and fails with the original main test restored."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BODIES-LEAVE-THE-SERVER-ROOM": {
+      "expect": "green",
+      "reason": "Batches share a server-wide limit; a killed body is reported, peers continue, and unsupported hosts fall back.",
+      "greenSince": "BODIES-LEAVE-THE-SERVER-ROOM"
+    }
+  }
+}

@@ -2,10 +2,13 @@
 // A: the end marks below are files read by the shipped shell script, the event ledger and the trigger declaration are the shipped ones; hosts,
 // missions and clocks are synthetic. CHECKPOINT-TO-HARVEST walks the shipped minute node, trigger registry and conductor graph over them.
 // Observation: the ledger row, `body-ended` and `batch-harvested`. Decision: the mark. Recovery: the clock.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BODY_ENDED_TOPIC, endedGatewayJobs, endedScript, noticeEndedBodies, type PlacedBody } from '../../../kit/fleet-conductor/body-ended.js';
-import { loadFleetConductorPolicy, readLedger, runConductorNode, walkConductorGraph, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { loadFleetConductorPolicy, readLedger, runConductorNode, runningByAccount, runningInBody, type BatchRow, nodeHarvest, walkConductorGraph, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { cleanerLedgers, cleanersAt } from '../../../kit/fleet-conductor/cleaners-at.js';
+import { readBatchOutcome, readBatchScript } from '../../../kit/fleet-conductor/batch-read.js';
+import { causeOf, loadCausePolicy } from '../../../kit/fleet-conductor/failure-causes.js';
 import type { ConditionProbes } from '../../../loops/trigger-conditions.js';
 import { listTriggers, openTriggerRegistry, readTriggerDecl, registerTrigger, tickTriggers, triggersForEvent } from '../../../loops/trigger-registry.js';
 import { loadMissionHarvestPolicy, registerSupervisorMission } from '../../../kit/fleet-conductor/mission-harvest.js';
@@ -57,6 +60,43 @@ const CASES: Record<string, { title: string; run(root: string): unknown; ok(r: n
       const said = [0, 1, 2, 3].map(m => w.minute(rows, ['a', 'b'], false, `2026-12-22T10:0${m}:00Z`).ended.join());
       return { said, asked: w.asked.join('') };
     }, ok: (r: { said: string[]; asked: string }) => r.said.join('|') === '||fc-3|' && r.asked === 'abca' },
+  'BODY-VANISHED-IS-SAID': { title: 'A body whose process is gone without an end mark is said to have ended within a minute, and its unknown cause goes to an owner',
+    run(root) {
+      const w = hosts(root), gone = Bun.spawnSync(['sh', '-c', 'echo $$']).stdout.toString().trim(), rows = ['fc-gone', 'fc-runs', 'fc-starts'].map(b => body(b, 'a', { executionPath: 'capsule' }));
+      w.mark('a', 'fc-gone', 'batch.pid'); writeFileSync(join(w.work('a', 'fc-gone'), 'batch.pid'), gone);
+      w.mark('a', 'fc-runs', 'batch.pid'); writeFileSync(join(w.work('a', 'fc-runs'), 'batch.pid'), String(process.pid));   // quiet, but alive
+      mkdirSync(w.work('a', 'fc-starts'), { recursive: true });
+      const first = w.minute(rows).ended, again = w.minute(rows).ended, causes = loadCausePolicy();
+      // What the harvest writes for it: nothing it said, or its last ordinary line. A cause that is known keeps its name.
+      const cause = (reason: string) => causeOf({ class: 'lost', reason }, causes), read = readBatchOutcome({ status: 0, stdout: 'FLEET_BATCH_DIED' }) as { died: string };
+      const silent = cause(read.died);
+      return { first, again, said: w.ledger().length, silent: silent.cause, owner: silent.owner, talked: cause('- Running the scene once more').cause, never: cause('prelaunch').cause, host: cause('host lost before envelope collection').cause };
+    }, ok: (r: { first: string[]; again: string[]; said: number; silent: string; owner: string; talked: string; never: string; host: string }) => r.first.join() === 'fc-gone' && !r.again.length && r.said === 1 &&
+      r.silent === 'unnamed' && r.owner === 'RUN-DOCTOR' && r.talked === 'unnamed' && r.never === 'host-lost' && r.host === 'host-lost' },
+  'VANISHED-BODY-NAMES-WHO-WAS-THERE': { title: 'The letter about a body that ended without a word says when it last wrote and which cleaner was on that server then',
+    run(root) {
+      const w = hosts(root), spots = join(root, 'res', 'spot-workers'), over = join(w.state, 'job-overrun'), pid = Bun.spawnSync(['sh', '-c', 'echo $$']).stdout.toString().trim(); mkdirSync(spots, { recursive: true }); mkdirSync(over, { recursive: true });
+      const put = (dir: string, name: string, ...rows: object[]) => writeFileSync(join(dir, name), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      put(spots, 'events.jsonl', { ts: '2026-12-24T00:00:00Z', kind: 'x' }, { ts: '2026-12-24T01:16:24Z', kind: 'spot-pool', act: 'wait', host: 'a' }, { ts: '2026-12-24T01:16:24Z', kind: 'spot-pool', act: 'wait', host: 'b' }, { ts: '2026-12-24T01:28:00Z', kind: 'spot-pool', act: 'wait', host: 'a' });
+      put(over, 'ledger.jsonl', { at: '2026-12-24T01:16:00Z', host: 'b', verdict: 'overrun' });   // its first row is younger than the window: it cannot say «nobody»
+      w.mark('a', 'fc-1', 'batch.pid'); writeFileSync(join(w.work('a', 'fc-1'), 'batch.pid'), pid); writeFileSync(join(w.work('a', 'fc-1'), 'batch.err'), '- Running the scene'); const last = new Date('2026-12-24T01:16:27Z'); utimesSync(join(w.work('a', 'fc-1'), 'batch.err'), last, last);
+      const mails: string[] = [], now = new Date('2026-12-24T01:20:00Z'), policy = loadFleetConductorPolicy();
+      const goal = (attempts: number) => ({ id: 'G', kind: 'implement', world: 'fleet', title: 'g', done: '', route: 'goal', why: '', version: 'sim', priority: 'P1', status: 'placed', batch: 'fc-1', host: 'a', goal: 'G', at: '2026-12-24T01:00:00Z', attempts, triedHosts: [] });
+      writeFileSync(join(w.dir, 'ledger.json'), JSON.stringify({ ...readLedger({ dir: w.dir }), goals: { G: goal(0) },
+        batches: { 'fc-1': { id: 'fc-1', host: 'a', state: 'placed', goals: ['G'], at: '2026-12-24T01:00:00Z', account: null, executionPath: 'capsule' } } }));
+      const ports = { hosts: () => ['a'], readBatch: (_h: string, id: string) => { const r = Bun.spawnSync(['sh', '-c', readBatchScript(`~/work/${id}`, id)], { env: { ...process.env, HOME: join(root, 'a') } }); return readBatchOutcome({ status: r.exitCode, stdout: r.stdout.toString() }); }, mainSubjects: () => [],
+        cleanersAt: (h: string, at: string) => cleanersAt(cleanerLedgers(join(root, 'res'), w.state), h, at), mail: (_k: string, _f: string, to: string, text: string) => { mails.push(`${to}: ${text}`); return true; } } as unknown as ConductorPorts;
+      const said = nodeHarvest({ now, dir: w.dir, runId: 'h', policy, ports } as unknown as ConductorDeps);
+      const row = readLedger({ dir: w.dir }).batches['fc-1']?.outcomes?.[0];
+      return { said, cause: row?.cause, letters: mails.filter(m => m.includes('without a known cause')), nobody: cleanersAt(cleanerLedgers(join(root, 'res'), join(root, 'none')), 'c', '2026-12-24T01:16:27Z') };
+    }, ok: (r: { cause: string; letters: string[]; nobody: string }) => r.cause === 'unnamed' && r.letters.length === 1 && r.letters[0]!.startsWith('RUN-DOCTOR: ') && r.letters[0]!.includes('last word 2026-12-24T01:16:27Z') &&
+      r.letters[0]!.includes('on a then: spot-workers (spot-pool wait) 01:16:24Z · not read that far back: job-overrun') && r.nobody === 'no cleaner of HQ is recorded on c then · not read that far back: job-overrun' },
+  'ANSWERED-BODY-FREES-ITS-BRAIN': { title: 'A body that answered is no longer counted against its account, though HQ has not taken the answer yet',
+    run() {
+      const row = (more: object) => ({ id: 'b', host: 'a', state: 'placed', executionPath: 'capsule', goals: ['g'], account: 'one', brain: { route: 'r', payer: 'p', model: null }, ...more }) as unknown as BatchRow;
+      const all = [row({}), row({ splitPending: '{}' }), row({ shipping: true }), row({ unread: 'the host does not answer' })];   // the last one may still run
+      return { account: runningByAccount(all)['p:one'], capsule: runningInBody(all, 'capsule')['p'] };
+    }, ok: (r: { account: number; capsule: number }) => r.account === 2 && r.capsule === 2 },
   'BODY-END-ALL-PLACED': { title: 'A supervisor mission and a gateway job are said to have ended like any other body',
     async run(root) {
       const w = hosts(root), missionHarvest = loadMissionHarvestPolicy(); w.mission('a', 1, 'running');

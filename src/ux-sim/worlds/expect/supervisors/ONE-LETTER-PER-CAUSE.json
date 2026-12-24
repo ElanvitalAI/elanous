@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ONE-LETTER-PER-CAUSE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "One failing schedule writes one letter for each cause and address, and the run that works closes them."
+    }
+  }
+}

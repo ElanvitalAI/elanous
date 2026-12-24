@@ -1,8 +1,54 @@
 allowed_timezones: [Asia/Seoul]
 allowed_actions: [organ, prompt]
 max_title_chars: 120
-max_prompt_chars: 2000
+max_prompt_chars: 6000
 max_mission_chars: 500
 next_runs: 3
 min_hour: 6
 max_hour: 22
+# CHAT-SCHEDULE-LINE-ROAD — which chat lines are about a schedule (read by src/domains/schedule-line.ts, the one place that sorts them).
+#   a repeat with its day and a clock time («매주 월요일 9시에 …») → the schedule card, no goal card and no web search
+#   a repeat without a time, or a vague time («매일 아침», «가끔», «나중에») → no card: the chat asks when, with a time to say yes to
+# A thing to make that only mentions a time («매일 9시에 울리는 앱 만들어 줘») is work, not a schedule.
+line:
+  max_chars: 400
+  repeats: [매일, 날마다, 매주, 매달, 매월, 매시간, 아침마다, 점심마다, 저녁마다, 밤마다, 요일마다, 주마다, 달마다, 시간마다, 평일마다, 주말마다, 평일 아침, every day, every morning, every evening, every night, every week, every month, every hour, every weekday, every monday, every tuesday, every wednesday, every thursday, every friday, every saturday, every sunday, each day, each morning, each week, each month, once a day, once a week, on mondays, on tuesdays, on wednesdays, on thursdays, on fridays, on saturdays, on sundays]
+  # with one of these the day is known (a week needs its weekday)
+  days: [매일, 날마다, 아침마다, 점심마다, 저녁마다, 밤마다, 월요일, 화요일, 수요일, 목요일, 금요일, 토요일, 일요일, every day, every morning, every evening, every night, each day, each morning, once a day, monday, tuesday, wednesday, thursday, friday, saturday, sunday]
+  vague: [가끔, 가끔씩, 이따금, 때때로, 종종, 나중에, 틈틈이, sometimes, occasionally, now and then, from time to time, once in a while, some time later, sometime later]
+  clocks: [정오, 자정, noon, midnight]
+  asks: [줘, 주세요, 줄래, 줄 수, 주라, 부탁, 해라, 하라, 해둬, 해 둬, 예약, 자동으로]
+  # «나중에 볼 수 있게 …» gives the reason, not the time
+  reasons: [수 있게, 수 있도록, 려고, so i can, so that]
+  # a question about doing something at that time («매일 9시에 약을 먹어도 되는지 알려줘») is answered, not scheduled
+  questions: [어도 되, 아도 되, 해도 되, 도 돼, 도 될, 도 괜찮, 는 게 좋, 면 좋을까, 면 안 되, 야 하는지, 야 할까, 야 하나, 이유, 왜, is it ok, is it okay, is it safe, is it good, is it bad, is it better, should i, may i, do i need, do i have to]
+  things: [앱, 어플, 웹사이트, 홈페이지, 사이트, 페이지, 프로그램, 스크립트, 코드, 기능, 양식, 서식, 템플릿, 시간표, app, website, web page, page, program, script, code, feature, template, timetable]
+  # a thing counts only right beside one of these: «홈페이지 방문자 수를 알려 줘» is still a schedule
+  makes: [만들, 짜, 작성, 개발, 구현, 디자인, make, build, create, write, design, develop]
+  yes: [응, 네, 넵, 예, 어, 그래, 그래요, 좋아, 좋아요, 좋습니다, 맞아, 맞아요, 그렇게 해줘, 그렇게 해 줘, 그걸로 해줘, 그걸로 해 줘, 그 시간으로 해줘, ok, okay, yes, yep, yeah, sure, sounds good, yes please]
+  answer_max_chars: 60
+  ask_when: >-
+    The person wants something done again and again, or at some later time, but did not say exactly when. Do not do the work now, do not guess, and do not
+    propose a schedule yet. Answer in the person's language with ONE short question that offers one concrete day and clock time to say yes to
+    (for example «매일 아침 9시로 할까요?» or "Shall I do it every day at 9:00?"). Automations can repeat every day or once a week, from 06:00 to 22:59;
+    if they asked for something else (every hour, every month, only once), say so and offer the nearest one.
+  propose: >-
+    The person agreed to, or said, a repeating time. Call propose_schedule with it. Leave the timezone out unless they named one.
+# CHAT-SCHEDULE-OWN-CLOCK — the clock inside the service (src/domains/chat-clock.ts)
+clock:
+  check_sec: 20          # looks at least this often (a computer that slept, a new Automation); it also wakes at the next due time
+  first_check_sec: 15    # after the service started
+  late_after_min: 5      # later than this is said to be late
+  max_parallel: 2
+  max_run_min: 30
+  max_on: 20             # Automations that may be on; each runs at most once a day, so this is also the most runs a day
+  # An Automation runs with nobody there. It may read and search; every tool that is not named here is refused (src/acp/automation-tools.ts).
+  allowed_tools: [Read, Grep, WebSearch, ToolSearch, KnowledgeQuery, NotesSearch, NotesRead, Plan, MarkStepDone, capability_search, memory_recall,
+    self_recall, context_now, fact_check, ops_status, logs_query, release_status, autopilot_missions, decisions_pending, elanous_skills_list]
+  # Besides those, when the card the person confirmed named an organ and its mission.
+  organ_tools: [convene_organ]
+  scheduled_note: >-
+    This message is an Automation the person set earlier; it started by itself and the person may not be here. Do the work now and give the result.
+    Do not propose a schedule and do not ask whether to begin. You can read and search. Every other step (changing files, running commands,
+    spending money, sending, publishing, deleting, signing in) is refused while they are away: do not try another way around it. Do everything else, then say plainly which step waits, and that
+    answering here in the chat goes on with it. Answer in the language of the request.

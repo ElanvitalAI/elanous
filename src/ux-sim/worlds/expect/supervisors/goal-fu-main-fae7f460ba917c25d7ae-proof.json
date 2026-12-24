@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-FAE7F460BA917C25D7AE-PROOF": {
+      "expect": "green",
+      "reason": "Real immutable SQLite snapshot reads without modifying WAL, followed by a simulated failed capsule retry and open PR harvest through the real conductor nodes.",
+      "greenSince": "FU-MAIN-FAE7F460BA917C25D7AE"
+    }
+  }
+}

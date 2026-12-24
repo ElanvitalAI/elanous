@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { debug } from '../debug/log.js';
 import { deliver, inQuietHours, sendOutbound } from '../domains/outbound-alert.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -57,7 +57,7 @@ function endedNodes(run: ReleaseRunView): ReleaseRunNodeView[] {
 /** 분모는 원장 path(지나온 자리)가 아니라 이 런에 확인된 그래프 선언의 전체 노드 수다. */
 function graphTotal(file: string, run: ReleaseRunView): number | undefined {
   try {
-    const raw: unknown = parseYaml(readFileSync(file, 'utf8'));
+    const raw: unknown = readGraphFile(file);
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
     const graph = raw as Record<string, unknown>;
     if (graph.graph_id !== 'release-loop' || !Array.isArray(graph.nodes) || !Array.isArray(graph.terminal_nodes)) return undefined;

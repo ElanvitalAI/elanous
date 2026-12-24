@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ONE-MOMENT-LONG-FAILURE-CLOSES, module: src/ux-sim/sim-world/supervisors/ONE-MOMENT-LONG-FAILURE-CLOSES.ts }

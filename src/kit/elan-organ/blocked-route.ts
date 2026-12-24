@@ -12,9 +12,18 @@
 //    A first_class route (the table names OP / CROWN) goes straight to the card, as before.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { basename, dirname } from 'node:path';
 
 export const ORGAN_BLOCKED_KIND = 'organ-part-refused';
+/** CUSTOMER-NO-INTERNAL-DECISION-CARD — an organ's own trouble (a part that cannot start · a unit that keeps failing) is a question for
+ *  the people who run the federation. On a PC with no federation file nobody holds that duty: it is written to the log, never shown as a
+ *  decision (12-24: a person who pressed one button got «Elanous Design organ — the world refuses a part»). The organ's questions about
+ *  its result (sign-off · judgment) stay the person's own. */
+export const ORGAN_RECORDED_ONLY = 'recorded on this PC';
+/** A federation file, not a workspace file: a person who arranges their own terminal spaces has that one too. */
+export const inFederation = (declaration: string | undefined): boolean => declaration !== undefined && /^federation\./.test(basename(declaration));
+export const isOrganTrouble = (node: string): boolean => node === 'world-blocked' || node.startsWith('unit-blocked:');
+
 /** A row older than this (hours) with no open card starts a fresh episode (the owner is told again once a day at most). */
 export const ORGAN_BLOCKED_STALE_H = 24; // not-policy: the re-tell period of one unresolved refusal
 

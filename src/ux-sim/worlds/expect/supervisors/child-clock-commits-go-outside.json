@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHILD-CLOCK-COMMITS-GO-OUTSIDE": {
+      "expect": "green",
+      "greenSince": "CHILD-CLOCK-COMMITS-GO-OUTSIDE",
+      "reason": "The saved head is checked before completion; a red goal test resumes from that head and no-commit work remains failed."
+    }
+  }
+}

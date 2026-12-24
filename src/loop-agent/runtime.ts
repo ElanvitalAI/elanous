@@ -384,7 +384,7 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
     r.breach = step.event; state.breachSince = step.next.since;
     // A new explicit cause can surface mid-incident. Preserve the escalation clock across it and unknown ticks.
     const announceCause = r.breach === 'ongoing' && obs.kpiBreach && !state.kpiBreachAnnounced;
-    if (r.breach !== null) state.kpiBreachAnnounced = !!obs.kpiBreach;
+    if (r.breach !== null) state.kpiBreachAnnounced = r.breach !== 'recovered' && (!!obs.kpiBreach || (r.breach === 'ongoing' && !!state.kpiBreachAnnounced));
     if (r.breach === 'new' || announceCause) {
       mem.appendCase({ at, kind: 'kpi-breach', subject: card.kpi.name, why: breachWhy, decidedBy: card.address, supervisedBy: card.supervisor });
       ports.speak?.(`⚠️ [${card.name}] ${breachWhy} · 대상 ${obs.subjects.length} · 행동 ${r.acted.length ? r.acted.join(', ') : '없음'}`);
@@ -962,7 +962,16 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
   const profile = ports.profile ? profileOf(card) : null;
   const prompt = buildPrompt(card, body, msg, obs, state, lvl.level, rc, mem.thread(threadKey, 6), journal, { profile, soul: deps.soul ?? null, retro: retroText, situation: deps.situation ?? liveSituation(card.address), primer: deps.primer ?? livePrimer(), ...(digest.length ? { digest: voiceDigestBlock(digest) } : {}) });
   let out: { text: string; model: string };
-  try { out = await llm!.complete(prompt.system, prompt.user); if (!out.text.trim()) throw new Error('empty answer'); }
+  try {
+    try { out = await llm!.complete(prompt.system, prompt.user); if (!out.text.trim()) throw new Error('empty answer'); }
+    catch (e) {
+      // Action answers cannot be lost to one transient brain failure. Retry the same turn once;
+      // the brain's own routing/cooldown selects an available provider.
+      if (!answer) throw e;
+      out = await llm!.complete(prompt.system, prompt.user);
+      if (!out.text.trim()) throw new Error('empty answer');
+    }
+  }
   catch (e) {
     mem.writeState(state);
     const why2 = `LLM 오류 ${(e instanceof Error ? e.message : String(e)).slice(0, 60)}`;

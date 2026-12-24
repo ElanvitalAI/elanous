@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-NO-FREEZE-METRIC": {
+      "expect": "green",
+      "reason": "The live release tick measures the cut-to-publication rate and records one suspected-freeze incident when pending work has no landings; artifact comparison remains outstanding.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

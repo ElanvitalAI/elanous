@@ -13,6 +13,8 @@ import { liveGhTargetDeps, resolveGhTarget } from '../../steward/space/sources.j
 import { readOpenPrSnapshotFile } from '../gh-governor/open-pr-snapshot.js';
 import { readRefusalCache } from '../judge-refusal-cache/index.js';
 import { readReviewVerdictLive } from '../stage-ledger/review-live.js';
+import { readSavedRounds } from '../review-loop/inter-round.js';
+import { runGitCommand } from '../../git-fs/runner.js';
 import { snapshotTargetOf } from '../work-pull/autopark-live.js';
 import type { CauseCount, CauseCounts, StageCapacityPolicy } from './index.js';
 import { outputRepo } from './output.js';
@@ -25,6 +27,7 @@ export interface CauseIo {
   readonly placement: (key: string) => Placement | null;
   /** the verdict of the last finished review of that head · null = none */
   readonly review: (pr: number, head: string) => string | null;
+  readonly sceneOnMain?: (scene: string) => boolean;
 }
 
 const WAITS = new Set(['train.parked', 'train.park-renew']);
@@ -78,11 +81,13 @@ export function parkCause(pr: number, w: Pick<Parked, 'why' | 'head'>, now: stri
   const head = w.head ?? named ?? now;
   if (now && head && !now.startsWith(head)) return 'new-head';
   const verdict = (head ? io.review(pr, head) : null) ?? (named ? io.review(pr, named) : null);
-  return !verdict ? 'no-record' : verdict === 'fail' ? 'review-failed' : 'review-passed';
+  return !verdict || !['fail', 'pass', 'warn'].includes(verdict.toLowerCase()) ? 'no-record' : verdict.toLowerCase() === 'fail' ? 'review-failed' : 'review-passed';
 }
 
 export function judgeCause(why: string, io: CauseIo): string {
   if (why.includes('scene-red')) return 'proof-red';
+  const missing = /계약 장면 미등록\s+(.+?)\s*\(착지 PR 이 장면을 쓰지 않음/.exec(why)?.[1];
+  if (missing && missing.split(' · ').some(scene => io.sceneOnMain?.(scene.trim()))) return 'proof-not-accepted';
   if (!why.includes('Complete review_core')) return /^시뮬 영수 미충족|^Complete |^합성 통과|시뮬\/합성 사건 꼴/.test(why) ? 'no-proof' : 'other';
   if (why.includes('장면 부재')) return 'no-proof';
   // one head without a review holds the cell
@@ -105,14 +110,37 @@ export function gatherCauses(root: string, nowMs: number, p: StageCapacityPolicy
   // a queued job is placed again on every dispatch, so the short tail holds the newest answer for each one that still waits
   const placements = new Map<string, Placement>();
   for (const r of seen.tailSince(join(root, 'gate-desk', 'events.jsonl'), Math.min(p.sources.deskTailBytes, 8_000_000), nowMs, l => l.includes('"ev":"placement"'))?.rows ?? []) // not-policy: about 40 minutes of dispatches
-    if (typeof r.key === 'string' && inside(r)) { placements.delete(r.key); placements.set(r.key, { chosen: !!r.chosen, skipped: Object.values((r.skipped ?? {}) as Record<string, unknown>).map(String) }); }
+    if (typeof r.key === 'string' && inside(r)) {
+      placements.delete(r.key);
+      // An incomplete latest decision supersedes an older refusal, but is not itself a refusal.
+      if (r.chosen === null || typeof r.chosen === 'string') placements.set(r.key, { chosen: r.chosen !== null, skipped: r.skipped && typeof r.skipped === 'object' && !Array.isArray(r.skipped) ? Object.values(r.skipped as Record<string, unknown>).map(String) : [] });
+    }
+  // A table can name the same head in many cells. Read each PR's saved files only once per table.
+  const saved = new Map<number, ReturnType<typeof readSavedRounds>>();
+  let scenes: Set<string> | undefined;
   const io: CauseIo = {
+    sceneOnMain: scene => {
+      if (!scenes) {
+        const r = runGitCommand(outputRepo(), ['grep', '-E', String.raw`^ *- *(\{ *)?id: `, 'origin/main', '--', 'src/ux-sim/worlds/packs'], { timeout: 10_000 });
+        scenes = new Set(r.status === 0 ? [...r.stdout.matchAll(/:src\/ux-sim\/worlds\/packs\/([^/\n]+)\/[^:\n]+:.*?\bid:\s*['"]?([^\s'",}]+)/gmu)].map(m => `${m[1]}/${m[2]}`.toLowerCase()) : []);
+      }
+      return scenes.has(scene.toLowerCase());
+    },
     placement: key => placements.get(key) ?? null,
     job: key => {
       try { const j = JSON.parse(readFileSync(join(root, 'gate-desk', 'jobs', `${key}.json`), 'utf8')) as { status?: string; result?: { rc?: unknown } }; return { status: String(j.status), rc: typeof j.result?.rc === 'number' ? j.result.rc : null }; }
       catch { return null; }
     },
-    review: (pr, head) => readReviewVerdictLive(root, pr, head),
+    review: (pr, head) => {
+      const live = readReviewVerdictLive(root, pr, head);
+      if (live !== null) return live;
+      let history = saved.get(pr);
+      if (!history) { history = readSavedRounds(pr, root); saved.set(pr, history); }
+      const match = (name: string) => name === '*' || name.startsWith(`pr-${pr}-${head.slice(0, 12)}`);
+      if (history.unreadableFiles.some(match)) return 'unreadable';
+      const round = history.rounds.find(r => r.head.startsWith(head));
+      return round?.verdict || (history.files.some(match) ? 'unreadable' : null);
+    },
   };
   const refused = [...placements.values()].filter(x => !x.chosen);
   const train = seen.tailSince(join(root, 'land-graph', 'train.jsonl'), p.sources.trainTailBytes, since);

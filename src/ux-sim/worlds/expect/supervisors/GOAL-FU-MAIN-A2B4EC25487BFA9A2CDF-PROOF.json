@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-A2B4EC25487BFA9A2CDF-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-A2B4EC25487BFA9A2CDF",
+      "reason": "The recorded main clock makes the real train comparison fail; the corrected clock passes it."
+    }
+  }
+}

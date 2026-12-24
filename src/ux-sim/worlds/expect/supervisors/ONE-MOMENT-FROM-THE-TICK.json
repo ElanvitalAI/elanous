@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ONE-MOMENT-FROM-THE-TICK": {
+      "expect": "green",
+      "greenSince": "SC-990",
+      "reason": "A single moment across the ledger and the guardian tick leaves the server open; separate failures close it."
+    }
+  }
+}

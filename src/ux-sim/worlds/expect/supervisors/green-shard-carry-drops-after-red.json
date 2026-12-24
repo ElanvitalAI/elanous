@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GREEN-SHARD-CARRY-DROPS-AFTER-RED": {
+      "expect": "green",
+      "greenSince": "SC-2725",
+      "reason": "Measured red invalidates the matching green on disk; other cars and unmeasured runs remain unaffected."
+    }
+  }
+}

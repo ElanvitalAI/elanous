@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/GREEN-SIGN-ORDER-NO-DEDUPE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Refused sign order retries respect the sender's folding choice."
+    }
+  }
+}

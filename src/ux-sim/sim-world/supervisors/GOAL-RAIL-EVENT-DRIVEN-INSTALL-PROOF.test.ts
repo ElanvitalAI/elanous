@@ -76,7 +76,7 @@ export function scene(remotes = 0, verified = true) {
     const db = openTriggerRegistry(dir, root);
     try { return listFires(db, id); } finally { db.close(); }
   };
-  async function tick(m: number, options: { fetchFail?: boolean; updateFail?: boolean; regular?: boolean; unknown?: boolean; partial?: boolean; hqFail?: string; beforeFetch?: () => void; onInstall?: () => void | Promise<void>; phase?: 'gate-window' | 'publish'; releaseStep?: () => Promise<string | null>; sleep?: (ms: number) => Promise<void> } = {}) {
+  async function tick(m: number, options: { rail?: Partial<import('../../../cli/rail-ledger-cli.js').RailLedgerCliDeps>; fetchFail?: boolean; updateFail?: boolean; regular?: boolean; unknown?: boolean; partial?: boolean; hqFail?: string; beforeFetch?: () => void; onInstall?: () => void | Promise<void>; phase?: 'gate-window' | 'publish'; releaseStep?: () => Promise<string | null>; sleep?: (ms: number) => Promise<void> } = {}) {
     const phase = options.regular ? 'dev-normal' : options.phase ?? 'gate-window';
     const shell: ShellPort = async (body, o) => {
       const ok = { rc: 0, stdout: '', stderr: '', timedOut: false };
@@ -107,7 +107,7 @@ export function scene(remotes = 0, verified = true) {
             if (target === host) await options.onInstall?.();
             calls.push({ sha, actor: env.ELANOUS_ACTOR, why: env.ELANOUS_WHY });
             return { ok: true, installedSha: sha };
-          } }, opts);
+          }, ...options.rail }, opts);
       });
       await program.parseAsync(args, { from: 'user' });
       results.push(rc);

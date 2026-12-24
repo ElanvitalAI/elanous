@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MemberMiniBoardApi } from '@/lib/member-mini-board-api';
 import { rowsForVerifiedMember, rowsFromApi, type MemberBoardCard } from '@/components/member-board/member-board-model';
@@ -82,7 +83,7 @@ export function MemberProposalCard({ api }: { api: MemberMiniBoardApi | null }) 
         {item.title} · 하니스 요청 접수 {item.acceptanceId}
         {item.state && <> · {item.state === 'deployed' ? '배포됨' : item.state === 'failed' ? '실패' : item.state === 'testing' ? '시험' : item.state === 'developing' ? '개발 중' : '승인됨'}</>}
         {item.runId && <> · run {item.runId}</>}
-        {' · '}<a href="/board" className="text-primary underline">미니 보드 보기</a>
+        {' · '}<Link href="/board" className="text-primary underline">미니 보드 보기</Link>
       </li>)}
     </ul>}
     {proposal ? <>
@@ -92,7 +93,7 @@ export function MemberProposalCard({ api }: { api: MemberMiniBoardApi | null }) 
         className="mt-2 rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground disabled:opacity-60">
         {pending ? '접수 중…' : proposal.retryable ? '다시 접수' : 'OK · 개발 시작'}
       </button>
-    </> : acceptances.length === 0 && <p role="status">제안 진행 상태 확인 · <a href="/board" className="text-primary underline">미니 보드 보기</a></p>}
+    </> : acceptances.length === 0 && <p role="status">제안 진행 상태 확인 · <Link href="/board" className="text-primary underline">미니 보드 보기</Link></p>}
     {error && <p role="alert" className="mt-2 text-destructive">{error}</p>}
   </section>;
 }

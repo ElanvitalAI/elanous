@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-52087": {
+      "expect": "green",
+      "reason": "A conflicting first edge or event rejects only the conflicting cell.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-757E844B0D569B943887-PROOF": {
+      "expect": "green",
+      "reason": "Removing the Windows readiness repair reproduces the original failure; the repaired checkout passes the recorded focused test.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

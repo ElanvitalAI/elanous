@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLEAN-UP-DOES-NOT-FAIL-THE-INSTALL": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The install succeeds when cleanup reaches its time budget."
+    }
+  }
+}

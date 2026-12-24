@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: TEMPLATE-PROMOTE-WINNER
+    module: src/ux-sim/sim-world/fleet/template-promote-winner.ts

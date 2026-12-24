@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CONTRACT-QUEUE-HAS-ONLY-WHAT-INTAKE-TAKES
+    module: src/ux-sim/sim-world/ops/contract-queue-has-only-what-intake-takes.ts

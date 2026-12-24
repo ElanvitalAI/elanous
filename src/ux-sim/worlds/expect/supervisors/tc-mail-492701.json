@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-492701": {
+      "expect": "green",
+      "reason": "Real landing audit and incident ledger verify recovery",
+      "greenSince": "2026-12-24 TC-MAIL-492701"
+    }
+  }
+}

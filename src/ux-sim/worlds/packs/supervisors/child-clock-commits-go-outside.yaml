@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: CHILD-CLOCK-COMMITS-GO-OUTSIDE, module: src/ux-sim/sim-world/supervisors/child-clock-commits-go-outside.ts }

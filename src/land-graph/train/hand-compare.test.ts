@@ -101,12 +101,13 @@ test('compare pairs same-head verdicts on the same main and names both kinds of 
   expect(formatCompare(r)).toContain('system green · hand red: 0');
 });
 
-test('every hand RED is compared; a hand GREEN only inside the PR-number sample (one in six at 17 %)', () => {
-  expect(handSampled(50316, 'green', 17)).toBe(true);
-  expect(handSampled(50317, 'green', 17)).toBe(false);
-  expect(handSampled(50317, 'red', 17)).toBe(true);
-  expect(handSampled(50317, 'red', 0)).toBe(true);
-  expect(Array.from({ length: 600 }, (_, i) => 50000 + i).filter(pr => handSampled(pr, 'green', 17)).length).toBe(102);
+test('a verdict is compared only inside the PR-number sample (one in six at 17 %), and a RED of the line asks with 0 %', () => {
+  expect(handSampled(50316, 17)).toBe(true);
+  expect(handSampled(50317, 17)).toBe(false);
+  expect(handSampled(50300, 0)).toBe(false);
+  expect(registerHandVerdict({ pr: 50300, head: H('b'), verdict: 'red', source: 'lane', main: H('1'), now: NOW, samplePct: 0 }, () => { throw new Error('asked the desk'); }))
+    .toMatchObject({ verdict: 'red', sampled: false, registered: false, why: 'a hand RED is not compared' });
+  expect(Array.from({ length: 600 }, (_, i) => 50000 + i).filter(pr => handSampled(pr, 17)).length).toBe(102);
   const out = registerHandVerdict({ pr: 50317, head: H('c'), verdict: 'green', source: 'lane', main: H('1'), now: NOW, samplePct: 17 }, () => { throw new Error('must not reach the desk'); });
   expect(out).toMatchObject({ sampled: false, registered: false, why: 'outside the green sample (17%)' });
   // an unsampled row is neither pending nor a pair

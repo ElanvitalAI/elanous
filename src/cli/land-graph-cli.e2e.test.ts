@@ -3,7 +3,11 @@
 // --match-head-commit semantics and the isolation check (homedir hardcode → exit 9, as op-direct-land-v2.sh).
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { runLandTrain, type TrainPorts } from '../land-graph/train/body.js';
+import { parseLandTrainPolicy, type Car } from '../land-graph/train/plan.js';
+import { scanHardcodeCandidates } from '../../scripts/ci-isolation-hardcode-gate.js';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { simCli } from '../ux-sim/in-process-cli.js';
@@ -21,8 +25,43 @@ async function cli(...args: string[]) {
     env: { LAND_GRAPH_GH: join(T, 'gh'), ELANOUS_SEAT_STATE: join(T, 'seat-state'), LAND_WORLD: T } });
   return { status: r.exitCode, stdout: r.stdout, stderr: r.stderr };
 }
-const ledger = () => readFileSync(join(T, 'cfg', 'land-graph', 'ledger.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as Record<string, unknown>);
-const prs = () => JSON.parse(readFileSync(join(T, 'prs.json'), 'utf8')) as Record<string, { state: string }>;
+const prs = () => JSON.parse(readFileSync(join(T, 'prs.json'), 'utf8')) as Record<string, { state: string; headRefOid: string; files: { path: string }[] }>;
+
+// The graph no longer submits lands; the train owns the real orchestration. Git and the
+// checks are isolated at the external boundary, while the train graph runs unchanged.
+async function train(n: number) {
+  const w = join(T, 'work');
+  const pr = prs()[String(n)]!;
+  const car: Car = { pr: n, head: pr.headRefOid, files: pr.files.map(f => f.path), changedLines: 1, priorRefusals: 0, receipt: 'scratch-green' };
+  const ports: TrainPorts = {
+    async main() { git(w, 'fetch', '-q', 'origin'); return git(w, 'rev-parse', 'origin/main'); },
+    async build(base, cars) {
+      git(w, 'checkout', '-q', '-B', 'test-build', base);
+      const merged: Car[] = []; const conflicts: { car: Car; why: string; withMain: boolean }[] = [];
+      for (const c of cars) {
+        const r = spawnSync('git', ['merge', '-q', '--no-edit', c.head], { cwd: w, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+        if (r.status === 0) merged.push(c);
+        else { git(w, 'merge', '--abort'); conflicts.push({ car: c, why: 'merge conflict', withMain: true }); }
+      }
+      return { commit: merged.length ? git(w, 'rev-parse', 'HEAD') : null, merged, conflicts };
+    },
+    async check(commit) {
+      const files = git(w, 'ls-tree', '--name-only', commit);
+      const bad = files.split('\n').includes('b.ts') && scanHardcodeCandidates(git(w, 'show', `${commit}:b.ts`)).length > 0;
+      return bad
+        ? { verdict: 'red', detail: 'isolation-gate: b.ts', signature: 'isolation:b.ts', failingFiles: ['b.ts'] }
+        : { verdict: 'green', detail: 'scratch isolation green' };
+    },
+    async land(c) {
+      const r = spawnSync('zsh', [join(T, 'land.zsh'), String(c.pr), c.head], { cwd: w, encoding: 'utf8', env: { ...process.env, LAND_WORLD: T, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+      return { landed: r.status === 0, detail: `${r.stdout}${r.stderr}`, ...(r.status === 0 ? { mergeSha: git(w, 'rev-parse', 'origin/main') } : {}) };
+    },
+    now: Date.now,
+    ledger: () => {},
+  };
+  const policy = parseLandTrainPolicy(readFileSync(join(REPO, 'graphs/policies/land-train.yaml'), 'utf8'));
+  return runLandTrain([car], ports, policy, { root: join(T, `train-${n}`) });
+}
 
 function branch(n: number, file: string, body: string) {
   const w = join(T, 'work');
@@ -31,8 +70,11 @@ function branch(n: number, file: string, body: string) {
   const head = git(w, 'rev-parse', 'HEAD');
   const rd = join(T, 'seat-state', 'RES', 'evidence', 'PREGATE-GREEN', `${n}-${head.slice(0, 12)}-minim5`); const raw = join(T, 'raw', String(n));
   mkdirSync(rd, { recursive: true }); mkdirSync(raw, { recursive: true });
-  writeFileSync(join(raw, 'focused.raw'), ' 7 pass\n 0 fail\n');
-  writeFileSync(join(rd, 'receipt.json'), JSON.stringify({ head, host: 'minim5', focused: [`${file}.test.ts`], rawDir: raw }));
+  const focusedRaw = ' 7 pass\n 0 fail\n';
+  writeFileSync(join(raw, 'focused.raw'), focusedRaw);
+  const receipt = JSON.stringify({ pr: n, head, host: 'minim5', status: 'LIGHT_PASS_NOT_FULL_GATE', focused: [`${file}.test.ts`], rawDir: raw, rawSha256: { 'focused.raw': createHash('sha256').update(focusedRaw).digest('hex') }, steps: [{ name: 'focused', exit: 0 }], security: { status: 'CLEAN', candidates: [] } });
+  writeFileSync(join(rd, 'receipt.json'), receipt);
+  writeFileSync(join(rd, 'SUMMARY.json'), JSON.stringify({ pr: n, head, host: 'minim5', status: 'LIGHT_PASS_NOT_FULL_GATE', receipt: join(rd, 'receipt.json'), receiptSha256: createHash('sha256').update(receipt).digest('hex') }));
   return { number: n, headRefOid: head, baseRefName: 'main', isDraft: false, state: 'OPEN', title: `pr ${n}`, author: { login: 'tc-bot' }, files: [{ path: file }] };
 }
 
@@ -72,32 +114,34 @@ afterAll(() => { if (T && !process.env.KEEP) rmSync(T, { recursive: true, force:
 describe('land graph · test universe (real CLI · scratch remote · fake gh)', () => {
   test('hold → land 1 · refuse-isolation 2 · race 4/5 · hold 3 stays', async () => {
     const h0 = await cli('hold', '3', '--reason', 'JUD NO-GO', '--by', 'JUD'); expect(h0.stderr + h0.status).toBe('0');
+    const summary = join(T, 'seat-state', 'RES', 'evidence', 'PREGATE-GREEN', `1-${prs()['1']!.headRefOid.slice(0, 12)}-minim5`, 'SUMMARY.json');
+    const savedSummary = readFileSync(summary);
+    unlinkSync(summary);
+    const missing = await cli('graph', 'plan', '--json');
+    expect(missing.status).toBe(0);
+    expect(JSON.parse(missing.stdout).decisions.find((d: { pr: number }) => d.pr === 1).action).toBe('wait');
+    writeFileSync(summary, savedSummary);
     const plan = await cli('graph', 'plan', '--json');
     expect(plan.status).toBe(0);
     expect(JSON.parse(plan.stdout).decisions.map((d: { pr: number; action: string }) => `${d.pr}:${d.action}`)).toEqual(['1:land', '2:land', '3:hold', '4:wait', '5:wait']);
 
     const t1 = await cli('graph', 'tick', '--json'); expect(t1.status).toBe(0);
-    expect(JSON.parse(t1.stdout).landed).toEqual([1]);
+    expect(JSON.parse(t1.stdout).landed).toEqual([]); // Graph records readiness; only the train lands.
+    const one = await train(1);
+    expect(one.landed.map(r => r.pr)).toEqual([1]);
     expect(prs()['1']!.state).toBe('MERGED');
-    expect(ledger().filter(r => r.pr === 2 && r.event === 'refused').map(r => r.cls)).toEqual(['isolation-gate']);
-    expect(ledger().filter(r => r.pr === 2 && r.event === 'card').map(r => r.to)).toEqual([['TC']]);
-
-    const t2 = await cli('graph', 'tick', '--json'); expect(t2.status).toBe(0);
-    const d2 = JSON.parse(t2.stdout) as { landed: number[]; decisions: Array<{ pr: number; action: string; cls?: string }> };
-    expect(d2.landed).toEqual([4]);
-    expect(d2.decisions.find(d => d.pr === 5)).toMatchObject({ action: 'wait', cls: 'main-moved-overlap' });
-    expect(d2.decisions.find(d => d.pr === 2)).toMatchObject({ action: 'refuse', cls: 'isolation-gate' });
-
-    const t3 = await cli('graph', 'tick', '--json'); expect(t3.status).toBe(0);
-    expect(ledger().filter(r => r.pr === 5 && r.event === 'refused').map(r => r.cls)).toEqual(['merge-conflict']); // pr 5 conflicts with pr 4 on shared.ts — the guard's merge-tree fails before the merge (GUARD-ERROR: a conflict, not a stale-base revert)
+    const two = await train(2);
+    expect(two.landed).toEqual([]);
+    expect(two.culprits.map(r => r.pr)).toEqual([2]);
+    expect(prs()['2']!.state).toBe('OPEN');
+    const four = await train(4);
+    expect(four.landed.map(r => r.pr)).toEqual([4]);
+    const five = await train(5);
+    expect(five.landed).toEqual([]);
+    expect(five.sentBack.map(r => [r.pr, r.why])).toEqual([[5, 'conflict in train: merge conflict']]);
     expect(prs()['3']!.state).toBe('OPEN');
     expect(git(join(T, 'work'), 'log', 'origin/main', '--format=%s').split('\n').filter(s => s.startsWith('pr ')).sort()).toEqual(['pr 1', 'pr 4']);
 
     const st = await cli('graph', 'status'); expect(st.stdout).toContain('HOLD #3 · JUD NO-GO (JUD)');
-    expect(readFileSync(join(T, 'seat-state', 'OP', readdirOne(join(T, 'seat-state', 'OP'))), 'utf8')).toContain('#1 «pr 1»');
   }, 120_000);
 });
-
-function readdirOne(dir: string): string {
-  return (require('node:fs') as typeof import('node:fs')).readdirSync(dir).find(n => n.startsWith('COACH-ACTIONS-'))!;
-}

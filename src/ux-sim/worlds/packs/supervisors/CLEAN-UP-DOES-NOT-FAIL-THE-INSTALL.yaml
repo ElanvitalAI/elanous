@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CLEAN-UP-DOES-NOT-FAIL-THE-INSTALL
+    module: src/ux-sim/sim-world/supervisors/CLEAN-UP-DOES-NOT-FAIL-THE-INSTALL.ts

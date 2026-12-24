@@ -3,7 +3,7 @@ import { debug } from '../../src/debug/log.js';
 import { effectiveInstanceRoot } from '../../src/instance/resolve.js';
 import { registerStandaloneLogSink } from '../../src/domains/standalone-log-sink.js';
 import { createGateRunner, judgeGate, type GateOptions, type GateRunner } from './gate-node.js';
-import { preflightGateExecutionIdentity, preflightGateImageDigest } from './gate-radius-live.js';
+import { preflightGateBaseImageDigest, preflightGateExecutionIdentity, preflightGateImageDigest } from './gate-radius-live.js';
 import { readGraphContext, finishNode, errorResult, type GraphContext, type NodeOutcome, type NodeVerdict } from './node-verdict.js';
 import { syncPoolImages } from '../../src/task-orchestrator/surfaces/pod-pool.js';
 import { releaseCutRecord } from './release-cut-record.js';
@@ -13,6 +13,7 @@ export interface GateImageRepairDeps {
   instanceRoot?: string;
   imageProbe?: typeof preflightGateImageDigest;
   identityProbe?: typeof preflightGateExecutionIdentity;
+  baseImageProbe?: typeof preflightGateBaseImageDigest;
   syncImages?: typeof syncPoolImages;
 }
 
@@ -67,7 +68,7 @@ export async function runGateImageRepairNode(context: GraphContext, deps: GateIm
   };
   const runner = deps.runner ?? createGateRunner(options.repo!, typeof releaseInput.gateRemote === 'string' ? releaseInput.gateRemote : undefined,
     undefined, undefined, undefined, undefined, { graphRunId: runId });
-  const result = await judgeGate(options, runner, deps.imageProbe, deps.identityProbe, deps.syncImages);
+  const result = await judgeGate(options, runner, deps.imageProbe, deps.identityProbe, deps.syncImages, deps.baseImageProbe);
   if (result.outcome !== 'ok' || result.imagePin !== 'cut-commit' || result.imagePinRunId !== runId || result.commit !== commit
     || !result.imagePinDigest) {
     debug.log('release-loop.gate-image-repair', 'pin-preparation-incomplete', { runId, version, commit,

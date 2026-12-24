@@ -11,9 +11,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { availableParallelism, loadavg } from 'node:os';
+import { loadSimKitPolicy } from '../simkit/policy.js';
 import { debug } from '../../debug/log.js';
 import { getTestStateRoot, setTestStateRoot } from '../../nexus/paths.js';
 import { isOperationalEnv } from '../operational-env.js';
+import { withIsolatedOperationalEnv } from '../isolated-operational-env.js';
 import { sandboxedRunnerCommand, sandboxIsolationEvents } from '../world.js';
 import { compareDeviceResponseShapes, deviceFidelityStatus } from '../device-fidelity.js';
 import { classifySimWorldOutcome, judgeSimWorldScenario, resolveSimWorldExpectation, SIM_WORLD_RED_VERDICTS } from './expect.js';
@@ -21,6 +24,7 @@ import { readSimWorldExpectTable } from './expect-load.js';
 import { checkSimWorldRatchet } from './ratchet.js';
 import { canonicalJson, createSimWorldRecorder, SIM_WORLD_RECORD_FILES, type SimWorldRecorderOptions } from './recorder.js';
 import { loadSimWorldPack } from './pack-loader.js';
+import { pinProductFiles, productReader } from './product-files.js';
 export { loadSimWorldPack } from './pack-loader.js';
 import { beginSceneChildren, reapSceneChildren } from './scene-children.js';
 import { declaredToolsMissing, undeclaredToolMissing } from './scene-tools.js';
@@ -62,6 +66,8 @@ export interface SimWorldRunOptions extends Omit<SimWorldPackRequest, 'world' | 
   readonly wallBudgetMs?: number;
   /** SIM-RUNNER-WALL-CAP: hard wall cap for one sandboxed pack process; past it the runner is killed (default SIM_WORLD_PACK_KILL_MS). */
   readonly packKillMs?: number;
+  /** Test seam for host capacity observations; production reads the operating system. */
+  readonly hostCapacity?: () => { readonly cpus: number; readonly load: number };
   /** Repository whose refs/remotes/origin/main is recorded as summary.mainSha; defaults to this checkout. */
   readonly mainRefRoot?: string;
   /** Sandbox pack runner; defaults to the OS network-zero runner (tests inject a failing one). */
@@ -132,6 +138,7 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
       let diff: string | null = null;
       let observedReason: string | null = null;
       const contractProblems: string[] = [];
+      const productFiles = new Set<string>();
       const prior = getTestStateRoot();
       const created: [SimWorldDeviceDef, unknown][] = [];
       const startedAt = performance.now();
@@ -152,10 +159,11 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
           created.push([def, await def.create(deviceCtx)]);
         }
         const instances = new Map(created.map(([def, instance]) => [def.id, instance]));
-        const raw: unknown = await scenario.run({ ...deviceCtx, random: seededRandom(`${seed}:${world}:${row.id}:${engine}`), ...(request.only ? { only: request.only } : {}),
+        const raw: unknown = await scenario.run({ ...deviceCtx, readProduct: productReader(REPO_ROOT, recorder, productFiles), random: seededRandom(`${seed}:${world}:${row.id}:${engine}`), ...(request.only ? { only: request.only } : {}),
           device: <T>(id: string): T => { if (!instances.has(id)) throw new Error(`device ${id} is not listed by ${row.id}`); return instances.get(id) as T; } });
         const outcome = classifySimWorldOutcome(raw);
         actual = outcome.actual;
+        if (actual === 'fail' && outcome.diff !== null) recorder.event('kernel.failure-text', { text: outcome.diff.slice(0, 2000) });
         diff = outcome.diff === null ? null : firstLine(outcome.diff);
         observedReason = outcome.reason;
         const undeclared = actual === 'fail' ? undeclaredToolMissing(outcome.diff) : null;
@@ -178,6 +186,7 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
         // An assertion about a lost connection, memory or disk says nothing about the scene either.
         const measured = tool === null && !HOST_LOST.test(message) && error instanceof Error && (error.name === 'AssertionError' || (error as { code?: unknown }).code === 'ERR_ASSERTION');
         actual = measured ? 'fail' : 'infra-error';
+        if (measured) recorder.event('kernel.failure-text', { text: message.slice(0, 2000) });
         diff = tool ?? firstLine(message);
       } finally {
         // Precheck 5: devices are disposed inside the scenario's universe, and the process-global test root is
@@ -204,7 +213,19 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
         kernelEvent(events, 'contract-violation', world, `${dirName}: ${contractProblems.length} problem(s), first ${contractProblems[0]}`);
       }
       let record: SimWorldVerdictRecord = { world, scenario: row.id, engine, seed, expected: expectation.expected, actual, verdict, diffFirstLine: diff, observedReason };
-      const written = recorder.finalize(record);
+      let written = recorder.finalize(record);
+      // A failed recorder is not a green run and must never publish proof.
+      if (written.ok) {
+        let problem: string | null;
+        const green = actual === 'pass' && (verdict === 'pass' || verdict === 'promoted');
+        try { problem = pinProductFiles(request.expectFile, world, row.id, engine, [...productFiles].sort(), green); }
+        catch (error) { problem = `product files expected a writable expectation, observed ${String(error)}`; }
+        if (problem) {
+          record = { ...record, verdict: 'contract-violation', diffFirstLine: problem };
+          kernelEvent(events, 'contract-violation', world, `${dirName}: ${problem}`);
+          written = recorder.finalize(record);
+        }
+      }
       if (!written.ok) {
         record = { ...record, actual: 'infra-error', verdict: 'infra-error', diffFirstLine: `recorder write failed: ${written.error}` };
         kernelEvent(events, 'recorder-write-failed', world, `${dirName}: ${written.error}`);
@@ -225,16 +246,18 @@ function stripOperationalEnv(env: Record<string, string | undefined>): void {
 
 /** Apply the isolated environment for one inline pack run and restore it even on throw. */
 async function withEnv<T>(env: Readonly<Record<string, string>> | undefined, run: () => Promise<T>): Promise<T> {
-  const prior = { ...process.env };
-  const overrides = { ...env };
-  stripOperationalEnv(overrides);
-  stripOperationalEnv(process.env);
-  Object.assign(process.env, overrides);
-  try { return await run(); }
-  finally {
-    for (const key of Object.keys(process.env)) if (isOperationalEnv(key) || (env && key in env)) delete process.env[key];
-    for (const [key, value] of Object.entries(prior)) if ((isOperationalEnv(key) || (env && key in env)) && value !== undefined) process.env[key] = value;
-  }
+  return withIsolatedOperationalEnv(async () => {
+    const prior = { ...process.env };
+    const overrides = { ...env };
+    stripOperationalEnv(overrides);
+    stripOperationalEnv(process.env);
+    Object.assign(process.env, overrides);
+    try { return await run(); }
+    finally {
+      for (const key of Object.keys(process.env)) if (isOperationalEnv(key) || (env && key in env)) delete process.env[key];
+      for (const [key, value] of Object.entries(prior)) if ((isOperationalEnv(key) || (env && key in env)) && value !== undefined) process.env[key] = value;
+    }
+  });
 }
 
 /** SIM-RUNNER-WALL-CAP: one pack process past this wall time is killed (a hung scene must not spin a gate slot for hours). */
@@ -271,6 +294,9 @@ export function runPackInSandbox(request: SimWorldPackRequest, stateRoot: string
   killMs: number = SIM_WORLD_PACK_KILL_MS, runnerPath: string = join(REPO_ROOT, 'scripts/sim-world-runner.ts')): Promise<{ rows: Row[]; events: SimWorldKernelEvent[] }> {
   const runner = runnerPath;
   const sandbox = sandboxedRunnerCommand(stateRoot, process.cwd());
+  // A proxy-only fallback cannot constrain a gh child that ignores the proxy or supplies its own environment.
+  // Refuse before starting the pack, rather than describe that run as network-isolated.
+  if (sandbox.isolation !== 'os') throw new Error('sim pack requires OS network isolation; refusing to run with an in-process network guard');
   const { command, args } = sandbox;
   return new Promise((resolveRun, reject) => {
     const env = { ...process.env, ...(sandbox.env ?? {}), ...extraEnv };
@@ -415,7 +441,24 @@ export async function runSimWorlds(options: SimWorldRunOptions & { readonly repl
   // fake clock, so worlds run one after another (precheck 5).
   const results: Awaited<ReturnType<typeof runWorld>>[] = [];
   if (inline) for (const world of worlds) results.push(await runWorld(world));
-  else results.push(...await Promise.all(worlds.map(runWorld)));
+  else {
+    // Use the existing SimKit parallel policy as a hard ceiling. A busy host still gets one worker.
+    const policy = loadSimKitPolicy().run.parallel;
+    const { cpus, load } = options.hostCapacity?.() ?? { cpus: availableParallelism(), load: loadavg()[0] };
+    const width = Number.isFinite(load) && load >= 0 && Number.isSafeInteger(cpus) && cpus > 0
+      ? Math.max(1, Math.min(policy, Math.floor(cpus - load))) : 1;
+    kernelEvent(events, 'world-concurrency', null, `workers ${width} · policy ${policy} · cpus ${cpus} · load ${load}`);
+    let next = 0;
+    const ordered: Awaited<ReturnType<typeof runWorld>>[] = new Array(worlds.length);
+    await Promise.all(Array.from({ length: Math.min(width, worlds.length) }, async () => {
+      for (;;) {
+        const index = next++;
+        if (index >= worlds.length) return;
+        ordered[index] = await runWorld(worlds[index]!);
+      }
+    }));
+    results.push(...ordered);
+  }
   const worldWallMs: Partial<Record<SimWorldPackId, number>> = {};
   for (const result of results) {
     events.push(...result.events);

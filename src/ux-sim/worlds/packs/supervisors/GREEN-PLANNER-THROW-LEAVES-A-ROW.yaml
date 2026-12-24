@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GREEN-PLANNER-THROW-LEAVES-A-ROW
+    module: src/ux-sim/sim-world/supervisors/GREEN-PLANNER-THROW-LEAVES-A-ROW.ts

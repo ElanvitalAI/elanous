@@ -55,7 +55,7 @@ export function codexMissionModel(account: string | null | undefined): string | 
 const same = (asked: string, answered: string): boolean => answered === asked || (answered.startsWith(`${asked}-`) && /^\d{8}$/.test(answered.slice(asked.length + 1)));
 
 /** The model of the last turn in a codex session file. */
-function codexSessionModel(home: string | null, sessionId: string): string | null {
+export function codexSessionModel(home: string | null, sessionId: string): string | null {
   const root = join(home ?? join(homedir(), '.codex'), 'sessions');
   try {
     const file = readdirSync(root, { recursive: true }).map(String).filter(name => name.endsWith(`${sessionId}.jsonl`)).sort().at(-1);

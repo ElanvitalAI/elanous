@@ -12,7 +12,7 @@ import { linkNew } from './turn.js';
 import type { BatchRow, GoalRow, Ledger } from './graph-nodes.js';
 
 type Where = { readonly dir: string; readonly runId: string };
-export interface MovedGoal { readonly goal: string; readonly from: string; readonly host: string; readonly run: string; readonly pid: number; readonly at: string; readonly batch?: BatchRow; readonly row?: GoalRow; readonly launching?: true }
+export interface MovedGoal { readonly goal: string; readonly from: string; readonly host: string; readonly run: string; readonly pid: number; readonly at: string; readonly batch?: BatchRow; readonly row?: GoalRow; readonly launching?: true; /** its start did not say whether it happened: nobody gives it another body until its server was asked */ readonly unsure?: true }
 const CLAIM_MS = 600_000; // not-policy: a holder that hangs this long is taken for dead
 const LAUNCH_MS = 120_000; // not-policy: past this a start whose run died has reached its server or never will
 const KEEP_MS = 3_600_000; // not-policy: longer than any round that may still hold the old row in its memory
@@ -20,7 +20,7 @@ const folder = (dir: string): string => join(dir, 'moved');
 const fileOf = (dir: string, goal: string, from: string): string => join(folder(dir), `${`${goal}@${from}`.replace(/[^\w.@-]/g, '_')}.json`);
 const read = (path: string): MovedGoal | null => { try { return JSON.parse(readFileSync(path, 'utf8')) as MovedGoal; } catch { return null; } };
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
-const itsOwn = (d: Where, m: MovedGoal): boolean => m.run === d.runId && m.pid === process.pid && (!m.batch || !!m.launching);
+const itsOwn = (d: Where, m: MovedGoal): boolean => m.run === d.runId && m.pid === process.pid && (!m.batch || !!m.launching) && !m.unsure;
 const rows = (dir: string): string[] => { try { return readdirSync(folder(dir)).filter(f => f.endsWith('.json')); } catch { return []; } };
 
 /** May this run give the goal of `from` its next body? True once, for one run. A holder that died without a new body gives it back. */
@@ -43,6 +43,15 @@ export function claimedElsewhere(d: Where, goal: string, from: string | undefine
   const had = from ? read(fileOf(d.dir, goal, from)) : null;
   return !!had && !itsOwn(d, had) && (!!had.batch || alive(had.pid) && now - Date.parse(had.at) < CLAIM_MS);
 }
+/** The start of its new body did not say whether it happened. No run starts another one, this one neither. After LAUNCH_MS the ledger has the new
+ *  body, and the harvest asks that server: it is there, or the goal starts again. False = no body was about to start, so nothing can be unsure. */
+export function noteUnsure(d: Where, goal: string, from: string): boolean {
+  const path = fileOf(d.dir, goal, from), had = read(path);
+  if (!had?.batch) return false;
+  writeFileSync(`${path}.${process.pid}.tmp`, JSON.stringify({ ...had, launching: true, unsure: true } satisfies MovedGoal)); renameSync(`${path}.${process.pid}.tmp`, path);
+  return true;
+}
+export const isUnsure = (d: Where, goal: string, from: string): boolean => !!read(fileOf(d.dir, goal, from))?.unsure;
 export function releaseGoal(d: Where, goal: string, from: string): void {
   const path = fileOf(d.dir, goal, from), had = read(path);
   if (had && itsOwn(d, had)) rmSync(path, { force: true });
@@ -56,7 +65,7 @@ export function noteMoved(d: Where, goal: string, from: string, row: GoalRow, ba
 }
 /** Takes the moved goals into a ledger that still has them on their old batch. The second time changes nothing. */
 export function foldMoved(dir: string, l: Ledger, now = Date.now()): Ledger {
-  const all = rows(dir).flatMap(f => { const m = read(join(folder(dir), f)); return m?.batch && m.row && (!m.launching || !alive(m.pid) && now - Date.parse(m.at) > LAUNCH_MS) ? [{ ...m, batch: m.batch, row: m.row }] : []; });
+  const all = rows(dir).flatMap(f => { const m = read(join(folder(dir), f)); return m?.batch && m.row && (!m.launching || (!!m.unsure || !alive(m.pid)) && now - Date.parse(m.at) > LAUNCH_MS) ? [{ ...m, batch: m.batch, row: m.row }] : []; });
   for (const m of all.sort((a, b) => a.at.localeCompare(b.at))) {   // a goal may have moved twice
     const g = l.goals[m.goal];
     if (!g || g.batch !== m.from) continue;

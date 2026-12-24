@@ -49,8 +49,29 @@ interface WorldOpts {
 const treeOf = (id: string): number[] => id.slice(2).split('.').filter(Boolean).map(Number);
 const idOf = (prs: Iterable<number>) => 't:' + [...new Set(prs)].sort((a, b) => a - b).join('.');
 
+/** Virtual events complete in timestamp order, after all concurrent checks have started. */
+export function createSimClock() {
+  let clock = 0;
+  const pending: { at: number; finish: () => void }[] = [];
+  let scheduled = false;
+  const advance = () => {
+    scheduled = false;
+    const next = Math.min(...pending.map((event) => event.at));
+    clock = Math.max(clock, next);
+    const ready = pending.filter((event) => event.at <= clock);
+    pending.splice(0, pending.length, ...pending.filter((event) => event.at > clock));
+    for (const event of ready) event.finish();
+    if (pending.length && !scheduled) { scheduled = true; setImmediate(advance); }
+  };
+  const timed = <T>(f: () => T, duration = 300_000): Promise<T> => new Promise((resolve, reject) => {
+    pending.push({ at: clock + duration, finish: () => { try { resolve(f()); } catch (e) { reject(e); } } });
+    if (!scheduled) { scheduled = true; setImmediate(advance); }
+  });
+  return { now: () => clock, add: (ms: number) => { clock += ms; }, timed };
+}
+
 function world(o: WorldOpts = {}) {
-  const landed: number[] = []; let clock = 0;
+  const landed: number[] = []; const clock = createSimClock();
   const checks: { prs: number[]; base: string }[] = []; const builds: { base: string; cars: number[] }[] = [];
   const ledger: Record<string, unknown>[] = []; const lessons: string[] = []; const fixes: number[] = []; const flaked = new Set<number>();
   const byPr = new Map<number, Car>();
@@ -67,13 +88,12 @@ function world(o: WorldOpts = {}) {
       return { verdict: 'red', detail: `TSC_ERR ${byPr.get(bad)!.files![0]} TS2322 introduced by #${bad}`, signature: `tsc:${bad}`, failingFiles: [...byPr.get(bad)!.files!] };
     return { verdict: 'green', detail: 'sim green', signature: '' };
   };
-  const timed = async <T>(f: () => T): Promise<T> => { const start = clock; await Promise.resolve(); clock = Math.max(clock, start + 300_000); return f(); };
   const ports: TrainPorts = {
     async main() { return idOf(landed); },
     async build(base, cars) { for (const c of cars) byPr.set(c.pr, c); builds.push({ base, cars: cars.map((c) => c.pr) }); return { commit: idOf([...treeOf(base), ...cars.map((c) => c.pr)]), merged: [...cars], conflicts: [] }; },
-    async check(commit, main, cars) { checks.push({ prs: treeOf(commit), base: main }); return timed(() => judge(commit, cars, 'all')); },
-    async land(c) { landed.push(c.pr); clock += 60_000; return { landed: true, detail: 'sim land', mergeSha: idOf(landed) }; },
-    now: () => clock,
+    async check(commit, main, cars) { checks.push({ prs: treeOf(commit), base: main }); return clock.timed(() => judge(commit, cars, 'all')); },
+    async land(c) { landed.push(c.pr); clock.add(60_000); return { landed: true, detail: 'sim land', mergeSha: idOf(landed) }; },
+    now: clock.now,
     ledger: (e) => { ledger.push(e); },
     lesson: (l) => { lessons.push(l); },
   };
@@ -82,7 +102,7 @@ function world(o: WorldOpts = {}) {
       async pool() { return o.pool ?? [{ host: 'wk-a', spot: false }, { host: 'wk-b', spot: false }]; },
       async run(kind, host, commit, main, cars): Promise<ShardResult> {
         if (kind === 'ratchet') checks.push({ prs: treeOf(commit), base: main });
-        return timed((): ShardResult => {
+        return clock.timed((): ShardResult => {
           if (o.preemptSpot && host.spot) return { verdict: 'preempted', detail: `${kind} host ${host.host} preempted` };
           if (o.brokenHosts?.has(host.host)) return { verdict: 'red', detail: `${kind} host ${host.host} broken`, signature: `host:${host.host}` };
           return judge(commit, cars, kind);
@@ -108,7 +128,7 @@ function world(o: WorldOpts = {}) {
     if (!o.noReviewDoor) ports.review = async (c) => sec[c.pr]!;
     ports.requestFix = (c) => { fixes.push(c.pr); };
   }
-  return { ports, landed, checks, builds, ledger, lessons, fixes, clock: () => clock };
+  return { ports, landed, checks, builds, ledger, lessons, fixes, clock: clock.now };
 }
 
 const run = (ctx: SimWorldScenarioContext, queue: Car[], o: WorldOpts = {}, tag = 'r') => {

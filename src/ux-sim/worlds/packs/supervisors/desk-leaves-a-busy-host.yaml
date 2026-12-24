@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: DESK-LEAVES-A-BUSY-HOST, module: src/ux-sim/sim-world/supervisors/DESK-LEAVES-A-BUSY-HOST.ts }

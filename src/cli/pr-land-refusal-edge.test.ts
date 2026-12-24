@@ -114,10 +114,16 @@ test('pinned pr land refusal binds to recover@1 once, keeps the refusal edge, an
   const { rows, off } = captureEdges();
   let code: number;
   try {
-    code = await runPrLand({ pr: String(PR), expectedHead: HEAD }, {
-      prodFreezeRoot, manager, out, run, currentBranch: () => 'feat/land', resolveBase: () => 'origin/main',
-      listUnfinishedRuns: () => [], isInteractive: () => false,
-    });
+    const priorTrack = process.env.ELANOUS_TRACK;
+    try {
+      delete process.env.ELANOUS_TRACK;
+      code = await runPrLand({ pr: String(PR), expectedHead: HEAD }, {
+        prodFreezeRoot, manager, out, run, currentBranch: () => 'feat/land', resolveBase: () => 'origin/main',
+        listUnfinishedRuns: () => [], isInteractive: () => false,
+      });
+    } finally {
+      if (priorTrack === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = priorTrack;
+    }
   } finally { off(); }
   expect(code).toBe(1);
   expect(errors).toContain(DRAFT_REFUSAL);
@@ -185,7 +191,9 @@ test('pinned heavy typecheck drift reaches the operational refusal observer with
   let heavyReason = 'gate-rc-1 · remote: stderr: [typecheck] FAIL — tsc failed with errors.';
   // The PR view's url below names the base repository whose main ref #35917's pin probes.
   const baseRepository = 'example/repo';
+  const priorTrack = process.env.ELANOUS_TRACK;
   try {
+    delete process.env.ELANOUS_TRACK;
     const run: NonNullable<PrLandDeps['run']> = (command, args, options) => {
       if (command === 'gh') {
         // #35917 (718b100d1f) pins heavy-remote main to the PR base repository through
@@ -225,7 +233,10 @@ test('pinned heavy typecheck drift reaches the operational refusal observer with
     });
     expect(lintCode).toBe(1);
     expect(rows.slice(beforeLintFailure).filter((row) => row.data?.label === 'typecheck-drift')).toEqual([]);
-  } finally { off(); rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    if (priorTrack === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = priorTrack;
+    off(); rmSync(root, { recursive: true, force: true });
+  }
   if (!errors.some((message) => message.includes('[typecheck] FAIL'))) {
     throw new Error(`heavy typecheck refusal was not reached; errors=${errors.join(' | ') || '(none)'}`);
   }
@@ -273,7 +284,11 @@ test('TA defaultLand → real pr land refusal → graph-edge-taken recover@1 row
   });
   const savedPath = process.env.PATH;
   const savedNodeEnv = process.env.NODE_ENV;
+  const savedTrack = process.env.ELANOUS_TRACK;
   try {
+    // This integration fixture exercises the historical manual `pr land` refusal contract,
+    // not the separate seat-direct-merge authorization guard.
+    delete process.env.ELANOUS_TRACK;
     process.env.PATH = fakes.path();
     process.env.ELANOUS_STATE_DIR = configDir;
     // The child is the production CLI: under NODE_ENV=test its logs.db sink is off (log-store.ts), so the
@@ -304,6 +319,7 @@ test('TA defaultLand → real pr land refusal → graph-edge-taken recover@1 row
   } finally {
     process.env.PATH = savedPath;
     if (savedNodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = savedNodeEnv;
+    if (savedTrack === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = savedTrack;
     fakes.cleanup();
     rmSync(root, { recursive: true, force: true });
   }

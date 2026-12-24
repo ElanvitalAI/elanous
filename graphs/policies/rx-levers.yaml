@@ -74,12 +74,17 @@ levers:
     subcoord-idle: { lever: reviewer-swap, authority: reviewer-swap }
     subcoord-off-phase: { none: 'code defect — the TC-SUBTARGET-PHASE cell carries the fix (the sub reads the phase ledger)' }
   RUN-DOCTOR:
+    stage-impl: { lever: assigner-relaunch, authority: relaunch }
     subcoord-stalled: { lever: relaunch, authority: relaunch }
     working_hand_ratio: { none: 'own-breach door — assigner-relaunch pulls on the same table reading (self-breach-levers.yaml)' }
     idle_with_work: { none: 'not this body — idle hands with work are DSP''s assignment (idle-hand-claim-for on its own-breach door)' }
     # #47893 r1t m2: a stalled-hands row restarts the unhealthy hand tabs now — the hand-tab-health graph (RUN-DOCTOR owns it · same-session
     # restart · ≤ tab_restarts_per_tick) is re-fired through the registry's one door; the hand-stall ladder keeps the per-hand rungs
     hands-stalled: { lever: hand-tab-restart, authority: hand-restart }
+  JUDGE-BUTLER:
+    stage-judge: { lever: yellow-green-sign, authority: judge-sign }
+  TC:
+    stage-rail-install: { lever: rail-now, authority: rail-now }
   # GATE-DESK (ORG-SUPPLY-UNDER-TC · OP 12-18 ⑥): its own room-request door — demand → capacity request rows for GUARDIAN (gate-desk
   # liveScaleTick · never a lease, never a run) run once for the TC row · nothing asked = the jam is not room (the row climbs)
   # «the desk asks for no room: the jam is not room» → the servers that are closed are measured again now, so a healthy one opens

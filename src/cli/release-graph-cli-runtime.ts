@@ -11,6 +11,7 @@ import type { readSchedule } from '../release-loop/feature-store.js';
 import { announceBoardFlip, flipBoardAfterPublish } from '../release-loop/current-board.js';
 import { nextReleaseAfter } from '../release-loop/release-next.js';
 import { rolloverAtCutBoard } from '../release-loop/cut-rollover.js';
+import { measuredCutCommit } from '../release-loop/cut-commit.js';
 import {
   configuredMode, cutWorktree, defaultDetect, defaultHandCut, defaultStart, loadRun, pidAlive,
   releaseHome, type ExecDeps, type PlanOptions, type PlanPaths,
@@ -90,6 +91,7 @@ export function defaultExecDeps(stateRoot: string, over: Partial<ExecDeps> = {})
     // RELEASE-CUT-TRIGGER-OWNER ③: a hand cut already in place (cut.sha ⊕ its worktree) is adopted, never cut twice. The
     // worktree is the one the cut step would create — from the plan paths actually in use (an override's repo wins).
     handCut: (v, st) => defaultHandCut({ worktree: (x) => cutWorktree(x, over.planOptions ?? planOptions) })(v, st),
+    cutCommit: (now) => measuredCutCommit(stateRoot, over.planOptions?.repo ?? repo, now),
     flipBoard: (published, input) => {
       const r = flipBoardAfterPublish({ published, to: nextReleaseAfter(published).version, by: input.by, cause: input.cause, now: input.now });
       const announced = r.kind === 'flipped' ? announceBoardFlip(r.record, { stateRoot }) : undefined;

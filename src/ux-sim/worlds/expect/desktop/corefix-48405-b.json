@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COREFIX-48405-B": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The shipped CLI preserves doctor help and remedy help commands."
+    }
+  }
+}

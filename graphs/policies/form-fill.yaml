@@ -1,0 +1,79 @@
+version: 1
+limits:
+  fields: 100
+  metadata: 160
+  command_payload_chars: 8192
+  preview_height_px: 380
+  strip_height_px: 48
+  preview_ttl_ms: 120000
+  scene_timeout_ms: 30000
+  # Windows opens the vault through a helper program (about 1.2 s, 12-24): one reading serves the fields of one step.
+  read_reuse_ms: 3000
+  # A shorter value («김», a room number, the «02» of a phone in three boxes) is masked only where it stands alone, as in
+  # its field: masked inside other text it would blank out dates and words, and the AI could not read the page.
+  mask_in_text_min_chars: 3
+  mask_in_text_min_digits: 5
+blocked: 'password|passwd|passcode|captcha|보안문자|one.?time|otp|verification|security.?code|card|credit|debit|cc.?number|cc.?csc|ssn|national.?id|personal.?id|cvv|cvc|passport|resident|social.?security|주민|여권|카드|비밀번호|인증|보안.?코드'
+split_names: { korean_given_label: 이름 }
+autocomplete:
+  name: contact.full_name_ko
+  given-name: contact.given_name_en
+  family-name: contact.family_name_en
+  email: contact.email
+  tel: contact.phone
+  tel-national: contact.phone
+  tel-area-code: contact.phone
+  tel-local-prefix: contact.phone
+  tel-local-suffix: contact.phone
+  postal-code: contact.postal_code
+  street-address: contact.address
+  address-line1: contact.address
+  address-line2: contact.address_detail
+  organization: company.name
+rules:
+  - { field: company.tax_email, words: 'tax invoice email|tax email|세금계산서 이메일|계산서 이메일' }
+  - { field: company.business_number, words: 'business number|business registration|사업자등록번호|사업자번호' }
+  - { field: company.department, words: 'department|division|부서|부서명' }
+  - { field: company.name, words: 'company name|organization|company|회사명|회사 이름|업체명|소속회사' }
+  - { field: contact.given_name_en, companion: contact.family_name_en, words: 'full name|your name|english full name|name|영문 성명|영문 이름 전체' }
+  - { field: contact.family_name_ko, words: '한글 성|한국어 성|성|성씨' }
+  - { field: contact.given_name_ko, words: '한글 이름|한국어 이름' }
+  - { field: contact.family_name_en, words: 'family name|last name|surname|영문 성|성 영문' }
+  - { field: contact.given_name_en, words: 'given name|first name|영문 이름|이름 영문' }
+  - { field: contact.address_detail, words: 'address line 2|address2|apartment|상세주소|상세 주소' }
+  - { field: contact.postal_code, words: 'postal code|zip code|postcode|우편번호' }
+  - { field: contact.address, words: 'street address|address line 1|address|주소|도로명주소|기본주소' }
+  - { field: contact.email, words: 'email address|e mail|email|이메일|메일주소|전자우편' }
+  - { field: contact.phone, words: 'mobile phone|phone number|telephone|mobile|phone|전화번호|휴대전화|휴대폰|연락처|전화' }
+  - { field: contact.full_name_ko, words: '성명|이름|한글 성명' }
+labels:
+  en:
+    profile: Profile
+    reason_autocomplete: Autocomplete attribute
+    reason_metadata: Label, name or placeholder
+    reason_type: Field type
+    reason_proposal: AI proposal — please check
+    offer: Fill {n} fields with my details
+    fill: Fill
+    cancel: Cancel
+    undo: Undo
+    filled: Filled {n} fields
+    changed: The page or a field changed. Open the preview again.
+    unavailable: Unlock my details or choose a profile with saved details.
+    unknown: Unrecognised fields are left empty.
+    picture: Pictures are unavailable while this page contains my details.
+  ko:
+    profile: 프로필
+    reason_autocomplete: 자동완성 속성
+    reason_metadata: 이름표·이름·예시 문구
+    reason_type: 입력칸 종류
+    reason_proposal: AI 제안 — 확인해 주세요
+    offer: 내 정보로 {n}칸 채우기
+    fill: 채우기
+    cancel: 취소
+    undo: 되돌리기
+    filled: '{n}칸을 채웠습니다'
+    changed: 페이지나 입력칸이 바뀌었습니다. 미리 보기를 다시 열어 주세요.
+    unavailable: 내 정보 잠금을 풀거나 정보가 있는 프로필을 골라 주세요.
+    unknown: 확실하지 않은 칸은 비워 둡니다.
+    picture: 내 정보가 있는 페이지의 사진은 제공할 수 없습니다.

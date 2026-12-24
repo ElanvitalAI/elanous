@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GREEN-RTCU-VOICE-WAKE-WORD-AMBIENT
+    module: src/ux-sim/sim-world/supervisors/GREEN-RTCU-VOICE-WAKE-WORD-AMBIENT.ts

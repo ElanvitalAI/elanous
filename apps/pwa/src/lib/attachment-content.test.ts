@@ -2,10 +2,12 @@
 // converter unit tests.
 
 import { describe, expect, test } from 'bun:test';
+import { fileURLToPath } from 'node:url';
 
 import type { AttachmentMeta } from './upload-attachment';
 import { withFakeFetchDevice } from '../test-devices/fake-fetch';
 import {
+  localFileUri,
   buildPromptUserContentFromAttachments,
   isImageAttachment,
   isProviderUserMessageVisionCapable,
@@ -183,5 +185,12 @@ describe('buildPromptUserContentFromAttachments — Q1=B order + image base64', 
       );
     });
     expect(observedHeader).toBe('Bearer tok-xyz');
+  });
+});
+
+describe('localFileUri', () => {
+  test('a saved path comes back the same from its address', () => {
+    for (const path of ['/tmp/a/사진 #1.png', '/tmp/a/50% off?.png', '/tmp/a/plain.png']) expect(fileURLToPath(localFileUri(path))).toBe(path);
+    expect(localFileUri('C:\\Users\\me\\사진 #1.png')).toBe('file:///C:/Users/me/%EC%82%AC%EC%A7%84%20%231.png');
   });
 });

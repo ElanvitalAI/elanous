@@ -145,7 +145,7 @@ test('The remote pad probe rejects an otherwise live OAuth lease and never print
       writeFileSync(join(dir, 'auth.json'), JSON.stringify({ providers: { 'openai-codex': entry } }));
       return execFileSync('sh', ['-c', padMirrorProbe], { encoding: 'utf8', env: { HOME: root, PATH: root + ':' + process.env.PATH } }).trim();
     };
-    expect(probe({ kind: 'oauth', provider: 'codex', leaseId: 'fixture', owner: 'fixture', issuedAt, expiresAt })).toBe('brain_mirror=invalid');
-    expect(probe()).toBe(ready);
+    expect(probe({ kind: 'oauth', provider: 'codex', leaseId: 'fixture', owner: 'fixture', issuedAt, expiresAt })).toBe('brain_mirror=invalid\nbrain_lease=unverified');
+    expect(probe()).toBe('brain_mirror=ready\nbrain_lease=none\nbrain_login=ok');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

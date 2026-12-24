@@ -38,7 +38,7 @@ function fixture(seed: number, edges: boolean, output: string) {
         case '/glb': return new Response(glb);
         case '/oversize': return new Response(new ReadableStream({
           start(controller) {
-            controller.enqueue(Buffer.alloc(2049));
+            controller.enqueue(Buffer.concat([png, Buffer.alloc(2049 - png.length)]));
             controller.close();
           },
         }));
@@ -119,13 +119,34 @@ async function exercise(seed: number, edges: boolean, check: Check) {
   try {
     const { auth, client, missingCli, subscription, subscriptionClient, key, token, image, calls, keys, logs } = fixture(seed, edges, output);
     if (edges) {
-      const wrong = await auth.connectApiKey(`wrong-${key}`);
+      const wrongKey = `wrong-${key}`;
+      const wrong = await auth.connectApiKey(wrongKey);
+      const wrongFiles = await readdir(output);
+      const wrongLogs = JSON.stringify(logs);
       check('invalid key', wrong, { ok: false, reason: 'invalid-credentials' });
       check('rejected key not stored', keys.size, 0);
       await auth.connectApiKey(key);
       const echoed = await client.generateImage({ prompt: 'echo' });
+      const echoFiles = await readdir(output);
+      const echoLogs = JSON.stringify(logs);
       const unsupported = await client.imageTo3d({ image });
+      const unsupportedFiles = await readdir(output);
+      const unsupportedLogs = JSON.stringify(logs);
       const oversized = await client.generateImage({ prompt: 'oversize' });
+      const oversizedFiles = await readdir(output);
+      const oversizedLogs = JSON.stringify(logs);
+      const cases = [
+        { part: 'C2.1 Incorrect key', result: wrong, files: wrongFiles, logs: wrongLogs, secret: wrongKey, reason: 'invalid-credentials', edge: 'E1.1 Incorrect key' },
+        { part: 'C2.2 Provider echoes key', result: echoed, files: echoFiles, logs: echoLogs, secret: key, reason: 'provider-rejected', edge: 'E1.2 Provider echoes key' },
+        { part: 'C2.3 Unsupported feature', result: unsupported, files: unsupportedFiles, logs: unsupportedLogs, secret: key, reason: 'unsupported', edge: 'E1.3 Unsupported 3D' },
+        { part: 'C2.4 Result limit', result: oversized, files: oversizedFiles, logs: oversizedLogs, secret: key, reason: 'file-too-large', edge: 'E1.4 Result limit' },
+      ];
+      for (const item of cases) {
+        const event = { result: item.result, exposures: (JSON.stringify(item.result) + item.logs).split(item.secret).length - 1 };
+        const expect = { result: { ok: false, reason: item.reason }, exposures: 0 };
+        check(item.part, event, expect);
+        check(item.edge, { ...event, files: item.files }, { ...expect, files: [] });
+      }
       check('echoed error', echoed, { ok: false, reason: 'provider-rejected' });
       check('3D unavailable', unsupported, { ok: false, reason: 'unsupported' });
       check('streaming size limit', oversized, { ok: false, reason: 'file-too-large' });
@@ -155,7 +176,41 @@ async function exercise(seed: number, edges: boolean, check: Check) {
     results.push(await subscriptionClient.generateImage({ prompt: 'Wall panel' }));
     results.push(await subscriptionClient.imageToVideo({ image, prompt: 'Tour the booth' }));
     check('saved formats', results.map(result => result.ok ? result.format : result.reason), ['png', 'png', 'mp4', 'glb', 'png', 'mp4']);
-    const files = await Promise.all(results.map(result => result.ok ? readFile(result.file) : Buffer.alloc(0)));
+    const files = await Promise.all(results.map(result => result.ok ? readFile(result.file).catch(() => Buffer.alloc(0)) : Buffer.alloc(0)));
+    const jobs = [
+      { part: 'C1.3 Image generation', index: 0, kind: 'image', bytes: png },
+      { part: 'C1.4 Image to video', index: 2, kind: 'video', bytes: mp4 },
+      { part: 'C1.5 Image to 3D', index: 3, kind: 'glb', bytes: glb },
+    ];
+    for (const item of jobs) {
+      const event = {
+        submitted: calls.filter(call => call === `submit:${item.kind}`).length,
+        polled: calls.filter(call => call === `poll:${item.kind}`).length,
+        saved: files[item.index].equals(item.bytes),
+      };
+      const expect = { submitted: item.kind === 'image' ? 2 : 1, polled: item.kind === 'image' ? 2 : 1, saved: true };
+      check(item.part, event, expect);
+    }
+    check('C1.1 API key stored', { slots: [...keys.entries()] }, { slots: [['higgsfield/api-key', key]] });
+    // C1.2 PRODUCT GAP: subscription login is owned by the CLI, not this KeyStore.
+    const readme = await readFile(new URL('../../../kit/higgsfield/README.md', import.meta.url), 'utf8');
+    const docRows = readme.split('\n').filter(line => line.startsWith('|'));
+    const documentation = [
+      { topic: '공개 API', row: '공개 API · 키 발급' },
+      { topic: 'CLI', row: 'Windows · 로그인' },
+      { topic: '인증', row: '공개 API · 키 발급' },
+      { topic: 'Windows', row: 'Windows · 로그인' },
+      { topic: '3D', row: '이미지→3D GLB' },
+      { topic: '영상 모델', row: '이미지→영상' },
+      { topic: '요금', row: '구독·API 과금' },
+      { topic: '약관', row: '앱의 대리 호출' },
+    ];
+    const observed = documentation.map(({ topic, row }) => {
+      const text = docRows.find(line => line.includes(row)) ?? '';
+      return { topic, dated: /\b\d{4}-\d{2}-\d{2}\b/.test(text), primaryLink: /\]\(https:\/\/(?:[^/]+\.)?higgsfield\.ai\/|\]\(https:\/\/github\.com\/higgsfield-ai\//.test(text) };
+    });
+    check('C3 README coverage', { rows: observed, unknownMarked: readme.includes('미확인') },
+      { rows: documentation.map(({ topic }) => ({ topic, dated: true, primaryLink: true })), unknownMarked: true });
     check('saved bytes', files.every((file, index) => file.equals([png, png, mp4, glb, png, mp4][index])), true);
     check('GLB magic', files[3].toString('ascii', 0, 4), 'glTF');
     check('only API key stored', keys.size === 1 && keys.get('higgsfield/api-key') === key, true);
@@ -165,6 +220,30 @@ async function exercise(seed: number, edges: boolean, check: Check) {
       'check', 'check', 'submit:image', 'poll:image', 'download', 'submit:image', 'poll:image', 'download',
       'submit:video', 'poll:video', 'download', 'submit:glb', 'poll:glb', 'download',
       'cli:check', 'cli:login', 'cli:check', 'cli:check', 'cli:image', 'download', 'download', 'cli:video', 'download',
+    ]);
+
+    // The U1 sequence is independent: exactly one integration check and one of each job.
+    const sequenceDir = await mkdtemp(join(output, 'sequence-'));
+    const sequence = fixture(seed, false, sequenceDir);
+    const connected = await sequence.auth.connectApiKey(sequence.key);
+    check('U1.1 Credential integration check',
+      { connected, calls: [...sequence.calls], slots: [...sequence.keys.entries()] },
+      { connected: { ok: true }, calls: ['check'], slots: [['higgsfield/api-key', sequence.key]] });
+    const sequenceJobs = [
+      { part: 'U1.2 Fake image job', kind: 'image', bytes: png, run: () => sequence.client.generateImage({ prompt: 'Wall panel', size: '1k' }) },
+      { part: 'U1.3 Fake video job', kind: 'video', bytes: mp4, run: () => sequence.client.imageToVideo({ image: sequence.image, prompt: 'Tour the booth', seconds: 10 }) },
+      { part: 'U1.4 Fake 3D job', kind: 'glb', bytes: glb, run: () => sequence.client.imageTo3d({ image: sequence.image }) },
+    ];
+    for (const item of sequenceJobs) {
+      const start = sequence.calls.length;
+      const result = await item.run();
+      const data = result.ok ? await readFile(result.file).catch(() => Buffer.alloc(0)) : Buffer.alloc(0);
+      check(item.part, { calls: sequence.calls.slice(start), saved: data.equals(item.bytes) },
+        { calls: [`submit:${item.kind}`, `poll:${item.kind}`, 'download'], saved: true });
+    }
+    check('U1.5 Fake receives operations in order', sequence.calls, [
+      'check', 'submit:image', 'poll:image', 'download', 'submit:video', 'poll:video', 'download',
+      'submit:glb', 'poll:glb', 'download',
     ]);
   } finally {
     await rm(output, { recursive: true, force: true });
@@ -178,13 +257,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   id: scene.id,
   title: scene.title,
   async run(ctx) {
-    const failures: string[] = [];
-    await exercise(ctx.seed, scene.edges, (name, actual, expected) => {
-      ctx.recorder.event('desktop.check', { name, actual, expected });
-      if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-        failures.push(`${name}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
-      }
+    const table: { part: string; event: unknown; expect: unknown }[] = [];
+    await exercise(ctx.seed, scene.edges, (part, event, expect) => {
+      table.push({ part, event, expect });
     });
-    return failures.length ? { ok: false, diff: failures.join('\n') } : { ok: true };
+    const failures: string[] = [];
+    for (const { part, event, expect } of table) {
+      ctx.recorder.event('desktop.check', { name: part, actual: event, expected: expect });
+      if (JSON.stringify(event) !== JSON.stringify(expect)) {
+        failures.push(`${part}: expected ${JSON.stringify(expect)}, observed ${JSON.stringify(event)}`);
+      }
+    }
+    return failures.length ? { ok: false, diff: failures.join('\u2028') } : { ok: true };
   },
 }));

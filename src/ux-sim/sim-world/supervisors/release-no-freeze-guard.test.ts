@@ -40,7 +40,8 @@ test('RELEASE-NO-FREEZE-GUARD-7 rejects landing and rail under their persisted f
   try {
     const stateRoot = join(runDir, '.universe', scenario);
     const now = new Date('2026-12-01T05:00:00Z');
-    enableLandingFreeze({ reason: 'Negative control for landing admission', by: 'simulation' }, stateRoot, now);
+    // Landing admission reads the wall clock, unlike the incident's injected simulation clock.
+    enableLandingFreeze({ reason: 'Negative control for landing admission', by: 'simulation' }, stateRoot);
     const policy = loadIncidentModePolicy(defaultIncidentModePolicyPath(join(import.meta.dir, '../../../..')));
     openIncident({
       stateRoot,

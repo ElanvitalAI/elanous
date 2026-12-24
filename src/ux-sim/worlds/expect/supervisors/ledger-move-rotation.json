@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LEDGER-MOVE-ROTATION": {
+      "expect": "green",
+      "reason": "Concurrent dated rotation preserves lines and production history readers see archives.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

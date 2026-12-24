@@ -11,25 +11,39 @@
  * is in the turn's live pool; otherwise nothing is forced and the ordinary pool is untouched.
  */
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
+import { scheduleAskInChat, scheduleLineWords } from '../../domains/schedule-line.js';
 import { APP_BUILD_PLUGIN_ID, APP_BUILD_TOOL_NAME, classifyAppBuildIntent } from './app-build-autofill.js';
 
 /** force = expose and make it the named first tool · expose = only put it in the pool (model still decides). */
 export type TurnRoutePinMode = 'force' | 'expose';
 
+/** The person's line before this one and the answer to it, for a line that only goes on with them («응», «9시»). */
+export interface TurnBefore { asked?: string; answered?: string }
+
 export interface TurnRoutePin {
-  pluginId: string;
+  /** Absent = a core tool, not a plugin's. */
+  pluginId?: string;
   toolName: string;
   /** Observation label for the pinned route. */
   reason: string;
   /** undefined = this pin does not apply to the line. */
-  mode(line: string): TurnRoutePinMode | undefined;
+  mode(line: string, before?: TurnBefore): TurnRoutePinMode | undefined;
+  /** An exposed pin is not a research question either: the turn stays an ordinary one. */
+  staysOrdinary?: boolean;
+  /** Only for a line a person typed: the text of an Automation that runs by itself may name its own time. */
+  personOnly?: boolean;
+  /** One line for the model on this turn. */
+  note?(mode: TurnRoutePinMode): string;
 }
 
 export interface TurnRoutePinDecision {
   tool: LLMToolSpec;
-  pluginId: string;
+  pluginId?: string;
   reason: string;
   mode: TurnRoutePinMode;
+  /** The research route is skipped: the pin is forced, or it asked for an ordinary turn. */
+  skipsResearch: boolean;
+  note?: string;
 }
 
 /** Explicit opt-outs win over the creation cue («앱 만들지 말고 …», «don't build an app»). */
@@ -60,6 +74,12 @@ export function appBuildRouteMode(line: string): TurnRoutePinMode | undefined {
 
 export const TURN_ROUTE_PINS: readonly TurnRoutePin[] = [
   { pluginId: APP_BUILD_PLUGIN_ID, toolName: APP_BUILD_TOOL_NAME, reason: 'app-build-intent', mode: appBuildRouteMode },
+  // CHAT-SCHEDULE-LINE-ROAD — «매주 월요일 9시에 …» was answered as web research, without the schedule tool.
+  {
+    toolName: 'propose_schedule', reason: 'schedule-ask', staysOrdinary: true, personOnly: true,
+    mode: (line, before) => { const ask = scheduleAskInChat(line, before); return ask === 'set' ? 'force' : ask === 'when' ? 'expose' : undefined; },
+    note: (mode) => (mode === 'force' ? scheduleLineWords().propose : scheduleLineWords().ask_when),
+  },
 ];
 
 /** Tokens shaped like a work-cell id. Only a candidate: whether it IS a cell is the ledger's answer (`registeredCellIds`). */
@@ -84,6 +104,9 @@ export interface TurnRoutePinContext {
   seat?: string | null;
   /** Cell-ledger membership for id-shaped tokens (DIR-ROUTE-PIN-COORD). Omitted = no stripping (old behaviour). */
   registeredCellIds?: (ids: readonly string[]) => ReadonlySet<string> | null;
+  before?: TurnBefore;
+  /** The turn was started by a schedule or another program, not by a person. */
+  machine?: boolean;
 }
 
 /** First matching pin whose exact plugin route tool is in `tools`; undefined leaves the turn unchanged. */
@@ -99,10 +122,15 @@ export function resolveTurnRoutePin(
   if (!line) return undefined;
   const seatTurn = !!context.seat?.trim();
   for (const pin of pins) {
+    if (pin.personOnly && context.machine) continue;
     const tool = tools.find((candidate) => candidate.name === pin.toolName && candidate.pluginId === pin.pluginId);
-    const verdict = tool ? pin.mode(line) : undefined;
+    const verdict = tool ? pin.mode(line, context.before) : undefined;
     const mode = verdict === 'force' && seatTurn ? 'expose' : verdict;
-    if (tool && mode) return { tool, pluginId: pin.pluginId, reason: pin.reason, mode };
+    if (tool && mode) {
+      // a seat's line carries org text: its pin only offers the tool, so it says nothing to the model and skips nothing
+      const note = seatTurn ? undefined : pin.note?.(mode);
+      return { tool, ...(pin.pluginId ? { pluginId: pin.pluginId } : {}), reason: pin.reason, mode, skipsResearch: mode === 'force' || (!seatTurn && pin.staysOrdinary === true), ...(note ? { note } : {}) };
+    }
   }
   return undefined;
 }

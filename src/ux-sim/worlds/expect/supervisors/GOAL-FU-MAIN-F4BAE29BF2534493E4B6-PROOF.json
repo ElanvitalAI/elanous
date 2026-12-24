@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-F4BAE29BF2534493E4B6-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 FU-MAIN-F4BAE29BF2534493E4B6",
+      "reason": "Both named deterministic regressions run green; the conductor re-places an aborted recovery and harvests a simulated open PR."
+    }
+  }
+}

@@ -6,4 +6,5 @@ candidates_max: 5       # landings asked per red test, the newest before it firs
 repair_wait_min: 20     # a repair goal has this long to be green before the revert
 revert_max: 2           # more reverts than this among the last `revert_of` system landings: the system's share goes to 0
 revert_of: 20
+after_landing_min: 60   # READS-AFTER-LANDING: the tests that reach a landed PR run once on its merged commit, asked for within every_sec; older landings are not
 ledger_tail_mb: 24      # the end of the train ledger that holds the last landings

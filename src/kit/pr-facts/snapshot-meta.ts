@@ -17,16 +17,24 @@ export function preserveSnapshotMeta(stateRoot: string, rows: readonly OpenPrRec
     (p.changedFiles === undefined || p.changedFiles === p.files.length));
   if (!valid.length) return;
   const dir = butlerHome(stateRoot), file = join(dir, 'pr-meta.json');
-  fileDeskStore(deskRoot(stateRoot)).withLock('sign-cache', () => {
-    const cache = readMeta(file); let dirty = false;
-    const next = { ...cache };
+  const renew = (cache: ReturnType<typeof readMeta>) => {
+    let dirty = false; const next = { ...cache };
     for (const p of valid) {
       const old = cache[String(p.number)];
+      // The open list is older than the read of the landed PR. An open PR's text is still taken at every pass.
+      if (old?.state === 'MERGED') continue;
       const row = { ...(old?.head === p.headRefOid ? old : {}), head: p.headRefOid, files: p.files.map(f => f.path),
         title: p.title!, body: p.body!, headRef: p.headRefName!, labels: p.labels!.map(l => l.name),
         ...(p.baseRefName ? { baseRef: p.baseRefName } : {}), snapshot: true as const };
       if (JSON.stringify(row) !== JSON.stringify(old)) { next[String(p.number)] = row; dirty = true; }
     }
-    if (dirty) { mkdirSync(dir, { recursive: true }); writeTickRecord(file, next); }
-  });
+    return dirty ? next : null;
+  };
+  // Every reader of the open list comes here, and only a copy is kept. Each one waited for the lock, and on 12-24 11:13 the landing train stood 20 s
+  // for it twice in one read of five PRs. With nothing new there is no lock; with a busy lock the next reader brings the same rows.
+  if (!renew(readMeta(file))) return;
+  fileDeskStore(deskRoot(stateRoot)).withLock('sign-cache', () => {
+    const next = renew(readMeta(file));
+    if (next) { mkdirSync(dir, { recursive: true }); writeTickRecord(file, next); }
+  }, 40);   // not-policy: about 0.2 s; the next reader brings the same rows
 }

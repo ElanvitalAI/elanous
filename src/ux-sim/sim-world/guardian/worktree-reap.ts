@@ -221,6 +221,35 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return fail('unknown-cwds-not-fail-closed', JSON.stringify(unknownCwds));
       }
 
+      // 1b) A busy machine: nothing is judged or removed, and the row says why. Load that climbs during the pass stops it after the tree in hand.
+      const limit = wtPolicy.load1Max;
+      if (!limit) return fail('no-load-limit-in-policy', JSON.stringify(wtPolicy));
+      const at = { repoGit: fx.repoGit, originMain: wtPolicy.originMain, stateRoot: fx.stateRoot, policy: wtPolicy, apply: true, nowMs, mergedHeads, cwds: () => [`${fx.liveProc}/subdir`] };
+      const busy = reclaimWorktrees({ ...at, load1: () => limit, removeWorktree: () => { throw new Error('a busy machine removed a tree'); } });
+      if (busy.judged !== 0 || busy.removed.length !== 0 || busy.kept[`load ${limit} or more`] !== busy.total) return fail('busy-machine-worked', JSON.stringify(busy));
+      const loads = [limit - 1, limit - 1, limit + 5];
+      const climbing = reclaimWorktrees({ ...at, load1: () => loads.shift() ?? limit, removeWorktree: () => true });
+      if (climbing.removed.length !== 1 || !(climbing.kept[`load ${limit} or more`]! > 0) || !climbing.next) return fail('climbing-load-did-not-stop', JSON.stringify(climbing));
+      const climbedFirst = [limit - 1, limit];
+      const none = reclaimWorktrees({ ...at, load1: () => climbedFirst.shift() ?? limit, removeWorktree: () => true });
+      if (none.removed.length !== 0) return fail('removed-after-load-climbed', JSON.stringify(none));
+
+      // 1c) A pass with time for two trees: each pass begins where the last one stopped, so every tree gets its turn.
+      const sec = wtPolicy.maxRunSec;
+      if (!sec) return fail('no-time-limit-in-policy', JSON.stringify(wtPolicy));
+      rmSync(worktreeReclaimLedger(fx.stateRoot), { force: true });
+      const removedInTurn = new Set<string>(); let judgedInTurn = 0;
+      for (let pass = 0; pass < 8; pass++) {
+        let reads = 0;
+        if (pass === 3) reclaimWorktrees({ ...at, load1: () => limit }); // a busy turn in between does not lose the place
+        const part = reclaimWorktrees({ ...at, load1: () => 0, clock: () => (reads++ > 2 ? sec * 1000 : 0), removeWorktree: (_repo, path) => { removedInTurn.add(path); return true; } });
+        judgedInTurn += part.judged;
+        if (part.judged > 2 || !part.next || !(part.kept['no time left in this pass']! > 0)) return fail('pass-ran-past-its-time', JSON.stringify(part));
+      }
+      if (removedInTurn.size !== 3) return fail('later-trees-never-had-a-turn', JSON.stringify({ judgedInTurn, removed: [...removedInTurn] }));
+      rmSync(worktreeReclaimLedger(fx.stateRoot), { force: true });
+      reclaimWorktrees({ ...at, load1: () => 0, cwds: () => null }); // the row the count below expects
+
       // 2) Over-threshold world row offers worktree-reclaim hq
       const hotWorld = worldRows(calmWorld(nowMs, wtPolicy.countMax + 25), policy);
       if (!hotWorld.choices.some(c => c.action === 'worktree-reclaim' && c.target === 'hq')) {

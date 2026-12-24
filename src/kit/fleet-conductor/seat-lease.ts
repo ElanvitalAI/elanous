@@ -12,12 +12,12 @@ import { atTurn, event, heldHosts, hostBatchRoom, hostTier, lightBatchRoom, read
 
 export interface LentSeat {
   readonly seat: string; readonly host: string; readonly residence: string; readonly captain: string; readonly batch: string;
-  readonly places: number; readonly epoch: number; readonly at: string;
+  readonly places: number; readonly epoch: number; readonly at: string; readonly reason?: 'next captain over its share' | 'check over its share'; readonly check?: true;
   /** the captain may use it until then */ until: number; /** the end of the whole chunk: no renewal goes past it */ readonly end: number;
 }
 /** What the captain reads. It names no server: HQ carries the work and asks `seatHost`. */
 export interface SeatRow { readonly seat: string; readonly residence: string; readonly kinds: readonly ['subagent']; readonly places: number; readonly until: number; readonly epoch: number }
-export interface SeatWant { readonly batch: string; /** bodies at the same time */ readonly want: number; /** end of the chunk, ms */ readonly until: number; /** residences this captain gave up on */ readonly without?: readonly string[] }
+export interface SeatWant { readonly batch: string; /** bodies at the same time */ readonly want: number; /** end of the chunk, ms */ readonly until: number; /** residences this captain gave up on */ readonly without?: readonly string[]; /** a replacement captain: one place even when its share is used up, as many as its share leaves otherwise */ readonly nextCaptain?: true; readonly check?: true }
 export interface SeatsGiven { readonly seats: readonly SeatRow[]; /** why there are fewer than wanted */ readonly short?: string }
 
 export const residenceOf = (host: string): string => `r-${createHash('sha256').update(host.toLowerCase()).digest('hex').slice(0, 10)}`;
@@ -41,6 +41,7 @@ export function lendOnLedger(d: ConductorDeps, l: Ledger, captain: string, ask: 
   if (!/^[\w-]{1,80}$/u.test(captain) || !/^[\w-]{1,80}$/u.test(ask.batch)) throw new Error('a captain and a batch need plain names');
   if (!Number.isSafeInteger(ask.want) || ask.want <= 0) return { seats: [], short: 'no seat was asked for' };
   if (!(until > now)) return { seats: [], short: 'the chunk is over' };
+  if (ask.check && lentRows(l).some(s => s.captain === captain && s.check)) return { seats: [], short: 'the captain already has a check seat' };
   const held = heldHosts(d, l), mine = new Set(lentRows(l).filter(s => s.captain === captain).map(s => s.residence)), without = new Set(ask.without ?? []);
   let free = 0, unfit = 0;
   const offers = d.ports.hosts(d.policy.placement.purpose).flatMap(host => {
@@ -50,22 +51,23 @@ export function lendOnLedger(d: ConductorDeps, l: Ledger, captain: string, ask: 
     // A place without a brain is no seat.
     let brain = false; try { brain = !d.ports.accountPin(host).wait; } catch { /* not known = no */ }
     if (!brain) unfit++;
-    return room > 0 && brain && !mine.has(residenceOf(host)) && !without.has(residenceOf(host)) ? [{ host, room, tier: hostTier(d, host) }] : [];
+    return room > 0 && brain && (ask.nextCaptain || ask.check || !mine.has(residenceOf(host))) && !without.has(residenceOf(host)) ? [{ host, room, tier: hostTier(d, host) }] : [];
   }).sort((a, b) => a.tier - b.tier || b.room - a.room || a.host.localeCompare(b.host));
   // Shares of all light seats: the free ones and the ones that are out.
   const all = free + lentPlaces(l), own = Math.floor(all * p.captainShare) - lentPlaces(l, captain), every = Math.floor(all * p.allShare) - lentPlaces(l);
-  let left = Math.min(ask.want, Math.max(0, own), Math.max(0, every));
-  const cut = left < ask.want ? (own <= every ? `one captain has at most ${p.captainShare} of all ${all} seats` : `the captains have at most ${p.allShare} of all ${all} seats`) : undefined;
+  const allowance = ask.nextCaptain || ask.check ? Math.max(1, own) : own;
+  let left = Math.min(ask.want, ask.check ? 1 : ask.want, Math.max(0, allowance), Math.max(0, every));
+  const cut = left < ask.want ? (allowance <= every ? `one captain has at most ${p.captainShare} of all ${all} seats` : `the captains have at most ${p.allShare} of all ${all} seats`) : undefined;
   const seats: LentSeat[] = [];
   for (const o of offers) {
     if (left <= 0) break;
     const places = Math.min(o.room, left, p.residencePlaces), epoch = (l.lentEpoch = (l.lentEpoch ?? 0) + 1);
-    const s: LentSeat = { seat: `s${epoch}`, host: o.host, residence: residenceOf(o.host), captain, batch: ask.batch, places, epoch, at: d.now.toISOString(), until, end: ask.until };
+    const s: LentSeat = { seat: `s${epoch}`, host: o.host, residence: residenceOf(o.host), captain, batch: ask.batch, places, epoch, at: d.now.toISOString(), until, end: ask.until, ...(ask.check ? { check: true as const } : {}), ...(own <= 0 && ask.check ? { reason: 'check over its share' as const } : ask.nextCaptain && own <= 0 ? { reason: 'next captain over its share' as const } : {}) };
     (l.lent ??= {})[s.seat] = s; seats.push(s); left -= places;
   }
   const given = seats.reduce((n, s) => n + s.places, 0);
   event(d, { kind: 'seats-lent', captain, batch: ask.batch, asked: ask.want, given, on: seats.map(s => [s.host, s.places]), all, free });
-  return { seats: seats.map(rowOf), ...(given < ask.want ? { short: left > 0 ? `no more residence with room, tools and a brain (${unfit} without a brain)` : cut ?? 'no more seats' } : {}) };
+  return { seats: seats.map(rowOf), ...(given < ask.want ? { short: free === 0 || left > 0 ? `no more residence with room, tools and a brain (${unfit} without a brain)` : cut ?? 'no more seats' } : {}) };
 }
 /** The captain is alive. Every row it may still use goes on; a residence that leaves or stands on hold is not in the answer any more. */
 export function renewOnLedger(d: ConductorDeps, l: Ledger, captain: string, batch: string): SeatRow[] {

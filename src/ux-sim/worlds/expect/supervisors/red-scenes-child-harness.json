@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RED-SCENES-CHILD-HARNESS": {
+      "expect": "green",
+      "greenSince": "RED-SCENES-CHILD-HARNESS partial refusal evidence",
+      "reason": "Incomplete children retain their folders and the fleet rejects invalid models without starting a process. Tree and remaining scene conditions remain unproven."
+    }
+  }
+}

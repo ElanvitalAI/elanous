@@ -169,7 +169,13 @@ export function runHostKillerPatrol(p: HostKillerPorts): HostKillerResult {
   const at = p.now.toISOString();
   for (const k of decision.plans) {
     const killed = res.killed.includes(k.pid);
-    const id = `host:${p.host}:${k.pid}:${k.startedAt}`;
+    const prefix = `host:${p.host}:${k.pid}:`;
+    // ps etime is truncated to seconds, so two estimates for one lifetime can differ by almost a second.
+    const previous = cases.find(c => {
+      if (c.state === 'resolved' || !c.id.startsWith(prefix) || !(Math.abs(Date.parse(c.id.slice(prefix.length)) - Date.parse(k.startedAt)) < 1_000)) return false;
+      try { return JSON.parse(String(c.meta.preSnapshot)).command === k.command.slice(0, 200); } catch { return false; }
+    });
+    const id = previous?.id ?? `${prefix}${k.startedAt}`;
     if (killed) p.audit?.({ at, host: p.host, pid: k.pid, why: `t-killer ${k.signature.cause}`, command: k.command.slice(0, 120), by: p.by });
     const meta: CaseTreatmentEvent & Record<string, unknown> = {
       signature: k.signature, treatment: { action: k.treatment.action, target: k.treatment.target, undo: k.treatment.undo },

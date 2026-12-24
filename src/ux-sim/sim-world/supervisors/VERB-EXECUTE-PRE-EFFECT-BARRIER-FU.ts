@@ -26,7 +26,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         VALUES (?, ?, 'synthetic', 'retired', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
         [graphId, JSON.stringify({ graphId, file: 'synthetic.yaml' })]);
       // Use the registry operation in-process so host CLI startup time cannot mask the crash.
-      const handler = createTaExecuteHandler({ executors: {
+      const live = createTaExecuteHandler({ executors: {
         'trigger.revive': ({ beforeEffect, undo }) => {
           assert.ok(beforeEffect);
           beforeEffect({ result: { executed: 'unknown', graphId }, undo, evidence: { graphId } });
@@ -34,6 +34,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           return { ok: result.changed, result, evidence: { stage: result.stage } };
         },
       } });
+      // The changed text stands in for a graph of ours; the door itself is measured in graph/UNTRUSTED-GRAPH-CANNOT-EXECUTE.
+      const handler: typeof live = context => live({ ...context, ourRun: true });
       await assert.rejects(runGraph(graph, { ...common, graphSource, runId,
         input: { ask: 'trigger.revive', context: { params: { graphId }, undo: { retire: graphId } }, prior: {} },
         deps: { root, inProcessHandlers: { 'ta-execute': handler }, beforePersist(state) {

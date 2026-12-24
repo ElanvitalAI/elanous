@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-50067-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-24 LAND-REPAIR-50067-REST-REMAINING-REST-REMAINING",
+      "reason": "The prior scene passes and a changed duplicate with a different module gets a stable rename verdict."
+    }
+  }
+}

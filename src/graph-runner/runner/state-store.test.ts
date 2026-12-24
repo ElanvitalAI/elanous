@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { forkGraphRun, manageGraphRun } from '../runner.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GraphRunState } from '../runner-types.js';
@@ -28,6 +29,27 @@ function makeState(root: string, graphId: string, runId: string, startedAt: stri
     statePath: graphRunPath(graphId, runId, root),
   };
 }
+
+test('persist, fork, stop and destroy each move the containing folder mtime', () => {
+  const root = mkdtempSync(join(tmpdir(), 'run-writer-mtime-'));
+  try {
+    const state = { ...makeState(root, 'demo', 'original', '2026-01-01T00:00:00.000Z'), pid: 0 };
+    const dir = join(root, 'graph-runs', 'demo');
+    persistGraphRun(state);
+    const changed = (write: () => void) => {
+      utimesSync(dir, 1, 1);
+      const before = statSync(dir).mtimeMs;
+      write();
+      expect(statSync(dir).mtimeMs).toBeGreaterThan(before);
+    };
+    changed(() => persistGraphRun(state));
+    changed(() => manageGraphRun('demo', 'original', 'stop', root));
+    const failed = { ...state, status: 'failed' as const, input: { commit: 'a'.repeat(40) } };
+    persistGraphRun(failed);
+    changed(() => forkGraphRun('demo', 'original', 'fork', 'b'.repeat(40), { root, isAncestor: () => true }));
+    changed(() => manageGraphRun('demo', 'fork', 'destroy', root));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 describe('RUNNER-SPLIT-STATE-STORE (src/graph-runner/runner/state-store.ts)', () => {
   test('safeSegment rejects traversal and empty values while accepting valid identifiers', () => {
@@ -73,4 +95,40 @@ describe('RUNNER-SPLIT-STATE-STORE (src/graph-runner/runner/state-store.ts)', ()
     expect(isDecisionClaim({ nodeId: 'hitl', decision: 'approved', decidedAt: '2026-12-01T10:00:00.000Z' })).toBe(true);
     expect(isDecisionClaim({ graphId: 'demo', runId: 'r1', nodeId: 'hitl', decision: 'approved', decidedAt: '2026-12-01T10:00:00.000Z' })).toBe(false);
   });
+
+  // WIN-GRAPH-RUN-LOCK-NO-RIGHT: 12-24, a Windows person without the right to make links got EPERM at every graph check.
+  const windowsWithoutTheRight = {
+    platform: 'win32',
+    symlink(target: string, path: string, type: 'dir' | 'junction') {
+      if (type !== 'junction') throw Object.assign(new Error(`EPERM: operation not permitted, symlink '${target}' -> '${path}'`), { code: 'EPERM' });
+      symlinkSync(target, path, 'junction');
+    },
+  };
+
+  test('on Windows the lock needs no right to make links, and leaves nothing behind', () => {
+    const root = mkdtempSync(join(tmpdir(), 'run-lock-win-'));
+    try {
+      const file = join(root, 'run.json');
+      expect(withRunWriteLock(file, () => existsSync(`${file}.write.lock`), windowsWithoutTheRight)).toBe(true);
+      expect(readdirSync(root)).toEqual([]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('on Windows a lock is taken from a process that is gone, never from one that runs', () => {
+    const root = mkdtempSync(join(tmpdir(), 'run-lock-win-owner-'));
+    try {
+      const file = join(root, 'run.json');
+      const hold = (pid: number) => {
+        const staged = `${file}.write.lock.${pid}.staged`;
+        mkdirSync(staged);
+        // a start time that fits no process: without `ps` it must not be read as «gone»
+        writeFileSync(join(staged, 'owner.json'), JSON.stringify({ pid, started: 1 }));
+        symlinkSync(staged, `${file}.write.lock`, 'junction');
+      };
+      hold(2 ** 30);
+      expect(withRunWriteLock(file, () => 'ok', windowsWithoutTheRight)).toBe('ok');
+      hold(process.pid);
+      expect(() => withRunWriteLock(file, () => 'stolen', windowsWithoutTheRight)).toThrow(/write lock is held/);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 15_000);
 });

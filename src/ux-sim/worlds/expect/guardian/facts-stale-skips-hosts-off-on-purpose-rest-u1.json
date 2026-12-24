@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/FACTS-STALE-SKIPS-HOSTS-OFF-ON-PURPOSE-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-24 FACTS-STALE-SKIPS-HOSTS-OFF-ON-PURPOSE-REST-U1",
+      "reason": "A synthetic ledger incident excludes standby from stale scanning while refreshing a stale live host."
+    }
+  }
+}

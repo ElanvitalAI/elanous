@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-481421": {
+      "expect": "green",
+      "reason": "Partial evidence: TC mail intake preserves and files the synthetic incident request once; it does not validate incident resolution.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

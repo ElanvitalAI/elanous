@@ -12,7 +12,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, join, resolve } from 'node:path';
-import { parse, stringify } from 'yaml';
+import { stringify } from 'yaml';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import type { ElanDecision, ElanDecisionInput } from '../elan-resident/decide.js';
 
 import { artifactFact, artifactIdPattern, type ArtifactEnvelope } from './artifact.js';
@@ -104,7 +105,7 @@ export function parseAggregateSpec(raw: unknown, policies: Record<string, unknow
   if (!Number.isInteger(maxReassign)) errors.push('aggregate.conflict.max_reassign: expected integer');
   return { spec: errors.length ? null : { package: { id: packageId, title, parts }, checks, conflict: { site, maxReassign, ...(c.repair_owner === true ? { repairOwner: true } : {}) } }, errors };
 }
-const frame = () => parse(readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/_organs/aggregate-frame.yaml'), 'utf8'));
+const frame = () => readGraphFile(resolve(import.meta.dir, '../../../graphs/loop-agents/_organs/aggregate-frame.yaml'));
 export function compileAggregateGraph(spec: AggregateSpec): string {
   const f = frame(); const nodes: any[] = [ { node_id: f.aggregate.node, kind: 'agent', recipe: f.aggregate.recipe, max_visits: 1 } ];
   const edges: any[] = [{ from: f.aggregate.node, on: 'outcome', map: { ok: spec.checks.length ? `${f.check.prefix}${spec.checks[0]!.id}` : 'package-ok', missing: 'missing' } }];

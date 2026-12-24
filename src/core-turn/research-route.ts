@@ -57,7 +57,9 @@ export type ResearchRouteDecision = {
 export type ResearchRouteReason =
   | 'local-only' | 'answerable-without-web' | 'fresh-facts' | 'citations' | 'not-local'
   | 'route-missing' | 'local-only-missing' | 'plan-failed' | 'budget'
-  | ObviousLocalCommand | 'route-pin-forced';
+  | ObviousLocalCommand | 'route-pin-forced'
+  /** Research found nothing to cite, and the person's line names the page to read. */
+  | 'named-page';
 
 /** Keep only well-typed fields; anything else is treated as absent (→ ENTER). */
 export function parseResearchRouteFields(value: unknown): ResearchRouteFields | undefined {
@@ -284,7 +286,7 @@ function pickLoggedRouteFields(fields: ResearchRouteFields | undefined): LoggedR
 /** True when an unconfirmed turn fell back to the ordinary turn because the routing verdict was uncertain
  *  (fallback skip: route-missing / plan-failed / budget / local-only-missing, or unconfirmed `not-local`). */
 export function isUncertainRouteSkip(route: ResearchRouteDecision | undefined): boolean {
-  return Boolean(route && route.decision === 'skipped' && (route.by === 'fallback' || route.reason === 'not-local'));
+  return Boolean(route && route.decision === 'skipped' && route.reason !== 'named-page' && (route.by === 'fallback' || route.reason === 'not-local'));
 }
 
 /** `research.route` ⊕ `route.decided` on every eligible turn — records the structured verdict and boolean field values in logs.db. */

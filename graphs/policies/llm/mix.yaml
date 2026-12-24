@@ -180,8 +180,13 @@ hq_relay:
   full_retry_sec: 10               # every brain full: the capsule is told so at once and asks again after this long
   # A body in the middle of its work waits this long for a seat before it gives its work back (12-24: 263 refusals in six minutes ended bodies after 60 s).
   body_full_wait_sec: 900
+  body_cut_retries: 3              # whole answers re-asked after a cut; immediate refusals do not count
   turn_timeout_sec: 900
   tool_result_wait_sec: 300
+  # A body whose tool runs longer than this lends its seat (12-24: 32 of 32 seats taken, 13 with an answer flowing) and gets one back before any
+  # new body. Only a brain that keeps no process on HQ between answers lends, and at most this many conversations at once, so new bodies do not starve.
+  tool_seat_keep_sec: 60
+  tool_seat_lent_max: 16
   cooldown_sec: 300
   per_capsule_max: 1
   # A relayed conversation takes the codex account with the most left and keeps it to its end. At its line (accounts.yaml) an account gets no

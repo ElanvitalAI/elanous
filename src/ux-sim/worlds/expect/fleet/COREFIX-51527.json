@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/COREFIX-51527": {
+      "expect": "green",
+      "greenSince": "BODY-WRAP-EVIDENCE",
+      "reason": "Ordinary instructions and contract headings do not replace evidence before placement."
+    }
+  }
+}

@@ -83,6 +83,13 @@ test('a line over its target goes to the door owner once, then one step up while
   expect(mail.map(m => m[m.indexOf('--to') + 1])).toEqual(['GATE-DESK', 'TC']);
 });
 
+test('historical prefixed shadow verdicts are hand-line waits, not other holds', () => {
+  write('train', { at: at(3), event: 'train.parked', pr: 42, head: head(42), why: 'hold: shadow: the hand line lands this PR (system share 50%)' });
+  const row = audit();
+  expect(row.top).toEqual([]);
+  expect(lines(row)).toEqual([['hand-line', 'TRAIN-MANAGER', 1, 42, 3, 0]]);
+});
+
 test('a PR that landed, or a new head, starts no old wait', () => {
   write('train', queued(1, 50), queued(2, 50), queued(3, 90), { at: at(8), event: 'train.landed', pr: 1 }, { ...queued(2, 6), head: head(99) });
   expect(lines(audit())).toEqual([['gate-check-queue', 'GATE-DESK', 1, 2, 6, 0]]);

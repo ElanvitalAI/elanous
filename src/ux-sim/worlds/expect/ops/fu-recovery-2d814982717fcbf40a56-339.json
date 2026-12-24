@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-2D814982717FCBF40A56-339": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Repair refusal records the Git diagnostic."
+    }
+  }
+}

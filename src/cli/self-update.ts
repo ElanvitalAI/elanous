@@ -1,11 +1,14 @@
 import { directoryLease } from '../version/directory-lease.js';
+import { holdService } from '../process/service-hold.js';
+import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { installedCopy, ownBunToMoveTo } from '../nexus/install/own-bun.js';
+import { compiledCliPolicy } from '../version/compiled-cli-build.js';
 import { writePs1File } from '../platform/win-ps1-write.js';
 import { expandShimBun } from '../platform/win-shim-bun.js';
-import { mkdtempSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, readlinkSync, readdirSync, rmdirSync, statSync, rmSync, symlinkSync, renameSync, unlinkSync, writeFileSync, lstatSync } from 'node:fs';
+import { statfsSync, mkdtempSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, readlinkSync, readdirSync, rmdirSync, statSync, rmSync, symlinkSync, renameSync, unlinkSync, writeFileSync, lstatSync } from 'node:fs';
 import { resolve, join, basename, dirname, sep, win32 } from 'node:path';
 import { homedir, platform, tmpdir, userInfo } from 'node:os';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type SpawnSyncOptions } from 'node:child_process';
 import { parse as parseYaml } from 'yaml';
 import { decideRestartNeeded, type RestartNeededResult } from './nexus-restart-needed.js';
 import { debug } from '../debug/log.js';
@@ -18,6 +21,8 @@ import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { planEdgeRail, type EdgeRailInput, type EdgeRailPlan } from './self-update-canary.js';
 import { moveServerBun, type ServerBunMove } from '../kit/server-bun/index.js';
+import { seenPath } from '../kit/reap/seen-path.js';
+import { opsNumber } from '../kit/ops-values/reader.js';
 import { liveRailIo, type RailSeams } from '../kit/stage-ledger/rail-live.js';
 import { probeRailBoot, type RailProbePorts } from '../kit/stage-ledger/rail-health.js';
 import { loadRunLedger } from '../self-implement/run-ledger.js';
@@ -76,6 +81,8 @@ export function registerTriggersAfterUpdate(prefix: string, runner: TriggerRegis
 }
 
 export interface SelfUpdateDeps {
+  /** Test boundary for starting the independent post-install worker. */
+  devCleanup?: (root: string, current: string, previous: string) => void;
   readinessHosts?: readonly import('../kit/resource-facts/types.js').HostFact[];
   railSeams?: RailSeams;
   railProbe?: RailProbePorts;
@@ -121,12 +128,16 @@ export interface SelfUpdateDeps {
    * 시험은 임시 루트만 넘긴다 — 실물 심링크·재시작을 만지지 않는다.
    */
   installRoot?: string;
+  /** Free GB where the versions are · null = unknown (the install goes on). */
+  freeGb?: (dir: string) => number | null;
   /** 패키지 버전(package.json). 주입하지 않으면 체크아웃 package.json. */
   packageVersion?: (checkout: string) => string;
   /** 재시작을 실제로 호출해도 되는지. NODE_ENV=test · ELANOUS_TEST_HOME 이면 기본 false. */
   allowLiveRestart?: boolean;
   /** Automatic edge-rail inputs; injected in tests, never a service registration. */
   now?: () => Date;
+  /** Test process snapshot for a simulated server whose processes are isolated from the host. */
+  devPruneProcesses?: { through: ProcessListing; list: ProcessListing; scan: ProcessScan; state: ProcessState };
   stateDir?: string;
   edgeRailConfig?: () => Pick<EdgeRailInput, 'canaryOkRuns' | 'failureMultiplier' | 'minSamples'>;
   installEdgeRail?: (options: SelfUpdateOptions, deps: SelfUpdateDeps) => Promise<SelfUpdateResult>;
@@ -134,6 +145,8 @@ export interface SelfUpdateDeps {
   restartEdgeRail?: () => Promise<boolean>;
   /** ELN-COMPILED-AT-INSTALL: compile the version just installed, in the background. Never the real machine in a test. */
   compileCli?: (installRoot: string) => void;
+  /** COMPILED-BEFORE-SWITCH: compile a version that is on disk and not yet `current`; the switch waits. Never the real machine in a test. */
+  compileAhead?: (installRoot: string, versionName: string) => void;
   /** SERVER-BUN-PIN: put the machine's pinned Bun in place before the restart. Never the real machine in a test. */
   serverBun?: (checkout: string) => ServerBunMove;
   /** RAIL-BOOT-NO-NEXUS-HOST: does this host run the nexus service the rail boot probe restarts? Injected in tests. */
@@ -341,12 +354,16 @@ async function settleDocsIndexKicks<T>(kicks: Promise<void>[], result: T): Promi
   return result;
 }
 
+/** The builder of an installed copy and the Bun its `eln` runs on, not the one this updater began under: the copy's own when it has one. */
+function compiledCliBuilder(versionDir: string): [bun: string, script: string] {
+  const copy = join(versionDir, 'node_modules/elanous'), bun = join(homedir(), '.bun/bin/bun'), installed = installedCopy(join(copy, 'bin'));
+  return [(installed && ownBunToMoveTo(installed, bun)) ?? bun, join(copy, 'src/version/compiled-cli-build.ts')];
+}
+
 function startCompiledCliBuild(installRoot: string): void {
   if (platform() === 'win32') return;
-  // The Bun the installed `eln` runs on, not the one this updater began under: the copy's own when it has one.
-  const copy = join(realpathSync(join(installRoot, 'current')), 'node_modules/elanous'), bun = join(homedir(), '.bun/bin/bun'), installed = installedCopy(join(copy, 'bin'));
-  const builder = join(copy, 'src/version/compiled-cli-build.ts');
-  const child = spawn((installed && ownBunToMoveTo(installed, bun)) ?? bun, [builder, installRoot], { detached: true, stdio: 'ignore' });
+  const [bun, builder] = compiledCliBuilder(realpathSync(join(installRoot, 'current')));
+  const child = spawn(bun, [builder, installRoot], { detached: true, stdio: 'ignore' });
   child.on('error', error => { debug.log('compiled-cli', 'not-started', { error: String(error) }); });
   child.unref();
 }
@@ -355,6 +372,24 @@ function startCompiledCliBuild(installRoot: string): void {
 function compileInstalledCli(deps: Pick<SelfUpdateDeps, 'compileCli' | 'installRoot'>): void {
   const compile = deps.compileCli ?? (liveRestartBlocked() ? undefined : startCompiledCliBuild);
   try { compile?.(deps.installRoot ?? defaultInstallRoot()); } catch (error) { debug.log('compiled-cli', 'not-started', { error: String(error) }); }
+}
+
+/** COMPILED-BEFORE-SWITCH: the old version serves while the new one is compiled. Whatever happens here the install goes on: without a file the new
+ *  version runs from source and compileInstalledCli builds it after the switch. */
+export function compileAheadCli(installRoot: string, versionName: string, test?: { bun: string; builder: string; beforeSwitchMin: number }): void {
+  if (platform() === 'win32') return;
+  const [bun, builder] = test ? [test.bun, test.builder] : compiledCliBuilder(join(installRoot, 'versions', versionName));
+  const { enabled, beforeSwitchMin: configuredMinutes } = compiledCliPolicy(join(installRoot, 'versions', versionName, 'node_modules/elanous'));
+  const beforeSwitchMin = test?.beforeSwitchMin ?? configuredMinutes;
+  if (!enabled || !beforeSwitchMin) return;
+  // No inherited pipes: descendants must not hold spawnSync open after the leader is killed.
+  // spawnSync honours `detached` (setsid), but SpawnSyncOptions does not name it.
+  const opts: SpawnSyncOptions & { detached: boolean } = { detached: true, stdio: 'ignore', timeout: beforeSwitchMin * 60_000, killSignal: 'SIGKILL' };
+  const ran = spawnSync(bun, [builder, installRoot, versionName], opts);
+  if (ran.error && (ran.error as NodeJS.ErrnoException).code === 'ETIMEDOUT' && ran.pid > 0) {
+    try { process.kill(-ran.pid, 'SIGKILL'); } catch (error) { debug.log('compiled-cli', 'before-switch-cleanup', { versionName, error: String(error) }); }
+  }
+  debug.log('compiled-cli', 'before-switch', { versionName, status: ran.status, said: String(ran.error ?? '').slice(-400) });
 }
 
 export function defaultInstallRoot(): string {
@@ -714,7 +749,7 @@ export function ensureDevInstallPwa(root: string, versionName: string, previousN
   return { kind: 'carried', from: previousName, generation: join('.pwa-generations', name) };
 }
 
-type DevInstallDeps = Pick<SelfUpdateDeps, 'installRoot' | 'packageVersion' | 'relinkCurrent'> & { writeRestoreRecord?: (path: string, data: string) => void; runInstaller?: (stage: string) => { status: number | null; stderr: string }; expectedCurrent?: string; carryPreviousPwa?: boolean; noScreen?: boolean };
+type DevInstallDeps = Pick<SelfUpdateDeps, 'installRoot' | 'packageVersion' | 'relinkCurrent' | 'compileAhead'> & { writeRestoreRecord?: (path: string, data: string) => void; runInstaller?: (stage: string) => { status: number | null; stderr: string }; expectedCurrent?: string; carryPreviousPwa?: boolean; noScreen?: boolean };
 
 export function installDevBuild(_checkout: string, commit: string, deps: DevInstallDeps = {}): { versionName: string; versionDir: string; previous: string; record: InstallRecord; pwa: DevPwaOutcome } {
   const root = deps.installRoot ?? defaultInstallRoot();
@@ -815,7 +850,10 @@ function installLocked(root: string, commit: string, deps: DevInstallDeps, recei
   // ps1-encoding: not-ps1 version install JSON
   writeFileSync(join(root, versionDir, 'install.json'), `${JSON.stringify(record, null, 2)}\n`);
   writeFileSync(receipt, JSON.stringify(record, null, 2) + '\n');
-  if (staged) relinkInstallCurrent(root, versionName);
+  if (staged) {
+    try { deps.compileAhead?.(root, versionName); } catch (error) { debug.log('compiled-cli', 'before-switch-failed', { versionName, error: String(error) }); }
+    relinkInstallCurrent(root, versionName);
+  }
   renameSync(receipt, join(root, 'install.json'));
   return { versionName, versionDir, previous, record, pwa };
 }
@@ -995,6 +1033,9 @@ export function assessRailSafe(input: AssessRailSafeInput): {
   return { wouldBlock: reasons.length > 0, reasons, heldVersions, releaseRunActive };
 }
 
+/** A version folder on its way out has this name, so a deletion that is cut off never leaves half a version. */
+export const DELETING = '.deleting-';
+
 /**
  * 야간 자동 설치는 하룻밤에 한 판(약 641MB · 2026-09-24 실측)을 쌓는다. 설치기는 옛 판을 안 지운다.
  * 남기는 것: `current` 가 가리키는 판 · 지금 데몬이 도는 판(판정의 `from` sha) · 최근 `keep` 판(롤백용).
@@ -1006,6 +1047,7 @@ export function planVersionPrune(
   daemonSha: string,
   keep: number,
 ): VersionPruneOutcome {
+  entries = entries.filter((e) => !e.name.startsWith(DELETING)); // `.retired-*` copies of the installer still go here
   const all = entries.map((e) => e.name);
   if (keep <= 0) return { removed: [], kept: all, skipped: 'keep<=0' };
   const sha = daemonSha.replace(/-dirty$/, '').trim().toLowerCase();
@@ -1025,7 +1067,7 @@ export function planVersionPrune(
 function isInsideVersion(path: string, version: string): boolean {
   const normalized = path.replace(/ \(deleted\)$/, '');
   let actual = normalized;
-  try { actual = realpathSync(normalized); } catch { /* A process can exit between observation and resolution. */ }
+  try { actual = platform() === 'win32' ? realpathSync(normalized) : seenPath(normalized); } catch { /* A process can exit between observation and resolution. */ }
   return actual === version || actual.startsWith(`${version}${sep}`)
     || normalized === version || normalized.startsWith(`${version}${sep}`);
 }
@@ -1052,8 +1094,9 @@ type ProcessScan = (pid: string) => { status: number | null; stdout: string; std
 type ProcessState = (pid: string) => { status: number | null; stdout: string; stderr: string; error?: Error };
 
 /** Inspect live cwd and executable references before deleting any candidate; an unavailable scan must not authorize deletion. */
-function pruneUnusedVersions(dir: string, outcome: VersionPruneOutcome, listProcesses: ProcessListing = () => spawnSync('ps', ['-axww', '-o', 'pid=,uid=,args='], { encoding: 'utf8', maxBuffer: SPAWN_MAX_BUFFER }), scanProcess?: ProcessScan, processState?: ProcessState): VersionPruneOutcome {
+function pruneUnusedVersions(dir: string, outcome: VersionPruneOutcome, listProcesses: ProcessListing = () => spawnSync('ps', ['-axww', '-o', 'pid=,uid=,args='], { encoding: 'utf8', maxBuffer: SPAWN_MAX_BUFFER }), scanProcess?: ProcessScan, processState?: ProcessState, most = Infinity, deadline = Infinity, stillEligible?: (name: string) => boolean, remove: (path: string) => void = path => rmSync(path, { recursive: true, force: true })): VersionPruneOutcome {
   if (!outcome.removed.length) return outcome;
+  if (Date.now() >= deadline) return { removed: [], kept: [...outcome.kept, ...outcome.removed], skipped: 'clean-up time ended' };
   const probe = scanProcess ?? ((pid: string) => spawnSync('lsof', ['-nP', '-F', 'pfn', '-p', pid], { encoding: 'utf8', maxBuffer: SPAWN_MAX_BUFFER }));
   const candidates = outcome.removed.map((name) => ({ name, path: realpathSync(join(dir, name)) }));
   const references: Array<{ path: string; kind: string; pid: string }> = [
@@ -1066,6 +1109,7 @@ function pruneUnusedVersions(dir: string, outcome: VersionPruneOutcome, listProc
   // Their argv is still readable (ps on macOS, /proc/<pid>/cmdline on Linux): an argv naming
   // a candidate folder holds it. Only processes whose argv is unreadable too are count-only.
   const uninspected = new Set<string>();
+  // Our own processes too: the program is bun, and the version is only in its arguments (a sim's old version was deleted under its process, 12-24).
   const otherArgv: Array<{ pid: string; argv: string }> = [];
   const otherUid = (pid: string, argv: string | undefined): void => {
     if (argv === undefined || !argv.trim() || /^\(.*\)$/.test(argv.trim())) uninspected.add(pid);
@@ -1075,6 +1119,7 @@ function pruneUnusedVersions(dir: string, outcome: VersionPruneOutcome, listProc
     const argvRead = new Set<string>();
     try {
       for (const pid of readdirSync('/proc').filter((entry) => /^\d+$/.test(entry))) {
+        try { otherArgv.push({ pid, argv: readFileSync(join('/proc', pid, 'cmdline'), 'utf8').split('\0').join(' ') }); } catch { /* ended, or read below by its links */ }
         for (const [link, kind] of [['cwd', 'cwd'], ['exe', 'exe']] as const) {
           try { references.push({ path: readlinkSync(join('/proc', pid, link)), kind, pid }); }
           catch (error) {
@@ -1145,6 +1190,7 @@ function pruneUnusedVersions(dir: string, outcome: VersionPruneOutcome, listProc
           // An injected scan is the test stand-in for that own-UID probe only.
           // Other UIDs stay argv-only — never a per-process lsof of every UID.
           if (Number(match![2]) !== process.getuid?.()) { otherUid(id, match![3]); continue; }
+          if (match![3]) otherArgv.push({ pid: id, argv: match![3] });
           if (!scanProcess && complete(sections.get(id) ?? '')) continue;
           const state = (processState ?? ((pid: string) => spawnSync('ps', ['-p', pid, '-o', 'stat='], { encoding: 'utf8', maxBuffer: SPAWN_MAX_BUFFER })))(id);
           if (state.error || (state.status !== 0 && state.status !== 1) || (state.status === 0 && !state.stdout.trim())) {
@@ -1178,7 +1224,10 @@ function pruneUnusedVersions(dir: string, outcome: VersionPruneOutcome, listProc
   } else scanError = `unsupported platform: ${platform()}`;
   const removed: string[] = [];
   const kept = [...outcome.kept];
+  let timedOut = false;
   for (const candidate of candidates) {
+    if (Date.now() >= deadline) { timedOut = true; kept.push(candidate.name); continue; }
+    if (removed.length >= most) { kept.push(candidate.name); continue; }
     const literal = join(dir, candidate.name);
     const ref = references.find((entry) => isInsideVersion(entry.path, candidate.path))
       ?? otherArgv.filter((entry) => argvReferencesVersion(entry.argv, candidate.path) || argvReferencesVersion(entry.argv, literal))
@@ -1188,29 +1237,109 @@ function pruneUnusedVersions(dir: string, outcome: VersionPruneOutcome, listProc
       console.error(`self-update: prune kept ${candidate.name} — ${ref ? `live pid=${ref.pid} ${ref.kind}` : `process scan unavailable: ${scanError}`}`);
     } else {
       // Serialize with staging and recheck current after the process snapshot.
+      const target = join(dir, `${DELETING}${candidate.name}-${crypto.randomUUID()}`);
       const unlock = directoryLease(dirname(dir), true);
       if (!unlock) { kept.push(candidate.name); continue; }
+      let retired = '';
       try {
         const current = join(dirname(dir), 'current');
         const release = directoryLease(literal, true);
         if (!release) { kept.push(candidate.name); continue; }
         try {
           if (existsSync(current) && realpathSync(current) === candidate.path) { kept.push(candidate.name); continue; }
-          rmSync(literal, { recursive: true, force: true });
-          removed.push(candidate.name);
+          if (stillEligible && !stillEligible(candidate.name)) { kept.push(candidate.name); continue; }
+          if (Date.now() >= deadline) { timedOut = true; kept.push(candidate.name); continue; }
+          try { renameSync(literal, target); retired = target; }
+          catch { kept.push(candidate.name); }
         } finally { release(); }
       } finally { unlock(); }
+      if (retired) { remove(retired); removed.push(candidate.name); }
     }
   }
   if (uninspected.size) console.error(`self-update: prune removed ${removed.join(', ') || 'none'} — ${uninspected.size} other-UID process(es) not inspectable without privilege (argv unreadable too)`);
-  return { ...outcome, removed, kept };
+  return { ...outcome, removed, kept, ...(timedOut ? { skipped: 'clean-up time ended' } : {}) };
 }
 
 export function defaultPruneVersions(plan: { current: string; daemonSha: string; keep: number }, dir: string = VERSIONS_DIR(), listProcesses?: ProcessListing, scanProcess?: ProcessScan, processState?: ProcessState): VersionPruneOutcome {
+  // A deletion that was cut off left its folder under this name; every check was made before the rename.
+  for (const d of readdirSync(dir, { withFileTypes: true })) if (d.isDirectory() && d.name.startsWith(DELETING)) {
+    try { rmSync(join(dir, d.name), { recursive: true, force: true }); } catch { /* the next clean-up tries again */ }
+  }
   const entries = readdirSync(dir, { withFileTypes: true })
-    .filter((d) => d.isDirectory())
+    .filter((d) => d.isDirectory() && !d.name.startsWith(DELETING))
     .map((d) => ({ name: d.name, mtimeMs: statSync(join(dir, d.name)).mtimeMs }));
   return pruneUnusedVersions(dir, planVersionPrune(entries, plan.current, plan.daemonSha, plan.keep), listProcesses, scanProcess, processState);
+}
+
+const freeGbAt = (dir: string): number | null => { try { const s = statfsSync(dir); return s.bavail * s.bsize / 1024 ** 3; } catch { return null; } };
+
+/** HQ names the versions its fleet has finished work on, newest first. Without them a dev install deletes nothing. */
+export const PROVEN_VERSIONS_ENV = 'ELANOUS_PROVEN_VERSIONS';
+
+function cleanupStartFailed(error: unknown): void {
+  const reason = String(error);
+  try { debug.log('self-update', 'dev-cleanup-start-failed', { error: reason }); } catch { /* install stands */ }
+  try { debug.log('self-update', 'dev-cleanup-finished', { removed: 0, skipped: reason, errors: reason }); debug.flush(); } catch { /* install stands */ }
+}
+
+/** Start after the rail receipt so cleanup cannot hold the install open. */
+export function startDevCleanup(root: string, current: string, previous: string): void {
+  try {
+    const worker = join(root, 'versions', current, 'node_modules/elanous/src/cli/dev-cleanup-worker.ts');
+    const args = { root, current, previous, proven: (process.env[PROVEN_VERSIONS_ENV] ?? '').split(',').filter(Boolean),
+      keepHours: opsNumber('rail-install.yaml#old_versions.keep_hours'), most: opsNumber('rail-install.yaml#old_versions.per_install'), maxMs: opsNumber('rail-install.yaml#old_versions.max_seconds') * 1000 };
+    const child = spawn(process.execPath, [worker, 'watch', JSON.stringify(args)], { detached: true, stdio: 'ignore', cwd: root });
+    child.on('error', cleanupStartFailed);
+    child.unref();
+  } catch (error) { cleanupStartFailed(error); }
+}
+
+/**
+ * Versions that a process started through `current/` may still read. Its arguments name no version, so its start time does: the version that was the
+ * newest then, and the one before it, because `current` moves a little after the folder is made. null = the processes could not be read.
+ */
+function startedThroughCurrent(dir: string, entries: ReadonlyArray<{ name: string; born: number }>, now: number, list: ProcessListing = () => spawnSync('ps', ['-axww', '-o', 'etime=,args='], { encoding: 'utf8', maxBuffer: SPAWN_MAX_BUFFER })): string[] | null {
+  const said = list();
+  if (said.error || said.status !== 0 || !said.stdout.trim()) return null;
+  const through = `${join(dirname(dir), 'current')}${sep}`, held = new Set<string>();
+  for (const line of said.stdout.split('\n')) {
+    const m = /^\s*(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s+(.*)$/.exec(line);
+    if (!m || !m[5]!.includes(through)) continue;
+    const start = now - (((Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0)) * 60 + Number(m[3])) * 60 + Number(m[4])) * 1000 + 2000;
+    for (const e of entries.filter((x) => x.born <= start).sort((a, b) => b.born - a.born).slice(0, 2)) held.add(e.name);
+  }
+  return [...held];
+}
+
+/**
+ * OLD-INSTALLS-GO: a dev install on a server without a Nexus never cleaned up (minim5, 12-24: 204 versions, 370 GB). It keeps this version, the one
+ * before it, the newest proven one that is here, every one younger than `keepHours`, and every one a process uses. The oldest go first, `most` a time.
+ */
+export function pruneDevVersions(plan: { current: string; previous: string; proven: readonly string[]; keepHours: number; most: number; now?: number; deadline?: number }, dir: string,
+  listProcesses?: ProcessListing, scanProcess?: ProcessScan, through?: ProcessListing, processState?: ProcessState, recheck = false, remove?: (path: string) => void): VersionPruneOutcome {
+  const deadline = plan.deadline ?? Infinity;
+  const entries = readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && VERSION_DIR_NAME.test(d.name))
+    .map((d) => { const s = statSync(join(dir, d.name)); return { name: d.name, at: Math.max(s.mtimeMs, s.ctimeMs), born: s.birthtimeMs }; });
+  const all = entries.map((e) => e.name), none = (skipped: string): VersionPruneOutcome => ({ removed: [], kept: all, skipped });
+  if (!all.includes(plan.current) || !all.includes(plan.previous)) return none('this version or the one before it is not in the folder');
+  const proven = plan.proven.filter((sha) => /^[0-9a-f]{40}$/.test(sha)).map((sha) => all.find((name) => name.endsWith(`-${sha.slice(0, 12)}`))).find((name) => name !== undefined);
+  if (!proven) return none(plan.proven.length ? 'no version here is proven' : 'HQ did not say which versions are proven');
+  const held = startedThroughCurrent(dir, entries, Date.now(), through);
+  if (!held) return none('the processes could not be read');
+  const young = (plan.now ?? Date.now()) - plan.keepHours * 3_600_000;
+  const old = entries.filter((e) => ![plan.current, plan.previous, proven, ...held].includes(e.name) && e.at < young).sort((a, b) => a.at - b.at);
+  // One that a process uses must not take the place of one that can go.
+  const valid = recheck ? (name: string) => {
+    const record = readInstallRecord(dirname(dir));
+    if (versionDirName(record?.versionDir) !== plan.current || versionDirName(record?.previous) !== plan.previous) return false;
+    const fresh = readdirSync(dir, { withFileTypes: true }).filter(d => d.isDirectory() && VERSION_DIR_NAME.test(d.name))
+      .map(d => { const s = statSync(join(dir, d.name)); return { name: d.name, at: Math.max(s.mtimeMs, s.ctimeMs), born: s.birthtimeMs }; });
+    const proof = plan.proven.filter(sha => /^[0-9a-f]{40}$/.test(sha)).map(sha => fresh.find(e => e.name.endsWith(`-${sha.slice(0, 12)}`))?.name).find(Boolean);
+    const inUse = startedThroughCurrent(dir, fresh, Date.now(), through);
+    return !!proof && !!inUse && ![plan.current, plan.previous, proof, ...inUse].includes(name)
+      && !!fresh.find(e => e.name === name && e.at < (plan.now ?? Date.now()) - plan.keepHours * 3_600_000);
+  } : undefined;
+  return pruneUnusedVersions(dir, { removed: old.map((e) => e.name), kept: all.filter((name) => !old.some((e) => e.name === name)) }, listProcesses, scanProcess, processState, plan.most, deadline, valid, remove);
 }
 
 /**
@@ -1368,6 +1497,12 @@ function discoverExpectedWindowsBunPaths(prefix: string, env: Readonly<Record<st
   return candidates;
 }
 
+/** The answer is read as UTF-8. Without the first statement a Korean Windows writes it in its own code page: a Korean account
+ *  folder came back broken, never matched, and every `eln update` with the app open stopped (WIN-UPDATE-KOREAN-ACCOUNT-PATH). */
+export function windowsProcessIdentityCommand(pid: number): string {
+  return `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $p = Get-Process -Id ${pid} -ErrorAction Stop; [pscustomobject]@{ executablePath = $p.Path; startedAtUtc = $p.StartTime.ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress`;
+}
+
 function defaultInspectWindowsProcess(
   pid: number,
   policy: WinUpdateFileLockPolicy,
@@ -1380,10 +1515,9 @@ function defaultInspectWindowsProcess(
     env: { ...(shellDeps?.env ?? process.env), SHELL: undefined, ELANOUS_GIT_BASH_PATH: undefined },
   });
   if (shell.kind !== 'pwsh' && shell.kind !== 'powershell') return null;
-  const command = `$p = Get-Process -Id ${pid} -ErrorAction Stop; [pscustomobject]@{ executablePath = $p.Path; startedAtUtc = $p.StartTime.ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress`;
   const result = spawnWindowsPowerShell((exe, args, env) => spawnSync(exe, args, {
     encoding: 'utf8', timeout: policy.stopVerifyTimeoutMs, env, windowsHide: true,
-  }), [...shell.args, '-NoProfile', '-NonInteractive', '-Command', command], process.env, shell.path);
+  }), [...shell.args, '-NoProfile', '-NonInteractive', '-Command', windowsProcessIdentityCommand(pid)], process.env, shell.path);
   if (result.error || result.status !== 0 || !result.stdout?.trim()) return null;
   try {
     const parsed = JSON.parse(result.stdout.trim()) as { executablePath?: unknown; startedAtUtc?: unknown };
@@ -1444,8 +1578,10 @@ export function createWindowsStopProbe(opts: CreateWindowsStopProbeOpts): Window
     if (!expectedSet.has(normalizeWindowsIdentityPath(identity.executablePath))) {
       return { kind: 'uncertain', pid, reason: `image path mismatch (${identity.executablePath})` };
     }
-    const skewMs = Math.abs(identity.startedAtMs - runtimeStartedAtMs);
-    if (skewMs > opts.policy.stopVerifyTimeoutMs) {
+    // The service writes its start time itself, once its code is loaded: 91 s after the process began on the first start after an
+    // install (measured 12-24). So a process that began earlier is the service; one that took over the number began later.
+    const skewMs = identity.startedAtMs - runtimeStartedAtMs;
+    if (skewMs > 0) {
       return { kind: 'uncertain', pid, reason: `start time mismatch (${skewMs}ms skew)` };
     }
     return { kind: 'owned', pid };
@@ -1610,6 +1746,8 @@ export interface ReleaseUpdateDeps {
   /** Bounded latest-release retry delay; injectable so retry behavior stays deterministic in tests. */
   wait?: (milliseconds: number) => Promise<void>;
   run?: (command: string, args: string[], cwd: string, input?: string, env?: NodeJS.ProcessEnv) => { status: number | null; stderr: string; stdout?: string };
+  /** Where the note «the service is down on purpose» is kept; default = the config dir. */
+  serviceHoldDir?: string;
   /** WIN-UPDATE-FILE-LOCK: Windows daemon stop probe seam (injectable on non-Windows hosts). */
   windowsStop?: WindowsStopProbe;
   os?: NodeJS.Platform;
@@ -1664,7 +1802,11 @@ export async function runReleaseUpdate(options: ReleaseUpdateOptions = {}, deps:
     catch { return { identity: '', commit: '' }; }
   };
   const before = prefix ? readBuild() : { identity: '', commit: '' };
-  const result = await settleDocsIndexKicks(kicks, await runReleaseUpdateCore(options, deps, kicks));
+  // The open desktop app starts a dead service again by itself: not while its files are being replaced.
+  const release = prefix ? holdService(deps.serviceHoldDir ?? getElanousConfigDir(), 'update') : () => {};
+  let result: SelfUpdateResult;
+  try { result = await settleDocsIndexKicks(kicks, await runReleaseUpdateCore(options, deps, kicks)); }
+  finally { release(); }
   const after = prefix ? readBuild() : { identity: '', commit: '' };
   if (prefix && result.exitCode === 0 && result.restarted && result.installedVersion && !result.rolledBackTo
     && before.identity && after.identity && before.identity !== after.identity && after.commit) {
@@ -2142,7 +2284,7 @@ export async function runEdgeRailUpdate(options: SelfUpdateOptions, deps: SelfUp
   if (railRestartBlocked(deps)) return emit({ exitCode: 2, installedVersion: null, decision: null, restarted: false, reason: 'live restart blocked' });
   const installer = deps.installEdgeRail ?? ((next: SelfUpdateOptions, injected: SelfUpdateDeps) => runUpdateForInstallation(next, { cliRoot: injected.cliRoot, checkout: injected }));
   // The existing --from dev installer checks entry existence and restores current even when install.sh fails after relinking.
-  const installed = await installer({ from: checkout, dev: true, restart: false }, { ...deps, suppressTriggerRegistration: true, notice: () => {}, out: { log: () => {}, error: () => {} } });
+  const installed = await installer({ from: checkout, dev: true, restart: false }, { ...deps, compileAhead: deps.compileAhead ?? (liveRestartBlocked() ? undefined : compileAheadCli), suppressTriggerRegistration: true, notice: () => {}, out: { log: () => {}, error: () => {} } });
   if (installed.exitCode !== 0) return emit(installed);
   const nextRecord = readInstallRecord(root);
   const nextName = versionDirName(nextRecord?.versionDir);
@@ -2286,7 +2428,7 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
       if (notice) (deps.notice ?? defaultNotice)(notice);
     }
     if (options.json) out.log(JSON.stringify(result));
-    else out.log(`self-update: installed=${result.installedVersion ?? 'none'} decision=${result.decision?.verdict ?? 'unknown'} restarted=${result.restarted} pruned=${result.prune ? (result.prune.skipped ? `skip(${result.prune.skipped})` : result.prune.removed.length) : 'n/a'} reason=${result.reason}`);
+    else out.log(`self-update: installed=${result.installedVersion ?? 'none'} decision=${result.decision?.verdict ?? 'unknown'} restarted=${result.restarted} pruned=${result.prune ? `${result.prune.removed.length}${result.prune.skipped ? ` (${result.prune.skipped})` : ''}` : 'n/a'} reason=${result.reason}`);
     return result;
   };
   const reject = (reason: string): SelfUpdateResult => emit({ exitCode: 2, installedVersion: null, decision: null, restarted: false, reason });
@@ -2323,6 +2465,25 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
         const { railCanary } = await import('../kit/host-readiness/rail-canary.js');
         const refusal = await railCanary(checkout, head.stdout.trim(), deps.stateDir, deps.readinessHosts);
         if (refusal) return reject(refusal);
+      }
+      const cleanOld = (current: string, previous: string): VersionPruneOutcome => {
+        try {
+          return pruneDevVersions({ ...(deps.now ? { now: deps.now().getTime() } : {}), current, previous: versionDirName(previous) ?? '', proven: (process.env[PROVEN_VERSIONS_ENV] ?? '').split(',').filter(Boolean),
+            keepHours: opsNumber('rail-install.yaml#old_versions.keep_hours'), most: opsNumber('rail-install.yaml#old_versions.per_install') }, join(deps.installRoot ?? defaultInstallRoot(), 'versions'),
+            deps.devPruneProcesses?.list, deps.devPruneProcesses?.scan, deps.devPruneProcesses?.through, deps.devPruneProcesses?.state);
+        } catch (error) { return { removed: [], kept: [], skipped: `clean-up failed: ${String(error)}` }; }
+      };
+      // INSTALL-REACHES-SHORT-DISK: a server short of disk makes room before the build, not after it. Still too little: it steps back here, with
+      // nothing begun and the version it runs in place.
+      if (rail?.io && !options.dryRun) {
+        const root = deps.installRoot ?? defaultInstallRoot(), need = opsNumber('rail-install.yaml#short_disk_min_free_gb'), free = deps.freeGb ?? freeGbAt;
+        const short = () => { const gb = free(root); return gb !== null && gb < need ? gb : null; };
+        if (short() !== null) {
+          const record = readInstallRecord(root), cleaned = cleanOld(versionDirName(record?.versionDir) ?? '', record?.previous ?? '');
+          const left = short();
+          if (left !== null) return emit({ exitCode: 1, installedVersion: null, decision: null, restarted: false, prune: cleaned,
+            reason: `not enough disk for a build: ${left.toFixed(1)} GB free, ${need} GB needed, ${cleaned.removed.length} old version(s) deleted. The version it runs is unchanged` });
+        }
       }
       // PWA-RUNTIME-LEAN: the package must carry THIS commit's PWA so the
       // installed copy never builds in place (~750MB apps/pwa/node_modules).
@@ -2416,6 +2577,7 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
       try {
         const installed = installDevBuild(checkout, head.stdout.trim(), {
           ...deps,
+          compileAhead: deps.compileAhead ?? (rail?.io && !liveRestartBlocked() ? compileAheadCli : undefined),
           carryPreviousPwa: options.skipPwaBuild === true || carryInstalledPwa,
           expectedCurrent,
           runInstaller: stage => run(
@@ -2648,7 +2810,17 @@ export async function runUpdateThroughRailLedger(
         ? `installed=${result.installedProductVersion ?? 'unknown'} nexus=${result.nexusStatusVersion ?? 'unknown'} · ` : '';
       return { value: result, rc: result.exitCode, target, detail: `${versions}${result.reason}${result.rolledBackTo ? ` · rolledBackTo ${result.rolledBackTo}` : ''}`.slice(0, 400) };
     }, deps.ledger ?? {});
-  if (!r.refused) return r.value;
+  if (!r.refused) {
+    const result = r.value;
+    if (options.dev && options.restart && result.exitCode === 0 && result.installedVersion && result.previous) {
+      try {
+        const root = deps.checkout?.installRoot ?? defaultInstallRoot();
+        const previous = versionDirName(result.previous);
+        if (previous) (deps.checkout?.devCleanup ?? startDevCleanup)(root, result.installedVersion, previous);
+      } catch (error) { cleanupStartFailed(error); }
+    }
+    return result;
+  }
   const result: SelfUpdateResult = { exitCode: 2, installedVersion: null, decision: null, restarted: false,
     reason: `rail ledger refused: ${r.reason}${r.incidentKey ? ` · incident ${r.incidentKey}` : ''}` };
   const out = deps.checkout?.out ?? console;

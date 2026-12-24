@@ -203,3 +203,25 @@ test('supervisor event routing refuses an event without its routing identity', a
     { graphRoot: f.root, registryRoot: f.root, stateRoot: f.root }))
     .rejects.toThrow('supervisor event routing requires supervisorId');
 });
+
+test('one target can declare distinct event sources without duplicate delivery', async () => {
+  const f = fixture();
+  writeTarget(f.graphs, 'target', 'source', 'demo.ready');
+  const path = join(f.graphs, 'target.yaml');
+  writeFileSync(path, readFileSync(path, 'utf8').replace('event: { from: source, on: demo.ready }',
+    'event: [{ from: source, on: demo.ready }, { from: photos, on: photo.added }]'));
+  await runSource(f);
+  const options = { graphRoot: f.root, registryRoot: f.root, stateRoot: f.root };
+  await dispatchGraphEventToDeclaredTargets(f.emitted[0]!, options);
+  await dispatchGraphEventToDeclaredTargets({ ...f.emitted[0]!, graphId: 'photos', type: 'photo.added', eventId: 'photo-1' }, options);
+  expect(listGraphRuns(f.root).runs.filter(run => run.graphId === 'target')).toHaveLength(2);
+});
+
+test('duplicate and empty event lists fail closed', async () => {
+  for (const declaration of ['[]', '[{ from: source, on: demo.ready }, { from: source, on: demo.ready }]']) {
+    const f = fixture();
+    writeFileSync(join(f.graphs, 'target.yaml'), `graph_id: target\ntriggers:\n  event: ${declaration}\n`);
+    await runSource(f);
+    expect(listGraphRuns(f.root).runs.filter(run => run.graphId === 'target')).toHaveLength(0);
+  }
+});

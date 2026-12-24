@@ -16,6 +16,16 @@
       "reason": "While PRs keep coming back from their check, the PR that waits longest boards at every third place",
       "greenSince": "2026-12-23 TRAIN-WAKES-WHILE-IT-PICKS"
     },
+    "land/TRAIN-WAKES-FRESH-FIRST": {
+      "expect": "green",
+      "reason": "The PRs that turned GREEN last ride first, every sixth place is the oldest one's, and must-land PRs pass them all",
+      "greenSince": "2026-12-24 FRESH-GREEN-FIRST"
+    },
+    "land/TRAIN-WAKES-OLDEST-KEEPS-ITS-PLACE": {
+      "expect": "green",
+      "reason": "Every PR that turned GREEN later is worth more: the sixth ride is the oldest one's all the same",
+      "greenSince": "2026-12-24 FRESH-GREEN-FIRST"
+    },
     "land/TRAIN-WAKES-WAKING-FAILS": {
       "expect": "green",
       "reason": "The PRs that stand aside cannot be read: the train goes on with the others, and says so",

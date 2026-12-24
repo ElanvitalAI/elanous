@@ -3,7 +3,8 @@ import { spawnSync, type SpawnSyncOptions } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runGitCommand } from '../../../git-fs/runner.js';
+import { runGitCommand, setGitCommandRunnerForTesting } from '../../../git-fs/runner.js';
+import { commitWorktree } from '../../../self-implement/seams.js';
 import { createWorktree } from '../../../git-fs/worktree.js';
 import { dispatchGitCommit } from '../../../tool-runtime/git-commit-runtime.js';
 import type { SimWorldScenario } from '../types.js';
@@ -49,6 +50,21 @@ function exercise(files: string[], expected: string, autocrlf: 'true' | 'unset')
     run(autocrlf === 'true' ? ['-c', 'core.autocrlf=true', 'add', '--', 'notes.txt'] : ['add', '--', 'notes.txt']);
     dispatchGitCommit({ message: 'fixture', files: ['notes.txt'] }, { cwd: project, gitHost: git });
     assert.equal(run(['show', 'HEAD:notes.txt']), indexed);
+    // A second change lets both production commit entry points make a real commit.
+    writeFileSync(join(repo, 'worktree-proof.txt'), 'worktree commit\n');
+    // Preserve the real commit entry point and runner; substitute only the Windows host at spawn.
+    const hostRunner = (cwd: string, args: string[], options: SpawnSyncOptions) => {
+      setGitCommandRunnerForTesting(undefined);
+      try { return runGitCommand(cwd, args, options, undefined, git); }
+      finally { setGitCommandRunnerForTesting(hostRunner); }
+    };
+    setGitCommandRunnerForTesting(hostRunner);
+    try {
+      const committed = commitWorktree(project, 'fixture');
+      assert.equal(committed.ok, true, committed.out);
+    } finally { setGitCommandRunnerForTesting(undefined); }
+    assert.equal(run(['show', 'HEAD:worktree-proof.txt']), 'worktree commit\n');
+    assert.equal(run(['show', 'HEAD:notes.txt']), indexed);
     // Replace the inode so Git must inspect the bytes even on a fast filesystem.
     writeFileSync(join(repo, 'replacement'), content);
     renameSync(join(repo, 'replacement'), join(repo, 'notes.txt'));
@@ -67,8 +83,11 @@ function exercise(files: string[], expected: string, autocrlf: 'true' | 'unset')
     assert.ok(tree.path.length > 260);
     assert.deepEqual(calls.filter(row => row.includes('worktree') && row.includes('add')),
       [[expected, ...config, 'worktree', 'add', '-b', 'topic', tree.path, 'HEAD']]);
-    assert.deepEqual(calls.filter(row => row.includes('commit')), [[expected, ...config, 'commit', '-m', 'fixture\n\nCo-Authored-By: Claude Opus 4.7 (1M context) <noreply@anthropic.com>\n']]);
-    assert.deepEqual(commitCwds, [project]);
+    assert.deepEqual(calls.filter(row => row.includes('commit')), [
+      [expected, ...config, 'commit', '-m', 'fixture\n\nCo-Authored-By: Claude Opus 4.7 (1M context) <noreply@anthropic.com>\n'],
+      [expected, ...config, 'commit', '-m', 'fixture'],
+    ]);
+    assert.deepEqual(commitCwds, [project, project]);
     assert.equal(run(['show', 'HEAD:notes.txt'], tree.path), indexed);
     assert.equal(readFileSync(join(tree.path, 'notes.txt'), 'utf8'), content);
     const diff = run(['diff', '--exit-code', 'HEAD', '--', 'notes.txt'], tree.path);
@@ -98,6 +117,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         existsSync: () => false, spawn() { throw new Error('unexpected spawn'); },
       };
       const missing = runGitCommand(project, ['commit', '-m', 'missing'], {}, undefined, absent);
+      const missingHostRunner = (cwd: string, args: string[], options: SpawnSyncOptions) => {
+        setGitCommandRunnerForTesting(undefined);
+        try { return runGitCommand(cwd, args, options, undefined, absent); }
+        finally { setGitCommandRunnerForTesting(missingHostRunner); }
+      };
+      setGitCommandRunnerForTesting(missingHostRunner);
+      try {
+        const failed = commitWorktree(project, 'missing');
+        assert.equal(failed.ok, false);
+        assert.match(failed.out, /needs-git/);
+      } finally { setGitCommandRunnerForTesting(undefined); }
       assert.throws(() => createWorktree({ repoRoot: project, worktreeRoot: project, branch: 'topic' },
         { git: absent }), /needs-git/);
       assert.equal(missing.status, null);

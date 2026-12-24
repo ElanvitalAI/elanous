@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-VOICE-WAKE-WORD": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A synthetic local wake and addressed instruction pass through the voice gate and result-card runner; unaddressed speech is not executed."
+    }
+  }
+}

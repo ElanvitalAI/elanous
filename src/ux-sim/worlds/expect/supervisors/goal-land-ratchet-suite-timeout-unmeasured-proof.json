@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-RATCHET-SUITE-TIMEOUT-UNMEASURED-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A reported ratchet failure is not erased by a suite SIGTERM"
+    }
+  }
+}

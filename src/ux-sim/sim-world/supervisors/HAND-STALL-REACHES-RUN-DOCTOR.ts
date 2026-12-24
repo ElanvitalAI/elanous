@@ -127,6 +127,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         }
       }
 
+      // E1 partial: when a hand first fails during a storm, repeated failures still send only one mail.
+      // The plain-then-storm case remains a product gap: it sends two mails.
+      {
+        const stormRoot = join(runRoot, 'storm-first');
+        const stormDir = join(stormRoot, 'tui-loop-stall');
+        const stormMailPath = join(stormRoot, 'alerts.db');
+        const stormHand = createStalledHand(sessionsRoot, 'storm-first');
+        mkdirSync(stormDir, { recursive: true });
+        writeFileSync(join(stormDir, 'loop-stall.jsonl'), restartLines(stormHand, 11, 1));
+        const stormDeps = makeFailingDeps(stormMailPath);
+        await repairInputLag({ stateRoot: stormRoot, sessionId: stormHand, stallMs }, stormDeps);
+        await repairInputLag({ stateRoot: stormRoot, sessionId: stormHand, stallMs }, stormDeps);
+        const mail = openMsgStore(stormMailPath);
+        try {
+          const handMails = mail.list('RUN-DOCTOR').filter(m => m.body.includes(stormHand));
+          if (handMails.length !== 1) {
+            return simWorldFailure(`E1: expected 1 mail for the same hand after repeated storm failures in one day, got ${handMails.length}`);
+          }
+        } finally {
+          mail.close();
+        }
+      }
+
       // Another hand on the same day receives its own single mail.
       await repairInputLag({ stateRoot: runRoot, sessionId: handB, stallMs }, deps);
       await repairInputLag({ stateRoot: runRoot, sessionId: handB, stallMs }, deps);

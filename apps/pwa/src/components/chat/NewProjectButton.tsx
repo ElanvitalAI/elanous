@@ -70,21 +70,28 @@ export function NewProjectButton({ desktop, variant = 'sidebar', onDone, onProje
               <FolderOpen className="h-4 w-4 shrink-0" aria-hidden="true" /> {t('Open a folder…')}
             </button>
           )}
-          <form className="space-y-1" onSubmit={(event) => { event.preventDefault(); void createByName(); }}>
+          {/* Not a <form>: this panel also stands inside the goal card's form, where a nested form's submit reloaded the whole page. */}
+          <div className="space-y-1">
             <label className="block text-xs text-muted-foreground" htmlFor="elanous-new-project-name">
               {t(desktop ? 'Or start a new folder — just type a name' : 'Project name')}
             </label>
             <div className="flex gap-1.5">
               <input id="elanous-new-project-name" autoFocus value={name} maxLength={DESKTOP_NEW_PROJECT.nameMax} placeholder={t('e.g. Shop website')}
                 onChange={(event) => setName(event.target.value)} data-elanous-new-project-name
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (name.trim()) void createByName();
+                }}
                 className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1" />
-              <button type="submit" disabled={busy || !name.trim()} data-elanous-new-project-create
+              <button type="button" onClick={() => void createByName()} disabled={busy || !name.trim()} data-elanous-new-project-create
                 className="inline-flex items-center gap-1 rounded bg-primary px-2 py-1 text-primary-foreground disabled:opacity-50">
                 <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" /> {t('Create')}
               </button>
             </div>
             <p className="text-[11px] text-muted-foreground">{t('Made in the «{folder}» folder of your projects place (your home folder unless set otherwise)', { folder: DESKTOP_NEW_PROJECT.parent.split('/').join(' › ') })}</p>
-          </form>
+          </div>
           {error && (
             <div role="alert" className="space-y-1 text-xs text-rose-600" data-elanous-new-project-error>
               <p>{error.message}</p>

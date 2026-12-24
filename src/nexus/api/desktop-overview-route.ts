@@ -45,6 +45,8 @@ export interface DesktopPaneSource {
   readonly lastOutputAt: number;
   /** The pane's buffer as plain text lines (the newest last); undefined = it could not be read. */
   readonly lines: readonly string[] | undefined;
+  /** A command holds the shell's terminal now (it may print nothing). Absent = not known. */
+  readonly commandRunning?: boolean;
 }
 
 export interface DesktopOverviewElan {
@@ -101,6 +103,7 @@ export function overviewPane(source: DesktopPaneSource, events: { event: PaneEve
     reason: verdict.reason.slice(0, 200),
     runtime: events.event ? 'eln' : null,
     children: events.children,
+    ...(source.commandRunning === undefined ? {} : { commandRunning: source.commandRunning }),
   };
 }
 

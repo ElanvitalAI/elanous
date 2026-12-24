@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-9BB300B176ED60433B78-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The named REPL test fails on recorded main, passes after repair, and fails when the coordinator repair is removed."
+    }
+  }
+}

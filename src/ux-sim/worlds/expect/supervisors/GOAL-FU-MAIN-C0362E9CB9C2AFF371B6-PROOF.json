@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-C0362E9CB9C2AFF371B6-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-C0362E9CB9C2AFF371B6",
+      "reason": "The card evidence test passes; the real conductor retries the pinned file after a simulated failure and harvests a simulated open PR."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-493096": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The proof test and scene are discoverable and E4 reopens on a changed head or supplied scene; live hand-cell registration is not measured."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54085-PROOF": {
+      "expect": "green",
+      "reason": "The host-heal proof runs and a land tick rejects conflict, red, and stale receipts before accepting a synthetic same-head green receipt.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

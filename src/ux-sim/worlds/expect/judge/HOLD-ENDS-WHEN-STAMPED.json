@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/HOLD-ENDS-WHEN-STAMPED": {
+      "expect": "green",
+      "greenSince": "HOLD-ENDS-WHEN-STAMPED",
+      "reason": "Fresh sealed records free only the cells they answer."
+    }
+  }
+}

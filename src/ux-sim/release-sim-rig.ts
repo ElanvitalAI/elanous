@@ -17,6 +17,7 @@ import { runNpmPublish } from '../../scripts/release-loop/npm-publish-node.js';
 import { runPublish } from '../../scripts/release-loop/publish-node.js';
 import { resumeReleaseRun } from '../../scripts/release-loop/resume-release.js';
 import { runAutoApprove } from '../../scripts/release-loop/auto-approve-node.js';
+import { runTrafficPrep, TRAFFIC_PREP_LEAD_MS } from '../../scripts/release-loop/traffic-prep.js';
 import { runVerify } from '../../scripts/release-loop/verify-node.js';
 import { latestGateOutput, readGraphContext, runNodeVerdict } from '../../scripts/release-loop/node-verdict.js';
 import { runGateRepairNode } from '../../scripts/release-loop/gate-repair-node.js';
@@ -1741,6 +1742,7 @@ async function runGateWaiveCase(scenario: ReleaseSimRigScenario, item: ReleaseSi
       shared.nodeTimings = { ...nodeTimings };
     }
   }
+  const actualGateTriage = outputRecord(first.nodes.find((node) => node.nodeId === 'gate-triage')?.output);
   if (item.unmeasuredGateShape) {
     const statePath = join(root, 'graph-runs', 'release-loop', `${runId}.json`);
     const state = JSON.parse(readFileSync(statePath, 'utf8')) as GraphRunState;
@@ -1749,16 +1751,7 @@ async function runGateWaiveCase(scenario: ReleaseSimRigScenario, item: ReleaseSi
     if (item.unmeasuredGateShape === 'stopped') {
       state.path.splice(gateIndex + 1);
       state.nodes.splice(gateIndex + 1);
-      state.nodes[gateIndex] = { nodeId: 'gate', ok: false, exit: null, executed: true, error: STOPPED_NODE_ERROR, endedAt: '2026-11-07T00:00:00.000Z' };
-      // The waiver boundary needs the recorded triage tail of a failed gate run:
-      // gate → cloud-leave-fail → emergency-switch → gate-triage → traffic-failed-restore → failed
-      // (gate fail routes through cloud-leave-fail, whose ok outcome reaches emergency-switch).
-      const triageTailIds = ['cloud-leave-fail', 'emergency-switch', 'gate-triage', 'traffic-failed-restore', 'failed'];
-      for (const tailId of triageTailIds) state.path.push(tailId);
-      // The terminal tail node is the only failing one; every earlier tail node is ok.
-      const terminalTailIndex = triageTailIds.length - 1;
-      state.nodes.push(
-        ...triageTailIds.map((tailId, tailIndex) => ({ nodeId: tailId, ok: tailIndex !== terminalTailIndex, exit: tailIndex !== terminalTailIndex ? 0 : null, executed: true, endedAt: '2026-11-07T00:00:00.000Z' as const })));
+      state.nodes[gateIndex] = { nodeId: 'gate', ok: false, exit: null, executed: false, error: STOPPED_NODE_ERROR, endedAt: '2026-11-07T00:00:00.000Z' };
       // Waiving a stopped gate needs the recorded release commit from the cut branch
       // (resume-release pins the waived resume to that commit). The stopped run never
       // recorded it, so the fabricated state carries the answered cut record ahead of gate.
@@ -1791,9 +1784,13 @@ async function runGateWaiveCase(scenario: ReleaseSimRigScenario, item: ReleaseSi
       // unmeasured exactly like the stopped gate; the re-recorded boundary carries the real
       // killed record and the canonical gate-fail triage tail it parked ahead of:
       // gate → cloud-leave-fail → emergency-switch → gate-triage → traffic-failed-restore → failed.
+      const executionId = state.nodes[gateIndex]?.executionId;
+      if (!executionId) throw new Error('killed gate simulation requires an execution ID');
       state.path.splice(gateIndex + 1);
       state.nodes.splice(gateIndex + 1);
-      state.nodes[gateIndex] = { nodeId: 'gate', ok: false, exit: null, executed: true, error: 'process terminated by SIGTERM', endedAt: '2026-11-07T00:00:00.000Z' };
+      state.nodes[gateIndex] = { nodeId: 'gate', ok: false, exit: null, executed: true, executionId,
+        output: `${JSON.stringify({ executionId, error: 'process terminated by SIGTERM' })}\n`,
+        error: 'process terminated by SIGTERM', endedAt: '2026-11-07T00:00:00.000Z' };
       const killedTailIds = ['cloud-leave-fail', 'emergency-switch', 'gate-triage', 'traffic-failed-restore', 'failed'];
       const killedTerminalIndex = killedTailIds.length - 1;
       for (const tailId of killedTailIds) state.path.push(tailId);
@@ -1925,7 +1922,6 @@ async function runGateWaiveCase(scenario: ReleaseSimRigScenario, item: ReleaseSi
   const ownerLedgerHasApproval = ownerRunLedger?.path.includes('gate') === true && ownerRunLedger.runId === resumed.runId;
   const knownIssuesOutput = resumed.nodes.find((node) => node.nodeId === 'known-issues')?.output;
   const knownIssuesResult = typeof knownIssuesOutput === 'string' ? JSON.parse(knownIssuesOutput) as Record<string, unknown> : {};
-  const actualGateTriage = outputRecord(first.nodes.find((node) => node.nodeId === 'gate-triage')?.output);
   const auditLine = ownerNotes.match(/<!-- (\{[^\n]*\}) -->/)?.[1];
   const audit = auditLine ? JSON.parse(auditLine) as Record<string, unknown> : undefined;
   // An owner waive of an unmeasured gate carries no measured introduced ids.
@@ -1942,7 +1938,7 @@ async function runGateWaiveCase(scenario: ReleaseSimRigScenario, item: ReleaseSi
   const notVisitOk = item.expect.mustNotVisit.every((id) => !visited.has(id));
   const ledgerOk = ledgerEvents.some((row) => row.event === 'node-start') && ledgerEvents.some((row) => row.event === 'node-end')
     && ledgerEvents.filter((row) => row.event === 'edge-observed').length === Math.max(0, path.length - 1);
-  const expectedUnmeasured = item.unmeasuredGateShape === 'stopped' ? new RegExp(`^no-verdict: gate process ended with exit null and no result line — ${STOPPED_NODE_ERROR}$`)
+  const expectedUnmeasured = item.unmeasuredGateShape === 'stopped' ? `stopped: ${STOPPED_NODE_ERROR}`
     : item.unmeasuredGateShape === 'killed' ? /^no-verdict: gate process ended with exit null and no result line — .*SIGTERM/
       : item.unmeasuredGateShape === 'sweep-incomplete' ? /^sweep incomplete:/ : undefined;
   const waiverOk = gate?.ok === true && gate.executed === false && gate.waiver?.reason === reason
@@ -2503,8 +2499,7 @@ async function runCase(scenario: ReleaseSimRigScenario, item: ReleaseSimRigCase,
     if (!command.trim()) throw new Error(`empty command at simulated node ${nodeId}`);
     dispatchedNodes.push(nodeId);
     const startedAtMs = performance.now();
-    if (item.mode === 'cutoff-cli-notes-empty' && nodeId === 'version-release') {
-      if (command.trim() !== 'bun scripts/release-loop/version-node.ts release --json') throw new Error(`version-release recipe changed: ${command}`);
+    if (item.mode === 'cutoff-cli-notes-empty' && command.trim() === 'bun scripts/release-loop/version-node.ts release --no-prebuild --json') {
       const world = join(root, `${runId}-cutoff-world`);
       const seed = join(world, 'seed');
       const origin = join(world, 'origin.git');
@@ -2547,11 +2542,17 @@ async function runCase(scenario: ReleaseSimRigScenario, item: ReleaseSimRigCase,
       symlinkSync(join(REPOSITORY_ROOT, 'scripts'), join(repo, 'scripts'), 'dir');
       cutoffWorld = { world, repo, stateRoot, home, tmp, emptyGitConfig };
       const contextValue = options.env?.ELANOUS_GRAPH_CONTEXT;
-      if (!contextValue) throw new Error('release graph context missing for version-release CLI');
+      if (!contextValue) throw new Error('release graph context missing for cut-branch CLI');
       const context = JSON.parse(contextValue.trimStart().startsWith('{') ? contextValue : readFileSync(contextValue, 'utf8')) as {
         input: Record<string, unknown> };
       context.input = { ...context.input, branchCut: true };
-      const cli = spawnSync('bun', ['scripts/release-loop/version-node.ts', 'release', '--json'], {
+      const now = new Date();
+      const trafficFile = join(world, 'traffic.json');
+      writeFileSync(trafficFile, `${JSON.stringify({ global: 'green', seats: Object.fromEntries(['OP', 'TC', 'MK', 'UX'].map((seat) => [seat, {}])) })}\n`);
+      const prep = await runTrafficPrep({ version: scenario.input.version, cutAt: new Date(now.getTime() + TRAFFIC_PREP_LEAD_MS / 2).toISOString() },
+        { root: stateRoot, now: () => now, traffic: { trafficFile }, schedule: () => null, baseSha: () => null });
+      if (!prep.ok) throw new Error(`traffic prep failed: ${prep.reason} ${prep.detail}`);
+      const cli = spawnSync('bun', ['scripts/release-loop/version-node.ts', 'release', '--no-prebuild', '--json'], {
         cwd: repo, encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
         env: { ...worldEnv({ ...process.env, ...options.env }), ELANOUS_STATE_DIR: stateRoot, ELANOUS_STATE_DIR_SOURCE: 'explicit',
           ELANOUS_NEXUS_DIR: stateRoot, ELANOUS_GRAPH_CONTEXT: JSON.stringify(context) },
@@ -2563,7 +2564,7 @@ async function runCase(scenario: ReleaseSimRigScenario, item: ReleaseSimRigCase,
     }
     if (item.mode === 'cutoff-cli-notes-empty' && nodeId === 'cutoff') {
       if (command.trim() !== 'bun scripts/release-loop/node-verdict.ts cutoff') throw new Error(`cutoff recipe changed: ${command}`);
-      if (!cutoffWorld) throw new Error('version-release CLI did not create an isolated cutoff world');
+      if (!cutoffWorld) throw new Error('cut-branch CLI did not create an isolated cutoff world');
       const cli = spawnSync('bun', ['scripts/release-loop/node-verdict.ts', 'cutoff'], {
         cwd: cutoffWorld.repo, encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
         env: { ...releaseCutWorldEnv({ ...process.env, ...options.env }, cutoffWorld.home, cutoffWorld.tmp, cutoffWorld.emptyGitConfig), ELANOUS_STATE_DIR: cutoffWorld.stateRoot, ELANOUS_STATE_DIR_SOURCE: 'explicit',

@@ -1,0 +1,23 @@
+{
+  "id": "finance",
+  "name": "Finance paper rules",
+  "version": "1.0.0",
+  "description": "Run a person's price rule as a local hypothetical paper order.",
+  "extensions": {
+    "ai.elanous": {
+      "capabilities": [
+        "finance"
+      ],
+      "graphs": [
+        "./graph/paper-rule.yaml"
+      ],
+      "graphProviders": {
+        "graph/paper-rule.yaml": {
+          "module": "src/graph-runner/capability-providers/finance-paper.ts",
+          "factory": "createFinancePaperRegistry",
+          "withGraphRoot": true
+        }
+      }
+    }
+  }
+}

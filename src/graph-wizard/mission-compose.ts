@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { validateGraphYaml } from '../nexus/api/graph-kinds.js';
 import { edgeMapOf, parseGraphTemplateYaml, type GraphTemplateSpec } from '../self-implement/graph-yaml.js';
 import { resolveGraphUnit } from '../self-implement/graph-unit-resolver.js';
@@ -148,7 +149,7 @@ export async function composeMissionGraph(input: MissionComposeInput, deps: Miss
   const candidates = files.flatMap(file => {
     const path = join(input.root, 'graphs/work', file);
     try {
-      const yaml = readFileSync(path, 'utf8');
+      const yaml = oldFormText(readFileSync(path, 'utf8'), path);
       const parsed = parseGraphTemplateYaml(yaml, path);
       return parsed.template && !parsed.errors.length && (parseYaml(yaml) as { launcher?: unknown }).launcher
         ? [{ file: `graphs/work/${file}`, yaml, template: parsed.template }] : [];

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { planShards, readFileDurations } from './shard-plan';
@@ -34,15 +34,27 @@ test('unknown files use the median, empty histories balance file counts, and exc
   expect(planShards([], new Map(), 24)).toEqual([]);
 });
 
-test('junit reports keep the largest duplicate, skip malformed or unreadable reports and missing directories', () => {
+test('junit reports keep the latest duplicate, skip malformed or unreadable reports and missing directories', () => {
   const dir = mkdtempSync(join(tmpdir(), 'shard-plan-'));
   scratch.push(dir);
   writeFileSync(join(dir, 'pod-0.junit.xml'), '<testsuites><testsuite file="src/a.test.ts" time="1"/><testsuite time="4"/></testsuites>');
   writeFileSync(join(dir, 'pod-1.junit.xml'), '<testsuite time="4" file="src/a.test.ts"/><testsuite file="src/b&amp;c.test.ts" time="2.5"/>');
   writeFileSync(join(dir, 'pod-2.junit.xml'), '<testsuites><testsuite file="src/bad.test.ts" time="NaN"');
   writeFileSync(join(dir, 'pod-3.junit.xml'), '<testsuite file="src/c.test.ts" time="7"/>');
+  utimesSync(join(dir, 'pod-0.junit.xml'), 1000, 1000);
+  utimesSync(join(dir, 'pod-1.junit.xml'), 2000, 2000);
   expect([...readFileDurations(dir)]).toEqual([['src/a.test.ts', 4], ['src/b&c.test.ts', 2.5], ['src/c.test.ts', 7]]);
   expect(readFileDurations(join(dir, 'missing')).size).toBe(0);
+});
+
+test('latest junit report wins per file even when its duration is smaller and its name sorts first', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'shard-latest-'));
+  scratch.push(dir);
+  const old = join(dir, 'z.junit.xml'), recent = join(dir, 'a.junit.xml');
+  writeFileSync(old, '<testsuites><testsuite file="src/a.test.ts" time="90"/><testsuite file="src/b.test.ts" time="4"/></testsuites>');
+  writeFileSync(recent, '<testsuites><testsuite file="src/a.test.ts" time="2"/></testsuites>');
+  utimesSync(old, 1000, 1000); utimesSync(recent, 2000, 2000);
+  expect([...readFileDurations(dir)]).toEqual([['src/a.test.ts', 2], ['src/b.test.ts', 4]]);
 });
 
 const realCut = join(homedir(), '.elanous/release/0.2.5/gate-logs/cut');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-482217": {
+      "expect": "green",
+      "greenSince": "0.4.27 TC-MAIL-482217",
+      "reason": "Mail intake preserves the simulation request; run IDs and invalid receipt handling remain pinned."
+    }
+  }
+}

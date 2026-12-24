@@ -14,7 +14,7 @@ export const panelGenerate = defineAppCommand({
   },
   output: {
     type: 'object', required: ['panel_id', 'png_path'],
-    properties: { panel_id: { type: 'string' }, png_path: { type: 'string' }, notes: { type: 'array', items: { type: 'string' } } },
+    properties: { panel_id: { type: 'string' }, on_the_wall: { type: 'boolean' }, png_path: { type: 'string' }, notes: { type: 'array', items: { type: 'string' } } },
   },
   resolvePaths: (cwd, args) => typeof args.brand_kit === 'string'
     ? { ...args, brand_kit: resolve(cwd, args.brand_kit) } : args,

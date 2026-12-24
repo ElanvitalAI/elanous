@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-NEXT-CAPTAIN-GETS-A-PLACE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 GRID-CAPTAIN-HANDS-ON",
+      "reason": "A replacement captain gets one place without exceeding the fleet share or room."
+    }
+  }
+}

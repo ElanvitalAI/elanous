@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TWO-CLEANUPS-KEEP-WORK": {
+      "expect": "green",
+      "reason": "A commit of a removed folder stays at the forge or under a name after the daily clean-up of names.",
+      "greenSince": "2026-12-24 TWO-CLEANUPS-KEEP-WORK"
+    }
+  }
+}

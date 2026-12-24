@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parse as parseYaml } from 'yaml';
+import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
 import { runSimKitAb } from '../../simkit/ab.js';
 import {
   contrastRatio,
@@ -197,6 +198,33 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         regressedTouchDelta: 1,
         tiedVerdict: 'tie',
       };
+
+      // This is a simulated CLI child, not a production capsule dispatch. Keep its state and
+      // A/B receipts inside the scene universe, and do not inherit production-only markers.
+      const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: ctx.universeRoot };
+      delete env.ELANOUS_CAPSULE_PROD_DISPATCH;
+      delete env.ELANOUS_CONFIG_DIR;
+      const root = resolve(import.meta.dir, '../../../..');
+      const child = spawnElanousSync(['--test', '--config-dir', join(ctx.universeRoot, 'cli-config'),
+        'sim', 'ab', 'desktop/simkit-design-ab', '--a', 'HEAD', '--b', 'HEAD',
+        '--a-env', 'DESIGN_AB_VARIANT=base', '--b-env', 'DESIGN_AB_VARIANT=base',
+        '--seeds', '1', '--engine', engine, '--json'], { cwd: root, stateDir: join(ctx.universeRoot, 'cli-config'), env, encoding: 'utf8', timeout: 60_000 });
+      const stdout = String(child.stdout ?? '');
+      if (child.status !== 0) return { ok: false, reason: 'Real sim ab command failed', diff: `exit ${child.status}: ${stdout}\n${child.stderr ?? child.error}` };
+      let receipt: { verdict?: string; axes?: { input?: Record<string, number> } };
+      try {
+        const result = JSON.parse(stdout) as { receiptPath: string };
+        receipt = JSON.parse(readFileSync(result.receiptPath, 'utf8'));
+      } catch (error) {
+        return { ok: false, reason: 'Real sim ab receipt missing or invalid', diff: String(error) };
+      }
+      const input = receipt.axes?.input;
+      const real = { verdict: receipt.verdict, contrast: input?.contrast_failures_delta, targets: input?.touch_target_failures_delta,
+        overflow: input?.overflow_count_delta, clicks: input?.click_count_delta };
+      ctx.recorder.event('desktop.design-ab.real-cli', real);
+      if (!isDeepStrictEqual(real, { verdict: 'tie', contrast: 0, targets: 0, overflow: 0, clicks: 0 })) {
+        return { ok: false, reason: 'Real sim ab verdict or design deltas mismatch', diff: JSON.stringify(real) };
+      }
 
       ctx.recorder.event('desktop.design-ab', actual);
       ctx.recorder.event(SIMKIT_METRIC_EVENT, {

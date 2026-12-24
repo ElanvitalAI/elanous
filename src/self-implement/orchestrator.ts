@@ -339,7 +339,7 @@ import { hasModuleLoadFailure, type GateTestFailure } from './gate-baseline.js';
 import { commitWorktree, defaultBranchRef, preservationHasChanges } from './seams.js';
 import { CAPSULE_DONE_LABEL, SCAFFOLD_ONLY_TOKEN, checkWorktreeScaffold, decideScaffoldPr, type ScaffoldCheck } from './scaffold-pr-filter.js';
 import { RUN_NO_PROGRESS_CLASS } from '../kit/failure-class/run.js';
-import { implementAbortClass, implementWithBudgetRetry } from './implement-budget.js';
+import { type childAbortReason, implementAbortClass, implementWithBudgetRetry } from './implement-budget.js';
 import { detectUncommittedWork } from './uncommitted-work.js';
 import { execFile as execFileCallback, spawnSync } from 'node:child_process';
 import { SPAWN_SYNC_MAX_BUFFER } from '../util/spawn-sync-output.js';
@@ -477,6 +477,8 @@ export interface SelfImplementGateResult {
   passed: boolean;
   /** The full gate was deliberately deferred to the landing train's integrated candidate SHA. */
   deferredToLand?: true;
+  /** Repair tests did not finish; the existing PR's check must decide. */
+  deferredToPrCheck?: true;
   log?: string;
   /** verify-by-breaking의 문자열 노트와 독립된 구조화 판정. `ran:false`는 실행된 0건과 다르다. */
   verifyByBreaking?: {
@@ -925,7 +927,7 @@ export interface SelfImplementSeams {
    *  escalateTier(#2) — sol 단일 승급으로 재시도하고 seam 이 그 대상을 honor한다. */
   /** ⚠️ `runId` 는 **필수**(리뷰 should-fix) — 오케스트레이터가 항상 보장하므로 옵셔널로 두면 새 seam
    *  구현이 전파를 조용히 빠뜨릴 수 있다. 필수로 선언해 컴파일 시점에 막는다. */
-  implement: (ctx: { retryMultiplier?: number; sessionId?: string; cwd: string; feature: string; /** 하니스가 워크트리에 깔아 둔 경로(워크트리 상대) — «자식의 변경» 판정에서 뺀다. PR 에는 그대로 실린다. */ harnessSeededPaths?: readonly string[]; documentReferences?: readonly DocumentReferenceStatus[]; escalateTier?: EscalateTier; childLlm?: ChildLlmSelection; signal?: AbortSignal; runId: string; shardIdentity?: RunShardIdentity; /** Execute judge only: raw PTY delta arrives every poll and must never render on a parent surface. */ onProgress?: (delta: string) => void; /** Parent-surface only: sparse boundary, supervision, and frame-stall progress lines. */ onSurfaceProgress?: (line: string) => void; onLifecycleScreenClassification?: (classification: LifecycleScreenComparison) => void; onSupervisorInput?: (text: string, updateDelivery?: (delivery: SupervisorDeliveryState, reason?: string) => void) => void; roundContext?: { round: number; effectiveMax: number; previousRoundFailure: string; landedSiblings?: { items: readonly { runId: string; shardId?: string; pieceIndex?: number; prNumber: number }[]; shownItems: number; totalItems: number; omittedItems: number; truncated: boolean } } }) => Promise<{ ok: boolean; summary: string; abortReason?: ReturnType<typeof implementAbortClass>; completionDisposition?: SelfImplementCompletionDisposition; /** ★ I-9 — 화면 **전체**에서 수확한 `EVIDENCE`/`RESULT` 줄. 미주입 시 `summary`(꼬리 2000자) 폴백(무회귀). */ evidenceTranscript?: string; /** 자식 화면에서 이미 센 도구 호출 횟수. 미주입은 모름이지 0이 아니다. */ toolCalls?: number; /** 자식 실행이 관측한 종결 상태. 미주입은 모름이지 false/0이 아니다. */ terminalStatus?: ImplementTerminalStatus }>;
+  implement: (ctx: { retryMultiplier?: number; sessionId?: string; cwd: string; feature: string; /** 하니스가 워크트리에 깔아 둔 경로(워크트리 상대) — «자식의 변경» 판정에서 뺀다. PR 에는 그대로 실린다. */ harnessSeededPaths?: readonly string[]; documentReferences?: readonly DocumentReferenceStatus[]; escalateTier?: EscalateTier; childLlm?: ChildLlmSelection; signal?: AbortSignal; runId: string; shardIdentity?: RunShardIdentity; /** Execute judge only: raw PTY delta arrives every poll and must never render on a parent surface. */ onProgress?: (delta: string) => void; /** Parent-surface only: sparse boundary, supervision, and frame-stall progress lines. */ onSurfaceProgress?: (line: string) => void; onLifecycleScreenClassification?: (classification: LifecycleScreenComparison) => void; onSupervisorInput?: (text: string, updateDelivery?: (delivery: SupervisorDeliveryState, reason?: string) => void) => void; roundContext?: { round: number; effectiveMax: number; previousRoundFailure: string; landedSiblings?: { items: readonly { runId: string; shardId?: string; pieceIndex?: number; prNumber: number }[]; shownItems: number; totalItems: number; omittedItems: number; truncated: boolean } } }) => Promise<{ ok: boolean; summary: string; abortReason?: ReturnType<typeof childAbortReason>; completionDisposition?: SelfImplementCompletionDisposition; /** ★ I-9 — 화면 **전체**에서 수확한 `EVIDENCE`/`RESULT` 줄. 미주입 시 `summary`(꼬리 2000자) 폴백(무회귀). */ evidenceTranscript?: string; /** 자식 화면에서 이미 센 도구 호출 횟수. 미주입은 모름이지 0이 아니다. */ toolCalls?: number; /** 자식 실행이 관측한 종결 상태. 미주입은 모름이지 false/0이 아니다. */ terminalStatus?: ImplementTerminalStatus }>;
   /** Same-goal prior-run projection for rework diagnosis. Null distinguishes an unreadable ledger from an empty history. */
   priorRunsByGoalId?: (goalId: string, limit: number) => GoalPriorRuns | null;
   /** Authored goal document path recorded by the goal ledger; undefined means the provenance is unknown. */
@@ -1869,7 +1871,7 @@ export function buildRefutationGuidance(): string {
 export type { SelfImplementStage } from './run-status-mapping.js';
 
 export interface SelfImplementResult {
-  implementAbortReason?: ReturnType<typeof implementAbortClass>;
+  implementAbortReason?: ReturnType<typeof childAbortReason>;
   implementTerminalStatus?: ImplementTerminalStatus;
   /** ⭐ 이 시도가 «어떻게 걸었나» — 노드 진입 순서. 호출부가 `onNodeEntry` 를 주면 채워진다.
    *  🩸 2026-09-08 이전: 걸음이 런 «안»에서 끝나 런 슈퍼바이저가 「요약 판정」만 봤다.
@@ -8215,7 +8217,7 @@ async function runSelfImplementInner(
           const envRetryAttempts = Math.max(0, s.gateEnvRetry?.attempts ?? DEFAULT_GATE_ENV_RETRY.attempts);
           const envRetryDelayMs = Math.max(0, s.gateEnvRetry?.delayMs ?? DEFAULT_GATE_ENV_RETRY.delayMs);
           const envRetrySleep = s.gateEnvRetry?.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
-          for (let attempt = 1; envVerdict.envDeficit && attempt <= envRetryAttempts; attempt++) {
+          for (let attempt = 1; !gate.deferredToPrCheck && envVerdict.envDeficit && attempt <= envRetryAttempts; attempt++) {
             const kind = envVerdict.kind;
             debug.log('self-implement.gate-env-retry', 'retry-scheduled', { runId, round, attempt, attempts: envRetryAttempts, kind, delayMs: envRetryDelayMs });
             observe('gate-env-retry', { round, attempt, attempts: envRetryAttempts, kind, delayMs: envRetryDelayMs }, { level: 'warn' });
@@ -8229,7 +8231,7 @@ async function runSelfImplementInner(
               ...(envVerdict.envDeficit ? { nextKind: envVerdict.kind } : { verdict: envVerdict.reason }),
             });
           }
-          if (envVerdict.envDeficit) {
+          if (!gate.deferredToPrCheck && envVerdict.envDeficit) {
             gateEnvDeficitKind = envVerdict.kind;
             debug.log('self-implement.gate-env-retry', 'exhausted', { runId, round, attempts: envRetryAttempts, kind: envVerdict.kind });
           }
@@ -8258,6 +8260,7 @@ async function runSelfImplementInner(
       // ⛔ 「통과」와 「미실행」은 다른 값이다 — 원장에서도 가른다.
       gateExecuted: runsGate && !gate.deferredToLand,
       ...(gate.deferredToLand ? { gateDeferredToLand: true } : {}),
+      ...(gate.deferredToPrCheck ? { gateDeferredToPrCheck: true, reason: 'tests not finished' } : {}),
       gateRouteReason: gateRoute.reason,
       round,
       ...(gate.testStepExecuted !== undefined ? { testStepExecuted: gate.testStepExecuted } : {}),
@@ -8310,17 +8313,19 @@ async function runSelfImplementInner(
     // ⛔⭐ 「안 돌렸다」를 「통과」로 찍지 않는다 — 사람이 «시험이 돌았다»고 읽는다.
     //   📏 2026-09-08 실측: 승격을 켠 첫 research 런이 게이트를 «건너뛰고» 화면엔 `gate 통과` 를 찍었다.
     //     원장은 정직했고(걸음에 gate 없음 · gate-skipped-by-graph 3건) 화면만 거짓이었다.
-    progress('gated', gate.deferredToLand
+    progress('gated', gate.deferredToPrCheck
+      ? 'tests not finished — PR check decides'
+      : gate.deferredToLand
       ? 'run-stage full gate 미실행 — landing merge train 판정 대기'
       : !runsGate
       ? `gate 미실행 — 이 그래프(${graphTemplate.graphId})는 gate 노드를 갖지 않는다`
       : gate.passed ? 'gate 통과' : `gate 실패(라운드 ${round})`);
-    if (gate.passed || gate.deferredToLand) lastGateUnverifiedKey = undefined;
-    if (runsGate) gateReds.push(redTests(gate));
-    if (opts.goalFile && gate.deferredToLand) {
+    if (gate.passed || gate.deferredToLand || gate.deferredToPrCheck) lastGateUnverifiedKey = undefined;
+    if (runsGate) gateReds.push(gate.deferredToPrCheck ? null : redTests(gate));
+    if (opts.goalFile && (gate.deferredToLand || gate.deferredToPrCheck)) {
       observe('goal-slot-fill-unmeasured', { runId, round, gateExecuted: false, reason: 'run-stage-gate-deferred' });
     }
-    if (!gate.passed && !gate.deferredToLand) {
+    if (!gate.passed && !gate.deferredToLand && !gate.deferredToPrCheck) {
       await onFailureVerdict('gate');
       const facts = gate.reflectGateFacts;
       const failureDisposition = decideGateFailureDisposition(facts);
@@ -8652,7 +8657,7 @@ async function runSelfImplementInner(
       progress('reviewed', review.reviewed
         ? `리뷰: ${review.verdict} (must-fix ${review.mustFix.length}·should-fix ${review.shouldFix.length}) · 추이 ${reviewMustFixCountHistory.join('→')} (${reviewMustFixTrend()})`
         : `리뷰 미실행${review.failureReason !== undefined ? ` (${review.failureReason})` : ''}`);
-      if (opts.goalFile && !gate.deferredToLand) {
+      if (opts.goalFile && !gate.deferredToLand && !gate.deferredToPrCheck) {
         let goalSlotFill: SupervisorGoalFillResult = 'unverifiable';
         let goalSlotDeficit: import('./goal-supervisor-fill.js').SupervisorGoalDeficit | undefined;
         let goalSlotAction: 'remeasure' | 'connect-goal' | undefined;
@@ -9048,7 +9053,7 @@ async function runSelfImplementInner(
   //   종전 `verdict !== 'fail'` 만 보던 이 자리에서 auto 가 됐다(#25914 · #25934 · #25918 실물).
   //   ⭐ 반사가 must-fix 를 «전부» 기각하면 위에서 `review.mustFix = []` 로 비우므로 그 길은 종전 그대로다.
   const reviewMustFixCount = review?.mustFix?.length ?? 0;
-  let canAuto = !gate.deferredToLand && !gateTimeoutUnmeasured && autoMerge && (reviewReal || reviewDeferredToHost) && review!.verdict !== 'fail' && reviewMustFixCount === 0 && reviewDiffComplete && !requiredEvidenceMissing && !latestSignalIncomplete && !decisionSignalRed;
+  let canAuto = !gate.deferredToLand && !gate.deferredToPrCheck && !gateTimeoutUnmeasured && autoMerge && (reviewReal || reviewDeferredToHost) && review!.verdict !== 'fail' && reviewMustFixCount === 0 && reviewDiffComplete && !requiredEvidenceMissing && !latestSignalIncomplete && !decisionSignalRed;
   const canQueueDeferredGate = gate.deferredToLand && deferredGateQueueEligible(opts, {
     gateTimedOut: gateTimeoutUnmeasured,
     reviewed: reviewReal,
@@ -9073,7 +9078,8 @@ async function runSelfImplementInner(
   const verifyStructuralRed = gate.verifyByBreaking?.ran === true && (gate.verifyByBreaking.missingAtBase ?? 0) > 0;
   const verifyInconclusive = gate.verifyByBreaking?.ran === true
     && (gate.verifyByBreaking.distinguishes ?? 0) === 0 && !verifyStructuralRed;
-  let mergeReason = gate.deferredToLand ? 'gate-deferred-to-land'
+  let mergeReason = gate.deferredToPrCheck ? 'repair-tests-not-finished-pr-check'
+    : gate.deferredToLand ? 'gate-deferred-to-land'
     : canAuto && reviewDeferredToHost ? REVIEW_DEFERRED_TO_HOST_MERGE_REASON
     : canAuto ? (verifyStructuralRed ? 'review-clean-verify-structural-red' : verifyInconclusive ? 'review-clean-verify-inconclusive' : 'review-clean-armed')
     : gateTimeoutUnmeasured ? GATE_TIMEOUT_UNMEASURED_MERGE_REASON
@@ -9136,7 +9142,7 @@ async function runSelfImplementInner(
     observe('worktree-completed', { branch: wt.branch, hadApprover: !!s.approvePr });
     return land('worktree-completed', {
       ok: true, stage: 'worktree-completed', node: 'open-pr', ...resolveRunOutcome({ termination: 'completed' }), ...decisionSignalResult, ...scopeExpansionResult, sessionId, worktreePath: wt.path, branch: wt.branch, gate, ...(review ? { review } : {}), ...(mergeSkipReason ? { mergeReason: mergeSkipReason } : {}),
-      detail: 'worktree-only completion: PR creation skipped',
+      detail: gate.deferredToPrCheck ? 'tests not finished — PR check decides' : 'worktree-only completion: PR creation skipped',
     });
   }
   approved = canAuto ? true : (s.approvePr
@@ -9220,11 +9226,11 @@ async function runSelfImplementInner(
       const regate = deferGateToLand
         ? deferFullGateToLand(round, 'postsync')
         : await withStepTimeout(s.gate(wt.path, { runId, mode: 'postsync', round }), T.gate, 'gate');
-      if (!regate.deferredToLand && !regate.passed) await onFailureVerdict('gate');
+      if (!regate.deferredToLand && !regate.deferredToPrCheck && !regate.passed) await onFailureVerdict('gate');
       // `mode` name/meaning stay: `full` = existing gate including tests. Both
       // conflict-resolved and clean-merge reuse this same `s.gate` invocation.
       const timeoutOnlyPostSync = !regate.deferredToLand && !regate.passed && postSyncTimeoutOnly(regate.reflectGateFacts);
-      const postSyncPolicy = regate.deferredToLand ? { exempted: false, exemptionWithheld: false, mustStop: false }
+      const postSyncPolicy = regate.deferredToLand || regate.deferredToPrCheck ? { exempted: false, exemptionWithheld: false, mustStop: false }
         : postSyncGatePolicy(regate.passed, regate.reflectGateFacts, sync.status);
       observe('gate.postsync', postSyncGateObservation(regate, wt.branch, hasModuleLoadFailure, sync.status));
       // MERGE-INTENT-RESOLVE — join the resolver's sibling-intent decisions with the regate verdict (OP metric).
@@ -9269,12 +9275,18 @@ async function runSelfImplementInner(
         const pr = await preserveBlockedArtifacts({ stage: 'gate-failed', reason, gate: regate, salvageStatusExpected: false });
         return land('gate-failed', { ok: false, stage: 'gate-failed', node: 'regate', ...resolveRunOutcome({ termination: 'abandoned' }), ...decisionSignalResult, ...scopeExpansionResult, sessionId, worktreePath: wt.path, branch: wt.branch, gate: regate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(review ? { review } : {}), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason });
       }
-      if (!regate.passed && !regate.deferredToLand) {
+      if (!regate.passed && !regate.deferredToLand && !regate.deferredToPrCheck) {
         progress('gating', timeoutOnlyPostSync
           ? 'main 정합 후 gate 타임아웃만 — 사람 확인으로 진행'
           : 'main 정합 후 gate 실패는 자식 책임 없음으로 면책 — 통합 깨짐으로 중단하지 않고 계속 진행');
       }
       gate = regate;
+      if (regate.deferredToPrCheck) {
+        canAuto = false;
+        mergeReason = 'repair-tests-not-finished-pr-check';
+        mergeSkipReason = mergeReason;
+        progress('gated', 'tests not finished — PR check decides');
+      }
     return 'open-pr';
   };
 

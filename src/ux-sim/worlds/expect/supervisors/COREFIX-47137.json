@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-47137": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Head import errors are RED while baseline checkout failures remain infrastructure errors."
+    }
+  }
+}

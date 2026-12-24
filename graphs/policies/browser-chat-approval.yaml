@@ -1,0 +1,2 @@
+# Existing chat approval card lifetime, shared by its UI and app-held saved-sign-in continuation.
+timeout_ms: 60000

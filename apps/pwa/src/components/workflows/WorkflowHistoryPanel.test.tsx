@@ -77,7 +77,7 @@ test('lists localized times and sizes, loads selected YAML into draft only, and 
 test('workflow history entry stays in the selected workflow bottom action row and loads draft only', () => {
   const source = readFileSync(new URL('./WorkflowsPanel.tsx', import.meta.url), 'utf8');
   const historyView = source.match(/showHistory && selectedName && !creatingNew \? \([\s\S]*?<WorkflowHistoryPanel[\s\S]*?\/>/);
-  const bottomActions = source.match(/<footer className="flex items-center justify-end[\s\S]*?<\/footer>/);
+  const bottomActions = source.match(/<footer className="[^"]*justify-end[\s\S]*?<\/footer>/);
 
   expect(historyView?.[0]).toMatch(/onLoad=\{\(yaml\) => \{\s*setDraftYaml\(yaml\);\s*setEditorMode\('yaml'\);\s*\}\}/);
   expect(historyView?.[0]).not.toContain('handleSave');

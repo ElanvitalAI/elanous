@@ -84,10 +84,12 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     RESOURCE_FACTS_LEDGER: process.env.RESOURCE_FACTS_LEDGER,
     RESOURCE_FACTS_POLICY: process.env.RESOURCE_FACTS_POLICY,
     ELANOUS_STATE_DIR: process.env.ELANOUS_STATE_DIR,
+    ELANOUS_STATE_DIR_SOURCE: process.env.ELANOUS_STATE_DIR_SOURCE,
   };
   process.env.RESOURCE_FACTS_LEDGER = ledger;
   process.env.RESOURCE_FACTS_POLICY = join(root, 'absent-policy');
   process.env.ELANOUS_STATE_DIR = root;
+  process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
 
   try {
     const policy = loadReadinessPolicy();
@@ -125,6 +127,21 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
 
     const rf = resourceFacts({ now: new Date(now), fresh: true });
     const facts = rf.hosts;
+    // C1: every fixture host must retain every configured binary fact through the real ledger.
+    const expectedTools: Record<string, Record<string, boolean>> = {
+      'host-a': { node: true, bun: true, git: true, ffmpeg: true },
+      'host-b': { node: true, bun: true, git: true, ffmpeg: false },
+      'host-c': { node: false, bun: true, git: true, ffmpeg: true },
+      'host-d': { node: true, bun: true, git: true, ffmpeg: false },
+    };
+    for (const [host, expected] of Object.entries(expectedTools)) {
+      const observed = facts.find(f => f.host === host)?.readiness?.toolchain?.tools;
+      for (const [tool, value] of Object.entries(expected)) {
+        if (observed?.[tool] !== value) {
+          return fail(`C1 ${host} ${tool} ledger fact is wrong; expected ${value}, observed ${String(observed?.[tool])}`, { host, tool, expected: value, observed: observed?.[tool] });
+        }
+      }
+    }
     const factB = facts.find(f => f.host === 'host-b');
     const factC = facts.find(f => f.host === 'host-c');
     const factD = facts.find(f => f.host === 'host-d');

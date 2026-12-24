@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ChatMessageView } from './ChatMessage';
 import type { ChatMessage } from '@/lib/chat-runtime';
@@ -129,9 +130,74 @@ describe('minimal chat fake stream', () => {
 
   it('keeps interrupted partial prose folded and gives a concise outcome', () => {
     const html = render({ ...base, text: '부분 답변', incomplete: true, meta: { stopReason: 'aborted' } });
-    expect(html.split('<details')[0]).toContain('응답 중단됨');
+    expect(html.split('<details')[0]).toContain('Answer stopped');
     expect(html.split('<details')[0]).not.toContain('부분 답변');
     expect(html).toContain('부분 답변');
+  });
+
+  it('names how an answer ended in the language of the device', async () => {
+    const shown = async (language: string, stopReason: string) => {
+      const own = Object.getOwnPropertyDescriptor(navigator, 'language');
+      Object.defineProperty(navigator, 'language', { configurable: true, value: language });
+      let tree: ReactTestRenderer | undefined;
+      try {
+        await act(async () => { tree = create(<ChatMessageView message={{ ...base, text: '', incomplete: true, meta: { stopReason } }} minimal />); });
+        return JSON.stringify(tree!.root.findAllByProps({ role: 'status' })[0]!.props.children);
+      } finally {
+        await act(async () => { tree?.unmount(); });
+        if (own) Object.defineProperty(navigator, 'language', own); else Reflect.deleteProperty(navigator, 'language');
+      }
+    };
+    expect(await shown('en-US', 'cancelled')).toBe('"Answer stopped"');
+    expect(await shown('en-US', 'error')).toBe('"Answer failed"');
+    expect(await shown('ko-KR', 'cancelled')).toBe('"응답 중단됨"');
+    expect(await shown('ko-KR', 'error')).toBe('"응답 오류"');
+  });
+
+  it('says how long a finished answer worked, and in how many steps, in the language of the device', async () => {
+    const own = Object.getOwnPropertyDescriptor(navigator, 'language');
+    const message = { ...base, timestamp: 0, text: 'Made it.', finalTextStart: 0, blocks: [
+      { kind: 'tool_use' as const, id: 'a', name: 'Write', status: 'done' as const, startedAt: 1_000, endedAt: 66_000 },
+    ] };
+    const shown = async (language: string) => {
+      Object.defineProperty(navigator, 'language', { configurable: true, value: language });
+      let tree: ReactTestRenderer | undefined;
+      try {
+        await act(async () => { tree = create(<ChatMessageView message={message} minimal />); });
+        return JSON.stringify(tree!.toJSON());
+      } finally {
+        await act(async () => { tree?.unmount(); });
+        if (own) Object.defineProperty(navigator, 'language', own); else Reflect.deleteProperty(navigator, 'language');
+      }
+    };
+    const korean = await shown('ko-KR');
+    expect(korean).toContain('1분 5초 동안 했습니다 · ');
+    expect(korean).toContain('1단계');
+    expect(korean).not.toContain('Worked for');
+    expect(await shown('en-US')).toContain('Worked for 1m 5s · ');
+  });
+
+  it('says why an answer failed and what to do, and never the raw error', () => {
+    const raw = 'LLM API 404: https://relay.example/llm path-not-allowed';
+    const known = render({ ...base, text: '', incomplete: true, meta: { stopReason: raw, failure: 'code-not-allowed' } });
+    expect(known).toContain('data-answer-failure="code-not-allowed"');
+    expect(known).toContain('Ask the person who gave you the code');
+    const other = render({ ...base, text: '', incomplete: true, meta: { stopReason: raw } });
+    expect(other).toContain('data-answer-failure="unknown"');
+    for (const html of [known, other]) expect(html).not.toMatch(/404|relay\.example|path-not-allowed/);
+    expect(render({ ...base, text: '', incomplete: true, meta: { stopReason: 'aborted' } })).not.toContain('data-answer-failure');
+    const half = render({ ...base, text: '반쪽 답', incomplete: true, meta: { stopReason: raw, failure: 'offline' } });
+    expect(half).toContain('반쪽 답'); expect(half).toContain('data-answer-failure="offline"');
+  });
+
+  it('says it in the ordinary view too, and names a stop by the person as a stop', () => {
+    const failed = renderToStaticMarkup(<ChatMessageView message={{ ...base, text: '', incomplete: true, meta: { stopReason: 'LLM API 404: raw', failure: 'spent' } }} />);
+    expect(failed).toContain('data-answer-failure="spent"');
+    expect(failed).toContain('no allowance left');
+    expect(failed).not.toContain('404');
+    const stopped = renderToStaticMarkup(<ChatMessageView message={{ ...base, text: '반쪽', incomplete: true, meta: { stopReason: 'aborted' } }} />);
+    expect(stopped).toContain('Answer stopped');
+    expect(stopped).not.toContain('data-answer-failure');
   });
 
   it('keeps ordinary tool result text available in details', () => {
@@ -237,5 +303,19 @@ describe('quiet chat — a reloaded answer (DESKTOP-DIRECTOR-CHAT)', () => {
     expect(html).not.toContain('data-elanous-steps-capsule');
     expect(html).toContain('🔧 Bash');
     expect(html).toContain('저장 꼴은 이렇습니다.');
+  });
+
+  it('keeps an answer on the screen that was cut while it was written, for whatever reason', () => {
+    for (const stopReason of ['aborted', 'cancelled', 'interrupted', 'error', 'WebSocket closed']) {
+      const html = render({ ...base, text: '먼저 봅니다. 반쪽 답', finalTextStart: 8, incomplete: true, meta: { stopReason } });
+      const [seen, folded = ''] = html.split('<details');
+      expect(seen).toContain('반쪽 답');
+      expect(seen).not.toContain('먼저 봅니다');
+      expect(folded).toContain('먼저 봅니다');
+      expect(/반쪽 답.*The answer was cut off/.test(seen!)).toBe(stopReason !== 'aborted' && stopReason !== 'cancelled');
+      expect(seen).not.toContain('Answer failed');
+    }
+    // Nothing was written yet: the failure is named as before.
+    expect(render({ ...base, text: '', finalTextStart: 0, incomplete: true, meta: { stopReason: 'error' } })).toContain('Answer failed');
   });
 });

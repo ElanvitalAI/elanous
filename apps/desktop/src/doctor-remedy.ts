@@ -392,9 +392,10 @@ export async function findPart(q: PartQuery, deps: FindDeps): Promise<FindResult
   const policy = deps.policy ?? repairPolicy();
   const line = deps.onLine ?? (() => undefined);
   const have = await storedPart(deps.store, q, policy);
-  if (have) { line(`[repair] ${q.symptom}: ${have.part.name} from the PC's verified store`); return { ok: true, ...have, from: 'store' }; }
+  if (have && !q.match?.input_sha256) { line(`[repair] ${q.symptom}: ${have.part.name} from the PC's verified store`); return { ok: true, ...have, from: 'store' }; }
   const fetchImpl = deps.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
   const tried: { mirror: string; code: RepairCode; detail: string }[] = [];
+  let checkedManifest = false;
   for (const mirror of orderMirrors(policy, deps.openMirrors)) {
     let manifest: RepairManifest;
     try {
@@ -411,8 +412,19 @@ export async function findPart(q: PartQuery, deps: FindDeps): Promise<FindResult
       line(`[repair] ${mirror.id}: ${code}`);
       continue;
     }
+    checkedManifest = true;
     const part = selectPart(manifest, q, policy);
-    if (!part) { tried.push({ mirror: mirror.id, code: 'REPAIR_PART_NOT_LISTED', detail: q.symptom }); line(`[repair] ${mirror.id}: REPAIR_PART_NOT_LISTED`); continue; }
+    if (!part) {
+      tried.push({ mirror: mirror.id, code: 'REPAIR_PART_NOT_LISTED', detail: q.symptom });
+      line(`[repair] ${mirror.id}: REPAIR_PART_NOT_LISTED`);
+      if (have && q.match?.input_sha256) { commitManifest(deps.store, manifest); return { ok: false, code: 'REPAIR_PART_NOT_LISTED', tried }; }
+      continue;
+    }
+    if (have && have.part.sha256 === part.sha256 && have.part.name === part.name && have.part.size === part.size) {
+      commitManifest(deps.store, manifest);
+      line(`[repair] ${q.symptom}: ${part.name} from the PC's verified store`);
+      return { ok: true, path: have.path, part, from: 'store' };
+    }
     const dest = partPath(deps.store, part);
     try {
       line(`[repair] ${q.symptom}: downloading ${part.name} (${Math.round(part.size / 1048576)} MB) from ${mirror.id}`);
@@ -428,6 +440,7 @@ export async function findPart(q: PartQuery, deps: FindDeps): Promise<FindResult
       line(`[repair] ${mirror.id}: ${code}`);
     }
   }
+  if (have && !checkedManifest) { line(`[repair] ${q.symptom}: ${have.part.name} from the PC's verified store`); return { ok: true, ...have, from: 'store' }; }
   const code = tried.some((t) => t.code === 'REPAIR_PART_HASH_MISMATCH') ? 'REPAIR_PART_HASH_MISMATCH'
     : tried.some((t) => t.code === 'REPAIR_MANIFEST_UNTRUSTED') ? 'REPAIR_MANIFEST_UNTRUSTED'
     : tried.every((t) => t.code === 'REPAIR_PART_NOT_LISTED') && tried.length ? 'REPAIR_PART_NOT_LISTED'
@@ -464,14 +477,23 @@ export function findPartSync(q: PartQuery, deps: { store: string; download: (url
       const seen = lastSeenSequence(deps.store);
       if (seen) checkSequence(m.sequence + 1, seen);
       const part = selectPart(m, q, policy);
-      if (!part) { line(`[repair] ${mirror.id}: REPAIR_PART_NOT_LISTED`); continue; }
+      if (!part) {
+        const eligibleIgnoringVersion = selectPart(m, { ...q, appVersion: '999999999.999999999.999999999' }, policy);
+        line(`[repair] ${mirror.id}: ${eligibleIgnoringVersion ? 'app too old' : 'REPAIR_PART_NOT_LISTED'}`);
+        continue;
+      }
       const dest = partPath(deps.store, part);
       mkdirSync(join(dest, '..'), { recursive: true });
       const tmp = tmpBeside(dest);
       const url = mirror.base + policy.partName.replace('{sha256}', part.sha256).replace('{name}', part.name);
-      if (!deps.download(url, tmp) || statSync(tmp).size !== part.size || hashOf(tmp) !== part.sha256) {
+      if (!deps.download(url, tmp)) {
         rmSync(tmp, { force: true });
-        line(`[repair] ${mirror.id}: REPAIR_PART_HASH_MISMATCH or unreachable`);
+        line(`[repair] ${mirror.id}: REPAIR_PART_UNREACHABLE`);
+        continue;
+      }
+      if (statSync(tmp).size !== part.size || hashOf(tmp) !== part.sha256) {
+        rmSync(tmp, { force: true });
+        line(`[repair] ${mirror.id}: REPAIR_PART_HASH_MISMATCH`);
         continue;
       }
       renameSync(tmp, dest);

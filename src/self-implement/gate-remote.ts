@@ -25,6 +25,8 @@ export interface GateRemoteSettings {
   candidates?: () => string[];
   loadThreshold: number;
   hostCap: number;
+  /** Whether hostCap came from configuration rather than the fallback. */
+  hostCapConfigured?: boolean;
   hostCaps?: Record<string, number>;
   mirror: string;
   slotWaitSeconds: number;
@@ -33,7 +35,7 @@ export interface GateRemoteSettings {
 export const MAX_HOST_CAP = 8;
 
 export const GATE_REMOTE_DEFAULTS: GateRemoteSettings = {
-  enabled: true, loadThreshold: 20, hostCap: 2, hostCaps: {}, mirror: '~/mirror/elanous-agent.git', slotWaitSeconds: 600,
+  enabled: true, loadThreshold: 20, hostCap: 2, hostCapConfigured: false, hostCaps: {}, mirror: '~/mirror/elanous-agent.git', slotWaitSeconds: 600,
 };
 
 const hostPattern = /^(?:[\w.-]+@)?[\w.-]+$/;
@@ -65,6 +67,7 @@ export function resolveGateRemoteSettings(config: GateRemoteConfig | undefined, 
     ...(host && isValidGateHost(host) ? { host } : {}),
     loadThreshold: config?.loadThreshold ?? envLoad ?? guardianLoadThreshold(ncpu),
     hostCap: Math.min(MAX_HOST_CAP, Math.max(1, Math.floor(config?.hostCap ?? GATE_REMOTE_DEFAULTS.hostCap))),
+    hostCapConfigured: config?.hostCap !== undefined,
     hostCaps: Object.fromEntries(Object.entries(config?.hostCaps ?? {}).filter(([key, value]) =>
       isValidGateHost(key) && Number.isSafeInteger(value) && value >= 1 && value <= MAX_HOST_CAP)),
     mirror: mirrorPattern.test(mirror) && !mirror.split('/').includes('..') ? mirror : GATE_REMOTE_DEFAULTS.mirror,

@@ -58,6 +58,12 @@ describe('review-loop kit', () => {
     ]).toEqual(['done', 'running', 'stalled', 'overload', 'failed']);
   });
 
+  test('an unparsed FAIL is never cleared as an over-strict finding', () => {
+    expect(triageReview({ verdict: 'FAIL', reviewer: 'terra', security: [], mustFix: ['PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱).'], shouldFix: [] })).toEqual({
+      disposition: 'author-card', must: ['PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱).'], edge: [], rejected: [],
+    });
+  });
+
   test('triage: security binds · the rest is rejected with its reason · edge is FU class', () => {
     expect(triageReview({ verdict: 'FAIL', reviewer: 'terra', security: [], mustFix: ['이름 바꾸기'], shouldFix: ['주석'] })).toEqual({
       disposition: 'clear', must: [], edge: ['주석'], rejected: [{ text: '이름 바꾸기', why: 'CEO 11-29 17:0x 과한 지적 리젝 — 보안 4종 실결함만 구속' }] });

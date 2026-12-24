@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-483294": {
+      "expect": "green",
+      "reason": "Synthetic intake and review ledger replay",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

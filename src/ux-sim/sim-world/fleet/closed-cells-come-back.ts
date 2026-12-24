@@ -61,6 +61,26 @@ export async function sameInstallRound(root: string) {
   return ids.map(id => readLedger(d).goals[id]?.status);
 }
 
+/** Repairs of a failure record, two installs in a row: closed record = no return and no goal written · reported again = it returns · an unread
+ *  inbox changes nothing, the check before launch still ends the goal. */
+export async function closedRecordRounds(root: string) {
+  const dir = join(root, 'loop-agents', 'fleet-conductor'); mkdirSync(dir, { recursive: true });
+  const at = '2026-12-12T00:00:00.000Z', key = (n: string): string => n.repeat(20), ids = ['A', 'B'].map(n => `FU-MAIN-${key(n)}`);
+  const goals = Object.fromEntries(ids.map(id => [id, { id, version: 'sim', title: id, done: 'green', kind: 'implement', world: 'fleet', priority: 'P0', route: 'goal', why: 'Failure record closed: test green', status: id.endsWith('A') ? 'carded' : 'done', attempts: 0, at, progressAt: at,
+    cls: 'unnamed', summary: '', goal: `Synthetic goal ${id}`, contract: simCellContract(id), triedHosts: [] } as unknown as GoalRow]));
+  const cells = ids.map(id => ({ id, title: id, status: 'yellow', priority: 'P0', doneCriterion: 'green', dispatchKind: 'code', contract: simCellContract(id) })) as BoardItem[];
+  writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
+  const round = async (installedAt: string, status: Record<string, string>) => {
+    const ports = { boards: () => ['sim'], boardList: () => cells, roster: () => ids, hosts: () => [], throughput: () => ({ lands: 0, target: 30 }), openPrsStrict: () => ({ prs: [], fetchedAt: Date.parse(installedAt) }), mergedPrs: () => new Set<number>(), boardSet: () => true, mail: () => false,
+      failureFacts: () => new Map(Object.entries(status).map(([k, s]) => [key(k), { status: s, line: 'a test fails on main', proof: 'test green' }])),
+      boardDedup: () => ({ mainLog: '', openPrCells: new Set<string>() }), comebackInstallAt: () => installedAt } as unknown as ConductorPorts;
+    const d = { dir, runId: installedAt, now: new Date(Date.parse(installedAt) + 3_600_000), ports, policy: loadFleetConductorPolicy() } as ConductorDeps;
+    await nodeRead(d); nodeRoute(d);   // the route node must not take a closed one up again either
+    return ids.map(id => { const g = readLedger(d).goals[id]!; return `${g.status}:${g.reauthors ?? 0}`; });
+  };
+  return { closed: await round('2026-12-23T00:00:00.000Z', { A: 'closed', B: 'closed' }), again: await round('2026-12-24T00:00:00.000Z', { A: 'closed', B: 'open' }) };
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'CLOSED-CELLS-COME-BACK', title: 'Closed cells return after a new install',
   async run(ctx) {
@@ -68,10 +88,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const unread = await comebackScene(join(ctx.universeRoot, 'unread'), null);
     const old = await comebackScene(join(ctx.universeRoot, 'old'), '2026-12-12T00:00:00.000Z');
     const round = await sameInstallRound(join(ctx.universeRoot, 'round'));
-    ctx.recorder.event('closed-comeback-proof', { returned: r.event?.returned, held: r.event?.held, unread: unread.event?.heldCounts, round });
+    const records = await closedRecordRounds(join(ctx.universeRoot, 'records'));
+    ctx.recorder.event('closed-comeback-proof', { records, returned: r.event?.returned, held: r.event?.held, unread: unread.event?.heldCounts, round });
     const s = r.statuses, returned = Object.keys(r.event?.returned ?? {}).length;
-    const ok = JSON.stringify(round) === '["routed","routed","carded"]' && s['FU-MAIN-FIRST'] === 'carded' && s['BOOTH-EDIT-SAMPLE-APP'] === 'carded' && r.event?.held?.['BOOTH-EDIT-SAMPLE-APP']?.endsWith(':skip-list')
+    const ok = JSON.stringify(records) === '{"closed":["carded:0","done:0"],"again":["carded:0","routed:1"]}' && JSON.stringify(round) === '["routed","routed","carded"]' && s['FU-MAIN-FIRST'] === 'carded' && s['BOOTH-EDIT-SAMPLE-APP'] === 'carded' && r.event?.held?.['BOOTH-EDIT-SAMPLE-APP']?.endsWith(':skip-list')
       && s['RETURN-CELL'] === 'routed' && s['FAILED-CELL'] === 'routed' && s['DONE-CELL'] === 'done' && s['TWICE-CELL'] === 'carded' && s['DOCTOR-CELL'] === 'routed' && s['HUMAN-CELL'] === 'carded' && s['NAMED-CELL'] === 'carded' && s['MAIN-CELL'] === 'carded' && s['OPEN-CELL'] === 'carded' && s['SPLIT-CELL'] === 'verified' && s['NO-TEXT-CELL'] === 'carded' && s['REAUTHOR-CELL'] === 'routed' && returned === 20 && r.histories?.includes('relay-nothing-to-ship') && r.secondStatus === 'carded' && r.secondEvent?.held?.['RETURN-CELL'] === 'relay-nothing-to-ship:already-this-install' && Object.keys(unread.event?.returned ?? {}).length === 0 && unread.event?.heldCounts?.['relay-nothing-to-ship:install-unmeasured'] > 0 && Object.keys(old.event?.returned ?? {}).length === 0 && old.event?.heldCounts?.['relay-nothing-to-ship:no-new-install'] > 0 && r.event?.heldCounts?.['relay-nothing-to-ship:doctor-needed'] === 1 && r.event?.returnedCounts?.['relay-nothing-to-ship:retry'] > 0;
-    return ok ? { ok: true as const } : simWorldFailure('closed-comeback mismatch', JSON.stringify({ round, r, unread, old }));
+    return ok ? { ok: true as const } : simWorldFailure('closed-comeback mismatch', JSON.stringify({ records, round, r, unread, old }));
   },
 }];

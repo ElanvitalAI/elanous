@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-90055CC2A2F0-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-TYPES-90055CC2A2F0",
+      "reason": "The three reported source repairs remain in place and the existing spot and organ paths exercise work retention, unavailable reads and completion. Semantic type checking remains a pregate responsibility."
+    }
+  }
+}

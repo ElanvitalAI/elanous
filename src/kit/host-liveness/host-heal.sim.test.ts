@@ -33,7 +33,7 @@ describe('GUARDIAN-HOST-HEAL', () => {
     expect(c('Operation timed out', 'unknown')).toBe('timeout');
     expect(c('Operation timed out', 'offline')).toBe('tailnet-offline');
     expect(c('', 'online', null, 'ETIMEDOUT')).toBe('tailnet-tcp-blocked'); // spawnSync killed at its timeout
-    expect(c('', 'online', null, 'ENOENT')).toBe('unknown');                  // no ssh binary is not the tailnet hole
+    expect(c('', 'online', null, 'ENOENT')).toBe('probe-command-failed');                  // no ssh binary is not the tailnet hole
     expect(c('', 'online', 1)).toBe('unknown');                               // empty stderr rc 1 is not a timeout
     expect(c('connect to host x port 22: Connection refused')).toBe('ssh-refused');
     expect(c('Permission denied (publickey).')).toBe('auth');

@@ -177,6 +177,8 @@ fi
 node -e 'require(process.argv[1])' "$repo/node_modules/node-pty" || { echo node-pty-load-failed; exit 1; }
 echo source-tree-fresh
 `;
+export const SOURCE_MANAGED_DIR_CHECK = '[ -d "$repo/.git" ] && [ ! -L "$repo/.git" ]';
+export const SOURCE_MANAGED_MARK_CHECK = '[ -f "$repo/.git/elanous-source-tree-managed" ]';
 const SOURCE_PREPARE = `set -euo pipefail
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 repo="$HOME/$1"; origin="$2"; lock="$4"; stamp="$5"
@@ -202,8 +204,8 @@ adopt() {
   git -C "$repo" checkout -q --no-overwrite-ignore --detach refs/remotes/origin/main 2>/dev/null || { echo ignored-file; return 1; }
   touch "$repo/.git/elanous-source-tree-managed"
 }
-[ -d "$repo/.git" ] && [ ! -L "$repo/.git" ] || { echo unmanaged-or-worktree; exit 1; }
-[ -f "$repo/.git/elanous-source-tree-managed" ] || why=$(adopt) || { echo "unmanaged-or-worktree: $why"; exit 1; }
+${SOURCE_MANAGED_DIR_CHECK} || { echo unmanaged-or-worktree; exit 1; }
+${SOURCE_MANAGED_MARK_CHECK} || why=$(adopt) || { echo "unmanaged-or-worktree: $why"; exit 1; }
 [ "$(git -C "$repo" config --get remote.origin.url)" = "$origin" ] || { echo origin-mismatch; exit 1; }
 worktrees=$(git -C "$repo" worktree list --porcelain | awk '/^worktree / {n++} END {print n+0}')
 [ "$worktrees" = 1 ] || { echo linked-worktrees-present; exit 1; }

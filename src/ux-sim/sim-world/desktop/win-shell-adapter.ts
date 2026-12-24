@@ -1,10 +1,11 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import assert from 'node:assert/strict';
 import { parse } from 'yaml';
 import policy from '../../../../graphs/policies/shell-profiles.yaml';
-import { quoteFor, scriptShell, shellArgsFor, userShell } from '../../../platform/default-shell.js';
+import { quoteFor, requirePosixShell, resolvePosixShell, scriptShell, shellArgsFor, userShell } from '../../../platform/default-shell.js';
 import type { SimWorldScenario } from '../types.js';
 
 const pwsh = 'C:\\Tools\\pwsh.exe';
@@ -86,6 +87,44 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       ctx.recorder.event('shell.adapter.policy', {
         priority, selected: reordered.kind, readError: failure.message, psArgs, shArgs,
       });
+      // C1: with both candidates available, changing only YAML order changes the selected interpreter.
+      const minGitRoot = 'D:\\MinGit';
+      const minGitSh = 'D:\\MinGit\\usr\\bin\\sh.exe';
+      const scripts = { ...windows([gitBash, minGitSh]), env: { ...windows([]).env, ELANOUS_BUNDLED_GIT_DIR: minGitRoot } };
+      assert.deepEqual(scriptShell(scripts), { found: true, path: gitBash, args: ['-c'] });
+      assert.deepEqual(scriptShell({ ...scripts, readShellProfiles: () => ({
+        ...policy, windows: { ...policy.windows, ...parse('script: [mingit-sh, git-bash]') },
+      }) }), { found: true, path: minGitSh, args: ['-c'] });
+
+      // C2: the older consumers retain their selection, fallback and actionable failure.
+      assert.deepEqual(resolvePosixShell(windows([gitBash])), { found: true, path: gitBash });
+      assert.deepEqual(resolvePosixShell({ platform: 'linux', env: { SHELL: '/bin/zsh' } }), { found: true, path: '/bin/zsh' });
+      assert.equal(requirePosixShell('/bin/bash', { platform: 'linux', env: {} }), '/bin/bash');
+      assert.equal(requirePosixShell('/bin/sh', windows([gitBash])), gitBash);
+      assert.throws(() => requirePosixShell('/bin/sh', pwshOnly), { message: 'Git Bash not found: set ELANOUS_GIT_BASH_PATH or install Git for Windows.' });
+
+      // C2/E1: ask real installed shells to deliver exactly one literal argv element.
+      const argument = "공백 '작은따옴표' $HOME `echo nope`";
+      const measured: string[] = [];
+      const unavailable: string[] = [];
+      for (const kind of ['bash', 'sh', 'zsh', 'dash', 'ksh', 'pwsh', 'powershell'] as const) {
+        const prefix = kind === 'pwsh' || kind === 'powershell' ? '& ' : '';
+        const command = `${prefix}${quoteFor(kind, process.execPath)} -e ${quoteFor(kind, 'process.stdout.write(JSON.stringify(process.argv.slice(1)))')} ${quoteFor(kind, argument)}`;
+        const result = spawnSync(kind, shellArgsFor(kind, command), { encoding: 'utf8' });
+        if (result.error && (result.error as NodeJS.ErrnoException).code === 'ENOENT') { unavailable.push(kind); continue; }
+        assert.equal(result.status, 0, `${kind}: ${result.stderr}`);
+        assert.deepEqual(JSON.parse(result.stdout), [argument], `${kind} argv`);
+        measured.push(kind);
+      }
+      // E1 belongs to this scene as well as the separately runnable edge scene.
+      const invalidPolicy = (override: object) => ({ ...pwshOnly,
+        readShellProfiles: () => ({ ...policy, windows: { ...policy.windows, ...override } }) });
+      assert.throws(() => userShell(invalidPolicy({ interactive: ['unknown'] })),
+        { name: 'InvalidShellProfilesPolicy', message: 'windows.interactive' });
+      assert.throws(() => scriptShell(invalidPolicy({ script: [] })),
+        { name: 'InvalidShellProfilesPolicy', message: 'windows.script' });
+      assert.deepEqual(userShell({ ...windows([pwsh, gitBash]), shellPath: gitBash }),
+        { path: gitBash, kind: 'bash', args: ['-i'] });
       const withGit = scriptShell(windows([pwsh, gitBash]));
       assert.deepEqual(withGit, { found: true, path: gitBash, args: ['-c'] });
       for (const platform of ['darwin', 'linux'] as const) {
@@ -105,7 +144,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.deepEqual(portable, { found: true, path: portableBash, args: ['-c'] });
       assert.deepEqual(scriptShell({ ...portableDeps, existsSync: (path) => [systemBash, aliasBash].includes(path) }),
         { found: false, reason: 'needs-sh' });
-      ctx.recorder.event('shell.adapter.selection', { modern: modern.kind, legacy: legacy.kind, withoutGit, withGit, portable });
+      ctx.recorder.event('shell.adapter.selection', { modern: modern.kind, legacy: legacy.kind, withoutGit, withGit, portable, measured, unavailable });
       return { ok: true };
     },
   },

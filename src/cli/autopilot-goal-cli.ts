@@ -107,7 +107,7 @@ export function registerAutopilotGoalCommands(program: Command, deps: AutopilotG
         }
         for (const b of bad) out.log(`refused: not «<pr> <full head> <why>»: ${b}`);
         const rs = await (deps.repairMany ?? repairConductorGoals)(asks);
-        rs.forEach((r, i) => out.log(r.outcome === 'refused' ? `#${asks[i]!.pr} refused: ${r.why.replace(/\s+/g, ' ')}` : `#${asks[i]!.pr} ${r.goal} → ${r.outcome}: ${r.why}`));
+        rs.forEach((r, i) => out.log(r.outcome === 'refused' || r.outcome === 'merged' ? `#${asks[i]!.pr} ${r.outcome}: ${r.why.replace(/\s+/g, ' ')}` : `#${asks[i]!.pr} ${r.goal} → ${r.outcome}: ${r.why}`));
         if (!rs.some(r => r.outcome !== 'refused')) process.exitCode = 2;
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
@@ -126,6 +126,7 @@ export function registerAutopilotGoalCommands(program: Command, deps: AutopilotG
         if (!by) throw new Error('--by is required');
         const r = await (deps.repair ?? repairConductorGoal)({ pr: Number(pr), head: opts.head, why: opts.why, by });
         if (r.outcome === 'refused') throw new Error(r.why);
+        if (r.outcome === 'merged') { out.log(`already-merged: ${r.why}`); return; }
         out.log(`${r.goal} → ${r.outcome}: ${r.why}`);
         if (r.outcome === 'in-line') process.exitCode = 3; // not done: whoever asks looks again when that goal has ended
       } catch (error) {

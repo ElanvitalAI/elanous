@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HAND-IDLE-PULL-SAYS-ITS-MODEL": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "An idle hand's running pane model controls new claims, while unknown models and own repairs remain available."
+    }
+  }
+}

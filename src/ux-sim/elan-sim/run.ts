@@ -37,6 +37,7 @@ import { bindRunDoctor } from './run-doctor-binder.js';
 import { behaviorRowId, loadBehavior, type BehaviorExpect } from './run-doctor-behavior.js';
 import { worldRunner, WorldSpecError } from './worlds/index.js';
 import { bindTrainManager } from './bind-train-manager.js';
+import { runVoiceMail } from './voice-mail.js';
 import type { Cell } from '../../loop-agent/bodies/hand-steward.js';
 import { bindDsp } from './bind-dsp.js';
 import { bindRightsTurn } from './bind-rights-turn.js';
@@ -44,6 +45,8 @@ import { bindOrganObserve } from './bind-organ-observe.js';
 import { bindHomeostasis } from './bind-homeostasis.js';
 import { runAgentBody } from '../../loop-agent/v3/kind-runners.js';
 import { bindGateDeskScale, GATE_DESK_SCALE } from './gate-desk-scale.js';
+import { bindGuardian } from './bind-guardian.js';
+import { bindBottleneckDoctor, BOTTLENECK_DIAGNOSE } from './bind-bottleneck-doctor.js';
 import { MIN_MS, UnsupportedError, type Binder, type ElanSimEvent, type Recorder, type World } from './binder.js';
 
 export type { ElanSimEvent } from './binder.js';
@@ -98,7 +101,7 @@ const BINDERS: Readonly<Record<string, typeof bindRightsTurn>> = {
   'run-doctor.observe': (card, _address, stateRoot, _cards, repoRoot, world, rec) =>
     bindRunDoctor(card, stateRoot, repoRoot, world, event => rec.events.push({ tick: rec.tick, ...event })),
 };
-export const supportedKinds = (): string[] => [...Object.keys(BINDERS), JUDGE_BUTLER_KIND, GATE_DESK_SCALE].sort();
+export const supportedKinds = (): string[] => [...Object.keys(BINDERS), JUDGE_BUTLER_KIND, GATE_DESK_SCALE, 'guardian.pulse', BOTTLENECK_DIAGNOSE].sort();
 
 // ── the agent package on a temp tree (+ overlay) ────────────────────────────────────────────────────────────────
 function deepMerge(base: unknown, patch: unknown): unknown {
@@ -114,8 +117,12 @@ function deepMerge(base: unknown, patch: unknown): unknown {
 function seedPackage(scene: ElanSimScene, repoRoot: string, tmp: string, agentPatch?: Record<string, unknown>): string {
   const cards = join(tmp, 'graphs', 'loop-agents');
   const src = join(repoRoot, 'graphs', 'loop-agents', scene.agent);
-  if (!existsSync(join(src, 'agent.yaml'))) throw new UnsupportedError(`agent ${scene.agent}: no graphs/loop-agents/${scene.agent}/agent.yaml`);
+  const agentFile = join(src, 'agent.yaml');
+  const retiredFile = join(src, 'RETIRED.yaml');
+  if (!existsSync(agentFile) && !existsSync(retiredFile)) throw new UnsupportedError(`agent ${scene.agent}: no graphs/loop-agents/${scene.agent}/agent.yaml`);
   cpSync(src, join(cards, scene.agent), { recursive: true });
+  // A retired definition is replayable in the private sim copy, never reactivated in the shipped registry.
+  if (!existsSync(agentFile)) cpSync(retiredFile, join(cards, scene.agent, 'agent.yaml'));
   // lint reads the wake trigger beside the agents (<root>/../triggers)
   const triggers = join(repoRoot, 'graphs', 'triggers');
   if (existsSync(triggers)) cpSync(triggers, join(tmp, 'graphs', 'triggers'), { recursive: true });
@@ -247,7 +254,7 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
     mkdirSync(stateRoot, { recursive: true });
     const lint = lintSupervisor(scene.agent, cards, { overlayPath: false });
     const entryKind = lint.compiled?.body.nodes.find(n => n.node_id === lint.compiled!.body.entry)?.kind ?? null;
-    const kind = entryKind && (BINDERS[entryKind] || entryKind === GATE_DESK_SCALE || entryKind === JUDGE_BUTLER_KIND)
+    const kind = entryKind && (BINDERS[entryKind] || entryKind === GATE_DESK_SCALE || entryKind === JUDGE_BUTLER_KIND || entryKind === 'guardian.pulse' || entryKind === BOTTLENECK_DIAGNOSE)
       ? entryKind
       : entryKind === 'board.read'
         ? lint.compiled?.body.nodes.find(n => BINDERS[n.kind])?.kind ?? entryKind
@@ -303,7 +310,7 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
     const behavior = config && lintBehavior(readFileSync(config.behavior, 'utf8'), scene.agent);
     // ELAN-SIM-PACK-GATE-DESK: a graph-only agent whose entry kind is a shipped KindRunner (gate-desk.scale) runs its real body graph
     // through runAgentBody with the binder's runners — the planner and the guardian budget decision are the live ones.
-    if (!existsSync(goalYaml) && lint.ok && lint.compiled && kind && (BINDERS[kind] || kind === GATE_DESK_SCALE)) {
+    if (!existsSync(goalYaml) && lint.ok && lint.compiled && kind && (BINDERS[kind] || kind === GATE_DESK_SCALE || kind === 'guardian.pulse' || kind === BOTTLENECK_DIAGNOSE)) {
       if (rowId) throw new UnsupportedError('behavior rows require a supervisor tick');
       const compiled = lint.compiled;
       const rec: Recorder = { tick: 0, events: [], trace: [] };
@@ -312,7 +319,9 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
       const stateRoot = join(tmp, 'state');
       const graphBinder = kind === GATE_DESK_SCALE
         ? bindGateDeskScale(repoRoot, address, scene.world, event => { rec.events.push({ ...event, tick: rec.tick }); }) : null;
-      const binder = graphBinder ? null : BINDERS[kind]!({ id: scene.agent, address } as AgentCard, address, stateRoot, cards, repoRoot, world, rec, w => warnings.push(w));
+      const guardian = kind === 'guardian.pulse' ? bindGuardian(stateRoot, join(cards, scene.agent), world, event => { rec.events.push({ ...event, tick: rec.tick }); }) : null;
+      const doctor = kind === BOTTLENECK_DIAGNOSE ? bindBottleneckDoctor(repoRoot, stateRoot, world, event => { rec.events.push({ ...event, tick: rec.tick }); }) : null;
+      const binder = graphBinder || guardian || doctor ? null : BINDERS[kind]!({ id: scene.agent, address } as AgentCard, address, stateRoot, cards, repoRoot, world, rec, w => warnings.push(w));
       const tickRows: ElanSimTickRow[] = [];
       let threw: string | null = null;
       for (let i = 0; i < all.length; i += 1) {
@@ -320,7 +329,7 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
         for (const m of t.mail ?? []) world.inbox.push({ ...m });
         Object.assign(world.measures, t.measures);
         Object.assign(world.context, t.context);
-        const now = new Date(t0 + i * tickMin * MIN_MS); const evBefore = rec.events.length;
+        const now = new Date(t0 + i * tickMin * MIN_MS); const evBefore = rec.events.length; const brainBefore = world.brainCalls;
         let summary = '트리거 안 깸 — 틱 없음'; let value: number | null = null;
         if (t.wake) {
           try {
@@ -332,6 +341,15 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
               if (!scale) throw new Error(`body did not run ${kind}`);
               summary = scale.text ?? '';
               value = graphBinder.worldKpi();
+            } else if (guardian) {
+              const report = await guardian(now);
+              summary = `guardian pulse: ${report.kpi.length} KPI rows`;
+              // The guardian's aggregate facet is not the first declared KPI.
+              value = null;
+            } else if (doctor) {
+              const report = doctor(now);
+              summary = `bottleneck doctor: ${report.outcome} ${report.cause ?? 'unknown'}`;
+              value = report.kpi.bottleneck_detect_to_prescription_min;
             } else {
               const o = await binder!.body.observe({ now } as Parameters<AgentBody['observe']>[0]); summary = o.summary ?? ''; value = o.kpi;
             }
@@ -342,7 +360,7 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
         tickRows.push({ tick: rec.tick, at: now.toISOString(), woke: t.wake, kpi: { name: kpi?.name ?? '?', value,
           ok: value === null ? null : graphBinder && kpi ? (kpi.dir === 'at_most' ? value <= kpi.target : value >= kpi.target) : value === 0 },
           judgement: summary.slice(0, 300), actions: tickEvents.filter(e => e.kind === 'acted' && e.row).map(e => ({ row: e.row!, line: e.detail.slice(0, 240) })),
-          refused: tickEvents.filter(e => e.kind === 'refused').map(e => e.detail), events: tickEvents, resources: { brainCalls: 0, costUsd: 0 } });
+          refused: tickEvents.filter(e => e.kind === 'refused').map(e => e.detail), events: tickEvents, resources: { brainCalls: world.brainCalls - brainBefore, costUsd: 0 } });
       }
       const alarms = detectAll([...rec.trace, ...trace], [], policy.detectors);
       const events = [...rec.events, ...alarms.map(a => ({ tick: a.t, kind: 'alarm' as const, alarm: a.alarm, detail: a.detail }))];
@@ -422,6 +440,7 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
         try {
           if (rowId && behaviorMatches !== false) behaviorMatches = factBehavior?.matches(binder?.behaviorFacts?.() ?? world.measures) ?? false;
           report = (await supervisorTick(card, binder ? counted(binder.body) : inertBody, ports, now, cards, undefined, binder?.nodeRunners, binder?.workerWatch)).report;
+          if (kind === 'train-manager.observe' && binder && world.inbox.length) await runVoiceMail(card, binder.body, ports, world, rec, now);
           if (rowId && (report.error || report.failed.length)) threw = report.error ?? report.failed.join(' · ');
         } catch (e) {
           // an unexpected throw from the tick door is infra, never a behaviour the expect table may pass over

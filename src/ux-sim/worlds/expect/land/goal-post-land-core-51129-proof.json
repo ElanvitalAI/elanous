@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-51129-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 POST-LAND-CORE-51129",
+      "reason": "The real drill entry point reports failure reasons and preserves success and no-reason behavior."
+    }
+  }
+}

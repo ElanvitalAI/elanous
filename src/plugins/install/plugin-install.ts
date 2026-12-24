@@ -711,18 +711,6 @@ function retiredReplacement(packageRoot: string): string | undefined {
   } catch { return undefined; }
 }
 
-function declaresMain(packageRoot: string): boolean {
-  for (const file of ['plugin.json', join('.codex-plugin', 'plugin.json')]) {
-    const path = join(packageRoot, file);
-    if (!existsSync(path)) continue;
-    try {
-      const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
-      if (raw && typeof raw === 'object' && 'main' in raw) return true;
-    } catch { return true; }
-  }
-  return !existsSync(join(packageRoot, 'plugin.json')) && !existsSync(join(packageRoot, '.codex-plugin', 'plugin.json'));
-}
-
 /** [wiring] Caller: installPlugin. The PluginManifest normalized by
  * loadPluginManifestFromDir is handed into the install path here — the install
  * destination follows the manifest identity, never the source spec/dir name. */
@@ -1032,7 +1020,8 @@ async function installPluginInternal(spec: string, opts: InstallOptions, context
     // LOOP-AGENTS-AS-PLUGINS P3: a loop-agent plugin points at its agent package — bundle it (and its tick shim) into the package
     try { bundleLoopAgents(originalSource, join(stage, 'package')); }
     catch (error) { fail('io', `loop agent bundle failed: ${error instanceof Error ? error.message : String(error)}`); }
-    const manifest: PluginManifest = loadPluginManifestFromDir(join(stage, 'package'), { id: source.expectedName ?? basename(spec) }).manifest;
+    const loaded = loadPluginManifestFromDir(join(stage, 'package'), { id: source.expectedName ?? basename(spec) });
+    const manifest: PluginManifest = loaded.manifest;
     if (!NAME.test(manifest.id) || !VERSION.test(manifest.version)) fail('io', 'invalid plugin name or version');
     if (source.expectedName && (manifest.id !== source.expectedName || manifest.version !== source.expectedVersion)) fail('conflict', 'market name or version differs from manifest');
     const replacedBy = retiredReplacement(join(stage, 'package'));
@@ -1047,8 +1036,9 @@ async function installPluginInternal(spec: string, opts: InstallOptions, context
     // A skills/graphs-only pack (official `elanous-basics`) declares no `main` — the default `./plugin.ts` is not a promise.
     // …but only a pack that ships something to install (skills or graphs) may omit it.
     const shipsAssets = hasSkill(join(packageRoot, 'skills')) || Boolean(manifest.contributes.nodeDeclarations?.length) || (manifest.contributes.graphs?.length ?? 0) > 0 || manifestLoopAgents(packageRoot).length > 0
-      || manifestOrgans(packageRoot).length > 0; // an organ pack ships its organ and templates (ELAN-ORGAN-PLUGIN-PACK)
-    if (existsSync(mainPath) || declaresMain(packageRoot) || !shipsAssets) {
+      || manifestOrgans(packageRoot).length > 0 // an organ pack ships its organ and templates (ELAN-ORGAN-PLUGIN-PACK)
+      || manifest.studio !== undefined; // a studio may be a declaration alone (STUDIO-DECLARED)
+    if (existsSync(mainPath) || loaded.inferred || loaded.mainDeclared || !shipsAssets) {
       if (!existsSync(mainPath) || !realpathSync(mainPath).startsWith(`${realpathSync(packageRoot)}${sep}`)) fail('io', `plugin main not found or unsafe: ${manifest.main}`);
     }
     const name = manifest.id;
@@ -1318,9 +1308,13 @@ export function removePlugin(name: string, root = elanousStateRoot()): number {
         return !ref.optional && ref.id === name;
       })) fail('conflict', `plugin ${name} is required by installed plugin ${dependent.name}@${dependent.version}`);
     }
-    const staging = join(root, 'plugins', '.staging');
-    mkdirSync(staging, { recursive: true });
-    const quarantine = mkdtempSync(join(staging, 'remove-'));
+    // A plugin package can contain files written by its user. Never recursively delete it on removal:
+    // keep the entire tree outside the installation discovery and temporary-cleanup paths.
+    const archive = join(root, 'plugins', '.removed');
+    assertInstallParents(root, join(archive, 'remove'));
+    mkdirSync(archive, { recursive: true });
+    assertInstallParents(root, join(archive, 'remove'));
+    const quarantine = mkdtempSync(join(archive, `${name}-`));
     const moved: Array<{ original: string; temporary: string }> = [];
     try {
       for (const [index, entry] of entries.entries()) {
@@ -1335,11 +1329,12 @@ export function removePlugin(name: string, root = elanousStateRoot()): number {
       } catch (rollbackError) {
         fail('io', `plugin removal rollback failed; packages remain at ${quarantine}: ${String(rollbackError)}`);
       }
+      rmSync(quarantine, { recursive: true, force: true }); // rollback left this directory empty
       throw error;
     }
     // LOOP-AGENTS-AS-PLUGINS P3: the removed packages' loop agents leave the registry (retired · history kept · never ticked)
     for (const entry of moved) { try { retirePluginLoopAgents(root, entry.temporary, new Date(), entry.original); } catch { /* fail-open: the row stays live until the next register */ } }
-    rmSync(quarantine, { recursive: true, force: true });
+    // Retain the removed tree so files created in it remain the person's property.
     return entries.length;
   });
 }

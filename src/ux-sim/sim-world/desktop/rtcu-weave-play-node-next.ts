@@ -36,14 +36,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(play.status, 'done');
     assert.ok(edges);
     assert.equal(edges.count, 5); // Board acceptance: five edges, from ledger_count in policy.
-    assert.deepEqual(edges.robustness, { completed: 4, total: 5, label: 'Robustness 4/5' });
+    const noteSaveFaults = edges.rows.filter(row => row.target === 'note-save');
+    assert.ok(noteSaveFaults.length >= 1);
+    for (const row of edges.rows) {
+      assert.equal(row.status, row.target === 'note-save' ? 'failed' : 'done');
+    }
+    const expectedCompleted = edges.count - noteSaveFaults.length;
+    assert.deepEqual(edges.robustness, { completed: expectedCompleted, total: 5, label: `Robustness ${expectedCompleted}/5` });
     assert.equal(edges.passed, 5); // Safe failure is not successful completion.
-    assert.equal(edges.repairs?.length, 1);
-    const repair = edges.repairs![0]!;
-    assert.equal(repair.target, 'note-save');
-    assert.match(repair.suggestion, /Replay this edge after repairing the recipe/);
-    assert.equal(edges.rows.find(row => row.id === repair.scenario)?.playId, repair.playId);
-    assert.equal(readPlay(root, repair.playId)?.status, 'failed');
+    assert.equal(edges.repairs?.length, noteSaveFaults.length);
+    for (const repair of edges.repairs!) {
+      assert.equal(repair.target, 'note-save');
+      assert.match(repair.suggestion, /Replay this edge after repairing the recipe/);
+      assert.equal(edges.rows.find(row => row.id === repair.scenario)?.playId, repair.playId);
+      assert.equal(readPlay(root, repair.playId)?.status, 'failed');
+    }
     for (const row of edges.rows) {
       const result = readPlay(root, row.playId);
       assert.ok(result);

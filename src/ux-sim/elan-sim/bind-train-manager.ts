@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentCard } from '../../loop-agent/card.js';
 import { createBody as createTrainBody, liveDeps as trainDevices } from '../../loop-agent/bodies/train-manager.js';
@@ -19,6 +19,10 @@ export function bindTrainManager(card: AgentCard, stateRoot: string, facts: Read
   if (facts.ledger === 'unreadable') mkdirSync(join(landHome(stateRoot), 'ledger.jsonl'), { recursive: true });
   else {
     if (!Array.isArray(facts.ledger)) throw new WorldSpecError('world.ledger must be a list or unreadable');
+    if (facts.ledger.length === 0) {
+      mkdirSync(landHome(stateRoot), { recursive: true });
+      writeFileSync(join(landHome(stateRoot), 'ledger.jsonl'), '', { flag: 'wx' });
+    }
     for (const row of facts.ledger) {
       if (!isObj(row) || typeof row.at !== 'string' || !Number.isFinite(Date.parse(row.at)) ||
           !(row.event === 'landed' || (row.event === 'refused' && row.cls === 'merge-conflict'))) throw new WorldSpecError('Invalid landing or conflict row');

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createDefaultMarketDataRegistry } from './capability-providers/market-data/registry.js';
+import { createDesignGenRegistry } from './capability-providers/design-gen-registry.js';
 import type { GraphCapabilityRegistry } from './capabilities.js';
 import { APP_BUILD_SUPERVISOR_CONTRACT, registerAppBuildSupervisorProvider } from './capability-providers/app-build-supervisor.js';
 import { guardS2RetirementProviders, S2_GRAPH_IDENTITY } from './app-build/s2-declaration-rules.js';
@@ -43,15 +43,15 @@ export async function defaultCapabilityRegistryForGraph(file: string, graphRoot?
   const graphDir = dirname(graphPath);
   const pluginRoot = existsSync(join(graphDir, 'plugin.json')) ? graphDir : resolve(graphDir, '..');
   const manifestPath = join(pluginRoot, 'plugin.json');
-  if (!existsSync(manifestPath)) return createDefaultMarketDataRegistry();
+  if (!existsSync(manifestPath)) return createDesignGenRegistry();
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { id?: string; extensions?: { 'ai.elanous'?: {
     graphs?: string[]; graphProviders?: Record<string, { module: string; factory: string; sha256?: string; withPluginRoot?: boolean; withGraphRoot?: boolean }> } } };
   const extension = manifest.extensions?.['ai.elanous'];
   const relativeGraph = relative(pluginRoot, graphPath).split(sep).join('/').replace(/^\.\//, '');
   const declaredGraphs = (extension?.graphs ?? []).map(graph => graph.replace(/^\.\//, ''));
-  if (!declaredGraphs.includes(relativeGraph)) return createDefaultMarketDataRegistry();
+  if (!declaredGraphs.includes(relativeGraph)) return createDesignGenRegistry();
   const declaration = extension?.graphProviders?.[relativeGraph] ?? extension?.graphProviders?.[`./${relativeGraph}`];
-  if (!declaration) return createDefaultMarketDataRegistry();
+  if (!declaration) return createDesignGenRegistry();
   // The graph-run storage root is not the plugin installation state root.
   assertInstalledGraphProvider(graphPath, pluginRoot);
   const modulePath = realpathSync(resolve(import.meta.dir, '../..', declaration.module));

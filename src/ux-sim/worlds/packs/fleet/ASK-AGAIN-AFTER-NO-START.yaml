@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: ASK-AGAIN-AFTER-NO-START
+    module: src/ux-sim/sim-world/fleet/ASK-AGAIN-AFTER-NO-START.ts

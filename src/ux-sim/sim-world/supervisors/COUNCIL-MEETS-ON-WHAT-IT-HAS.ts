@@ -3,6 +3,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { prepareOverlapWalk } from '../../../kit/feature-overlap/live.js';
+import { snapshotPath } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { runFlowNode } from '../../../kit/flow-council/node.js';
 import { runCouncilNode } from '../../../kit/pipeline-council/node.js';
@@ -68,10 +69,33 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         for (const [k, v] of [['ELANOUS_STATE_DIR', env.dir], ['ELANOUS_STATE_DIR_SOURCE', env.source], ['HOME', env.home]] as const) if (v === undefined) delete process.env[k]; else process.env[k] = v;
       }
     };
+    // Read the shared list through the shipped deadline entry, not an injected openPrs array.
+    const listRoot = join(root, 'shared-list'), sha = (n: number) => String(n).repeat(40);
+    const listFile = snapshotPath(listRoot, { slug: 'example/repo', cwd: listRoot });
+    mkdirSync(join(listRoot, 'gh-governor'), { recursive: true });
+    const prs = [1, 2, 3].map(number => ({ number, headRefOid: sha(number), title: `p${number}`, body: '', state: 'OPEN', changedFiles: 2,
+      files: [{ path: 'src/all.ts' }, { path: `src/${number}.ts` }], updatedAt: iso(5) }));
+    writeFileSync(listFile, JSON.stringify({ v: 1, fetchedAt: now - 5 * 60_000, prs }));
+    const listWalk = prepareOverlapWalk({ stateRoot: listRoot, repo: listRoot, slug: 'example/repo', governorPolicy: null, nowMs: now, fetch: false, onBudget: 'skip',
+      gitSnapshot: { mainSha: 'f'.repeat(40), prHeads: { 1: sha(1), 2: sha(2), 3: sha(3) } },
+      git: (_cwd, args, _timeout, opts) => args[0] === 'cat-file'
+        ? { status: 0, out: (opts?.input ?? '').trim().split('\n').map(s => `${s} commit`).join('\n') }
+        : args[0] === 'diff' ? { status: null, out: '' } : { status: 0, out: '' },
+    }, () => 1000);
+    const listResult = listWalk.finish(listWalk.cars.map(car => car.measure()));
+    const idToPr = new Map(listResult.map.nodes.map(n => [n.id, n.pr]));
+    const pairs = listResult.map.edges.map(e => [idToPr.get(e.a), idToPr.get(e.b), e.files]).sort((a, b) => Number(a[0]) - Number(b[0]) || Number(a[1]) - Number(b[1]));
+    const expectedPairs = [[1, 2, ['src/all.ts']], [1, 3, ['src/all.ts']], [2, 3, ['src/all.ts']]];
+    if (JSON.stringify(pairs) !== JSON.stringify(expectedPairs)) return { ok: false, diff: `C1 overlap pairs wrong: expected ${JSON.stringify(expectedPairs)}, observed ${JSON.stringify(pairs)}` };
+    const expectedUnread = { heads: 0, of: 3 };
+    if (JSON.stringify(listResult.unread) !== JSON.stringify(expectedUnread)) return { ok: false, diff: `C1 unread PR count wrong: expected ${JSON.stringify(expectedUnread)}, observed ${JSON.stringify(listResult.unread)}` };
+    const asOf = listResult.unmeasured.filter(s => s.startsWith('open PR list as of'));
+    const expectedAsOf = [`open PR list as of ${iso(5)}`];
+    if (JSON.stringify(asOf) !== JSON.stringify(expectedAsOf)) return { ok: false, diff: `E1 old list time wrong: expected ${JSON.stringify(expectedAsOf)}, observed ${JSON.stringify(asOf)}` };
     const seen = { throws: walk(), skip: walk('skip'), fresh: await meet('fresh', 5), old: await meet('old', 40), veryOld: await meet('very-old', 300), most: await flow('most', 2), few: await flow('few', 1) };
     recorder.event('council.meets', seen);
     const want = { throws: 'Overlap tick budget exhausted', skip: { prs: [1, 2, 3], unread: { heads: 2, of: 3 } },
       fresh: { carried: 1, again: false, at: iso(5), says: '', cannotTell: '' }, old: { carried: 1, again: false, at: iso(40), says: 'table 40 min old', cannotTell: '' }, veryOld: { carried: 0, again: false, at: iso(300), says: 'table 300 min old', cannotTell: 'The stage table is 300 min old' }, most: { first: 'ok', says: '2 of 3 PRs were not read', next: [] }, few: { first: 'ok', says: '', next: [['unfulfilled', 1]] } };
-    return JSON.stringify(seen) === JSON.stringify(want) ? { ok: true } : { ok: false, diff: JSON.stringify({ seen, want }) };
+    return JSON.stringify(seen) === JSON.stringify(want) ? { ok: true } : { ok: false, diff: `Council meeting result wrong: expected ${JSON.stringify(want)}, observed ${JSON.stringify(seen)}` };
   },
 }];

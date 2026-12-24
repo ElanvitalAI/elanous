@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GENJOB-DESIGN-PAID-KEY-REFUSED": {
+      "expect": "green",
+      "greenSince": "GENJOB-DESIGN-PAID-KEY-REFUSED",
+      "reason": "A paid key is refused before a design is ordered."
+    }
+  }
+}

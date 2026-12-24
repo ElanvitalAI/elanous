@@ -3,8 +3,8 @@ props:
   min_height_m: 0.1
   max_height_m: 4
   max_glb_mb: 64
-  warn_faces: 100000
-  max_count: 8
+  warn_faces: 400000 # our own 3D engines are asked for at most 300000 faces (Meshy · compute-grant.yaml), so their models never warn
+  max_count: 12
   rotation_step_deg: 90
 gen3d:
   max_photo_mb: 7
@@ -28,7 +28,7 @@ gen3d:
     cold_p90_s: 530
     warm_p50_s: 140
     warm_p90_s: 200
-  download_timeout_s: 30
+  download_timeout_s: 120 # a fine model is about 40 MB (live 12-24): 30 s lost a paid model on a line under 11 Mbit/s
   text:
     timeout_s: 90
     max_image_mb: 7

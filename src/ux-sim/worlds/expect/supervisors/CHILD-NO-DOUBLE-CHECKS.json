@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHILD-NO-DOUBLE-CHECKS": {
+      "expect": "green",
+      "reason": "A child graph keeps its goal test and review and leaves repeated post-graph checks to the fleet.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

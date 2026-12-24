@@ -17,6 +17,8 @@
 //      c. Different host → assume alive (can't verify remotely);
 //         refuse unless the caller passes { force: true }.
 //      d. Same host, `kill -0 pid` fails → stale, overwrite.
+//      e. Same host, the pid lives but its process began after the lock was written → the number was
+//         given to another program (after a power cut or a crash) → stale, overwrite.
 //
 // Cleanup: release() on normal exit, SIGINT, and an explicit stop.
 // Registered as a process.once('exit') listener so hard-kills via
@@ -25,7 +27,9 @@
 import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname } from 'node:path';
+import { treeProcessStartMs } from './platform/process-tree.js';
 import { isPidAlive } from './process/pid-liveness.js';
+import { START_TOLERANCE_MS } from './process/ps-start.js';
 
 export interface LockMeta {
   pid: number;
@@ -112,10 +116,16 @@ export function safeReadLock(lockPath: string): LockMeta | null {
 /** Decide if a recorded lock is still owned by a live process. When
  *  the host differs from ours, assume alive (we can't signal across
  *  hosts without extra infra). */
-export function isAliveLock(meta: LockMeta): boolean {
+export function isAliveLock(meta: LockMeta, deps: { platform?: NodeJS.Platform; startedMs?: (pid: number) => number | null } = {}): boolean {
   if (meta.host !== hostname()) return true;
   // ⛔ EPERM 은 「죽음」이 아니다 — 공용 판정으로 모았다(2026-09-20 전수: 15곳 중 10곳이 접고 있었다)
-    return isPidAlive(meta.pid);
+  if (!isPidAlive(meta.pid)) return false;
+  // An owner is always older than its lock. Not asked on Linux: its start times are counted from the boot time, which moves when the
+  // clock is corrected (WSL after sleep), and a live owner must never lose its lock. An unknown start time keeps the lock.
+  if ((deps.platform ?? process.platform) === 'linux') return true;
+  const began = (deps.startedMs ?? treeProcessStartMs)(meta.pid);
+  const locked = Date.parse(meta.startedAt);
+  return began === null || !Number.isFinite(locked) || began <= locked + START_TOLERANCE_MS;
 }
 
 /** Default lock path under the user's elanous config dir. Derived via

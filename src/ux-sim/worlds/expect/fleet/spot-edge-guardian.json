@@ -20,8 +20,9 @@
       "redReason": "a busy spot absent from the world registry with no lease is retired as a zombie while it works"
     },
     "fleet/SPOT-EDGE-L": {
-      "expect": "red",
-      "reason": "Known gap (cell SPOT-RETIRE-PLACEMENT-RACE · GUARDIAN): the idle retire reads only load and leases — a conductor batch placed on the same spot in the same tick is ended with it; the conductor loses the batch after unreachable_ticks and places the goal again (no attempt spent).",
+      "expect": "green",
+      "greenSince": "SPOT-RETIRE-PLACEMENT-RACE",
+      "reason": "The guardian does not retire a spot on which the conductor places a batch in the same tick.",
       "redReason": "the guardian retires an idle spot in the same tick the conductor places a batch on it — the batch is lost and placed again"
     },
     "fleet/SPOT-EDGE-N": {

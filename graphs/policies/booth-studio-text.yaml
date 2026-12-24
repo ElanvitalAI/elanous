@@ -2,6 +2,8 @@
 # into a picture at the panel's real proportions, read by apps/desktop/src/booth-studio/panel-text.ts (a malformed pack
 # throws at load · the renderer bundle inlines this file at build time).
 version: 1
+# On a wall that reaches the floor, words stand above what stands in front of it: a product on its stand is about 1.4 m high.
+clear_height_m: 1.6
 
 # The picture's long side in pixels (a 3.0 × 0.3 m name board → 2000 × 200).
 canvas_long_px: 2000
@@ -10,7 +12,12 @@ margin_ratio: 0.1
 # Font size range: start at the largest that fits the height, shrink to the smallest before wrapping, then «…».
 font_min_px: 20
 font_max_px: 140
-line_height: 1.1
+line_height: 1.18
+letter_spacing_em: -0.035
+title_weight: 800
+body_weight: 450
+font_load_timeout_ms: 1500
+wall_aspect_threshold: 0.5
 max_characters: 500
 
 colors: ['#111111', '#ffffff', '#2f6feb', '#c4320a']
@@ -20,6 +27,8 @@ weights: [normal, bold]
 default_color: '#111111'
 default_background: '#ffffff'
 default_alignment: center
+# Boards, the hanging sign and the counter are centred; a panel that is not named here starts at the left margin.
+panel_alignment: { fascia: center, sign: center, counter: center }
 default_weight: bold
 # Korean-capable system fonts first (Windows · macOS · Linux), then the generic family.
-font_families: ['Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', 'sans-serif']
+font_families: ['Pretendard Variable', 'Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', 'sans-serif']

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APP-BUILD-TOOLS-IN-DAEMON-TURN-DOOR": {
+      "expect": "green",
+      "reason": "The shipped daemon surface exposes the app routes and honours human confirmation.",
+      "greenSince": "APP-BUILD-TOOLS-IN-DAEMON-TURN-DOOR"
+    }
+  }
+}

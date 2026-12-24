@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HANDS-OFF-NO-CLAUDE-DAY": {
+      "expect": "green",
+      "reason": "Partial: council marks an unrun corrective order not-run at 20 minutes, not before, and does not record it twice.",
+      "greenSince": "HANDS-OFF-NO-CLAUDE-DAY"
+    }
+  }
+}

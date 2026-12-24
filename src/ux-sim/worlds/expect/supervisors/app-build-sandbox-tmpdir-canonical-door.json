@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APP-BUILD-SANDBOX-TMPDIR-CANONICAL-DOOR": {
+      "expect": "green",
+      "reason": "The shipped verifier canonicalizes the injected scratch, runs the generated tests at the injected boundary, and records EPERM; the kernel sandbox is not measured.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

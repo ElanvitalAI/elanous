@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import type { SimWorldScenario } from '../types.js';
 
 /** CLEAR-SUITE-83D989C55718: the named finding is the registry bindings suite.
@@ -21,6 +23,26 @@ export function suiteIsGreen(status: number | null, output: string): boolean {
     && passes.some(line => line.includes('HTTP /v1/registry/bindings > channelDescription set via POST surfaces in list'));
 }
 
+export function junitIsGreen(status: number | null, xml: string): boolean {
+  if (status !== 0 || XMLValidator.validate(xml) !== true) return false;
+  try {
+    const root = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '', parseAttributeValue: false }).parse(xml)?.testsuites;
+    if (!root || root.tests !== '41' || root.failures !== '0' || root.skipped !== '0') return false;
+    const cases: Record<string, unknown>[] = [];
+    const visit = (node: unknown): void => {
+      if (Array.isArray(node)) { node.forEach(visit); return; }
+      if (!node || typeof node !== 'object') return;
+      const obj = node as Record<string, unknown>;
+      if (obj.testcase) cases.push(...(Array.isArray(obj.testcase) ? obj.testcase : [obj.testcase]) as Record<string, unknown>[]);
+      if (obj.testsuite) visit(obj.testsuite);
+    };
+    visit(root);
+    return cases.length === 41 && cases.every(c => !('failure' in c) && !('error' in c) && !('skipped' in c))
+      && cases.some(c => c.classname === 'listChannels · summary view' && c.name === 'description set via setChannelDescription surfaces in list')
+      && cases.some(c => c.classname === 'HTTP /v1/registry/bindings' && c.name === 'channelDescription set via POST surfaces in list');
+  } catch { return false; }
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-CLEAR-SUITE-83D989C55718-PROOF',
   title: 'C1 E1 U1 · nexus registry bindings suite is green, including channelDescription',
@@ -28,7 +50,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const root = process.cwd();
     const file = join(root, TEST_FILE);
     if (!existsSync(file)) return { ok: false, diff: `missing ${TEST_FILE}` };
-    const result = spawnSync(process.execPath, ['test', TEST_FILE], {
+    const dir = mkdtempSync(join(tmpdir(), 'clear-suite-'));
+    const report = join(dir, 'report.xml');
+    try {
+    const result = spawnSync(process.execPath, ['test', '--reporter=junit', `--reporter-outfile=${report}`, TEST_FILE], {
       cwd: root,
       encoding: 'utf8',
       timeout: 120_000,
@@ -43,9 +68,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       passLine: passLine ?? null,
       failLine: failLine ?? null,
     });
-    if (!suiteIsGreen(result.status, out)) {
-      return { ok: false, diff: `bun test rc=${result.status} signal=${result.signal ?? ''} ${failLine ?? passLine ?? 'no summary'}` };
+    let xml = '';
+    try { xml = readFileSync(report, 'utf8'); } catch { /* missing report is a failure */ }
+    if (!junitIsGreen(result.status, xml)) {
+      return { ok: false, diff: `bun test rc=${result.status} signal=${result.signal ?? ''} ${failLine ?? passLine ?? 'no summary'}; invalid or incomplete report` };
     }
     return { ok: true };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   },
 }];

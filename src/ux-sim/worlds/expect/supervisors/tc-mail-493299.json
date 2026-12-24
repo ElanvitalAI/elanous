@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-493299": {
+      "expect": "green",
+      "reason": "CLEAR proof is registered and E4 resumes after scene supply or head change",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

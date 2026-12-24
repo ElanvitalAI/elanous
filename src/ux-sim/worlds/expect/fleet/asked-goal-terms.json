@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ASKED-GOAL-REACH-THE-BODY": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Minutes, one body and no pull request reach the server with the goal."
+    },
+    "fleet/ASKED-GOAL-COMMIT-COMES-BACK": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A commit-only goal ends with its commit at HQ, no pull request and no next body."
+    },
+    "fleet/ASKED-GOAL-STOP-ONE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Its asker ends one body by number: that one leaves its copy, the other goes on, and nobody else may end it."
+    },
+    "fleet/ASKED-GOAL-ONE-BODY-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A commit-only goal whose body did not finish ends with the copy it left, and no next body starts."
+    },
+    "fleet/ASKED-GOAL-REFUSED-AT-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Too many minutes are refused before a row exists, and a waiting goal leaves the line."
+    }
+  }
+}

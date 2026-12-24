@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PAVILION-PROP-SHELF
+    module: src/ux-sim/sim-world/desktop/pavilion-prop-shelf.ts
+    packages: [apps/desktop]

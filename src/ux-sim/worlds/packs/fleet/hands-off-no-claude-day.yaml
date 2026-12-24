@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: HANDS-OFF-NO-CLAUDE-DAY
+    module: src/ux-sim/sim-world/fleet/hands-off-no-claude-day.ts

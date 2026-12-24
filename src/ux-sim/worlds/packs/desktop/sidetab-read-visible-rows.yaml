@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: SIDETAB-READ-VISIBLE-ROWS
+    module: src/ux-sim/sim-world/desktop/sidetab-read-visible-rows.ts

@@ -13,6 +13,67 @@ import { ChatInput } from './ChatInput';
 import { KoreanDictation } from './KoreanDictation';
 import { harness } from '../../../../../src/ux-sim/sim-world/desktop/rtcu-chat-voice-screen';
 import { DaemonClient, SeatRequestError } from '@/lib/daemon-client';
+import { createScreenChatGate, type ScreenChatEvent } from '@/lib/chat-screen-gate';
+
+describe('RTCU-CHAT-VOICE-SCREEN-REPAIR · ChatInput gatekeeper edges', () => {
+  test('second instruction submitted during execution shows a rejection and preserves its draft', async () => {
+    let finish!: (card: ReturnType<typeof import('@/lib/chat-screen-gate').makeBlockedCard>) => void;
+    let executions = 0;
+    const pending = new Promise<ReturnType<typeof import('@/lib/chat-screen-gate').makeBlockedCard>>(resolve => { finish = resolve; });
+    const gate = createScreenChatGate({
+      providers: { screen: 'test', voice: 'test' },
+      consent: { granted: () => true, grant: () => {} },
+      ask: async () => true, confirm: async () => true, emit: () => {},
+      run: () => { executions++; return pending; },
+    });
+    const daemon = { client: { listSeatRequests: async () => ({ items: [], seats: [] }) } as never,
+      config: { baseUrl: '', token: '', provider: '' }, sessionId: '', setSessionId: () => {}, setConfig: () => {} };
+    let tree!: ReturnType<typeof create>;
+    try {
+      await act(async () => { tree = create(<DaemonContext.Provider value={daemon}>
+        <ChatInput screenGate={gate} onSubmit={() => { throw new Error('unexpected chat'); }} />
+      </DaemonContext.Provider>); });
+      const type = async (value: string) => act(async () => { tree.root.findByType('textarea').props.onChange({ target: { value } }); });
+      const send = async () => act(async () => { tree.root.findByType('textarea').props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} }); });
+      await type(':screen Notes: write first');
+      await send();
+      expect(executions).toBe(1);
+      expect(gate.running()).toBe(true);
+      await type(':screen Notes: write second');
+      await send();
+      expect(executions).toBe(1);
+      expect(tree.root.findByType('textarea').props.value).toBe(':screen Notes: write second');
+      expect(tree.root.findAllByProps({ role: 'alert' }).some(node => node.children.join('').includes('screen task is already running'))).toBe(true);
+      const { makeBlockedCard } = await import('@/lib/chat-screen-gate');
+      await act(async () => { finish(makeBlockedCard('finished', 'none')); await pending; });
+      expect(tree.root.findByType('textarea').props.value).toBe(':screen Notes: write second');
+    } finally { if (tree) await act(async () => { tree.unmount(); }); }
+  });
+  test('Esc twice while awaiting consent or confirmation results in zero executions and leaves a stopped card', async () => {
+    for (const phase of ['consent', 'confirmation'] as const) {
+      let answer!: (value: boolean) => void;
+      const pending = new Promise<boolean>(resolve => { answer = resolve; });
+      const events: ScreenChatEvent[] = [];
+      let executions = 0;
+      const gate = createScreenChatGate({
+        providers: { screen: 'test', voice: 'test' },
+        consent: { granted: () => phase === 'confirmation', grant: () => {} },
+        ask: () => pending, confirm: () => pending, emit: event => events.push(event),
+        run: async () => { executions++; throw new Error('unexpected execution'); },
+      });
+      const result = gate.submit({ text: phase === 'consent' ? ':screen Notes: write hello' : ':screen Notes: delete note', via: 'text' });
+      expect(events.map(event => event.type)).toEqual([phase === 'consent' ? 'disclosure' : 'confirm']);
+      expect(gate.escape()).toBe('armed');
+      expect(gate.escape()).toBe('stopping');
+      expect(await result).toMatchObject({ state: 'stopped', card: { stopped: true } });
+      answer(true);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(executions).toBe(0);
+      expect(events.filter(event => event.type === 'card')).toHaveLength(1);
+      expect(events.find(event => event.type === 'card')).toMatchObject({ card: { stopped: true } });
+    }
+  });
+});
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

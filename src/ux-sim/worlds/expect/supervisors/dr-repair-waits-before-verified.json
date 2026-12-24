@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GREEN-DR-REPAIR-WAITS-BEFORE-VERIFIED": {
+      "expect": "green",
+      "reason": "A fresh receipt on the real pulse waits for the longer DR deadline; missing receipts expire.",
+      "greenSince": "SC-2806"
+    },
+    "supervisors/DR-REPAIR-WAITS-BEFORE-VERIFIED": {
+      "expect": "green",
+      "reason": "The real resident pulse waits for the longer DR repair deadline before verification.",
+      "greenSince": "SC-2706"
+    }
+  }
+}

@@ -61,7 +61,10 @@ export function createMakeL2bSubagentPort(ports: MakeL2bPorts): SubagentPort {
           state.child = run.id;
           const result = await run.done.finally(() => { state.child = undefined; });
           signal.throwIfAborted();
-          if (!result.ok) return result;
+          if (!result.ok) {
+            ports.observe('make.l2b.failed', { id, reason: result.text });
+            return result;
+          }
           const changes = await ports.seal(workspace, signal);
           if (!changes.revision || !changes.files.length || !changes.tests.length) {
             throw new Error('L2b requires a sealed change and selected tests');
@@ -71,7 +74,10 @@ export function createMakeL2bSubagentPort(ports: MakeL2bPorts): SubagentPort {
           try {
             signal.throwIfAborted();
             for (const kind of ['changed-tests', 'changed-typecheck'] as const) {
-              if (!await ports.check(kind, workspace, changes, signal)) throw new Error(`${kind} failed`);
+              if (!await ports.check(kind, workspace, changes, signal)) {
+                ports.observe('make.l2b.check-result', { id, kind, revision: changes.revision, ok: false });
+                throw new Error(`${kind} failed`);
+              }
               signal.throwIfAborted();
               ports.observe('make.l2b.check-passed', { id, kind, revision: changes.revision });
             }
@@ -86,6 +92,10 @@ export function createMakeL2bSubagentPort(ports: MakeL2bPorts): SubagentPort {
           if (error instanceof MakeL3Required && workspace && !signal.aborted) {
             ports.observe('make.l2b.promotion', { id, reason: error.message, attemptBurned: false });
             const result = await ports.promote(input, workspace, error.message, signal);
+            if (signal.aborted) {
+              ports.observe('make.l2b.failed', { id, reason: String(signal.reason) });
+              return { ok: false, text: String(signal.reason) };
+            }
             outcome = 'promoted';
             return result;
           }

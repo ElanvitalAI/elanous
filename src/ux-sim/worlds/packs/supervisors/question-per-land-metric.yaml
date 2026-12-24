@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: QUESTION-PER-LAND-METRIC
+    module: src/ux-sim/sim-world/supervisors/question-per-land-metric.ts

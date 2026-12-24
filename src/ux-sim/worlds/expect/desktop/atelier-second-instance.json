@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-CODE-ENTRY-SECOND-INSTANCE": {
+      "expect": "green",
+      "reason": "Class-code links and studio commands delivered via second-instance or open-url are both handled without loss or focus theft.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

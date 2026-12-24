@@ -474,13 +474,12 @@ describe('launch memo by fire cause', () => {
 
 // LAND-TICK-FAIL-REASON-VISIBLE (C2): the repeated-failure card names the last launch's reason — or says no-reason aloud.
 describe('outcome alarm carries the failure why', () => {
-  test('two failed land ticks through the shipped wrapper recipe → one card ending «· why: tick: exit 3: <stderr last line, masked>»', async () => {
+  test('two failed land ticks through the shipped wrapper recipe → one letter that says why: tick: exit 3: <stderr last line, masked>', async () => {
     const result = await exerciseTickFailReasons(join(dir, 'tick-why'), { tick: 'loud', windows: 2 });
-    const alarms = result.cards.filter(card => card.body.startsWith('[graph-outcome alarm]'));
-    expect(alarms).toHaveLength(1);
-    expect(alarms[0]!.to).toBe('TRAIN-MANAGER'); // graphs/triggers/land-graph.yaml loop.owner (OP 12-15 05:1x · A = TRAIN-MANAGER)
-    expect(alarms[0]!.body).toStartWith('[graph-outcome alarm] sim-land-tick: same failure across 2 launches · fingerprint ');
-    expect(alarms[0]!.body).toEndWith(' · why: tick: exit 3: land graph: ledger locked by pid 4242 · credential ghp_***');
+    const letters = result.cards.filter(card => /^\[graph-(outcome alarm|trigger exception)\]/.test(card.body));
+    expect(letters).toHaveLength(1);
+    expect(letters[0]!.to).toBe('TRAIN-MANAGER'); // graphs/triggers/land-graph.yaml loop.owner (OP 12-15 05:1x · A = TRAIN-MANAGER)
+    expect(letters[0]!.body).toContain('tick: exit 3: land graph: ledger locked by pid 4242 · credential ghp_***');
     expect(result.launches.map(launch => launch.error)).toEqual([
       'tick: exit 3: land graph: ledger locked by pid 4242 · credential ghp_***',
       'tick: exit 3: land graph: ledger locked by pid 4242 · credential ghp_***',

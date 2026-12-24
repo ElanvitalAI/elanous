@@ -11,6 +11,11 @@
       "greenSince": "2026-12-23",
       "reason": "No PR boards once the new worker is ready during the pick."
     },
+    "land/UPGRADE-STOPS-BOARDING-HUNG": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A hanging read is left once the new worker is ready."
+    },
     "land/UPGRADE-STOPS-BOARDING-NEVER": {
       "expect": "green",
       "greenSince": "2026-12-23",
@@ -20,6 +25,26 @@
       "expect": "green",
       "greenSince": "2026-12-23",
       "reason": "An unreadable install link never stops the train."
+    },
+    "land/UPGRADE-STOPS-BOARDING-LANDING": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A new worker waits for one landing, not for all cars of a departure."
+    },
+    "land/UPGRADE-STOPS-BOARDING-LANDED": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Without a new version all cars of a departure land."
+    },
+    "land/UPGRADE-STOPS-BOARDING-SLOW": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A check that hangs does not hold the new worker."
+    },
+    "land/UPGRADE-STOPS-BOARDING-VERIFY": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A car that waits for its last look does not land once the new worker waits."
     }
   }
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COREFIX-47635": {
+      "expect": "green",
+      "greenSince": "SC-1760",
+      "reason": "Alternative input spellings reach the receiving executor as canonical argv."
+    }
+  }
+}

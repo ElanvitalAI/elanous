@@ -17,6 +17,10 @@ primary:
   # Allow one scheduled graph polling interval for run creation at cut.
   no_run_grace_minutes: 5
   land_by_before_cut_minutes: 15
+  # The cut takes the newest measured commit. One older than this, with newer landings behind it, waits and tells OP.
+  cut_commit_max_age_minutes: 180
+  # This long before the cut, OP is told once which commit it would take.
+  cut_look_ahead_minutes: 60
   missing_schedule_p0_before_cut_minutes: 120
   publish_local: "06:00"
   # Cut = publish - 2h (06:00 -> 04:00 KST, 18:00 -> 16:00 KST).

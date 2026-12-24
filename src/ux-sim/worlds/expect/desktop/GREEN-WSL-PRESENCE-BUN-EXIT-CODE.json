@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GREEN-WSL-PRESENCE-BUN-EXIT-CODE": {
+      "expect": "green",
+      "greenSince": "2026-12-24 GREEN-WSL-PRESENCE-BUN-EXIT-CODE",
+      "reason": "Access denied and unavailable sc.exe leave WSL presence unknown and do not request administrator approval."
+    }
+  }
+}

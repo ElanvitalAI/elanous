@@ -12,7 +12,7 @@ import { grokVersionReady, loadGrokCliPolicy } from '../grok/cli-policy.js';
 // Premium+, the native grok path, never XAI_API_KEY) → Z.ai GLM Coding Plan (plan key) → OpenRouter (pay-as-you-go key, chosen
 // explicitly, ends with a model picker that shows prices). When nothing is found, the person is asked which they have.
 import { spawn, spawnSync } from 'node:child_process';
-import { accessSync, chmodSync, constants, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -23,6 +23,7 @@ import { CLAUDE_PLAN_AUTH_METHODS } from '../llm/acp-llm/backends.js';
 import { GROK_MODEL } from '../config.js';
 import { ZAI_CODING_MODELS } from '../llm/zai-coding-plan.js';
 import { OPENROUTER_MODEL_PICKS } from './openrouter-model-picker.js';
+import { windowsPathHits } from '../platform/win-where.js';
 import { fetchOpenRouterModels, pickLiveModel, type LiveModel } from './openrouter-live-picker.js';
 
 export type { LiveModel } from './openrouter-live-picker.js';
@@ -122,7 +123,16 @@ function executable(path: string): boolean {
   try { accessSync(path, constants.X_OK); return statSync(path).isFile(); } catch { return false; }
 }
 
-export function findOnPath(name: string, env: NodeJS.ProcessEnv = process.env): string | null {
+type Exists = (path: string) => boolean;
+
+/** Whether `name` is installed, for lists and status lines: on Windows also as `eln.cmd`. Not every answer can be started: see findOnPath. */
+export function installedOnPath(name: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, exists: Exists = existsSync): boolean {
+  return platform === 'win32' ? windowsPathHits(name, env, exists).length > 0 : findOnPath(name, env, platform) !== null;
+}
+
+/** The file to start for `name`, or null. Windows starts only `.exe` and `.com` without a shell, so a `.cmd` is no answer here. */
+export function findOnPath(name: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, exists: Exists = existsSync): string | null {
+  if (platform === 'win32') return windowsPathHits(name, env, exists).find((path) => /\.(?:exe|com)$/i.test(path)) ?? null;
   for (const dir of (env.PATH ?? '').split(delimiter)) {
     if (dir && executable(join(dir, name))) return join(dir, name);
   }
@@ -152,9 +162,9 @@ export function bundledClaudeBinary(platform: NodeJS.Platform = process.platform
 export type CliVendor = 'claude' | 'agy' | 'grok' | 'codex';
 
 /** The binary to run for a vendor: the person's own CLI first (it may be newer), then known install places, then (claude) the bundled one. */
-export function vendorBinary(vendor: CliVendor, env: NodeJS.ProcessEnv = process.env): string | null {
+export function vendorBinary(vendor: CliVendor, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, exists: Exists = existsSync): string | null {
   const home = env.HOME ?? homedir();
-  const own = findOnPath(vendor, env)
+  const own = findOnPath(vendor, env, platform, exists)
     ?? [join(home, '.local', 'bin', vendor), join(home, '.grok', 'bin', vendor), `/opt/homebrew/bin/${vendor}`, `/usr/local/bin/${vendor}`].find(executable)
     ?? null;
   return own ?? (vendor === 'claude' ? bundledClaudeBinary() : null);

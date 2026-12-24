@@ -14,20 +14,28 @@ export function evidenceCloseInstruction(g: GoalRow): string {
   return end + (allowsEvidenceClose(g) ? `\nIf the done-when permits closing without a PR and the named tests pass, end with: CHILD_RESULT ${g.id} pr=none test-green <tested commit sha, 40 hex> <positive pass count> pass 0 fail\nHQ runs the test on main itself before it closes the goal.\n` : '');
 }
 
-/** Translate the body's per-condition receipt into one stable remaining goal. A missing, malformed or duplicate answer is not proof. */
-export function conditionRest(g: Pick<GoalRow, 'contract'>, summary: string): string | null {
+/** What HQ measures itself on the new head of a repair. */
+const HQ_CHECK = /pregate|\bcheck|\breview|\bland|\bgreen\b|\brefused\b|착지|초록|리뷰/iu;
+
+/** Translate the body's per-condition receipt into one stable remaining goal. A repair whose open conditions are all a check that HQ makes says
+ *  so (`HQ-CHECK`): that is no work left. A condition that is not done, or got no answer, is.
+ * A missing, malformed or duplicate answer is not proof. */
+export function conditionRest(g: Pick<GoalRow, 'contract'>, summary: string, repair = false): string | null {
   const conditions = g.contract?.core ?? [];
   if (!conditions.length) return null;
   const lines = summary.replaceAll('\\n', '\n').split('\n');
   // A body that answers no condition at all was not asked, or speaks the older way: its REST lines count. One left out among answers is not proof.
   if (!lines.some(l => /^DONE_CONDITION\s/u.test(l.trim()))) return null;
+  let work = !repair;
   const remaining = conditions.flatMap(c => {
     const rows = lines.map(line => /^DONE_CONDITION\s+(\S+)\s+(proven|not-measured|not-done)\s+(.+?)\s*$/u.exec(line.trim())).filter(m => m?.[1] === c.id);
+    if (rows.length !== 1) work = true;
     if (rows.length !== 1) return [`${c.id}: ${c.claim} (not-measured: ${rows.length ? 'duplicate answers' : 'no valid answer'})`];
     const row = rows[0]!;
+    if (row[2] === 'not-done' || (row[2] === 'not-measured' && !HQ_CHECK.test(c.claim))) work = true;
     return row[2] === 'proven' ? [] : [`${c.id}: ${c.claim} (${row[2]}: ${row[3]})`];
   });
-  return remaining.length ? `REST: REMAINING — ${remaining.join('; ')}` : null;
+  return remaining.length ? `REST: ${work ? 'REMAINING' : 'HQ-CHECK'} — ${remaining.join('; ')}` : null;
 }
 
 /** Permission in the goal, and a receipt from the run that the launcher or the mission's worker made itself. A brain can write the same line (12-24). */
@@ -65,6 +73,13 @@ const OPEN_CAUSE = ['unclassified', 'no-diff', 'no-change'];
 const REFUSED = 'HQ ship refused: ';
 const measured = (n: unknown): number | null => typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null;
 
+/** A continuation is work saved at a named, valid commit, not merely the body's word. */
+function savedClockCommit(e: BatchEnvelopeLite): boolean {
+  const local = /(?:^|\s|·)CHILD_CLOCK_LOCAL goal=([A-Za-z0-9._-]+) head=([a-f0-9]{40}) branch=([A-Za-z0-9._/-]+)(?=$|\s|·)/i.exec(e.summary);
+  const remote = /(?:^|\s|·)CHILD_CLOCK_CONTINUE pr=([1-9]\d*) head=([a-f0-9]{40}) branch=([A-Za-z0-9._/-]+)(?=$|\s|·)/i.exec(e.summary);
+  return !!((local && local[1] === e.id && !local[3]!.includes('..')) || (remote && Number.isSafeInteger(Number(remote[1])) && !remote[3]!.includes('..')));
+}
+
 /** Snapshot every goal, including ones whose mutable goal row has disappeared. */
 export function harvestOutcomes(b: BatchRow, goals: Record<string, GoalRow>, envelopes: readonly BatchEnvelopeLite[], p: FleetConductorPolicy, now: Date, missing = 'batch finished without an envelope for this goal',
   environment: ReadonlyMap<string, string> = new Map()): GoalOutcome[] {
@@ -74,10 +89,10 @@ export function harvestOutcomes(b: BatchRow, goals: Record<string, GoalRow>, env
     if (!e && previous) return previous;
     const g = goals[goal];
     const failure = e ? classifyEnvelope(e.summary, p) : null;
-    const cls = environment.has(goal) ? 'environment' : !e ? 'lost' : b.produced?.[goal] || (g?.batch === b.id && g.status === 'done' && g.pr) ? 'pr' : handedOver(g, b.id) ? 'handed-over' : evidenceClose(g, e) ? 'closed-with-evidence' : noChange(e) && (e.state === 'done' || !failure || OPEN_CAUSE.includes(failure.cls)) ? 'no-change'
+    const cls = environment.has(goal) ? 'environment' : !e ? 'lost' : e.state === 'continue' ? (savedClockCommit(e) ? 'continue' : 'agent-fail') : b.produced?.[goal] || (g?.batch === b.id && g.status === 'done' && g.pr) ? 'pr' : handedOver(g, b.id) ? 'handed-over' : evidenceClose(g, e) ? 'closed-with-evidence' : noChange(e) && (e.state === 'done' || !failure || OPEN_CAUSE.includes(failure.cls)) ? 'no-change'
       : g?.batch === b.id && g.status === 'done' && g.why?.startsWith('not opened:') ? 'verified-elsewhere'
       : e.state === 'timeout' ? 'timeout' : e.state === 'refused' ? 'preflight' : p.autopsy.classes.find(c => c.cls === failure?.cls)?.outcome ?? 'agent-fail';
-    return { goal, class: cls, reason: e ? e.summary || (e.reason !== 'ok' && e.reason) || `empty envelope summary (${e.state})` : missing,
+    return { goal, ...(e?.graphRunId ? { graphRunId: e.graphRunId } : {}), ...(e?.stageTimings ? { stageTimings: e.stageTimings } : {}), class: cls, reason: e ? e.summary || (e.reason !== 'ok' && e.reason) || `empty envelope summary (${e.state})` : missing,
       wallMin: measured(e?.measurement?.minutes) ?? measured((now.getTime() - Date.parse(b.at)) / 60_000),
       peakRssMb: measured(e?.rssPeakMb) ?? measured(e?.measurement?.rss_mb),
       ...(e?.measurement?.body_mb !== undefined ? { bodyPeakMb: measured(e.measurement.body_mb), checkPeakMb: measured(e.measurement.check_mb) } : {}),
@@ -93,7 +108,7 @@ export function harvestOutcomes(b: BatchRow, goals: Record<string, GoalRow>, env
 
 const SPLIT = 'split into ';
 /** The body is done and HQ has its work: a commit HQ is still publishing, or a split whose cells are on the board. Not a failure. */
-const handedOver = (g: GoalRow | undefined, batch: string): boolean => g?.batch === batch && (g.status === 'ship' || g.why?.startsWith(SPLIT));
+const handedOver = (g: GoalRow | undefined, batch: string): boolean => g?.batch === batch && (g.status === 'ship' || g.status === 'outer-check' || g.clockResume === true || g.why?.startsWith(SPLIT));
 
 /** Every tick: a handover that ended without a PR becomes the failure it is, and a failure without a cause gets one. Returns the
  *  failures no rule names and nobody has heard of. */

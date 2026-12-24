@@ -25,6 +25,11 @@
       "expect": "green",
       "reason": "The new image starts with the smaller disk, the present one with its own.",
       "greenSince": "2026-12-23 WORKER-IMAGE-COMPLETE"
+    },
+    "fleet/WORKER-IMAGE-KIND-BY-HAND": {
+      "expect": "green",
+      "reason": "One spot of a listed kind is started by its offer id; before, only a trial image could be",
+      "greenSince": "2026-12-23 WORKER-IMAGE-COMPLETE"
     }
   }
 }

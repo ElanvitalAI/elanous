@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GREEN-KEEPS-WHEN-NO-FILE-IS-SHARED": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Main and the PR share no file: the GREEN keeps for a day, and new reds put the old rule back."
+    }
+  }
+}

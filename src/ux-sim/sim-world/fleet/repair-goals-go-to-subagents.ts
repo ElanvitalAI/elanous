@@ -40,7 +40,7 @@ export async function world(root: string, prs: Record<number, Pr>, ids = Object.
   git(root, ['init', '-q', '--bare', '-b', 'main', origin]); git(seed, ['remote', 'add', 'origin', origin]); git(seed, ['push', '-q', 'origin', 'main']);
   const push = (branch: string, file: string, text: string) => {
     git(seed, ['fetch', '-q', 'origin']); git(seed, ['checkout', '-q', '--detach', `origin/${branch}`]);
-    writeFileSync(join(seed, file), text); git(seed, ['commit', '-qam', `${branch}: ${text.trim()}`]); git(seed, ['push', '-q', 'origin', `HEAD:refs/heads/${branch}`]);
+    mkdirSync(join(seed, file, '..'), { recursive: true }); writeFileSync(join(seed, file), text); git(seed, ['add', '-A']); git(seed, ['commit', '-qm', `${branch}: ${text.trim()}`]); git(seed, ['push', '-q', 'origin', `HEAD:refs/heads/${branch}`]);
   };
   for (const [n, p] of Object.entries(prs)) { git(seed, ['push', '-q', 'origin', `origin/main:refs/heads/${p.branch}`]); push(p.branch, p.file ?? 'src/part.py', p.text ?? `change of ${n}\n`); }
   for (const p of Object.values(prs)) { if (p.main) push('main', p.file ?? 'src/part.py', p.main);
@@ -127,7 +127,7 @@ export async function world(root: string, prs: Record<number, Pr>, ids = Object.
   const sent = () => git(host, ['for-each-ref', '--format=x', 'refs/heads/capsule-base']).trim() !== '';
   /** The read of a round, on a build installed at `installedAt`; `gone` = the host does not answer. */
   const reread = async (installedAt: string, lane = '', gone = false) => { const x = d(); await runConductorNode('read', { ...x, ports: { ...ports, comebackInstallAt: () => installedAt, hqLaneText: () => lane } }); if (gone) renameSync(host, at('host-gone')); await nodeShipRound(d()); };
-  return { d, reread, launches, asks, race, answer, sent, reviewFails, placed, body, harvest: async () => { nodeHarvest(d()); await nodeShipRound(d()); }, autopsy: () => runConductorNode('autopsy', d()), row: (id = ids[0]!) => readLedger(d()).goals[id]!, batches: () => Object.values(readLedger(d()).batches),
+  return { deps: d, d, policy, at, reread, launches, asks, race, answer, sent, reviewFails, placed, body, harvest: async () => { nodeHarvest(d()); await nodeShipRound(d()); }, autopsy: () => runConductorNode('autopsy', d()), row: (id = ids[0]!) => readLedger(d()).goals[id]!, batches: () => Object.values(readLedger(d()).batches),
     push, tip,
     show: (branch: string, file: string) => git(origin, ['show', `${branch}:${file}`]), grew: (from: string, branch: string) => { try { git(origin, ['merge-base', '--is-ancestor', from, branch]); return from !== tip(branch); } catch { return false; } },
     heads: () => git(origin, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']).trim().split('\n').sort(), log: () => readFileSync(join(dir, 'events.jsonl'), 'utf8'), state };

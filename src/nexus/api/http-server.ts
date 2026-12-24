@@ -1,4 +1,6 @@
 import { handleCapsuleDetail, type CapsuleDetailSource } from './desktop-capsule-detail.js';
+import { DESKTOP_OWN_NEXUS_PATH, handleDesktopOwnNexus } from './desktop-own-nexus.js';
+import { verifyDesktopSecretHeader } from '../../boot/desktop-secret.js';
 import { DESKTOP_CAPSULE_DETAIL_PATH } from './rest-route-paths.js';
 import { isEnterpriseBucketPath } from '../members/enterprise-bucket.js';
 import { isEnterpriseAppSharePath } from '../members/enterprise-app-share.js';
@@ -337,6 +339,9 @@ import { handleGraphRunRoute } from "../../graph-runner/graph-run-api.js";
 import { handleGraphRunFeed, isGraphRunFeedRoute } from "./graph-run-feed.js";
 import { BRAIN_CHOICES_PATH, handleBrainChoices } from "./brain-choices-api.js";
 import { handleGraphsV2, isGraphsV2Route } from "./graphs-v2-api.js";
+import { OWNER_SAVE_CHECKS } from "../../graph-v2/author/owner-save-check.js";
+import { isDesktopWeaveRoute } from "../../boot/desktop-weave-routes.js";
+import { isOwnDesktopWindow } from "./desktop-window-proof.js";
 import { handleAtelierCanvasRun, isAtelierCanvasRunRoute } from "./atelier-canvas-run-api.js";
 import { handleWeavePlay, isWeavePlayRoute } from "./weave-play-api.js";
 import { handlePluginGraphApiRun } from "../../graph-runner/plugin-graph-entry.js";
@@ -590,6 +595,7 @@ import {
   handleSessionsStoreList,
   handleSessionsStoreGet,
   handleSessionsStoreFork,
+  handleSessionsStorePlace,
   handleSessionsStoreDelete,
   handleSessionsStorePatch,
 } from "./sessions-store.js";
@@ -706,6 +712,7 @@ import { elanousStateRoot } from "../../autopilot/state-paths.js";
 import {
   handlePluginsIndexGet,
   handlePluginsGet,
+  handleStudiosGet,
   handlePluginsMarketRefresh,
   handlePluginsInstall,
   handlePluginsRemove,
@@ -2062,6 +2069,8 @@ export interface NexusHttpServerOpts {
    *  omitted, every meta-API path returns 503 (handlers wired but no
    *  caller). PR i / PR j boot rewire flips this on. */
   metaApi?: MetaApiOpts;
+  /** Isolated simulation home for the desktop secret verifier. */
+  desktopSecretHome?: string;
   /** Public member signup API is self-authenticated by OAuth state and member session. */
   membersApi?: MembersApi;
   /** Isolated Design board dependencies for route-level simulation. */
@@ -2958,6 +2967,8 @@ export async function routeRequest(
   // Keep direct tagged requests out of app-host, proxy and upgrade dispatch.
   if (access === "query") return serveHqQuery(req, opts);
   if (access === "remember") return serveElanRemote(req, true);
+  if (inboundPath === DESKTOP_OWN_NEXUS_PATH) return handleDesktopOwnNexus(req, peer, opts.metaApi?.bearerToken, bind.port,
+    opts.desktopSecretHome ? request => verifyDesktopSecretHeader(request, opts.desktopSecretHome) : undefined);
   // NEXUS-APP-HOST-S1 — app host is a separate hostname/origin from the PWA.
   // Handle it before owner API routing; an app-host request must never reach /v1.
   // 출처: #39009 — 릴레이에서 넘어온 bare `<handle>.elanous.app` 원점은 앱 호스트가
@@ -3349,8 +3360,9 @@ async function routeShellRequest(
     if (routed) return routed;
     return jsonResponse({ error: "method-not-allowed" }, 405);
   }
-  // CANVAS-EDIT-DIFF ⊕ CANVAS-IMPORT-DROP — the v2 canvas door (read · apply · history · rollback · import). Applying publishes
-  // the version runs pick up, so it takes the same operator gate as «run» (explicit token always).
+  // CANVAS-EDIT-DIFF ⊕ CANVAS-IMPORT-DROP — the v2 canvas door (read · apply · history · rollback · import). Applying stores
+  // a version for the canvas; runs, triggers and schedules read graph files, never that store. Same operator gate as «run» all the same.
+  // WEAVE-OWNER-WINDOW — without operator mode, this PC's own window may read and save (nothing else), with its words checked.
   if (isGraphsV2Route(pathname)) {
     if (!opts.metaApi)
       return jsonResponse({ error: "meta-api-not-wired" }, 503);
@@ -3362,6 +3374,8 @@ async function routeShellRequest(
         credential !== "bearer-match" &&
         credential !== "temp-token")
     ) {
+      if (isDesktopWeaveRoute(method, pathname) && isOwnDesktopWindow(req, opts.metaApi, opts.desktopSecretHome))
+        return handleGraphsV2(method, pathname, req, { checks: OWNER_SAVE_CHECKS, ownWindow: true });
       debug.log("graphs.v2", "refused", { path: pathname, source: signal.operatorSource });
       return jsonResponse({ error: "forbidden" }, 403);
     }
@@ -3844,7 +3858,7 @@ retry.addEventListener('click',async()=>{
   if (method === "POST" && pathname.startsWith(DESIGN_BOARD_PATH_PREFIX)) {
     let action: unknown;
     try { action = (await req.clone().json() as { action?: unknown })?.action; } catch { /* normal board handler */ }
-    if (action === "one-line-start" || action === "one-line-state" || action === "one-line-pick") {
+    if (action === "one-line-start" || action === "one-line-state" || action === "one-line-pick" || action === "design-order-start" || action === "design-order-list" || action === "design-order-retry") {
       let person: string | null = null;
       try {
         const members = opts.membersApi ?? defaultMembersApi(opts.appHost, opts.capabilityProviders);
@@ -5071,12 +5085,12 @@ retry.addEventListener('click',async()=>{
   // DESKTOP-TERM-SPLIT — which terminal pane launchers (codex · claude · agy · eln · shell) the pane's shell can run.
   if (pathname === "/v1/desktop/terminal-launchers") {
     const { handleDesktopTerminalLaunchers, loadDesktopTerminalLaunchers } = await import("./desktop-terminal-launchers-route.js");
-    const { findOnPath } = await import("../../onboarding/subscription-sign-in.js");
+    const { installedOnPath } = await import("../../onboarding/subscription-sign-in.js");
     const { getCapturedEnv } = await import("../../shell-env-bootstrap.js");
     return handleDesktopTerminalLaunchers(req, {
       authorize: (request: Request) => !!opts.metaApi && checkAuth(request, opts.metaApi),
       policy: () => loadDesktopTerminalLaunchers(),
-      which: (command: string) => findOnPath(command, getCapturedEnv() as NodeJS.ProcessEnv),
+      which: (command: string) => (installedOnPath(command, getCapturedEnv() as NodeJS.ProcessEnv) ? command : null),
       signIn: () => desktopLauncherSignIn(loadDesktopTerminalLaunchers().signIn.cacheMs),
     });
   }
@@ -6962,6 +6976,19 @@ retry.addEventListener('click',async()=>{
       return jsonResponse({ error: "meta-api-runtime-not-wired" }, 503);
     return handleSessionsStoreList(req, opts.metaApi);
   }
+  // CHAT-PLACE-PANEL(0.4.27) — «이 대화의 자리» 뷰. 일반 :id GET 보다 앞에.
+  if (
+    pathname.startsWith("/v1/sessions/store/") &&
+    pathname.endsWith("/place") &&
+    method === "GET"
+  ) {
+    if (!opts.metaApi)
+      return jsonResponse({ error: "meta-api-runtime-not-wired" }, 503);
+    const id = decodeURIComponent(
+      pathname.slice("/v1/sessions/store/".length, -"/place".length),
+    );
+    return handleSessionsStorePlace(req, id, opts.metaApi);
+  }
   if (pathname.startsWith("/v1/sessions/store/") && method === "GET") {
     if (!opts.metaApi)
       return jsonResponse({ error: "meta-api-runtime-not-wired" }, 503);
@@ -7275,6 +7302,11 @@ retry.addEventListener('click',async()=>{
   // `/v1/scheduler/:taskId` routes retired (scheduler view 폐기). Workflows
   // surface (`/v1/workflows` · `~/.elanous/workflows-runs/`) covers the same
   // user need.
+
+  if (method === "GET" && pathname === "/v1/studios") {
+    if (!opts.metaApi) return jsonResponse({ error: "unauthorized" }, 401);
+    return handleStudiosGet(req, opts.metaApi, opts.pluginStateRoot);
+  }
 
   if (method === "GET" && pathname === "/v1/plugins/wizard") {
     if (!opts.metaApi) return jsonResponse({ error: "unauthorized" }, 401);

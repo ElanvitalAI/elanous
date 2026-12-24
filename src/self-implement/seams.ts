@@ -85,7 +85,7 @@ import { readdirSync } from 'node:fs';
 import { REVIEW_DEFERRED_TO_HOST_FAILURE } from './review-deferred-to-host.js';
 import { budgetReviewerContext, reviewDiffBudgetObservation, reviewPullRequest, renderReview, type ReviewerContextItem } from '../agent-substrate/pr-reviewer.js';
 import { buildReviewIntent, type ReviewIntentInput } from '../agent-substrate/review-intent.js';
-import { OFF_DIFF_EVIDENCE_PROMPT, requiredEvidenceFromGoal, renderRequiredEvidencePrompt, tailWithOmissionMarker } from './off-diff-evidence.js';
+import { mainMergeBase, OFF_DIFF_EVIDENCE_PROMPT, requiredEvidenceFromGoal, renderRequiredEvidencePrompt, tailWithOmissionMarker } from './off-diff-evidence.js';
 import { fetchAppliedReviewItemsForBranch } from '../agent-mission/review-loop.js';
 import { GoalRunStore, type GoalPriorRuns } from './goal-run-store.js';
 import { addedExportedFunctionParameters, removedExportedSymbols, requiredExportFieldsAdded } from '../../scripts/ci-typecheck-changed.js';
@@ -812,14 +812,41 @@ export async function repairGate(cwd: string, marker: string, run: RunCmd = defa
   for (const t of tests) {
     if (delta.files.includes(t) || stems.has(t.replace(/\.(test|spec)\.[cm]?[jt]sx?$/, ''))) focused.add(t);
   }
-  const testArgs = [...focused].sort().map(t => './' + t);
+  // Run changed and same-name tests before importer tests, without selecting any file twice.
+  const nearest = (t: string) => delta.files.includes(t) || stems.has(t.replace(/\.(test|spec)\.[cm]?[jt]sx?$/, ''));
+  const testArgs = [...focused].sort((a, b) => Number(nearest(b)) - Number(nearest(a)) || a.localeCompare(b)).map(t => './' + t);
   const remaining = capMs - (Date.now() - started);
   debug.log('self-implement', 'gate.repair', { capMs, remaining, testArgs, base: delta.mergeBase });
   if (!testArgs.length) return runRepairScenes(cwd, delta.files, capMs, started, run, delta.mergeBase);
-  if (remaining <= 0) return fail('Repair test wallclock exhausted during selection');
+  const unfinished = (executed: boolean, log: string) => ({ passed: false, deferredToPrCheck: true as const,
+    testStepExecuted: executed, log: `tests not finished — PR check decides\n${log}`,
+    scopeReason: 'repair-tests-not-finished', measuredFileCount: delta.files.length, comparisonBase: delta.mergeBase });
+  if (remaining <= 0) return unfinished(false, 'Repair test wallclock exhausted during selection');
+  let testTimedOut = false;
+  let testOutput = '';
+  let matchedFiles: number | undefined;
   const result = await runIntegrityGate(cwd, { steps: ['test'], testArgs,
-    runCmd: (cmd, args, dir) => run(cmd, args, dir, remaining) });
+    runCmd: async (cmd, args, dir) => {
+      const left = capMs - (Date.now() - started);
+      if (left <= 0) {
+        if (args[0] === 'test') testTimedOut = true;
+        return { code: 124, stdout: '', stderr: '', timedOut: true };
+      }
+      const r = await run(cmd, args, dir, left);
+      if (args[0] === 'test') {
+        testTimedOut = r.timedOut;
+        testOutput = `${r.stdout}\n${r.stderr}`;
+        const summary = /Ran\s+\d+\s+tests?\s+across\s+(\d+)\s+files?\b/i.exec(testOutput);
+        matchedFiles = summary ? Number(summary[1]) : undefined;
+      }
+      return r;
+    } });
   const executed = result.steps.some(step => step.name === 'test' && !step.skipped);
+  // Bun reports each failing test as it runs, even when the final summary is cut off.
+  // A known failure always wins over the timeout; absence of a summary is not a pass.
+  if ((testTimedOut || result.passed && matchedFiles !== undefined && matchedFiles < testArgs.length)
+      && !/^\s*\(fail\)\s/m.test(testOutput) && !/^\s*[1-9]\d*\s+fail\b/m.test(testOutput))
+    return unfinished(executed, result.log.replace(/^\[test\] FAIL /m, '[test] INCOMPLETE '));
   return { passed: result.passed && executed, log: result.log, testStepExecuted: executed,
     scopeReason: 'repair-focused', measuredFileCount: delta.files.length, comparisonBase: delta.mergeBase };
 }
@@ -2758,24 +2785,39 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
         //   ⇒ *"편집한 테스트 0개"* 스킵 분기를 두지 않는다 — **도달 불가한 분기는 죽은 표면**이고,
         //     그것을 검사하는 테스트는 아무것도 증명하지 못한다(리뷰 2R 이 그 Goodhart 를 잡았다).
         const editedTests = scope.testArgs!.filter((file) => !scope.pulledInRelatedTests.includes(file));
-        const verify = (o.runVerifyByBreaking ?? runVerifyByBreaking)(cwd, editedTests, baselineRefs.get(cwd));
-        // A passing head bundle covers all edited tests. An existing test needs a
-        // measured failing base run. A new test absent from the fixed base is a
-        // structural RED witness even when copying it to base cannot load its new
+        // A new test absent from the fixed base is a structural RED witness even when copying it to base cannot load its new
         // module/export; that loader failure is not an executable base assertion.
         // Mobile base measurement is separate and is not a RED witness here.
-        const measured = new Map(verify.files.map((entry) => [entry.file, entry]));
         const eligible = editedTests.filter((file) => /\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(file));
-        const red = eligible.filter((file) => {
-          const entry = measured.get(file);
-          return entry?.classification === 'missing-at-base'
-            || (entry?.classification === 'distinguishes' && entry.base.status === 'test-fail');
-        });
+        const against = (ref: string | undefined) => {
+          const verify = (o.runVerifyByBreaking ?? runVerifyByBreaking)(cwd, editedTests, ref);
+          const measured = new Map(verify.files.map((entry) => [entry.file, entry]));
+          return { ref, verify, measured, red: eligible.filter((file) => {
+            const entry = measured.get(file);
+            return entry?.classification === 'missing-at-base'
+              || (entry?.classification === 'distinguishes' && entry.base.status === 'test-fail');
+          }) };
+        };
+        let proof = against(baselineRefs.get(cwd));
+        // Work that goes on from its own saved commit has its tests in that base, so the base says nothing about them (12-24: 7 of 38
+        // such runs were refused for it). What the goal changes is counted from main, as the planned test already is
+        // (runTddBaseHeadTestWithMainBase). The repair of a pull request does not get here: it has its own gate, above.
+        let redSource = 'base';
+        if (eligible.length > 0 && proof.red.length === 0) {
+          const fromMain = mainMergeBase(cwd);
+          if (fromMain && fromMain !== (proof.ref ?? git(cwd, ['rev-parse', 'HEAD']).stdout.trim())) {
+            const second = against(fromMain);
+            debug.log('self-implement', 'gate.changed-test-evidence-from-main', { base: proof.ref ?? null, fromMain, red: second.red });
+            if (second.red.length > 0) { proof = second; redSource = 'main-merge-base'; }
+          }
+        }
+        const { verify, measured, red } = proof;
         const structuralRed = red.filter((file) => measured.get(file)?.classification === 'missing-at-base');
         const executedBaseFailures = red.length - structuralRed.length;
         const complete = eligible.length === 0 || red.length > 0;
         changedTestEvidenceNote = `\n\n[changed-test-evidence] head=pass; base-fail=${executedBaseFailures}/${eligible.length}; red-witness=${red.length}/${eligible.length}; verdict=${eligible.length === 0 ? 'not-applicable' : complete ? 'proved' : 'unproved'}`
           + `; red-missing-at-base=${structuralRed.length}`
+          + (redSource === 'base' ? '' : `; measured-from=${redSource}`)
           + (structuralRed.length > 0
             ? '; structural-red=the new test file is absent from the fixed base, so a runnable base assertion is not required'
             : '')
@@ -2809,7 +2851,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
         const reverse = reverseFiles.length > 0
           // ⛔⭐⭐ 격리 워크트리(base ref)에 «바뀐 소스»를 얹어 base 판 테스트를 그 안에서 돌린다.
           //   ⇒ 넘기는 것은 「편집 테스트」 ⊕ 「바뀐 소스(테스트 제외)」다(리뷰 R4 설계 정정).
-          ? (o.runReverseVerifyByBreaking ?? runReverseVerifyByBreaking)(cwd, reverseFiles, changedNonTestFiles, baselineRefs.get(cwd))
+          ? (o.runReverseVerifyByBreaking ?? runReverseVerifyByBreaking)(cwd, reverseFiles, changedNonTestFiles, proof.ref)
           : undefined;
         verifyByBreakingNote = `\n\n${formatVerifyByBreakingNote(verify, reverse)}`;
         // ⛔⭐ 오염 차단이 «없어졌다» — 격리 워크트리에서 돌아 작업 트리를 안 건드리므로,

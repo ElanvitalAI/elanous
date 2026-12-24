@@ -1,5 +1,5 @@
 // ELN-COMPILED-AT-INSTALL: compile the installed version of one of our own machines. Run by the dev rail in the background:
-//   bun src/version/compiled-cli-build.ts <install root>
+//   bun src/version/compiled-cli-build.ts <install root> [<version that is not current yet>]
 import { spawnSync } from 'node:child_process';
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { cpus, hostname, loadavg, setPriority, tmpdir } from 'node:os';
@@ -10,15 +10,15 @@ import { elanousInvocation } from '../instance/spawn-elanous.js';
 import { withOpsValues } from '../kit/ops-values/reader.js';
 import { COMPILED, COMPILED_READY, type CompiledReady } from './directory-lease.js';
 
-export interface CompiledCliPolicy { enabled: boolean; timeoutMin: number; minFreeGb: number; maxLoadPerCore: number; waitMin: number; spreadMin: number; roots: string[]; entries: string[]; probes: string[][] }
+export interface CompiledCliPolicy { enabled: boolean; timeoutMin: number; minFreeGb: number; maxLoadPerCore: number; waitMin: number; spreadMin: number; beforeSwitchMin: number; roots: string[]; entries: string[]; probes: string[][] }
 const words = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every(x => typeof x === 'string');
 
 export function compiledCliPolicy(root = resolve(import.meta.dir, '../..'), stateRoot?: string): CompiledCliPolicy {
   const raw = withOpsValues('compiled-cli.yaml', parse(readFileSync(join(root, 'graphs/policies/compiled-cli.yaml'), 'utf8')), { stateRoot }) as Record<string, unknown>;
-  const { enabled, timeout_min: timeoutMin, min_free_gb: minFreeGb, max_load_per_core: maxLoadPerCore, wait_min: waitMin, spread_min: spreadMin, roots, entries, probes } = raw;
-  if (typeof enabled !== 'boolean' || !(Number(timeoutMin) > 0) || !(Number(minFreeGb) >= 0) || !(Number(maxLoadPerCore) > 0) || !(Number(waitMin) >= 0) || !(Number(spreadMin) >= 0)
-    || !words(roots) || !words(entries) || !Array.isArray(probes) || !probes.length || !probes.every(words)) throw new Error('compiled-cli.yaml: enabled, timeout_min, min_free_gb, max_load_per_core, wait_min, spread_min, roots, entries and probes are needed');
-  return { enabled, timeoutMin: Number(timeoutMin), minFreeGb: Number(minFreeGb), maxLoadPerCore: Number(maxLoadPerCore), waitMin: Number(waitMin), spreadMin: Number(spreadMin), roots, entries, probes };
+  const { enabled, timeout_min: timeoutMin, min_free_gb: minFreeGb, max_load_per_core: maxLoadPerCore, wait_min: waitMin, spread_min: spreadMin, before_switch_min: beforeSwitchMin, roots, entries, probes } = raw;
+  if (typeof enabled !== 'boolean' || !(Number(timeoutMin) > 0) || !(Number(minFreeGb) >= 0) || !(Number(maxLoadPerCore) > 0) || !(Number(waitMin) >= 0) || !(Number(spreadMin) >= 0) || !(Number(beforeSwitchMin) >= 0)
+    || !words(roots) || !words(entries) || !Array.isArray(probes) || !probes.length || !probes.every(words)) throw new Error('compiled-cli.yaml: enabled, timeout_min, min_free_gb, max_load_per_core, wait_min, spread_min, before_switch_min, roots, entries and probes are needed');
+  return { enabled, timeoutMin: Number(timeoutMin), minFreeGb: Number(minFreeGb), maxLoadPerCore: Number(maxLoadPerCore), waitMin: Number(waitMin), spreadMin: Number(spreadMin), beforeSwitchMin: Number(beforeSwitchMin), roots, entries, probes };
 }
 
 interface Ran { status: number | null; stdout: string; stderr: string }
@@ -84,8 +84,11 @@ function oneAtATime(root: string): (() => void) | null {
   return null;
 }
 
-export function buildCompiledCli(installRoot: string, ports: CompiledCliPorts = livePorts()): CompiledCliResult {
-  const { policy } = ports, t0 = Date.now(), current = () => realpathSync(join(installRoot, 'current'));
+/** `ahead` (COMPILED-BEFORE-SWITCH) = a version that is on disk and not yet `current`. The switch waits for it, so it waits for nothing itself: every
+ *  minute there is one in which the old version serves, and the load that would hold it back is what the compiled file takes away. */
+export function buildCompiledCli(installRoot: string, ports: CompiledCliPorts = livePorts(), ahead?: string): CompiledCliResult {
+  const { policy } = ports, t0 = Date.now(), current = () => realpathSync(ahead ? join(installRoot, 'versions', ahead) : join(installRoot, 'current'));
+  const leftMs = (most: number): number => ahead ? Math.min(most, policy.beforeSwitchMin * 60_000 - (Date.now() - t0)) : most; // 0 or less = the time is up
   const dir = current(), pkg = join(dir, 'node_modules/elanous'), next = join(dir, `${COMPILED}.next`), config = join(dir, 'compiled/tsconfig.json'), ready = join(dir, COMPILED_READY);
   const say = (outcome: CompiledCliResult['outcome'], why: string): CompiledCliResult => {
     const r = { outcome, why: why.slice(0, 600), version: dir.split('/').pop()!, seconds: Math.round((Date.now() - t0) / 1000) };
@@ -98,25 +101,27 @@ export function buildCompiledCli(installRoot: string, ports: CompiledCliPorts = 
   if (!done) return say('source', 'another build runs');
   let state = '', isReady = false;
   try {
+    // Only the version in use keeps its file (half a GB). A process that runs from an older one keeps it open.
+    const others = (): void => { for (const v of readdirSync(join(dir, '..'))) if (join(dir, '..', v) !== dir) rmSync(join(dir, '..', v, 'compiled'), { recursive: true, force: true }); };
+    if (!ahead && builtHere(dir, ports.bunVersion, policy.roots)) { isReady = true; others(); return say('ready', 'built before the switch'); }
     // A busy machine first gets its work done. The source runs meanwhile.
-    ports.sleep(Math.round(ports.place * policy.spreadMin * 60_000)); // wait: machines that installed in the same minutes do not all build at once
+    if (!ahead) ports.sleep(Math.round(ports.place * policy.spreadMin * 60_000)); // wait: machines that installed in the same minutes do not all build at once
     for (let waited = 0; ; waited++) {
       const free = ports.freeGb(), load = ports.load();
       const why = free !== null && free < policy.minFreeGb ? `${free.toFixed(1)} GB of memory left, ${policy.minFreeGb} needed`
-        : load > policy.maxLoadPerCore ? `load ${load.toFixed(1)} for each core, ${policy.maxLoadPerCore} is the most` : '';
+        : !ahead && load > policy.maxLoadPerCore ? `load ${load.toFixed(1)} for each core, ${policy.maxLoadPerCore} is the most` : '';
       if (!why) break;
-      if (waited >= policy.waitMin) return say('source', why);
+      if (ahead || waited >= policy.waitMin) return say('source', why);
       ports.sleep(60_000); // wait: memory or load may be better in a minute, `wait_min` times at most
     }
     if (current() !== dir) return say('source', 'another version was installed before the build');
-    // Only the version in use keeps its file (half a GB). A process that runs from an older one keeps it open.
-    for (const v of readdirSync(join(dir, '..'))) if (join(dir, '..', v) !== dir) rmSync(join(dir, '..', v, 'compiled'), { recursive: true, force: true });
+    if (!ahead) others(); // the version that still serves needs its own
     mkdirSync(join(next, '..'), { recursive: true });
     // `noCheck` is TypeScript's own switch. Types are checked after landing, so one wrong type anywhere on main would keep every machine on source.
     // The compiler keeps its run-time guards, and the probes below decide. The file stands alone: an installed copy ships no tsconfig.json.
     writeFileSync(config, JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'ESNext', moduleResolution: 'bundler', jsx: 'react-jsx', esModuleInterop: true, strict: true, skipLibCheck: true, noCheck: true } }));
     const built = ports.run(ports.bun, ['compile', '--compile-in-place', '--no-compile-runtime', '--aot-allow-code-from-disk', '--external', '*.html', `--tsconfig-override=${config}`, '--outfile', next,
-      'bin/elanous.mjs', ...ports.sources(pkg)], { cwd: pkg, timeoutMs: policy.timeoutMin * 60_000 });
+      'bin/elanous.mjs', ...ports.sources(pkg)], { cwd: pkg, timeoutMs: Math.max(1, leftMs(policy.timeoutMin * 60_000)) });
     if (built.status !== 0) {
       const lines = `${built.stdout}\n${built.stderr}`.replace(/\x1b\[[0-9;]*m/gu, '').split('\n').map(l => l.trim());
       const errors = lines.flatMap((l, i) => l.startsWith('error') ? [`${l.slice(0, 120)} ${lines.slice(i + 1, i + 9).find(x => x.startsWith('at '))?.replace(/^.*node_modules\/elanous\//u, '') ?? ''}`.trim()] : []);
@@ -126,7 +131,8 @@ export function buildCompiledCli(installRoot: string, ports: CompiledCliPorts = 
     const env: Record<string, string | undefined> = { ...process.env, ELANOUS_COMPILED_CLI: '0' };
     delete env.NODE_ENV;
     for (const probe of policy.probes) {
-      const [source, compiled] = [join(pkg, 'bin/elanous.mjs'), `--aot-program-file=${next}`].map(bin => { const child = elanousInvocation(probe, { bin, stateDir: state, cwd: state, env: env as NodeJS.ProcessEnv }); return ports.run(ports.bun, child.args, { cwd: state, env: child.env, timeoutMs: 120_000 }); });
+      if (leftMs(1) <= 0) return say('source', `not ready within the ${policy.beforeSwitchMin} minutes the switch waits`);
+      const [source, compiled] = [join(pkg, 'bin/elanous.mjs'), `--aot-program-file=${next}`].map(bin => { const child = elanousInvocation(probe, { bin, stateDir: state, cwd: state, env: env as NodeJS.ProcessEnv }); return ports.run(ports.bun, child.args, { cwd: state, env: child.env, timeoutMs: Math.max(1, leftMs(120_000)) }); });
       if (source!.status === null || source!.status !== compiled!.status || source!.stdout !== compiled!.stdout)
         return say('source', `${probe.join(' ')} answers differently: exit ${source!.status} and ${compiled!.status} · ${compiled!.stderr.trim().split('\n').find(l => /error/iu.test(l)) ?? ''}`);
     }
@@ -145,6 +151,14 @@ export function buildCompiledCli(installRoot: string, ports: CompiledCliPorts = 
   }
 }
 
+/** The file is there, whole, and written for this Bun and these commands. */
+function builtHere(dir: string, bun: string, roots: string[]): boolean {
+  try {
+    const kept = JSON.parse(readFileSync(join(dir, COMPILED_READY), 'utf8')) as CompiledReady;
+    return kept.bun === bun && kept.platform === `${process.platform}-${process.arch}` && kept.roots.join() === roots.join() && statSync(join(dir, COMPILED)).size === kept.bytes;
+  } catch { return false; }
+}
+
 /** The build of an install that came meanwhile has left, because this one ran: so this one builds that version too. */
 export function buildInstalled(installRoot: string, ports: CompiledCliPorts = livePorts()): CompiledCliResult {
   for (let i = 0; ; i++) {
@@ -155,6 +169,6 @@ export function buildInstalled(installRoot: string, ports: CompiledCliPorts = li
 
 if (import.meta.main) {
   try { setPriority(19); } catch { /* normal priority */ }
-  const r = buildInstalled(resolve(process.argv[2] ?? ''));
+  const root = resolve(process.argv[2] ?? ''), ahead = process.argv[3], r = ahead ? buildCompiledCli(root, livePorts(), ahead) : buildInstalled(root);
   console.log(`compiled cli: ${r.outcome} · ${r.why} · ${r.version} · ${r.seconds} s`);
 }

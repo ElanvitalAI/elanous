@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SLOW-HOST-LEFT-OUT-OF-CHECKS": {
+      "expect": "green",
+      "reason": "A host named in the value starts no landing check; its running check and its other work go on.",
+      "greenSince": "2026-12-24 SLOW-HOST-LEFT-OUT-OF-CHECKS"
+    }
+  }
+}

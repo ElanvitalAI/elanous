@@ -23,7 +23,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const policy = {
       ...shipped,
       deletion: { ...shipped.deletion, max_per_run: 2 },
-      repos: { repo_root: { ...shipped.repos.repo_root!, open_prs: true } },
+      // A name nobody has: a server whose own git settings send ours elsewhere asked the real forge and waited 60 s (12-24).
+      repos: { repo_root: { ...shipped.repos.repo_root!, forge_repo: 'sample/project', open_prs: true } },
     };
     const origin = join(home, 'origin.git');
     const managed = join(home, policy.repos.repo_root.paths[0]!);
@@ -94,8 +95,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.ok(logAfterP2.some(r => r.name === `refs/remotes/origin/${b}` && r.oid === firstOids[b]));
     }
 
-    // Pass 3: remaining 1 rewritten ref + 1 stale deletion (total 2 <= max_per_run=2) complete.
-    const [p3] = convergeGitHost(policy, now + 8 * day + 1, home, openPulls);
+    // Pass 3, the next day (the limit is for a day): remaining 1 rewritten ref + 1 stale deletion (total 2 <= max_per_run=2) complete.
+    const [p3] = convergeGitHost(policy, now + 9 * day, home, openPulls);
     assert.equal(p3?.status, 'ok');
     assert.deepEqual(p3?.deleted, ['refs/remotes/origin/stale']);
     for (const b of branches) assert.equal(tip(`refs/remotes/origin/${b}`), secondOids[b]);

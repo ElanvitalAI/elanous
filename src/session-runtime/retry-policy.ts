@@ -296,6 +296,16 @@ export function sanitizeProviderFailureReason(reason: string): string {
   return redactSecretText(String(reason ?? '')).slice(0, 500);
 }
 
+/** «x: failed …» and «x: skip …» steps as one line for a call's record: the kind of failure, never its text — an error text can hold what was
+ *  asked, an account or a key, and the brackets after a reason name accounts (PAID-CALL-SAYS-WHO-AND-WHY). */
+export function passedOverLine(steps: readonly string[]): string {
+  return steps.map(step => {
+    const at = step.indexOf(': ');
+    const name = at < 0 ? step : step.slice(0, at), said = at < 0 ? '' : step.slice(at + 2);
+    return /^(failed|provider error)\b/u.test(said) ? `${name}: failed (${classifyError(new Error(said))})` : said ? `${name}: ${said.split(' (')[0]}` : name;
+  }).join(' · ');
+}
+
 /** Render stop/exhaust.reason plus sanitized attempt history for output and ledger. */
 export function formatProviderFallbackOutput(verdict: ProviderFallbackTerminalVerdict): string {
   const title = verdict.action === 'stop' ? '[LLM PROVIDER STOPPED]' : '[LLM PROVIDER BLOCKED]';

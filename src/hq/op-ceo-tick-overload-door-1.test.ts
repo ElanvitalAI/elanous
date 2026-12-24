@@ -18,6 +18,7 @@ test('real OP CEO tick sends overload and promotion orders on repeated runs in t
         universeRoot, world, engine, seed, recorder, scenarioId: scenario.id,
         random: () => { throw new Error('This scene does not use randomness'); },
         device: () => { throw new Error('This scene injects devices directly at the tick ports'); },
+        readProduct: () => { throw new Error('This scene does not read product files'); },
       })).toEqual({ ok: true });
     }
   } finally {

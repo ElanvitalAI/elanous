@@ -66,7 +66,7 @@ export interface BodyLineageCycleInput {
   }) => readonly BodyObservation[];
   readonly runGeneral?: (diff: { readonly id: string; readonly kind: BodyKind; readonly recipe: string }) => void;
   readonly queuePatrol?: Omit<QueueImmunePorts, 'stateRoot' | 'now' | 'by'>;
-  readonly alert?: (to: string, body: string, key: string) => void;
+  readonly alert?: (to: string, body: string, key: string) => number | null | void;
 }
 
 export interface BodyLineageCycleResult {
@@ -82,15 +82,30 @@ export interface BodyLineageCycleResult {
   readonly escalatedTo: readonly string[];
 }
 
-function readPersistedBodies(stateRoot: string): BodyObservation[] {
+interface PersistedLineageState {
+  bodies: BodyObservation[];
+  /** POST-LAND-CORE-51893: the retire registry — reset-failed · reuse-max ids persist so a census re-injection is dropped, never reused. */
+  retiredBodies: Array<{ readonly id: string; readonly kind: BodyKind; readonly reason: string; readonly at: string }>;
+}
+
+function readPersistedLineageState(stateRoot: string): PersistedLineageState {
   const path = hscBodyLineageStatePath(stateRoot);
-  if (!existsSync(path)) return [];
+  if (!existsSync(path)) return { bodies: [], retiredBodies: [] };
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { bodies?: unknown };
-    return Array.isArray(parsed.bodies) ? (parsed.bodies as BodyObservation[]) : [];
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { bodies?: unknown; retiredBodies?: unknown };
+    return {
+      bodies: Array.isArray(parsed.bodies) ? (parsed.bodies as BodyObservation[]) : [],
+      retiredBodies: Array.isArray(parsed.retiredBodies) ? (parsed.retiredBodies as PersistedLineageState['retiredBodies']) : [],
+    };
   } catch {
-    return [];
+    return { bodies: [], retiredBodies: [] };
   }
+}
+
+/** POST-LAND-CORE-51893: ids in the persisted retire registry — observation producers filter these re-injected corpses out
+ *  before the cycle, so a reset-failed / reuse-max body is never observed and reused again. */
+export function readRetiredBodyIds(stateRoot: string): Set<string> {
+  return new Set(readPersistedLineageState(stateRoot).retiredBodies.map(r => r.id));
 }
 
 function writeAtomicJson(path: string, data: unknown): void {
@@ -119,7 +134,8 @@ export function runBodyLineageCycle(input: BodyLineageCycleInput): BodyLineageCy
   const unlock = acquireLockSync(join(immuneDir, 'hsc-body-lineage.lock'), { maxTries: 1, breakDeadHolder: true });
 
   try {
-    const initialObserved = [...(input.observed ?? readPersistedBodies(stateRoot))];
+    const persisted = readPersistedLineageState(stateRoot);
+    const initialObserved = input.observed ? [...input.observed] : persisted.bodies;
     const plan = planBodyLifecycle({ bodies: policy, demand, observed: initialObserved, now: nowMs });
 
     const bodyMap = new Map<string, BodyObservation>(initialObserved.map(b => [b.id, { ...b }]));
@@ -199,8 +215,12 @@ export function runBodyLineageCycle(input: BodyLineageCycleInput): BodyLineageCy
       const decl = policy.bodies.find(b => b.kind === diff.kind);
       if (!body || !decl || decl.refuse_hosts.includes(body.host) || !decl.hosts.includes(body.host)) continue;
 
+      // POST-LAND-CORE-51893: only a differentiation whose recipe actually executed is engraved —
+      // an unexecuted plan row must not claim a lineage it never ran.
+      let executed = false;
       if (diff.lineage === 'immune' && diff.recipe === policy.immune_recipe && !immuneExecuted) {
         immuneExecuted = true;
+        executed = true;
         try {
           immuneResult = runQueueImmunePatrol({
             stateRoot,
@@ -210,7 +230,7 @@ export function runBodyLineageCycle(input: BodyLineageCycleInput): BodyLineageCy
             ...(input.queuePatrol ?? {}),
             alert: (key, to, bodyText) => {
               escalatedSet.add(to);
-              input.alert?.(to, bodyText, key);
+              return input.alert?.(to, bodyText, key);
             },
           });
           for (const row of convergeEvents(readQueueTreatmentEvents(stateRoot), readMemory(stateRoot))) {
@@ -233,9 +253,10 @@ export function runBodyLineageCycle(input: BodyLineageCycleInput): BodyLineageCy
         }
       } else if (diff.lineage === 'stem' && diff.recipe === policy.general_recipe && input.runGeneral) {
         input.runGeneral(diff);
+        executed = true;
       }
 
-      bodyMap.set(diff.id, { ...body, lineage: diff.lineage });
+      if (executed) bodyMap.set(diff.id, { ...body, lineage: diff.lineage });
     }
 
     const bodies = [...bodyMap.values()].sort((a, b) => a.id.localeCompare(b.id));
@@ -253,11 +274,15 @@ export function runBodyLineageCycle(input: BodyLineageCycleInput): BodyLineageCy
       escalatedTo: [...escalatedSet],
     };
 
+    // POST-LAND-CORE-51893: persist the retire registry (capped) — a census re-injection of a retired body is dropped
+    // upstream instead of being re-observed and reused.
+    const retiredBodies = [...persisted.retiredBodies, ...retired.map(r => ({ ...r, at }))].slice(-200);
     writeAtomicJson(hscBodyLineageStatePath(stateRoot), {
       at,
       owner,
       demand,
       bodies,
+      retiredBodies,
       lastCycle: {
         warm: result.warm.length,
         differentiated: result.differentiated.length,

@@ -178,6 +178,7 @@ async function thirteenDepartures(root: string, policy: LandTrainPolicy, queue: 
         : { verdict: 'green', detail: 'combined green', signature: '' };
     },
     async land(item) {
+      if (item.pr === 112) return { landed: false, held: true, detail: 'transport unavailable' };
       if (item.pr === 111) return { landed: false, detail: 'rejected by branch protection' };
       main += 1;
       return { landed: true, detail: 'landed', mergeSha: item.head.slice(0, 12) };
@@ -244,6 +245,27 @@ async function prove(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
   }
   const hourRows = await thirteenDepartures(join(root, 'hour13'), policy, fixedLoaded.queue);
   fixedLoaded.release();
+  // E1: the held land result must release its file and be recorded without losing the outcome.
+  const heldRows = hourRows.filter((row) => row.pr === 112);
+  const held = heldRows[0];
+  if (heldRows.length !== 1 || held?.outcome !== 'held' || held.reason !== 'held' || held.freed !== 1) {
+    return { ok: false, diff: `E1 PR 112 expected one file release with outcome=held reason=held freed=1, observed ${JSON.stringify(heldRows)}` };
+  }
+  // U1: the 13-PR window must also contain this exact held outcome, not merely any valid outcome.
+  const hourHeld = hourRows.filter((row) => row.pr === 112 && row.outcome === 'held' && row.reason === 'held');
+  if (hourHeld.length !== 1) {
+    return { ok: false, diff: `U1 expected one PR 112 departure with outcome=held reason=held among 13, observed ${JSON.stringify(hourRows.filter((row) => row.pr === 112))}` };
+  }
+  const expectedHour = new Map<number, string>([
+    ...Array.from({ length: 9 }, (_, i) => [100 + i, 'landed'] as [number, string]),
+    [109, 'diverted'], [110, 'culprit'], [111, 'dropped'], [112, 'held'],
+  ]);
+  for (const [pr, expected] of expectedHour) {
+    const rows = hourRows.filter((row) => row.pr === pr);
+    if (rows.length !== 1 || rows[0].outcome !== expected || rows[0].reason !== expected) {
+      return { ok: false, diff: `U1 PR ${pr} expected one departure with outcome=${expected} reason=${expected}, observed ${JSON.stringify(rows)}` };
+    }
+  }
   const badHour = hourRows.filter((row) =>
     typeof row.reason !== 'string' || row.reason.length === 0
     || !VALID_OUTCOMES.has(String(row.outcome)) || row.outcome !== row.reason);

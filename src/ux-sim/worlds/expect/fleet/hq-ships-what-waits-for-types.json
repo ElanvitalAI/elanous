@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HQ-SHIPS-WHAT-WAITS-FOR-TYPES": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A repair whose push only lacked its type check reaches its pull request through HQ; one with type errors does not."
+    }
+  }
+}

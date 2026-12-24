@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-488350": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "WATCH wakes landing repair and verifies a fresh growth measurement."
+    }
+  }
+}

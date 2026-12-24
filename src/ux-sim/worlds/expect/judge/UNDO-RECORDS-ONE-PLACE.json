@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/UNDO-RECORDS-ONE-PLACE": {
+      "expect": "green",
+      "greenSince": "UNDO-RECORDS-ONE-PLACE",
+      "reason": "The measuring command and every reader share the instance undo store."
+    }
+  }
+}

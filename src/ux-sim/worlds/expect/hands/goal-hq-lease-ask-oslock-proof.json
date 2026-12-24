@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/GOAL-HQ-LEASE-ASK-OSLOCK-PROOF": {
+      "expect": "green",
+      "greenSince": "HQ-LEASE-ASK-OSLOCK",
+      "reason": "Real remote-hand wrappers preserve the OS lock across SIGSTOP and remove only stale legacy artifacts."
+    }
+  }
+}

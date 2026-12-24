@@ -8,6 +8,20 @@ import type { Command } from 'commander';
 
 export function registerRecipeCommands(program: Command, trace?: { root: string; write: (text: string) => void }): void {
   const recipe = program.command('recipe').description('Recipe book — signal → check → device → manual fix (graphs/recipes · read only)');
+  recipe.command('check-signature').description('Is the recipe on stdin signed on this computer? Answers {"signed":true|false} and never the key')
+    .action(async () => {
+      try {
+        const { isatty } = await import('node:tty');
+        if (isatty(0)) throw new Error('terminal');
+        const { readStdin } = await import('./secret-site-cli.js');
+        const { parseRecipe, recipeSigningKey } = await import('../graph-runner/capability-providers/computer-use-recipe.js');
+        const stored: unknown = JSON.parse(await readStdin());
+        console.log(JSON.stringify({ signed: parseRecipe(stored, await recipeSigningKey(false)) !== null }));
+      } catch {
+        console.error('recipe check-signature failed');
+        process.exitCode = 1;
+      }
+    });
   recipe.command('helpdesk').description('Run a signed office helpdesk recipe; JSON request on stdin')
     .action(async () => {
       const { runHelpdesk } = await import('../office-helpdesk/entry.js');
@@ -17,6 +31,42 @@ export function registerRecipeCommands(program: Command, trace?: { root: string;
       console.log(JSON.stringify(await runHelpdesk(JSON.parse(readFileSync(0, 'utf8')), {
         root: getElanousConfigDir(), signingKey: await recipeSigningKey(false),
       })));
+    });
+  recipe.command('win-demo').description('Record a Windows UIA demonstration from JSON on stdin; frame pixels are RGBA byte arrays')
+    .action(async () => {
+      const { recordWindowsHumanDemo } = await import('../rtcu/win-human-demo.js');
+      const { getElanousConfigDir } = await import('../elanous-config-dir.js');
+      const { recipeSigningKey } = await import('../graph-runner/capability-providers/computer-use-recipe.js');
+      const { readFileSync } = await import('node:fs');
+      const { join } = await import('node:path');
+      const { attachComputerUseSupervisor } = await import('../graph-runner/capability-providers/computer-use-supervisor.js');
+      const { getSecretAsync } = await import('../nexus/config/secrets/index.js');
+      const { randomUUID } = await import('node:crypto');
+      const { looksIrreversible } = await import('../rtcu/recipe-renames.js');
+      const signingKey = await recipeSigningKey(true);
+      if (!signingKey) throw new Error('Recipe signing key unavailable');
+      const input = JSON.parse(readFileSync(0, 'utf8'));
+      const root = getElanousConfigDir();
+      const supervisor = attachComputerUseSupervisor({ graphId: input.targetApp, nodeId: input.goal, runId: randomUUID(),
+        goal: input.goal, targetApp: input.targetApp, irreversible: [] }, { stateRoot: root });
+      const preflight = supervisor.preflight();
+      const result = await recordWindowsHumanDemo(input, {
+        dir: join(root, 'recipes', 'win-demo'), signingKey,
+        resolveVault: handle => getSecretAsync(handle.slice('vault://demo/'.length)),
+        verdict: (event, frameSha256) => {
+          if (preflight) return 'block';
+          if (event.kind !== 'click' && event.kind !== 'type') return 'block';
+          if (event.frame?.app !== input.targetApp) return 'block';
+          // A click that cannot be taken back is never written into a recipe that could press it again.
+          if (looksIrreversible(event.kind, String(event.target?.name ?? ''), [String(event.frame?.title ?? '')])) return 'needs-human';
+          supervisor.frame(event.seq, frameSha256);
+          const stop = supervisor.command({ line: `${event.kind} ${event.target?.name ?? ''}`, frame_seq: event.seq });
+          if (stop) return stop.kind === 'unclassifiable' || stop.kind === 'out-of-target' ? 'block' : 'needs-human';
+          return event.kind === 'click' || event.kind === 'type' ? 'allow' : 'block';
+        },
+      });
+      supervisor.close(result.status);
+      console.log(JSON.stringify(result));
     });
   recipe.command('trace <run-id>').description('Trace screen actions, recipe replay, Weave Play and video by run ID')
     .action(async (run: string) => {

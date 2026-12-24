@@ -62,6 +62,25 @@ mail_route:
   full_claim_senders: [DSP, COS, RELEASE-ROCKET]   # MACHINE-MAIL-NOT-CELL: the machine senders file no goal any more (their lane holds it)
   # Send the fleet author the evidence needed to investigate recovery breaches.
   goal_guidance:
+    # COS escalation: do not infer missing task bodies or start a second execution from a receipt.
+    - sender: COS
+      body_pattern: '474697[\s\S]*474698[\s\S]*474699[\s\S]*474700'
+      text: >-
+        For each of MK messages 474697, 474698, 474699 and 474700, obtain the missing task body,
+        failure evidence and existing execution path before recovering work. Reconcile threads 432176,
+        447660, 460352, 426536 and 426587. Do not duplicate execution; if evidence or a safe recovery
+        is unavailable, return an evidence-backed blocking reason for each affected case to COS.
+        Determine and record whether the same hand block applies under K-STEWARD-MAIL-002; do not
+        infer a match from missing evidence or issue a second automatic answer to the same block.
+    # COS relay of GUARDIAN's HQ network incident: preserve the investigative and authority boundaries.
+    - sender: COS
+      body_pattern: 'GUARDIAN[\s\S]*(?:mail[:#]452186|mail#452186)'
+      text: >-
+        Investigate mail:452186 using timestamped evidence for the 20-minute HQ degradation: compare DNS resolution,
+        upstream connectivity and tailnet health during and after the incident. Identify the cause only if the evidence
+        supports it; otherwise record the remaining uncertainty and missing observations. Verify recovery options within
+        TC's authority and record their results. Escalate security-sensitive decisions, including access-path changes,
+        to OP; do not make those changes without OP's decision. Keep the incident open if evidence or verification is missing.
     # OP #424215 · keep the order clock anchored to dispatch even on a delayed intake tick.
     - sender: OP
       body_pattern: '^\[OP · 오더 · 기한 30분 · 다음 틱 검증\] 원격 손 ssh 문 우회 .*칸 HQ-REMOTE-HANDS-403-SSH-FALLBACK(?:\s|$)'

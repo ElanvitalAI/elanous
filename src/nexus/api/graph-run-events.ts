@@ -1,5 +1,5 @@
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
-import { listGraphRuns } from '../../graph-runner/runner.js';
+import { findGraphRuns } from '../../graph-runner/runner.js';
 import { watchGraphRunEvents } from '../../graph-runner/graph-run-event-ledger.js';
 import { maskInsideEventValue } from './inside-events.js';
 
@@ -12,7 +12,7 @@ export function handleGraphRunEvents(req: Request, url: URL, root = effectiveIns
   if (req.method !== 'GET') return Response.json({ error: 'method-not-allowed' }, { status: 405 });
   const runId = match[1]!;
   if (runId === '.' || runId === '..') return Response.json({ error: 'invalid-run-id' }, { status: 400 });
-  const matches = listGraphRuns(root).runs.filter(state => state.runId === runId);
+  const matches = findGraphRuns({ runId }, root).runs;
   if (matches.length !== 1) return Response.json({ error: matches.length ? 'ambiguous-run-id' : 'run-not-found' }, { status: matches.length ? 409 : 404 });
   const type = url.searchParams.get('type') ?? undefined;
   const cursor = req.headers.get('last-event-id') ?? url.searchParams.get('after') ?? '0';

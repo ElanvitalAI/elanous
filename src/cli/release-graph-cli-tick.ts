@@ -82,7 +82,7 @@ export function recordReleaseStageSignal(
 
 /** One scheduler step. All side effects are supplied by the caller for isolated tests. */
 export async function scheduleGraphTick(input: {
-  stateRoot: string; version?: string; d: Pick<ExecDeps, 'mode' | 'now' | 'post' | 'ledgerRoot' | 'graphConfigPath'>;
+  stateRoot: string; version?: string; d: Pick<ExecDeps, 'mode' | 'now' | 'post' | 'ledgerRoot' | 'graphConfigPath' | 'cutCommit'>;
   schedule: (version: string) => ReturnType<typeof readSchedule>;
 }): Promise<string> {
   const { stateRoot, version, d } = input;
@@ -136,6 +136,19 @@ export async function scheduleGraphTick(input: {
     } catch (error) {
       incident(`no run, cannot resolve release cadence: ${String(error)}`);
       return 'red';
+    }
+  }
+  // An hour before the cut, say once which commit it would take, so that a broken main is repaired in time and not found at the cut.
+  if (!hasRun && schedule && d.cutCommit) {
+    const cutAt = utcIso(schedule.cutAt), left = Date.parse(cutAt) - now.getTime();
+    if (left > 0 && left <= opsNumber('release-cadence.yaml#primary.cut_look_ahead_minutes', stateRoot) * 60_000) {
+      try {
+        await claimScheduledGraphAction({ path: claimPath, version, cutAt, phase: 'cut-look', run: async () => {
+          const from = d.cutCommit!(now);
+          d.post('OP', 'wait' in from ? 'alert' : 'info', 'wait' in from ? `🔴 release graph ${version}: with main as it is, the cut at ${cutAt} would wait: ${from.wait}`
+            : `release graph ${version}: the cut at ${cutAt} would take ${from.sha.slice(0, 12)}, ${from.behind} commits behind main. Its web screen and desktop program build.`);
+        } });
+      } catch (error) { d.post('OP', 'alert', `🔴 release graph ${version}: the look before the cut failed: ${String(error).slice(0, 200)}`); }
     }
   }
   const outcome = await dispatchScheduledGraph({

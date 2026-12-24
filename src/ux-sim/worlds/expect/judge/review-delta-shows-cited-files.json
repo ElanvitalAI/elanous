@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-DELTA-SHOWS-CITED-FILES": {
+      "expect": "green",
+      "greenSince": "REVIEW-DELTA-SHOWS-CITED-FILES",
+      "reason": "Delta review sends cited files and fallback PR code within the reviewer input cap."
+    }
+  }
+}

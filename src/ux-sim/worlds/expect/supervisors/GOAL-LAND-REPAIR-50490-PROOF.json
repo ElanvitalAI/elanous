@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-50490-PROOF": {
+      "expect": "green",
+      "greenSince": "PR #50490",
+      "reason": "Relay cap blocks another seat brain turn while still allowing search on the same ledger."
+    }
+  }
+}

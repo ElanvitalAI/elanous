@@ -42,7 +42,15 @@ test('GOLDEN-IMAGE-GATE-READY: fresh worker clears four lanes, removing the offi
     const good = probe();
     expect(good.status, good.stderr).toBe(0);
     const verify = (output: string) => verifyWorker(output.replace(/^mem_total_kb=.*$/m, 'mem_total_kb=32000000'), Date.now() / 1000, '0.4.23');
-    verify(good.stdout);
+    const said = verify(good.stdout);
+    expect(said.checks.filter(c => !c.ok)).toEqual([]);
+    for (const id of ['node_modules', 'mirror_clean', 'source_managed', 'source_whole', 'history_whole', 'no_login']) expect(said.checks.map(c => c.id)).toContain(id);
+    // A login on the image goes to every machine made from it. The line names the file, never what is in it.
+    writeFileSync(join(home, '.netrc'), 'made-up-value');
+    const carries = probe().stdout;
+    expect(() => verify(carries)).toThrow(/logins: LOGIN ~\/[.]netrc/);
+    expect(carries).not.toContain('made-up-value');
+    rmSync(join(home, '.netrc'));
     rmSync(join(home, ...DEFAULT_SEAT_STATE_SEGMENTS, 'OP/tools/hq-find-guard/bin/bun'));
     const bad = probe();
     expect(bad.status).toBe(1);

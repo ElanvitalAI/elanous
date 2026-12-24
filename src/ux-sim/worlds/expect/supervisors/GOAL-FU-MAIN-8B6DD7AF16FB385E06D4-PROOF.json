@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-8B6DD7AF16FB385E06D4-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 FU-MAIN-8B6DD7AF16FB385E06D4",
+      "reason": "The original fixture reproduces the missing bundle alarm on the recorded main revision; the corrected fixture and nonblocking binding-clear path pass the named test."
+    }
+  }
+}

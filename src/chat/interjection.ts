@@ -301,9 +301,7 @@ export function stripQueueModelContext(text: string): string {
   // TUI-LONG-PASTE-SPIN — the BULK-TRIAGE card at the head of a person's turn is model context too: the person's own
   // words follow it untouched, and every «is this my line?» comparison must see those words, not the card.
   let rest = text.startsWith(BULK_TRIAGE_MARK) ? withBulkTriageCard(text, null) : text;
-  rest = stripInterruptedOnPurposeContext(rest);
-  rest = stripHeldMailContext(rest);
-  rest = stripPassiveResultContext(rest);
+  rest = stripTurnCarry(rest);
   if (rest.startsWith(REPLACEMENT_CANDIDATE_NOTE_PREFIX)) {
     const end = rest.indexOf('\n\n');
     if (end >= 0 && !rest.slice(0, end).includes('\n')) rest = rest.slice(end + 2);
@@ -438,13 +436,18 @@ export function withQueueNoticeContext(text: string, source: string, meta: Queue
   return `${QUEUE_NOTICE_NOTE_PREFIX}${fields.join(' · ')}]\n\n${text}`;
 }
 
+// Reverse the TUI turn wrappers before reading either the notice header or the visible text.
+function stripTurnCarry(text: string): string {
+  return stripPassiveResultContext(stripHeldMailContext(stripInterruptedOnPurposeContext(text)));
+}
+
 /**
- * NOTICE-FOLD-1LINE — the head {@link withQueueNoticeContext} wrote on a saved user row (under any interrupt/passive/
+ * NOTICE-FOLD-1LINE — the head {@link withQueueNoticeContext} wrote on a saved user row (under any interrupt/held-mail/passive/
  * candidate heads) read back into its fields, plus the notice body; null when the row is not a queue notice turn.
  * Structural: it reads only our own head grammar, never the body's wording. 순수.
  */
 export function queueNoticeHead(text: string): QueueNoticeHead | null {
-  let rest = stripPassiveResultContext(stripInterruptedOnPurposeContext(text));
+  let rest = stripTurnCarry(text);
   if (rest.startsWith(REPLACEMENT_CANDIDATE_NOTE_PREFIX)) {
     const end = rest.indexOf('\n\n');
     if (end >= 0 && !rest.slice(0, end).includes('\n')) rest = rest.slice(end + 2);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-451460": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A failed synthetic remote probe is drift, while the self host is excluded by baseline scope; the live failure remains unmeasured."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GREEN-GRID-CHECK-GETS-A-PLACE
+    module: src/ux-sim/sim-world/green-grid/GREEN-GRID-CHECK-GETS-A-PLACE.ts

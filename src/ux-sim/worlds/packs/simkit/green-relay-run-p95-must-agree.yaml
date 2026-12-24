@@ -1,0 +1,5 @@
+schema: 1
+world: simkit
+scenarios:
+  - id: GREEN-RELAY-RUN-P95-MUST-AGREE
+    module: src/ux-sim/sim-world/simkit/green-relay-run-p95-must-agree.ts

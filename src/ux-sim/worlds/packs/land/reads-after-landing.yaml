@@ -1,0 +1,13 @@
+schema: 1
+world: land
+scenarios:
+  - id: READS-AFTER-LANDING
+    module: src/ux-sim/sim-world/land/reads-after-landing.ts
+  - id: READS-AFTER-LANDING-CHECK
+    module: src/ux-sim/sim-world/land/reads-after-landing.ts
+  - id: READS-AFTER-LANDING-TIGHTENS
+    module: src/ux-sim/sim-world/land/reads-after-landing.ts
+  - id: READS-AFTER-LANDING-SCENES
+    module: src/ux-sim/sim-world/land/reads-after-landing.ts
+  - id: GREEN-WAITS-FOR-ITS-LANE
+    module: src/ux-sim/sim-world/land/reads-after-landing.ts

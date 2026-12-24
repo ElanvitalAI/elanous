@@ -351,12 +351,12 @@ export function liveOverlapActPorts(o: { stateRoot: string; version: string | nu
 /** HOT-FILE-SPLIT-FROM-OVERLAP: the live io of hot-split.ts — the heat ledger on the state root · the release checklist cell door
  *  (addItem · an id already on the board = already registered, never a second cell) · green = the split event · logs.db receipts.
  *  `map` = this tick's map, or the error that kept it from being read (→ a judgment-failed receipt). */
-export function liveHotSplitIo(o: { stateRoot: string; version: string | null; map: OverlapMap | Error }): import('./hot-split.js').HotSplitIo {
+export function liveHotSplitIo(o: { stateRoot: string; version: string | null; map: OverlapMap | Error; window?: { nowMs: number; windowDays: number } }): import('./hot-split.js').HotSplitIo {
   const hs = req<typeof import('./hot-split.js')>('./hot-split.js');
   const cl = () => req<typeof import('../../release-loop/checklist.js')>('../../release-loop/checklist.js');
   return {
     readMap() { if (o.map instanceof Error) throw o.map; return o.map; },
-    readRows: () => hs.readHotSplitRows(o.stateRoot),
+    readRows: () => hs.readHotSplitRows(o.stateRoot, o.window),
     append: (row) => hs.appendHotSplitRow(o.stateRoot, row),
     addCell(cell) {
       if (!o.version) throw new Error('no release in play');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-29F3B42EBD8B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Chat watch declarations name observations and its real list path remains intact."
+    }
+  }
+}

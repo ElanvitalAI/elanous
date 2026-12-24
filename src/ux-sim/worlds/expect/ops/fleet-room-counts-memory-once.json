@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FLEET-ROOM-COUNTS-MEMORY-ONCE": {
+      "expect": "green",
+      "reason": "Placement counts resident reservations once and preserves external usage and OS reserve.",
+      "greenSince": "SC-1042"
+    }
+  }
+}

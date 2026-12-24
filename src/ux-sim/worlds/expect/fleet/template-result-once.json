@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/TEMPLATE-RESULT-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TEMPLATE-RESULT-LEDGER partial",
+      "reason": "Repeated collection of one union run keeps one failed receipt."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HEAL-FIX-HOST-CHECK-OF-SPOT-AWS-12231416-A570F092-2612241027
+    module: src/ux-sim/sim-world/supervisors/heal-fix-host-check-of-spot-aws-12231416-a570f092-2612241027.ts

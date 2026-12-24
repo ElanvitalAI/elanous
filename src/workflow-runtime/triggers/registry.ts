@@ -30,7 +30,10 @@ export function graphScheduleEntries(document: unknown): ScheduleEntry[] {
   if (!triggers || typeof triggers !== 'object' || Array.isArray(triggers)) throw new Error('graph triggers must be an object');
   const schedule = (triggers as Record<string, unknown>).schedule;
   if (schedule === undefined) return [];
-  if (typeof graph.graph_id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(graph.graph_id) || graph.graph_id === '.' || graph.graph_id === '..') {
+  const head = graph.apiVersion === 'elanous.dev/graph/v2' && graph.graph && typeof graph.graph === 'object' && !Array.isArray(graph.graph)
+    ? graph.graph as Record<string, unknown> : undefined;
+  const graphId = head ? head.id : graph.graph_id;
+  if (typeof graphId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(graphId)) {
     throw new Error('graph schedule requires a valid graph_id');
   }
   const schedules = Array.isArray(schedule) ? schedule : [schedule];
@@ -38,10 +41,10 @@ export function graphScheduleEntries(document: unknown): ScheduleEntry[] {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('graph triggers.schedule must contain schedule objects');
     const value = raw as Record<string, unknown>;
     if (value.type === 'cron' && typeof value.cron === 'string' && value.cron.trim()) {
-      return { workflowName: `graph:${graph.graph_id}`, nodeId: `schedule:${index}`, trigger: { type: 'cron', cron: value.cron } };
+      return { workflowName: `graph:${graphId}`, nodeId: `schedule:${index}`, trigger: { type: 'cron', cron: value.cron } };
     }
     if (value.type === 'interval' && typeof value.interval === 'number' && Number.isFinite(value.interval) && value.interval > 0) {
-      return { workflowName: `graph:${graph.graph_id}`, nodeId: `schedule:${index}`, trigger: { type: 'interval', interval: value.interval } };
+      return { workflowName: `graph:${graphId}`, nodeId: `schedule:${index}`, trigger: { type: 'interval', interval: value.interval } };
     }
     throw new Error(`invalid graph triggers.schedule[${index}]: expected cron or interval`);
   });
@@ -89,7 +92,10 @@ export function graphWebhookEntries(document: unknown): WebhookEntry[] {
   if (!triggers || typeof triggers !== 'object' || Array.isArray(triggers)) throw new Error('graph triggers must be an object');
   const webhook = (triggers as Record<string, unknown>).webhook;
   if (webhook === undefined) return [];
-  if (typeof graph.graph_id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(graph.graph_id) || graph.graph_id === '.' || graph.graph_id === '..') {
+  const head = graph.apiVersion === 'elanous.dev/graph/v2' && graph.graph && typeof graph.graph === 'object' && !Array.isArray(graph.graph)
+    ? graph.graph as Record<string, unknown> : undefined;
+  const graphId = head ? head.id : graph.graph_id;
+  if (typeof graphId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(graphId)) {
     throw new Error('graph webhook requires a valid graph_id');
   }
   const webhooks = Array.isArray(webhook) ? webhook : [webhook];

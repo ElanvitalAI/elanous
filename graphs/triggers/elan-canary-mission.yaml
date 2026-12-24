@@ -11,7 +11,7 @@ loop:
   trigger:
     cron: '20 7 * * *'
   goal:
-    kind: file-mtime
+    kind: elan-canary-done
     path: '{stateRoot}/elan-canary/daily.sqlite'
   failure:
     goal_deadline_min: 60

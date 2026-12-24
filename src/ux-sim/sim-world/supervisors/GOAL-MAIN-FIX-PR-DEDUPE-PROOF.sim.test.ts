@@ -31,15 +31,15 @@ test('a repair whose pre-push checks outlast one git read is still pushed', () =
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 60_000); // not-policy: a slow test host
 
-test('count unmarked drafts and in-flight missions, preserve distinct name-diff keys', () => {
+test('count in-flight missions and not open PRs, preserve distinct name-diff keys', () => {
   const a = repairKey('a.test.ts > first'), b = repairKey('a.test.ts > second');
   expect(a).not.toBe(b);
   expect(a).not.toBe(repairKey('b.test.ts > first'));
   const p = { number: 1, head: 'head', body: '', branch: 'fleet/main-red-old', draft: true };
-  const admit = admitRepairs([p], [a], 3);
+  const admit = admitRepairs([p, { ...p, number: 3 }], [a], 2);
   expect([admit(a), admit(b), admit(b), admit('third')]).toEqual([false, true, false, false]);
   const fail = (): never => { throw Error('Unexpected write'); };
-  expect(() => publishRepair(a, '', { open: () => [p], check: fail, push: fail, close: fail, create: fail }, 1)).toThrow('cap');
+  expect(() => publishRepair(a, '', { open: () => [p], check: fail, push: fail, close: fail, create: fail })).toThrow('Unexpected write'); // #54271: an open PR of another failure stops no new one
   expect(cleanup([p, { ...p, number: 2 }], [])).toEqual([]);
   expect(cleanup([p, { ...p, number: 2 }], ['1,2'])[0]?.p.number).toBe(2);
   expect(() => cleanup([p], ['1,1'])).toThrow('Overlapping');

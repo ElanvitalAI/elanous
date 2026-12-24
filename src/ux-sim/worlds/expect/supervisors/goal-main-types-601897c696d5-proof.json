@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-601897C696D5-PROOF": {
+      "expect": "green",
+      "reason": "Print dialog typechecks and reads a supported window without treating failures as success.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-ONE-FAILED-MERGE-LEAVES-THE-REST": { "expect": "green", "greenSince": "2026-12-25", "reason": "The remaining cars are rebuilt and checked before landing." },
+    "land/TRAIN-SECOND-FAILED-MERGE-STOPS": { "expect": "green", "greenSince": "2026-12-25", "reason": "A second merge failure stops the train." },
+    "land/TRAIN-REST-RED-LANDS-NOTHING": { "expect": "green", "greenSince": "2026-12-25", "reason": "A red recheck cannot authorize landing." },
+    "land/TRAIN-MERGE-HOLD-STOPS": { "expect": "green", "greenSince": "2026-12-25", "reason": "A hold still stops the train." },
+    "land/TRAIN-FAILED-MERGE-SAYS-WHY": { "expect": "green", "greenSince": "2026-12-25", "reason": "The reason reports GitHub output instead of the stamp." }
+  }
+}

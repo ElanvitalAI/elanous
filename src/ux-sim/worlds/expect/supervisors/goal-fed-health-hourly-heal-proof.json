@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FED-HEALTH-HOURLY-HEAL-PROOF": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-492004",
+      "reason": "The shared federation health ledger keeps one classified observation after a retry; hourly scheduling is not asserted."
+    }
+  }
+}

@@ -31,6 +31,13 @@ describe('body room', () => {
   test('what already runs on the host is subtracted — 64 GiB free, 900 MiB held → one fewer', () => {
     expect(bodyRoom(host('a', 'child-harness', 9000), { ramMb: 900, cpu: 1, byBody: {} }, policy)).toBe(9);
   });
+  test('baseline credits only reflected reservations and unknown baseline remains conservative', () => {
+    const f = host('a', 'child-harness', 7200);
+    const held = { ramMb: 1800, cpu: 0, byBody: {} };
+    expect(bodyRoom(f, held, policy)).toBe(6);
+    expect(bodyRoom(f, held, policy, 9000)).toBe(8);
+    expect(bodyRoom(f, held, policy, 8100)).toBe(7);
+  });
   test('a ledger-counted body (Pod pool) answers its free count', () => {
     expect(bodyRoom({ id: 'pods/pod', kind: 'pod', host: 'pods', universe: 'prod', online: true, freeSlots: 3 }, { ramMb: 0, cpu: 0, byBody: {} }, policy)).toBe(3);
   });

@@ -291,6 +291,10 @@ export function detectRateLimit(output: string): RateLimitHit | null {
 export interface GovernorDeps {
   readonly requireLedger?: boolean;
   readonly caller?: string;
+  /** The program that asked, for the ledger only (`caller` has budgets of its own). */
+  readonly by?: string;
+  /** This call is one of a sample of 1/`of`. */
+  readonly of?: number;
   readonly stateRoot: string;
   readonly now: () => number;
   /** The caller's seat — the outer ceiling (GH-BUDGET-GOVERNOR). */
@@ -459,6 +463,8 @@ const STOPPED_LOCALLY = /^(?:failed to run git: |no git remotes found|none of th
  *  reserved lane the actor belongs to (its rows never count against the seat). */
 export interface LedgerRow {
   readonly caller?: string;
+  /** The program that asked, only in sampled rows: such a row stands for `of` calls. */
+  readonly by?: string; readonly of?: number;
   readonly event?: 'gh-budget-refused';
   readonly t: number; readonly s: string; readonly a?: string; readonly ln?: string;
   readonly k: GhCallKind; readonly w: 0 | 1; readonly l: string; readonly o: LedgerOutcome;
@@ -628,10 +634,10 @@ export function governorWho(d: GovernorDeps): GovernorWho {
 function callerTag(d: GovernorDeps): string | undefined {
   return d.caller ?? /^graph:([^/]+)/.exec(d.actor ?? '')?.[1];
 }
-export function ledgerWho(d: GovernorDeps): Pick<LedgerRow, 's' | 'a' | 'ln' | 'caller'> {
+export function ledgerWho(d: GovernorDeps): Pick<LedgerRow, 's' | 'a' | 'ln' | 'caller' | 'by' | 'of'> {
   const w = governorWho(d);
   const caller = callerTag(d);
-  return { s: w.seat, a: w.actor, ...(caller ? { caller } : {}), ...(w.lane ? { ln: w.lane.name } : {}) };
+  return { s: w.seat, a: w.actor, ...(caller ? { caller } : {}), ...(d.by ? { by: d.by } : {}), ...(d.of ? { of: d.of } : {}), ...(w.lane ? { ln: w.lane.name } : {}) };
 }
 
 /** The budget key of this process: its seat (ELANOUS_TRACK · ELANOUS_SEAT · cwd seats/<X> · COORD_ID), else the principal. */
@@ -842,21 +848,20 @@ export function observeGhCall(d: GovernorDeps, c: GhCallClass, r: { readonly exi
     ?? (c.kind === 'graphql' ? graphqlRateError(r.output) : null);
   let which = bucketOf(c.kind, c.route, d.policy.rateWindow);
   try { which = bucketOf(c.kind, c.route, d.policy.rateWindow, d.rateWindow?.()); } catch { /* the policy list alone */ }
-  if (c.kind === 'graphql' && !hit) endGraphqlHold(d, c, r.exitCode === 0);
+  if (c.kind === 'graphql' && (!hit || hit.secondary || SHARED_LIMIT.test(hit.text))) endGraphqlHold(d, c, !hit && r.exitCode === 0);
   const n = r.exitCode === 0 ? requestsOf(d, c) : 1;
   const row = (b: string): void => appendLedger(d, { ...ledgerWho(d), k: c.kind, w: c.write ? 1 : 0, l: c.label, ...(c.route !== undefined ? { rt: c.route } : {}), ...(b === 'core2' ? { b } : {}), ...(n > 1 ? { n } : {}), ...(c.pages && r.exitCode !== 0 ? { nu: 1 as const } : {}), ...(hit ? { x: hit.text } : {}),
     o: hit ? 'rate-limited' : r.exitCode === 0 ? 'ok' : STOPPED_LOCALLY.test(r.output) ? 'local' : 'fail' });
-  const attributed = !!hit && !hit.secondary && c.kind === 'rest' && !!d.rateWindow && !!d.policy.rateWindow;
+  const attributed = !!hit && !hit.secondary && !SHARED_LIMIT.test(hit.text) && c.kind === 'rest' && !!d.rateWindow && !!d.policy.rateWindow;
   if (!attributed) row(which); // a refused REST call is written below, with the counter that refused it
   if (c.kind === 'graphql') {
     try { writeBudgetSnapshot(d); } catch { /* snapshot must never fail a gh call */ }
   }
   // GH-QUOTA-BURN-1204: a PRIMARY limit (the hourly quota, not the burst limit) holds only its own kind until GitHub's reset —
   // a 2-minute global cooldown would block the other kind and then let every caller walk back into the empty quota.
-  if (hit && !hit.secondary && d.rateWindow && d.policy.rateWindow) {
+  if (hit && !hit.secondary && !SHARED_LIMIT.test(hit.text) && d.rateWindow && d.policy.rateWindow) {
     try {
-      // The GraphQL incident uses primary-looking wording even when the account still has quota.
-      // Refresh before marking it empty: a positive counter means a burst limit needs the global cooldown.
+      // Refresh before marking a primary counter empty. A positive GraphQL counter does not establish a shared limit.
       try { d.refreshRateWindow?.(); } catch { /* use the last known counter */ }
       let win: RateWindow | null = null;
       try { win = d.rateWindow(); } finally { if (c.kind === 'rest') row(spentRestCounter(win, c.route, d.now(), d.policy.rateWindow) ?? which); }
@@ -868,7 +873,10 @@ export function observeGhCall(d: GovernorDeps, c: GhCallClass, r: { readonly exi
         return null;
       }
       const bucket = win?.graphql;
-      if (bucket && bucket.remaining > 0 && bucket.reset * 1000 > d.now()) return noteRateLimit(d, hit, c.label, c.kind);
+      if (bucket && bucket.remaining > 0 && bucket.reset * 1000 > d.now()) {
+        // The refusal is real but its scope is unknown; preserve GitHub’s words so only evidence of a shared limit holds REST.
+        return noteRateLimit(d, hit, c.label, c.kind);
+      }
       const marked = markExhausted(d.stateRoot, 'graphql', d.now());
       if (marked.graphql) recordGraphqlHold(d, marked.graphql.reset);
       return null;

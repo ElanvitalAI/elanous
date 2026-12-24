@@ -12,7 +12,8 @@ import { ensureWinUserPathDir, normalizeWinPathKey, type WinNodeInstallDeps } fr
 type RustMessages = Record<'no_uac' | 'menu' | 'notice' | 'usage' | 'user_step' | 'admin_step' | 'verify_step' |
   'override' | 'file' | 'conflict' | 'restart' | 'host' | 'checksum' | 'arm' | 'missing' | 'installed' |
   'version' | 'cargo' | 'ok' | 'build' | 'unset' | 'switch_default' | 'minimum' |
-  'linker_ok' | 'linker_needed' | 'need' | 'retry' | 'winget' | 'path' | 'restart_cargo', string>;
+  'linker_ok' | 'linker_needed' | 'need' | 'retry' | 'winget' | 'path' | 'restart_cargo' |
+  'doctor_missing' | 'doctor_unknown' | 'doctor_other' | 'doctor_linker' | 'doctor_old' | 'doctor_cargo' | 'doctor_conflict' | 'doctor_gnu', string>;
 
 export function rustPolicy(text?: string) {
   const ledger = () => readFileSync(join(import.meta.dir, '../../graphs/policies/dev-toolchains.yaml'), 'utf8');
@@ -123,7 +124,7 @@ function rustShell(env: OnboardingDeps['env'], exists: OnboardingDeps['exists'],
   return profiles.pwsh.executable;
 }
 
-export function rustRow(deps: OnboardingDeps, policy = rustPolicy(), direct = false): OnboardingToolRow & { needsDefaultChoice?: boolean; restartRequired?: boolean; linkerReady?: boolean; cargoPath?: string } {
+export function rustRow(deps: OnboardingDeps, policy = rustPolicy(), direct = false): OnboardingToolRow & { needsDefaultChoice?: boolean; restartRequired?: boolean; linkerReady?: boolean; cargoPath?: string; doctorIssue?: string } {
   const env = deps.env;
   const m = policy.messages[locale(env)];
   const base = { tool: 'rust', label: 'Rust', side: 'native' as const, installed: false, onPath: null, path: null, version: null, signedIn: null };
@@ -143,8 +144,8 @@ export function rustRow(deps: OnboardingDeps, policy = rustPolicy(), direct = fa
   const cargo = !!version && deps.exists(cargoExe) && /^cargo \d/.test(probe(cargoExe, `+${target}`, '-V'));
   const compilerOk = !direct || !version || /^rustc \d+\.\d+\.\d+\b/.test(probe(rustc, '-V'));
   const ready = compilerOk && !!version && gte(version, policy.min_version) && cargo && deps.exists(rustc);
-  const switchDefault = policy.replace_gnu_default === true && !!rustup &&
-    /^\S+-windows-gnu(?:\s|$)/.test(probe(rustup, 'default'));
+  const defaultToolchain = rustup && (ready || policy.replace_gnu_default === true) ? probe(rustup, 'default') : '';
+  const switchDefault = policy.replace_gnu_default === true && /^\S+-windows-gnu(?:\s|$)/.test(defaultToolchain);
   // Present anywhere in the (expanded) user PATH counts — the repair only adds, it never reorders existing entries.
   const registered = ready && probe(rustShell(env, deps.exists, policy), '-NoProfile', '-Command',
     `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${userPath}`).split(';').some(entry => normalizeWinPathKey(entry) === normalizeWinPathKey(bin));
@@ -164,7 +165,11 @@ export function rustRow(deps: OnboardingDeps, policy = rustPolicy(), direct = fa
     m.cargo.replace('{selector}', selected ? ` +${target}` : '').replace('{status}', cargo ? m.ok : m.need),
     linker ? m.linker_ok : m.linker_needed,
   ].join(' · ');
-  const row = { ...base, linkerReady: linker, installed: !!version, onPath, path: rustup || null, version: version || null, summary };
+  const doctorIssue = version && !gte(version, policy.min_version) ? m.doctor_old.replace('{version}', version).replace('{minimum}', policy.min_version).replace('{target}', target)
+    : version && !cargo ? m.doctor_cargo.replace('{target}', target)
+    : conflict ? m.doctor_conflict.replace('{path}', conflict[0]).replace('{bin}', bin)
+    : /^\S+-windows-gnu(?:\s|$)/.test(defaultToolchain) ? m.doctor_gnu.replace('{target}', target) : undefined;
+  const row = { ...base, linkerReady: linker, installed: !!version, onPath, path: rustup || null, version: version || null, summary, ...(doctorIssue ? { doctorIssue } : {}) };
   if (conflict && registered) return { ...row, status: 'human', human: m.conflict.replace('{path}', conflict[0]) };
   if (!ready || !registered || switchDefault) return { ...row, status: 'fixable', fix: userFix(policy, !!rustup, !ready, switchDefault, linker),
     human: [conflict && m.conflict.replace('{path}', conflict[0]), switchDefault ? m.switch_default.replace('{target}', target)
@@ -188,6 +193,63 @@ export function rustRow(deps: OnboardingDeps, policy = rustPolicy(), direct = fa
   const winget = !!probe('where', 'winget');
   return { ...row, status: 'fixable', ...(winget ? { fix: buildTools, admin: true } : {}),
     human: [!direct && !onPath && m.restart, m.installed, !winget && m.winget, m.retry].filter(Boolean).join(' · ') };
+}
+
+/** Read-only optional doctor view of the same probe used by --add. It never exposes a repair line to --fix. */
+export function windowsRustDoctorRow(deps: OnboardingDeps): OnboardingToolRow {
+  const policy = rustPolicy();
+  const m = policy.messages[locale(deps.env)];
+  const observed: { cmd: string; args: string[]; result: ReturnType<OnboardingDeps['run']> }[] = [];
+  const target = `${policy.channel}-${policy.windows_target}`;
+  let inventory = null as ReturnType<OnboardingDeps['run']>;
+  const row = rustRow({ ...deps, run(cmd, args, env) {
+    if (args[0] === 'run' && args[1] === target) {
+      inventory = deps.run(cmd, ['toolchain', 'list']);
+      const names = inventory?.code === 0 ? inventory.stdout.split(/\r?\n/).map(s => s.trim().split(/\s/)[0]) : [];
+      // Do not run a missing toolchain: rustup exits nonzero for that normal case.
+      if (!inventory || inventory.code !== 0 || !names.includes(target)) {
+        const result = { code: 0, stdout: '' };
+        observed.push({ cmd, args, result });
+        return result;
+      }
+    }
+    const result = deps.run(cmd, args, env);
+    observed.push({ cmd, args, result });
+    return result;
+  } }, policy);
+  const { fix: _fix, admin: _admin, human: _human, doctorIssue, ...facts } = row;
+  const optional = (summary: string): OnboardingToolRow => ({ ...facts, optional: true, tier: 'optional', status: 'info', summary });
+  if (/arm64/i.test(deps.env.PROCESSOR_ARCHITEW6432 || deps.env.PROCESSOR_ARCHITECTURE || '')) return optional(m.doctor_unknown);
+  const lookup = observed.find(x => x.cmd === 'where' && x.args[0] === '$PATH:rustup.exe');
+  const rustcLookup = observed.find(x => x.cmd === 'where.exe' && x.args[0] === 'rustc');
+  if (!row.path) {
+    if ((!lookup?.result || lookup.result.code > 1) || (!rustcLookup?.result || rustcLookup.result.code > 1)) return optional(m.doctor_unknown);
+    const other = rustcLookup.result.code === 0 ? rustcLookup.result.stdout.trim().split(/\r?\n/)[0] : '';
+    if (!other) return optional(m.doctor_missing);
+    const details = deps.run(other, ['-vV']);
+    if (!details || details.code !== 0) return optional(m.doctor_unknown);
+    const release = details.stdout.match(/^release:\s*(\S+)/m)?.[1];
+    const host = details.stdout.match(/^host:\s*(\S+)/m)?.[1];
+    if (!release || !host) return optional(m.doctor_unknown);
+    return optional(m.doctor_other.replace('{toolchains}', `${release} ${host}`));
+  }
+  if (!row.version) {
+    if (!inventory || inventory.code !== 0) return optional(m.doctor_unknown);
+    const lines = inventory.stdout.trim().split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    if (lines.some(s => s.split(/\s/)[0] === target)) return optional(m.doctor_unknown);
+    return optional(lines.length ? m.doctor_other.replace('{toolchains}', lines.join(', ')) : m.doctor_missing);
+  }
+  // A failed-to-start probe is not evidence of a broken installation.
+  if (observed.some(x => (!x.result && !/vswhere\.exe$/i.test(x.cmd) && x.args[0] !== 'show') ||
+    (x.args[0] === 'default' && x.result?.code !== 0))) return optional(m.doctor_unknown);
+  if (doctorIssue) return optional(doctorIssue);
+  const vs = observed.find(x => /vswhere\.exe$/i.test(x.cmd));
+  if (!vs?.result || vs.result.code !== 0) {
+    if (!vs || deps.exists(vs.cmd)) return optional(m.doctor_unknown);
+    return optional(m.doctor_linker);
+  }
+  if (!vs.result.stdout.trim()) return optional(m.doctor_linker);
+  return optional(m.version.replace('{channel}', policy.channel).replace('{version}', row.version));
 }
 
 export interface RustHost {

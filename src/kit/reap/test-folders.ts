@@ -5,15 +5,18 @@
 // Whatever cannot be read is kept. 세 얼굴: 관측 = the receipt · 판단 근거 = macrophage-hygiene.yaml `test_folders` · 수복 = the pass.
 import { spawnElanous } from '../../instance/spawn-elanous.js';
 import { spawnSync } from 'node:child_process';
+import { readMacProcesses } from './test-folder-processes-mac.js';
+export { readMacProcesses } from './test-folder-processes-mac.js';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { parse } from 'yaml';
 import { DEFAULT_MACROPHAGE_HYGIENE_POLICY_PATH } from './hygiene.js';
 import { openDeletionList, type DeletionList } from './listed-first.js';
 
 export interface TestFolderPolicy { roots: string[]; name_prefixes: string[]; idle_hours: number; max_seconds: number; batch: number }
 export interface TestFolderReceipt { schema: 'test-folders-receipt/1'; at: string; endedAt: string; apply: boolean; seen: number; removed: number; removedBytes: number;
-  freeBytesBefore: number; freeBytesAfter: number; kept: Record<string, number>; folders: string[]; /** listed now, removed by a later pass (LISTED-BEFORE-DELETED) */ waiting?: number; stopped?: string; refused?: string }
+  freeBytesBefore: number; freeBytesAfter: number; kept: Record<string, number>; folders: string[]; /** listed now, removed by a later pass (LISTED-BEFORE-DELETED) */ waiting?: number; stopped?: string; refused?: string; cursor?: string }
 export interface TestFolderDeps { now: () => number; uid: number;
   /** everything the live processes say: command lines, environments, open files. Throws when it cannot be read. */ inUse: () => string; freeBytes: (path: string) => number }
 
@@ -42,6 +45,7 @@ for p in /proc/[0-9]*; do
 done 2>/dev/null`;
 export type ReadProcesses = (asRoot: boolean) => { status: number | null; stdout: string };
 const readHere: ReadProcesses = asRoot => {
+  if (process.platform === 'darwin') return readMacProcesses(asRoot);
   const sh = ['sh', '-c', PROCESSES, 'sh', String(process.pid)];
   const r = spawnSync(asRoot ? 'sudo' : sh[0]!, asRoot ? ['-n', ...sh] : sh.slice(1), { encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 2 ** 20 }); // not-policy: a bound on one read
   return { status: r.status, stdout: r.stdout ?? '' };
@@ -91,44 +95,108 @@ function removeAll(path: string): void {
   rmSync(path, { recursive: true });
 }
 
-export function runTestFolders(o: { apply: boolean; policy: TestFolderPolicy; list?: DeletionList }, deps: TestFolderDeps = liveTestFolderDeps): TestFolderReceipt {
-  const p = o.policy, start = deps.now(), roots = p.roots.filter(r => existsSync(r) && !lstatSync(r).isSymbolicLink());
+export function runTestFolders(o: { apply: boolean; policy: TestFolderPolicy; list?: DeletionList; stateRoot: string; cursor?: string }, deps: TestFolderDeps = liveTestFolderDeps): TestFolderReceipt {
+  if (!o.stateRoot) throw Error('stateRoot is required');
+  const p = o.policy, start = deps.now(), roots = p.roots.filter(r => existsSync(r) && !lstatSync(r).isSymbolicLink()).sort();
   const free = () => roots.length ? deps.freeBytes(roots[0]!) : 0;
   const r: TestFolderReceipt = { schema: 'test-folders-receipt/1', at: new Date(start).toISOString(), endedAt: '', apply: o.apply, seen: 0, removed: 0, removedBytes: 0,
     freeBytesBefore: free(), freeBytesAfter: 0, kept: {}, folders: [] };
   const keep = (why: string) => { r.kept[why] = (r.kept[why] ?? 0) + 1; };
   const end = () => { r.freeBytesAfter = free(); r.endedAt = new Date(deps.now()).toISOString(); return r; };
-  const list = roots.flatMap(root => {
-    const runs = join(root, RUN);
-    return [...readdirSync(root).filter(n => PLAIN.test(n) && p.name_prefixes.some(x => n.startsWith(x))).map(n => join(root, n)),
-      ...(existsSync(runs) && lstatSync(runs).isDirectory() ? readdirSync(runs).filter(n => RUN_NAME.test(n)).map(n => join(runs, n)) : [])];
-  });
-  for (let i = 0; i < list.length && !r.stopped; i += p.batch) {
-    const ready: { dir: string; bytes: number }[] = [];
-    for (const dir of list.slice(i, i + p.batch)) {
-      if (deps.now() - start > p.max_seconds * 1000) { r.stopped = 'time limit'; break; }
-      try {
-        const s = lstatSync(dir);
-        if (!s.isDirectory() || s.uid !== deps.uid) continue;
-        if (RUN_NAME.test(basename(dir)) && readdirSync(dir).every(n => n === RUN_RECEIPT)) continue; // done in an earlier pass
-        r.seen++;
-        const { why, bytes } = look(dir, deps.now(), p.idle_hours * HOUR);
-        if (why) keep(why); else ready.push({ dir, bytes });
-      } catch { keep('could not be read'); }
+  type Row = { name: string; age: number };
+  type Cursor = { phase: 'scan' | 'work'; after: string; rows: Row[]; last: string };
+  const plain = (name: string) => PLAIN.test(name) && name !== '.' && name !== '..';
+  let state: Cursor = { phase: 'scan', after: '', rows: [], last: '' };
+  if (o.apply && o.cursor) {
+    try {
+      const saved = JSON.parse(o.cursor) as Cursor;
+      if ((saved.phase === 'scan' || saved.phase === 'work') && typeof saved.after === 'string' && typeof saved.last === 'string'
+        && Array.isArray(saved.rows) && saved.rows.every(x => plain(x.name) && Number.isFinite(x.age))) state = saved;
+    } catch { /* an older cursor starts a fresh pass */ }
+  }
+  const stop = () => { r.stopped = 'time limit'; r.cursor = JSON.stringify(state); return end(); };
+  const expired = () => deps.now() - start > p.max_seconds * 1000;
+  const runsRoot = join(o.stateRoot, 'elans', 'runs');
+  const isDir = (path: string) => { try { return lstatSync(path).isDirectory(); } catch { return false; } };
+  if (state.phase === 'scan') {
+    if (isDir(runsRoot)) for (const name of readdirSync(runsRoot).filter(plain).sort()) {
+      if (name <= state.after) continue;
+      if (expired()) return stop();
+      const run = join(runsRoot, name);
+      try { if (isDir(run)) state.rows.push({ name, age: Math.floor(lstatSync(run).mtimeMs) }); } catch { keep('could not be read'); }
+      state.after = name;
     }
-    if (!ready.length) continue;
-    // Asked after the slow reading and right before removing: a test may have come back to one of them meanwhile.
+    state.rows.sort((a, b) => a.age - b.age || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    state.phase = 'work';
+  }
+  type Candidate = { dir: string; run?: string; key: string };
+  const candidates = (root: string, prefix: string, run?: string): Candidate[] => {
+    const names = readdirSync(root).filter(n => plain(n) && p.name_prefixes.some(x => n.startsWith(x))).map(n => join(root, n));
+    const sims = join(root, RUN);
+    if (isDir(sims)) names.push(...readdirSync(sims).filter(n => RUN_NAME.test(n)).map(n => join(sims, n)));
+    return names.sort().map(dir => ({ dir, run, key: `${prefix}:${dir}` }));
+  };
+  let ready: { dir: string; bytes: number; run?: string }[] = [];
+  const flush = (): boolean => {
+    if (!ready.length) return true;
     let used: string;
-    try { used = deps.inUse(); } catch (e) { r.refused = `processes could not be read: ${(e as Error).message}`; return end(); }
-    for (const { dir, bytes } of ready) {
-      if (used.includes(basename(dir))) { keep('in use'); continue; }
+    try { used = deps.inUse(); } catch (e) { r.refused = `processes could not be read: ${(e as Error).message}`; return false; }
+    for (const { dir, bytes, run } of ready) {
+      if (used.includes(basename(dir)) || (run && used.includes(basename(run)))) { keep('in use'); continue; }
       if (o.list && !o.list.named(dir) && o.apply) { keep('not listed before'); continue; }
       try {
         if (o.apply) for (const x of RUN_NAME.test(basename(dir)) ? readdirSync(dir).filter(n => n !== RUN_RECEIPT).map(n => join(dir, n)) : [dir]) removeAll(x);
         r.removed++; r.removedBytes += bytes; r.folders.push(dir);
       } catch { keep('could not be removed'); }
     }
+    ready = [];
+    return true;
+  };
+  const visit = (list: Candidate[]): 'time' | 'refused' | null => {
+    for (const { dir, run, key } of list) {
+      if (key <= state.last) continue;
+      if (expired()) return flush() ? 'time' : 'refused';
+      try {
+        const s = lstatSync(dir);
+        if (s.isDirectory() && s.uid === deps.uid && !(RUN_NAME.test(basename(dir)) && readdirSync(dir).every(n => n === RUN_RECEIPT))) {
+          r.seen++;
+          const { why, bytes } = look(dir, deps.now(), p.idle_hours * HOUR);
+          if (why) keep(why); else ready.push({ dir, bytes, run });
+        }
+      } catch { keep('could not be read'); }
+      state.last = key;
+      if (ready.length >= p.batch && !flush()) return 'refused';
+    }
+    return null;
+  };
+  const finishVisit = (result: 'time' | 'refused' | null): TestFolderReceipt | null => {
+    if (result === 'time') return stop();
+    if (result === 'refused') return end();
+    return null;
+  };
+  for (const root of roots) {
+    if (state.last.startsWith('1:')) break;
+    if (expired()) { if (!flush()) return end(); return stop(); }
+    const done = finishVisit(visit(candidates(root, '0'))); if (done) return done;
   }
+  for (const row of state.rows) {
+    const run = join(runsRoot, row.name), prefix = `1:${String(row.age).padStart(16, '0')}:${row.name}`;
+    if (state.last && `${prefix}:\uffff` <= state.last) continue;
+    if (expired()) { if (!flush()) return end(); return stop(); }
+    const bodies = join(run, 'bodies');
+    if (!isDir(run) || !isDir(bodies)) continue;
+    for (const body of readdirSync(bodies).filter(plain).sort()) {
+      const bodyPrefix = `${prefix}:${body}`, dir = join(bodies, body), tmp = join(dir, 'tmp');
+      if (state.last && `${bodyPrefix}:\uffff` <= state.last) continue;
+      if (expired()) { if (!flush()) return end(); return stop(); }
+      if (!isDir(dir) || !isDir(tmp)) continue;
+      try { const done = finishVisit(visit(candidates(tmp, bodyPrefix, run))); if (done) return done; }
+      catch { keep('could not be read'); }
+      state.last = `${bodyPrefix}:\uffff`;
+    }
+    state.last = `${prefix}:\uffff`;
+  }
+  if (!flush()) return end();
   return end();
 }
 
@@ -139,10 +207,10 @@ export function readTestFolderReceipt(file: string): TestFolderReceipt | null {
 }
 
 /** `eln hand workspace gc --test-folders`: dry run · `--apply` · `--last` = the last receipt · `--last --detach` = and start the next pass. */
-export async function testFoldersCommand(o: { apply?: boolean; last?: boolean; detach?: boolean; json?: boolean }): Promise<void> {
-  const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
+export async function testFoldersCommand(o: { apply?: boolean; last?: boolean; detach?: boolean; json?: boolean },
+  at: { stateRoot?: string; policy?: TestFolderPolicy; deps?: TestFolderDeps } = {}): Promise<void> {
   const lock = await import('./hand-wt-age.js');
-  const root = effectiveInstanceRoot(), file = testFolderReceiptPath(root), locks = lock.loadHandWtAgePolicy();
+  const root = at.stateRoot ?? effectiveInstanceRoot(), deps = at.deps ?? liveTestFolderDeps, file = testFolderReceiptPath(root), locks = lock.loadHandWtAgePolicy();
   const say = (v: unknown) => { process.stdout.write(`${JSON.stringify(v, null, o.json ? 0 : 2)}\n`); };
   if (o.last) {
     const running = lock.handWtAgeRunning(file, locks);
@@ -158,11 +226,10 @@ export async function testFoldersCommand(o: { apply?: boolean; last?: boolean; d
   }
   if (o.apply && !lock.takeHandWtAgeLock(file, locks)) { say({ outcome: 'running' }); return; }
   try {
-    // A folder is named first, by a list or a pass, and goes `listed_for_min` later at least.
-    const list = openDeletionList(testFolderListPath(root), new Date(), locks.listedForMin);
-    const r = { ...runTestFolders({ apply: !!o.apply, policy: loadTestFolderPolicy(), list }), ...(o.apply ? { waiting: list.waiting.length } : {}) };
-    list.save();
-    if (o.apply) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify(r)); renameSync(`${file}.tmp`, file); }
+    // A pass names a folder first, and one that comes `listed_for_min` later at least removes it. A preview shows it and writes nothing.
+    const list = openDeletionList(testFolderListPath(root), new Date(deps.now()), locks.listedForMin);
+    const r = { ...runTestFolders({ apply: !!o.apply, policy: at.policy ?? loadTestFolderPolicy(), list, stateRoot: root, cursor: o.apply ? readTestFolderReceipt(file)?.cursor : undefined }, deps), ...(o.apply ? { waiting: list.waiting.length } : {}) };
+    if (o.apply) { list.save(); mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify(r)); renameSync(`${file}.tmp`, file); }
     say(r);
     if (r.refused) process.exitCode = 1;
   } finally { if (o.apply) lock.dropHandWtAgeLock(file); }

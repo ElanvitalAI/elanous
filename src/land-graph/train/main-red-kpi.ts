@@ -35,7 +35,7 @@ async function sweep(root: string, now: Date, helpers?: import('../../kit/failur
 
 // The manager wakes even without train failures. Only a measured result can refresh checkedAt.
 type Verifier = ReturnType<typeof mainVerifier>;
-export type MainVerifier = Omit<Verifier, 'fixed' | 'poll' | 'web' | 'types' | 'landed' | 'refusals'> & Partial<Pick<Verifier, 'fixed' | 'poll' | 'web' | 'types' | 'landed' | 'refusals'>>;
+export type MainVerifier = Omit<Verifier, 'fixed' | 'poll' | 'web' | 'desktop' | 'types' | 'landed' | 'refusals'> & Partial<Pick<Verifier, 'fixed' | 'poll' | 'web' | 'desktop' | 'types' | 'landed' | 'refusals'>>;
 export async function verifyMainTick(root: string, now: Date, verifier: MainVerifier, helpers?: import('../../kit/failure-inbox/index.js').Helpers | false, signal?: AbortSignal) {
   const { gate } = verifier;
   const current = () => verifier.ready() ? gate.tip() : '';

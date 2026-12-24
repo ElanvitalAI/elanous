@@ -1,0 +1,48 @@
+# HQ-WIDE-SEARCH-WATCH-LIVES (0.4.25 · P1) — alert when job-overrun-reaper misses two periods.
+# Condition `absent`: no fresh `{stateRoot}/job-overrun/last-pass.json` written within 2 min -> wakes RUN-DOCTOR once per absence episode.
+graph_id: job-overrun-reaper-absent
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: job-overrun-reaper stale — no fresh last-pass.json in 2 min (missed 2 periods)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Condition `absent`: `{stateRoot}/job-overrun/last-pass.json` has not updated within 2 min
+    (job-overrun-reaper runs every 1 minute; two missed periods trigger an alert).
+  owner: GATE-DESK
+  trigger:
+    condition:
+      predicate:
+        kind: absent
+        name: job-overrun-reaper
+        source: { file: '{stateRoot}/job-overrun/last-pass.json' }
+        # job-overrun-reaper runs every 1 minute. Allow two periods for a delayed write.
+        within_min: 2
+      cooldown_min: 5
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/absent-mismatch.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: wake
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: wake
+    kind: agent
+    recipe: 'cmd:trigger-wake'
+    max_visits: 1
+    input:
+      from: trigger-absent
+      to: RUN-DOCTOR
+      kind: alert
+      receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
+      body: '[job-overrun-reaper stale] last-pass.json has not updated in 2 minutes (missed 2 periods). Check eln loop trigger list.'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: wake, on: outcome, map: { ok: done, fail: failed, error: failed } }

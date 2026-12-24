@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/TEMPLATE-PROMOTE-WINNER": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TEMPLATE-PROMOTE partial",
+      "reason": "Failed A/B measurements are invalid rather than a win; template promotion remains incomplete."
+    }
+  }
+}

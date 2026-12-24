@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { loadSweepBudgetMs } from '../land-graph/auto-cell.js';
 import type { DoneWhen, MergedPr, SweepDeps } from '../land-graph/main-cell-link.js';
+import { ownAutoRows, WAITING_ROWS } from '../land-graph/auto-cell-rows.js';
 
 interface GhMerged { number: number; title: string; body?: string; headRefName?: string; headRefOid?: string; mergedAt: string; files?: Array<{ path: string }>; author?: { login?: string } }
 
@@ -56,6 +57,21 @@ export function liveSweepDeps(stateRoot: string, o: { dry?: boolean; since?: str
           origin: { by: 'generator', generator: 'land-graph', purpose: 'work' },
         });
       } finally { if (prev === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = prev; }
+    },
+    async writeRows(pr, id) {
+      const { agentVoiceLlm } = await import('../loop-agent/role-llm.js');
+      const { llm } = agentVoiceLlm({ id: 'land-steward', voice: { role: 'coordinator' } }, { site: 'land-steward:auto-cell-rows', purpose: 'brain', timeoutMs: 30_000, maxTokens: 1200 });
+      if (!llm) return null;
+      const response = await llm.complete('Write a goal-contract@1 JSON object for this merged PR. Give exactly one core C1, one edge E1 and one test universe U1, plus sim: {device: the scene world, status: exists}. Declare security4 accurately, never unknown. Each row must describe this PR’s actual behavior and use the same specific existing or planned SimKit world/SCENE proof (kind sim, status exists or new). No generic or copied rows. Return JSON only.', JSON.stringify({ cell: id, pr: pr.number, title: pr.title, body: pr.body, files: pr.files }));
+      try { return JSON.parse(response.text); } catch { return null; }
+    },
+    saveRows(version, cell, contract) {
+      const { setItemIfSnapshot } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+      setItemIfSnapshot(version, cell.id, { contract, body: (cell.body ?? '').replace(`\n${WAITING_ROWS}`, ''), reason: 'Write completion rows for the merged pull request' }, 'land-graph',
+        { title: cell.title, status: cell.status, evidence: cell.evidence, body: cell.body, contract: cell.contract }, undefined, board => {
+          const current = board.find(i => i.id === cell.id);
+          if (!current || !ownAutoRows(contract, { number: Number(cell.source?.slice(4)), title: cell.title } as MergedPr, cell.id, board)) throw new Error('Completion rows refused');
+        });
     },
     autoCellPolicy() {
       const { loadAutoCellPolicy } = require('../land-graph/auto-cell.js') as typeof import('../land-graph/auto-cell.js'); // eslint-disable-line @typescript-eslint/no-require-imports

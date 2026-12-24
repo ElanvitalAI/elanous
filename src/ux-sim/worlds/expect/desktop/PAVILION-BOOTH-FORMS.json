@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PAVILION-BOOTH-FORMS": { "expect": "green", "reason": "Forms, print surfaces, commands and retained content use the studio model and page.", "greenSince": "2026-12-24" }
+  }
+}

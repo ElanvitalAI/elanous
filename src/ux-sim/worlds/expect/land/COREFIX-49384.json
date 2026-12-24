@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/COREFIX-49384": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "Same-head open core findings survive an empty diff and a different blocking review."
+    }
+  }
+}

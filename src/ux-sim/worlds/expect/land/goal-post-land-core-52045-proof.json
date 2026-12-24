@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-52045-PROOF": {
+      "expect": "green",
+      "reason": "The existing real-node shipping and unknown scenarios keep slots and scheduling correct.",
+      "greenSince": "POST-LAND-CORE-52045"
+    }
+  }
+}

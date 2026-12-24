@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RAIL-WAIT-IGNORES-DEAD-REQUESTS
+    module: src/ux-sim/sim-world/supervisors/rail-wait-ignores-dead-requests.ts

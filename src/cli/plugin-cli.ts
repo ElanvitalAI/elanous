@@ -20,6 +20,7 @@ import { makePlugin } from '../plugins/maker/plugin-maker.js';
 import { registerStandaloneLogSink } from '../domains/standalone-log-sink.js';
 import { addAndInstallNode } from '../plugins/maker/node-install.js';
 import { readClaudePackageLedger } from '../plugins/adapters/claude-package.js';
+import { mayUseStudio } from '../members/studio-access.js';
 import { loadPluginManifestFromDir } from '../plugins/core/manifest.js';
 import {
   buildPluginCard,
@@ -460,12 +461,14 @@ export function registerPluginCommands(program: Command, deps: {
         };
         const card = buildPluginCard(resolved.dir, inspectOpts);
         const proof = buildPluginProofBundle(resolved.dir, inspectOpts);
-        if (opts.json) stdout.write(JSON.stringify({ card, proof }) + '\n');
+        const studioAccess = card.studio ? mayUseStudio(card.studio.access) : undefined;
+        if (opts.json) stdout.write(JSON.stringify({ card, proof, ...(studioAccess ? { studioAccess } : {}) }) + '\n');
         else {
           console.log(`${card.name}@${card.version} (${card.id}) — publisher: ${card.registrar.publisher} · market: ${card.registrar.market}`);
           console.log(`  trust: ${card.trust.trusted ? 'trusted' : 'untrusted'} (${card.trust.scope}) · scan: ${card.trust.scanLevel} · sig: ${card.signature.status}`);
           console.log(`  permissions: ${card.permissions.map((p) => p.scope.length ? `${p.kind}(${p.scope.join(',')})` : p.kind).join(', ') || 'none'}`);
           console.log(`  triggers: ${card.triggers.activationEvents.join(', ') || 'none'}`);
+          if (card.studio) console.log(`  studio: ${card.studio.name.en} · ${studioAccess!.reason} · packs: ${card.studio.packs.join(', ') || 'none'}`);
           console.log(`  integrity: sha256:${proof.integrity.digest.slice(0, 16)}… · sbom files: ${proof.sbom.fileCount}`);
         }
       } catch (error) {

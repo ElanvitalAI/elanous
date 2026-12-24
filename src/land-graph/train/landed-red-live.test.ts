@@ -1,13 +1,13 @@
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { liveDeskStore } from '../../kit/gate-desk/live.js';
 import type { Job } from '../../kit/gate-desk/index.js';
 import { setOpsValue } from '../../kit/ops-values/door.js';
 import { OpsValueStore } from '../../kit/ops-values/store.js';
-import { landedRedPass, systemLanded, testReaches } from './landed-red-live.js';
+import { landedRedPass, systemLanded, reachReader } from './landed-red-live.js';
 import { systemTakes, trainPolicyReader } from './live.js';
 
 const root = () => mkdtempSync(join(tmpdir(), 'landed-red-live-'));
@@ -25,11 +25,17 @@ test('landings: the rows of the train and of the single lane, newest first; no t
 test('a test reaches a file through its imports; a document reaches nothing; what cannot be followed counts as reached', () => {
   const dir = root();
   put(dir, 'src/a/x.test.ts', "import { y } from './y.js';"); put(dir, 'src/a/y.ts', "export * from '../b/z.js';"); put(dir, 'src/b/z.ts', ''); put(dir, 'src/c/other.ts', '');
-  expect(testReaches(dir, 'src/a/x.test.ts > one', ['src/b/z.ts'])).toBe(true);
-  expect(testReaches(dir, 'src/a/x.test.ts > one', ['src/c/other.ts'])).toBe(false);
-  expect(testReaches(dir, 'src/a/x.test.ts > one', ['docs/a.md'])).toBe(false);
-  expect(testReaches(dir, 'src/a/x.test.ts > one', ['graphs/policies/a.yaml'])).toBe(true);
-  expect(testReaches(dir, 'src/gone.test.ts > one', ['src/c/other.ts'])).toBe(true);
+  const reaches = reachReader(dir);
+  expect(reaches('src/a/x.test.ts > one', ['src/b/z.ts'])).toBe(true);
+  expect(reaches('src/a/x.test.ts > one', ['src/c/other.ts'])).toBe(false);
+  expect(reaches('src/a/x.test.ts > one', ['docs/a.md'])).toBe(false);
+  expect(reaches('src/a/x.test.ts > one', ['graphs/policies/a.yaml'])).toBe(true);
+  expect(reaches('src/gone.test.ts > one', ['src/c/other.ts'])).toBe(true);
+  // 599 red tests and 5 landings each walked the tree anew, and nothing landed meanwhile: a file is read once, whoever asks
+  put(dir, 'src/a/w.test.ts', "import './y.js'; import './not-here.js';"); rmSync(join(dir, 'src/a/y.ts'));
+  expect(reaches('src/a/w.test.ts > one', ['src/b/z.ts'])).toBe(true);
+  expect(reaches('src/a/w.test.ts > one', ['src/a/not-here.ts'])).toBe(true);
+  expect(reaches('src/a/w.test.ts > one', ['src/c/other.ts'])).toBe(false);
 });
 
 test('a pass asks the desk about the landing before the red, then a second server, and writes the proof', async () => {
@@ -69,6 +75,8 @@ test('three reverts stop system_share_pct, and clearing the 72h window restores 
 
   const now = Date.UTC(2026, 11, 23, 12, 0, 0);
   const paths = { stateRoot: dir, repo, ledgerFile: join(dir, 'land-graph/train.jsonl') };
+  // Every PR is measured before it lands already (READS-AFTER-LANDING 0): the next step is the stop these tests are about.
+  expect((await setOpsValue({ key: 'land-train.yaml#freshness.reads_after_landing', value: 0, by: 'OP', why: 'strict' }, { stateRoot: dir, now: new Date(now) })).ok).toBe(true);
   expect((await setOpsValue({ key: 'land-train.yaml#system_share_pct', value: 25, by: 'OP', why: 'open share' }, { stateRoot: dir, now: new Date(now) })).ok).toBe(true);
   expect((await setOpsValue({ key: 'land-train.yaml#system_lands.named', value: 'docs', by: 'OP', why: 'docs' }, { stateRoot: dir, now: new Date(now) })).ok).toBe(true);
   expect((await setOpsValue({ key: 'land-train.yaml#system_lands.left', value: 10, by: 'OP', why: 'left' }, { stateRoot: dir, now: new Date(now) })).ok).toBe(true);
@@ -106,6 +114,8 @@ test('clearing the 72h window does not overwrite an operator share change made w
   }
   const now = Date.UTC(2026, 11, 23, 14, 0, 0);
   const paths = { stateRoot: dir, repo, ledgerFile: join(dir, 'land-graph/train.jsonl') };
+  // Every PR is measured before it lands already (READS-AFTER-LANDING 0): the next step is the stop these tests are about.
+  expect((await setOpsValue({ key: 'land-train.yaml#freshness.reads_after_landing', value: 0, by: 'OP', why: 'strict' }, { stateRoot: dir, now: new Date(now) })).ok).toBe(true);
   expect((await setOpsValue({ key: 'land-train.yaml#system_share_pct', value: 25, by: 'OP', why: 'open' }, { stateRoot: dir, now: new Date(now) })).ok).toBe(true);
   put(dir, 'land-graph/train.jsonl', merges.map((mergeSha, i) => JSON.stringify({ at: new Date(now - (i + 1) * 60_000).toISOString(), event: 'train.landed', pr: 910 + i, head: mergeSha, mergeSha })).join('\n') + '\n');
   put(dir, 'land-graph/landed-red.json', JSON.stringify({ cases: Object.fromEntries(merges.map((_, i) => [String(910 + i), { pr: 910 + i, at: now - (i + 1) * 60_000, tests: {}, reverted: true, closed: true }])) }));
@@ -126,6 +136,8 @@ test('the restored share keeps the end time it had, and one whose time is over s
     mkdirSync(repo); git('init', '-q', '-b', 'main'); git('commit', '-q', '--allow-empty', '-m', 'base');
     const shas = [1, 2, 3].map(i => { put(repo, `docs/${i}.md`, 'x\n'); git('add', '-A'); git('commit', '-qm', `land ${i}`); return git('rev-parse', 'HEAD'); });
     const paths = { stateRoot: dir, repo, ledgerFile: join(dir, 'land-graph/train.jsonl') };
+    // Every PR is measured before it lands already (READS-AFTER-LANDING 0): the next step is the stop these tests are about.
+    expect((await setOpsValue({ key: 'land-train.yaml#freshness.reads_after_landing', value: 0, by: 'OP', why: 'strict' }, { stateRoot: dir, now: new Date(now) })).ok).toBe(true);
     expect((await setOpsValue({ key: 'land-train.yaml#system_share_pct', value: 25, by: 'OP', why: 'open', untilMs: end }, { stateRoot: dir, now: new Date(now) })).ok).toBe(true);
     put(dir, 'land-graph/train.jsonl', [1, 2, 3].map(i => JSON.stringify({ at: new Date(now - i * 60_000).toISOString(), event: 'train.landed', pr: 920 + i, head: shas[i - 1], mergeSha: shas[i - 1] })).join('\n') + '\n');
     put(dir, 'land-graph/landed-red.json', JSON.stringify({ cases: Object.fromEntries([1, 2, 3].map(i => [String(920 + i), { pr: 920 + i, at: now - i * 60_000, tests: {}, reverted: true, closed: true }])) }));

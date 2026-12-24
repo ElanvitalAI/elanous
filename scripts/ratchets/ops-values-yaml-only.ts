@@ -14,7 +14,8 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { getPath, parseOpsRegistry, type OpsRegistry } from '../../src/kit/ops-values/index.js';
+import { getPath, splitKey, type OpsRegistry } from '../../src/kit/ops-values/index.js';
+import { combineOpsRegistry, readOpsRegistry } from '../../src/kit/ops-values/registry.js';
 
 export const ROOT = join(import.meta.dir, '..', '..');
 export const REGISTRY = 'graphs/policies/ops-values.yaml';
@@ -54,12 +55,24 @@ export function runOpsValuesGate(opts: { cwd?: string; base?: string; log?: (m: 
     const main = git('rev-parse', '--verify', '--end-of-options', `${ref === 'origin/main' ? 'refs/remotes/origin/main' : ref}^{commit}`).trim();
     base = git('merge-base', main, 'HEAD').trim();
   } catch { log('ops-values-yaml-only: no merge-base reachable — nothing to judge (pass)'); return 0; }
+  const pieceDir = 'graphs/policies/ops-values/';
   let reg: OpsRegistry;
-  try { reg = parseOpsRegistry(parse(readFileSync(join(cwd, REGISTRY), 'utf8'))); } catch (e) { log(`ops-values-yaml-only: ${REGISTRY} unreadable (${String(e).slice(0, 120)}) — fail`); return 1; }
+  try { reg = readOpsRegistry(join(cwd, REGISTRY)); } catch (e) { log(`ops-values-yaml-only: ${REGISTRY} unreadable (${String(e).slice(0, 120)}) — fail`); return 1; }
   // Removing a registration in the same PR must not hide a moved default.
   if (git('ls-tree', '--name-only', base, '--', REGISTRY).trim()) {
     try {
-      const previous = parseOpsRegistry(parse(git('show', `${base}:${REGISTRY}`)));
+      const pieceFiles = git('ls-tree', '-r', '--name-only', base, '--', pieceDir).split('\n').filter(f => f.endsWith('.yaml'));
+      const previous = combineOpsRegistry(git('show', `${base}:${REGISTRY}`), REGISTRY, pieceFiles.map(f => ({ name: f.slice(pieceDir.length), text: git('show', `${base}:${f}`) })));
+      if (git('ls-tree', '-r', '--name-only', base, '--', pieceDir).trim()) {
+        const newDoc = parse(readFileSync(join(cwd, REGISTRY), 'utf8')) as { keys?: Record<string, unknown>; deferred?: Record<string, unknown> };
+        const oldKeys = new Set(previous.keys.map(rule => rule.pattern));
+        const oldDeferred = new Set(Object.keys(previous.deferred));
+        for (const [section, allowed] of [[newDoc.keys, oldKeys], [newDoc.deferred, oldDeferred]] as const) {
+          for (const key of Object.keys(section ?? {})) if (!allowed.has(key)) {
+            log(`ops-values-yaml-only: new key ${key} belongs in ${pieceDir}${splitKey(key)?.file ?? '<policy>.yaml'}`); return 1;
+          }
+        }
+      }
       const patterns = new Set(reg.keys.map(k => k.pattern));
       reg = { ...reg, keys: [...reg.keys, ...previous.keys.filter(k => !patterns.has(k.pattern))] };
     } catch (e) {

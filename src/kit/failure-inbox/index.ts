@@ -1,5 +1,5 @@
 import { reapRecoveryGoals } from './recovery-goals.js';
-import { cleanupEvidence, closePolicy, verifyCleanup, verifyHostReady, type CloseDeps, coversOf, mergedInto, repairScope } from './close-evidence.js';
+import { cleanupEvidence, closePolicy, verifyCleanup, verifyHostReady, type CloseDeps, coversOf, mergedInto, repairScope, failingFile } from './close-evidence.js';
 import { debug } from '../../debug/log.js';
 import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
 import { HQ_REPO_DIR } from '../../release-loop/green-triage.js';
@@ -24,12 +24,13 @@ import { openMsgStore } from '../../msg/msg-store.js';
 import { opsNumber, policiesDir } from '../ops-values/reader.js';
 import { loadPipelineCheckPolicy } from '../pipeline-check/index.js';
 import { ledgerReadState, liveMergedPrs, loadFleetConductorPolicy, readLedger } from '../fleet-conductor/graph-nodes.js';
-import { elanGoalContract, withConductorLock, type OwnRows } from '../fleet-conductor/external-goal.js';
+import { elanGoalContract, mainRedGoalContract, withConductorLock, type OwnRows } from '../fleet-conductor/external-goal.js';
 import { applyGoalWrite, goalQueueFiles, goalQueueState, queueGoalWrite, takeGoalQueue, waitingGoals, type GoalWrite } from '../fleet-conductor/goal-queue.js';
 import { salvageRepairOf, verifyGoal, writeGoal } from '../fleet-conductor/index.js';
 import { mainRepairPolicy } from '../../land-graph/train/main-red-state.js';
 import { releaseLine } from '../../release-loop/release-line.js';
 import { draftRows } from '../goal-contract/copied-rows.js';
+import { contractFromDocument } from '../goal-contract/index.js';
 type Kind = 'test' | 'main-red' | 'pr' | 'host' | 'disk' | 'vm' | 'spot' | 'brain-login' | 'loop' | 'other';
 export interface Report {
   /** Stable fault key within a recovery kind and ref. Keep per-run details in evidence. */
@@ -110,9 +111,9 @@ export function failures(root = elanousStateRoot()) {
   return [...rows.values()];
 }
 // Each append is a complete revision. Never hold the lock across runner awaits.
-function edit<T>(root: string, fn: (rows: Failure[], save: (row: Failure, alreadyRetired?: boolean) => void) => T) {
+function edit<T>(root: string, fn: (rows: Failure[], save: (row: Failure, alreadyRetired?: boolean) => void) => T, maxTries?: number) {
   mkdirSync(root, { recursive: true });
-  const release = acquireLockSync(path(root) + '.lock', { breakDeadHolder: true });
+  const release = acquireLockSync(path(root) + '.lock', { breakDeadHolder: true, maxTries });
   try { return fn(failures(root), (row, alreadyRetired = false) => {
     // closeCleanup already holds the conductor lock and retires its goal in that transaction.
     if (row.closed !== undefined && !alreadyRetired) try { reapRecoveryGoals(root, [row]); }
@@ -282,7 +283,7 @@ export function clearInformationalBinding(root: string, now: number, action: str
     let n = 0;
     for (const r of rows) if (open(r)) { save({ ...r, bindingClearedAt: now }); n++; }
     return n;
-  });
+  }, 1); // Bookkeeping must not stall placement behind another inbox writer; a later pass retries.
 }
 function bindingAction(row: Report): string | null {
   try { return JSON.parse(row.evidence!)?.action ?? null; } catch { return null; }
@@ -418,8 +419,13 @@ function dispatch(root: string, row: Failure, now: Date, retry: boolean, helpers
     : 'Reproduce first. If already green, close with test evidence without opening a PR. Otherwise fix or justify deleting an obsolete test.');
   const base = { id, version: releaseLine().working, world: p.board.defaultWorld, priority: row.priority!,
     title: 'RECOVERY ' + row.kind + ' failure ' + row.id, done };
-  const candidate = pr ? salvageRepairOf(base, pr, row.cls ?? 'review', p)
-    : { ...base, ...(['other', 'host', 'loop'].includes(row.kind) && !mainBroken ? { kind: p.board.defaultKind } : mainRepairPolicy()), contract: elanGoalContract(id, done, failureRows(row)) };
+  const old = readLedger({ dir }).goals[id];
+  const file = failingFile(row);
+  const kind = ['other', 'host', 'loop'].includes(row.kind) && !mainBroken ? { kind: p.board.defaultKind } : mainRepairPolicy();
+  const previous = old?.goal ? contractFromDocument(old.goal) : null;
+  const contract = old?.contract ?? (previous && 'value' in previous ? previous.value : undefined) ?? (!old && kind.kind === 'main-red' && file && row.ref
+    ? mainRedGoalContract(id, done, failureRows(row), row.ref, file) : elanGoalContract(id, done, failureRows(row)));
+  const candidate = pr ? salvageRepairOf(base, pr, row.cls ?? 'review', p) : { ...base, ...kind, contract };
   if (!candidate) throw Error('Repair kind unavailable');
   if (candidate.kind === 'main-red') Object.assign(candidate, { repairKey: row.repairKey ?? repairKey(row.line) });
   const goal = writeGoal(candidate, recoveryBrief(row), p);
@@ -494,6 +500,28 @@ async function classify(row: Failure, root: string, helpers: Helpers) {
   row.ladder = pick?.[2] ?? rule?.ladder ?? 'long';
   row.decision = [row.verdict, row.priority, row.ladder, door ?? 'fleet repair'].join(' ');
 }
+/** Cause key for structural cell promotion so one cause registers one cell, not one per host, bundle, or commit. */
+function structuralCauseKey(row: Failure): string | null {
+  if (row.kind === 'host' && row.ref === 'fleet-capacity' && row.line.startsWith('Capability gap ')) {
+    if (row.evidence) {
+      try {
+        const g = JSON.parse(row.evidence) as { tier?: unknown; missing?: unknown };
+        if (typeof g.tier === 'string' && Array.isArray(g.missing) && g.missing.every(m => typeof m === 'string')) {
+          return `host:fleet-capacity:capability-gap:${g.tier}:${[...g.missing].sort().join(',')}`;
+        }
+      } catch { /* fall through to normalized line */ }
+    }
+    return `host:fleet-capacity:${row.line.replace(/^Capability gap [^/]+\//, 'Capability gap */')}`;
+  }
+  const scope = repairScope(row);
+  if (scope) return scope;
+  if (row.kind === 'pr') {
+    const pr = row.ref?.replace(/^#/, '');
+    if (!pr) return null;
+    return `pr:${pr} ${row.line.replace(/\b(?=[0-9a-f]*\d)[0-9a-f]{7,}\b/gi, '#').replace(/\d+/g, '#')}`;
+  }
+  return null;
+}
 /**
  * Repeat → structure. A failure that keeps coming back (count ≥ failure-inbox.yaml#repeat_structural_min) has outlived quick
  * repairs: raise one deduplicated STRUCTURAL P0 cell for it (id derives from the row, so a re-sweep never adds a second).
@@ -501,8 +529,26 @@ async function classify(row: Failure, root: string, helpers: Helpers) {
  */
 export function promoteRepeatFailures(root: string, now: number, register?: Helpers['register']): string[] {
   const min = limit(root, 'repeat_structural_min'), promoted: string[] = [];
-  for (const row of failures(root)) {
+  let registrationError: unknown;
+  const all = failures(root);
+  const causeCell = new Map<string, string>();
+  for (const row of all) {
+    if (row.closed !== undefined || !row.structCell) continue;
+    const cause = structuralCauseKey(row);
+    if (cause && !causeCell.has(cause)) causeCell.set(cause, row.structCell);
+  }
+  for (const row of all) {
     if (row.closed !== undefined || row.structCell || row.count < min || row.ref === 'flow-council' || !hasFailureDetail(row) || informationalBinding(row)) continue;
+    const cause = structuralCauseKey(row);
+    const existing = cause ? causeCell.get(cause) : undefined;
+    if (existing) {
+      edit(root, (rows, save) => {
+        const latest = rows.find(r => r.id === row.id);
+        if (latest && latest.closed === undefined && !latest.structCell)
+          save({ ...latest, structCell: existing, verdict: 'STRUCTURAL', priority: 'P0', decision: 'STRUCTURAL P0 repeat x' + latest.count + ' ' + existing });
+      });
+      continue;
+    }
     // a record that has its cell keeps that one: the repeat makes it structural, not a second cell
     const id = row.cell ?? 'FAIL-STRUCT-' + row.id, version = releaseLine().working;
     const done = 'Remove the cause of the repeated failure «' + row.line.slice(0, 120) + '» so it cannot recur, and prove it with a regression scene.';
@@ -514,16 +560,24 @@ export function promoteRepeatFailures(root: string, now: number, register?: Help
         core: [{ id: 'C1', claim: done, security4: 'unknown', proof }],
         edges: [{ id: 'E1', case: own.edge, expect: 'pinned', proof }],
         universe: [{ id: 'U1', universe: 'test', event: own.event, proof }] } };
-    if (register) { if (!row.cell) register(version, cell); }
-    else if (!sameInstanceRoot(root, elanousStateRoot())) continue; // no live board for this root — leave the row unmarked so a real sweep still raises the cell
-    else if (!listChecklist(version).items.some(i => i.id === id)) addItem(version, { ...cell, origin: { by: 'generator', generator: 'failure-inbox', purpose: 'work' } });
+    try {
+      if (register) { if (!row.cell) register(version, cell); }
+      else if (!sameInstanceRoot(root, elanousStateRoot())) continue; // no live board for this root — leave the row unmarked so a real sweep still raises the cell
+      else if (!listChecklist(version).items.some(i => i.id === id)) addItem(version, { ...cell, origin: { by: 'generator', generator: 'failure-inbox', purpose: 'work' } });
+    } catch (error) {
+      edit(root, (rows, save) => { const latest = rows.find(r => r.id === row.id); if (latest) save({ ...latest, error: String(error) }); });
+      registrationError ??= error;
+      continue;
+    }
     edit(root, (rows, save) => {
       const latest = rows.find(r => r.id === row.id);
       if (latest && latest.closed === undefined && !latest.structCell)
         save({ ...latest, structCell: id, verdict: 'STRUCTURAL', priority: 'P0', decision: 'STRUCTURAL P0 repeat x' + latest.count + ' ' + id });
     });
+    if (cause) causeCell.set(cause, id);
     promoted.push(id);
   }
+  if (registrationError !== undefined) throw registrationError;
   return promoted;
 }
 /** Goals left for the conductor go in here when its lock is free by now; otherwise its next run takes them. */
@@ -705,6 +759,14 @@ async function runInbox(root: string, now: number, only: string, proof?: string,
       }
       return true;
     }
+    // Early routing doors also owe the reporter an actionable request for missing evidence.
+    if (!proof && !hasFailureDetail(row) && row.decision !== NO_DETAIL) {
+      revise(root, (rows, save) => {
+        const latest = rows.find(r => r.id === only)!;
+        if (latest.closed === undefined && !hasFailureDetail(latest)) save({ ...latest, decision: NO_DETAIL });
+      });
+      row.decision = NO_DETAIL;
+    }
     // Routing overlays HEAL's taxonomy; infrastructure kinds still belong to HEAL.
     const handoff = failureHandoff(row);
     // IMMUNE-내부 문서: the body ladder is the policy's primary `to` then its `fallback` rows.
@@ -756,8 +818,8 @@ async function runInbox(root: string, now: number, only: string, proof?: string,
         const latest = rows.find(r => r.id === only)!;
         if (latest.closed !== undefined) return;
         save({ ...latest, handoffTo: row.handoffTo, handoffAt: row.handoffAt, handoffAttempt: row.handoffAttempt,
-          owner: handoff && !isHealFailure(row) ? destination : 'HEAL', routed: latest.routed ?? clock(),
-          decision: handoff ? `HEAL handoff ${handoff} -> ${destination}` : latest.decision,
+          owner: proof && row.handoffAttempt ? latest.owner : handoff && !isHealFailure(row) ? destination : 'HEAL', routed: latest.routed ?? clock(),
+          decision: proof && row.handoffAttempt ? latest.decision : handoff && (proof || hasFailureDetail(latest)) ? `HEAL handoff ${handoff} -> ${destination}` : latest.decision,
           status: proof ? 'closed' : 'routed', ...(proof ? { closed: clock(), proof, closureSource: 'explicit' as const } : {}) });
       });
       if (proof) ackEscalations(root, row);
@@ -787,6 +849,7 @@ async function runInbox(root: string, now: number, only: string, proof?: string,
     }
     // A row promoted by its repeat count waits here for its owner: that verdict stays, on this direct path too.
     if (row.owner !== 'RECOVERY') { if (row.owner || !row.structCell) delete row.verdict; row.status = 'new'; }
+    let boardWriteFailed = false;
     const stage = (fn: () => void | Promise<void>) => async () => {
       if (expired()) return { ok: true, outcome: 'done' };
       if (snapshot) {
@@ -818,6 +881,7 @@ async function runInbox(root: string, now: number, only: string, proof?: string,
       }),
       act: stage(async () => {
         if (proof) { row.pendingProof = proof; linkProof(row, proof); }
+        if (!proof && !hasFailureDetail(row)) { row.status = 'routed'; row.decision = NO_DETAIL; return; }
         if (row.pendingProof || !row.verdict) return;
         if (row.door && !row.receipt) try {
           row.receipt = await bounded(helpers.act?.(row) ?? remedy(root, row), helpers.signal);
@@ -873,14 +937,26 @@ async function runInbox(root: string, now: number, only: string, proof?: string,
           // Commit the board first. A failed snapshot write leaves this incident open for the next sweep.
           if (goal && goal.pr === pr && goal.id === row.cell && row.cell === 'FU-RECOVERY-' + row.id &&
               sameInstanceRoot(root, elanousStateRoot())) {
-            completeRecoveryRepair(goal.version, row.id, pr, elanGoalContract(goal.id, goal.done, failureRows(row)));
+            try {
+              const embedded = goal.goal ? contractFromDocument(goal.goal) : null;
+              const contract = goal.contract ?? (embedded && 'value' in embedded ? embedded.value : undefined);
+              if (!contract) throw Error('Recovery goal has no contract');
+              completeRecoveryRepair(goal.version, row.id, pr, contract);
+            } catch (error) { boardWriteFailed = true; throw error; }
+          } else if (row.goalId?.startsWith('FU-RECOVERY-') || row.cell?.startsWith('FU-RECOVERY-')) {
+            // A merged PR is not proof for this incident until its own recovery cell and instance agree.
+            delete row.pendingProof;
+            const mismatch = !goal || goal.pr !== pr || goal.id !== row.goalId ? 'goal' :
+              goal.id !== row.cell || row.cell !== 'FU-RECOVERY-' + row.id ? 'cell' : 'root';
+            throw Error('Recovery ' + mismatch + ' mismatch for ' + row.id);
           }
           row.pendingProof ??= 'PR merged #' + pr;
         }
       }),
       finish: stage(() => {
+        if (boardWriteFailed) return;
         const evidence = row.pendingProof;
-        if (evidence) {
+        if (evidence && (proof || hasFailureDetail(row))) {
           // A green measurement can race placement. Retire only this incident's unplaced goal.
           if (repairIdOf(row) && /^(test green|pr-closed)/i.test(evidence)) {
             const dir = dirOf(root);
@@ -948,7 +1024,7 @@ export async function bulkCloseFailures(ids: string[], evidence: string, dryRun 
 export async function closeFailure(id: string, evidence: string, root = elanousStateRoot(), now = Date.now(), deps: CloseDeps = {}) {
   if (cleanupEvidence.test(evidence.trim())) return closeCleanup(id, evidence.trim(), root, now, false, deps);
   if (!/^(PR merged #?[1-9]\d*|(?:test green|host ready)\s+\S.*)$/i.test(evidence.trim()))
-    throw Error('Provide PR merged #N, test green <receipt>, host ready <receipt>, pr-closed #N, superseded-by <row|#PR>, merged-into <row>, subject-gone or obsolete-backfill');
+    throw Error('Provide PR merged #N, test green <receipt>, host ready <receipt>, pr-closed #N, superseded-by <row|#PR>, merged-into <row>, subject-gone, test-gone <main commit> or obsolete-backfill');
   const target = failures(root).find(r => r.id === id);
   if (!target) throw Error('Unknown failure');
   if (/^host ready/i.test(evidence.trim())) verifyHostReady(target, evidence.trim(), root, now);

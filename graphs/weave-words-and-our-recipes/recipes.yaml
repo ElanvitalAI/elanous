@@ -1,0 +1,2 @@
+echo:
+  command: "printf weave-command-ran"

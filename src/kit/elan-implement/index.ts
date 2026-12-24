@@ -216,8 +216,12 @@ export interface TickInput {
   readonly weights: Readonly<Record<string, number>> | null; readonly record: BodyRecord; readonly now: Date; readonly policy: ElanImplementPolicy;
 }
 
-const failedAfter = (l: Lease): readonly string[] =>
-  l.pending ? l.failedBodies ?? [] : [...(l.failedBodies ?? []), l.body];
+// Legacy leases have no trustworthy per-body failure history: conservatively charge their
+// earlier runs to the current body, rather than granting another brain an extra attempt.
+const failedAfter = (l: Lease): readonly string[] => {
+  const earlier = l.failedBodies ?? Array.from({ length: Math.max(0, l.n - (l.pending ? 0 : 1)) }, () => l.body);
+  return l.pending ? earlier : [...earlier, l.body];
+};
 
 /** Decide one lease's next step (the lease graph's `decide` node). Pure. */
 export function decideLease(l: Lease, cell: CellView | undefined, pr: PrView | undefined, o: BodyObservation, i: Pick<TickInput, 'weights' | 'record' | 'now' | 'policy'>): ElanImplementAction {

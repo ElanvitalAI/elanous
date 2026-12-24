@@ -4,7 +4,8 @@
 // SPOT-RELAY-KIT (12-21 01:58 KST: `eln mission run --agent acp-hq-relay` on a fresh spot failed «ELANOUS_BRAIN_RELAY_URL is not set»).
 // The scene walks the REAL guardian-spot-workers graph with the real hand gate (proof on file) over a fake cloud; the relay port is the
 // spot's disk: the REAL url writer/reader (serve-facts) over a per-host state dir — only ssh and the HTTP hop are replaced.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { spotRelayMission } from './spot-relay-mission.js';
 import { join } from 'node:path';
 import { readKitRelayUrl, readRelayUrl, relayUrlHere, writeKitRelayUrl, writeRelayUrl } from '../../../llm/brain-relay/serve-facts.js';
 import type { SpotRelayKit } from '../../../res-graphs/spot-workers.js';
@@ -35,6 +36,7 @@ const spotWorlds = async (universe: string, opts: { serving: boolean; token: boo
   w.tick(25); w.setPressure(true);
   await w.walk('guardian-spot-workers');
   const host = w.fleet().workers[0]!.host;
+  mkdirSync(join(universe, 'spots', host), { recursive: true });
   const ev = w.events().filter(e => e.kind === 'onboard' || e.kind === 'relay-ready');
   return { w, host, spotFile: spotFile(host), roles: (w.registry[host]?.roles ?? []) as string[], onboard: ev.find(e => e.kind === 'onboard'), ready: ev.find(e => e.kind === 'relay-ready') };
 };
@@ -64,7 +66,13 @@ export async function runRelayKitScene(universe: string): Promise<RelayKitResult
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id, title: 'A fresh spot kit carries the relay URL and is hand-ready only when relay status answers',
   async run(ctx) {
-    const r = await runRelayKitScene(ctx.universeRoot ?? join(process.env.TMPDIR ?? '/tmp', `relay-kit-${process.pid}`));
+    const root = ctx.universeRoot ?? join(process.env.TMPDIR ?? '/tmp', `relay-kit-${process.pid}`);
+    const r = await runRelayKitScene(root);
+    const spot = (kind: string) => { const spots = join(root, kind, 'spots'); return join(spots, readdirSync(spots)[0]!); };
+    // E1: the closest wrong input is a spot whose HQ has no advertised relay URL.
+    const missing = await spotRelayMission(spot('no-relay'));
+    if (missing.status !== 'failed' || missing.turns !== 0 || !missing.error?.includes('ELANOUS_BRAIN_RELAY_URL is not set'))
+      return { ok: false, diff: `E1 missing relay URL expected a failed mission naming the missing URL and zero relay turns; observed ${JSON.stringify(missing)}` };
     const want: RelayKitResult = {
       fresh: { hand: true, file: `${RELAY}\n`, envFree: RELAY, relay: 'ok', held: null },
       noRelay: { hand: false, file: false, relay: 'missing-url', why: 'no relay serving on HQ (eln brain relay serve not running)',

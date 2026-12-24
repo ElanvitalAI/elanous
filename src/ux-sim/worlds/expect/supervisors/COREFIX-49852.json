@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49852": {
+      "expect": "green",
+      "reason": "Duplicate facts-waiting rows retain the oldest evidence time and demand cap.",
+      "greenSince": "COREFIX-49852"
+    }
+  }
+}

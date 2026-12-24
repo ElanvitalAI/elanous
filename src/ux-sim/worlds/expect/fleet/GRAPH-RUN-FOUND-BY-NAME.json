@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRAPH-RUN-FOUND-BY-NAME": {
+      "expect": "green",
+      "greenSince": "2026-12-23 GRAPH-RUN-FOUND-BY-NAME",
+      "reason": "Known graph runs are found without reading unrelated ledgers."
+    }
+  }
+}

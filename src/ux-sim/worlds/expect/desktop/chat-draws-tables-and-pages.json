@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-DRAWS-TABLES-AND-PAGES": {
+      "expect": "green",
+      "reason": "A table asked for in the chat is drawn as a sheet and a report as a page in the closed frame; code asked for stays code, half a page is not drawn, and «make a home page» still gets its work card.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

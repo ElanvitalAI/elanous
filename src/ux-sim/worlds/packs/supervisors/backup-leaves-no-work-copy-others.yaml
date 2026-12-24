@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BACKUP-LEAVES-NO-WORK-COPY-OTHERS
+    module: src/ux-sim/sim-world/supervisors/backup-leaves-no-work-copy-others.ts

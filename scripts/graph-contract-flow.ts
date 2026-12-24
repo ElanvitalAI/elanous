@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parseDocument } from 'yaml';
+import { graphDocument } from '../src/graph-v2/graph-document.js';
 import { defaultGraphsDir } from '../src/self-implement/graph-templates.js';
 import { parseGraphTemplateYaml, type GraphTemplateSpec } from '../src/self-implement/graph-yaml.js';
 
@@ -77,8 +77,8 @@ function normalizeArtifactName(name: string): string {
   return name.replace(/[-_]/g, '').toLowerCase();
 }
 
-function runnerInputs(source: string): readonly string[] | undefined {
-  const value = (parseDocument(source).toJS() as { runner_inputs?: unknown }).runner_inputs;
+function runnerInputs(source: string, file: string): readonly string[] | undefined {
+  const value = (graphDocument(source, file) as { runner_inputs?: unknown }).runner_inputs;
   if (value === undefined) return undefined;
   return Array.isArray(value) ? value.filter((input): input is string => typeof input === 'string') : [];
 }
@@ -210,7 +210,7 @@ export function measureGraphContractFlow(options: GraphContractFlowOptions = {})
       continue;
     }
     const template = parsed.template;
-    const declaredRunnerInputs = runnerInputs(source);
+    const declaredRunnerInputs = runnerInputs(source, path);
     templates.push({ template, runnerInputs: declaredRunnerInputs });
     graphs += 1;
     if (template.state !== undefined) graphsWithDeclaredState += 1;

@@ -3,6 +3,7 @@
 # act = take in one case and list what could go · less = no new disk-heavy work · stop = no new work. act alone never refuses work.
 # DISK-LADDER-ONE-TABLE: these are the only disk lines. Finished fleet folders go from act on (they went only under 20 GB, below stop, so on
 # 12-23 six servers stood between 20 and 30 GB refusing work) and a fixed server's disk grows under less (machine-lifecycle.yaml).
+homeostasis_hq_apply: false # a person enables HQ homeostasis cleanup doors after review
 classes:
   local: { act_gb: 200, less_gb: 100, stop_gb: 50 }
   fixed: { act_gb: 60, less_gb: 40, stop_gb: 30 }
@@ -26,3 +27,5 @@ list_ms: 110000
 # macrophage-hygiene.yaml `test_folders`. "" = nowhere · a host name = there only · "*" = every cloud server that stays.
 test_folders_host: ""
 test_folders_every_min: 120
+# fseventsd top MEM (including compressed and swapped pages): notify GUARDIAN once per excursion.
+fseventsd_memory_gb: 8

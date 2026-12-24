@@ -1,0 +1,3 @@
+keys:
+  job-kinds.yaml#desk.checks_leave_out: { type: string, owner: LAND }
+  job-kinds.yaml#desk.standstill_min: { type: int, min: 1, max: 180, owner: GUARDIAN }

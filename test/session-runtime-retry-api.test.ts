@@ -71,6 +71,27 @@ describe('fetchApiWithRetry — retry classes', () => {
     expect(calls).toBe(2);
   });
 
+  for (const status of [401, 404, 405, 410, 425]) {
+    test(`${status} is a decided refusal: asked once, thrown at once`, async () => {
+      queue.push({ kind: 'response', status, body: '{"error":{"code":"path-not-allowed"}}' });
+      const failure = await fetchApiWithRetry('https://x', {}, { provider: 'test', errorPrefix: 'Test API' }).catch((err: unknown) => err);
+      expect((failure as ApiHttpError).status).toBe(status);
+      expect(calls).toBe(1);
+    });
+  }
+
+  test('a refused request that is built anew each time is still asked again', async () => {
+    queue.push({ kind: 'response', status: 401, body: 'old signature' }, { kind: 'response', status: 200, body: 'ok' });
+    const res = await fetchApiWithRetry('https://x', {}, { provider: 'test', errorPrefix: 'Test API', refreshInit: async () => ({}) });
+    expect([res.status, calls]).toEqual([200, 2]);
+  });
+
+  test('a lost connection is still asked again', async () => {
+    queue.push({ kind: 'error', err: new Error('fetch failed') }, { kind: 'response', status: 200, body: 'ok' });
+    const res = await fetchApiWithRetry('https://x', {}, { provider: 'test', errorPrefix: 'Test API' });
+    expect([res.status, calls]).toEqual([200, 2]);
+  });
+
   test('503 → retries until success (overloaded)', async () => {
     queue.push({ kind: 'response', status: 503, body: 'busy' });
     queue.push({ kind: 'response', status: 200, body: 'ok' });

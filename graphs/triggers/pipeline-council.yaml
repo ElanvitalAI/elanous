@@ -66,6 +66,7 @@ nodes:
     call: autopsy@1
     max_visits: 1
     budget: { inner_steps: 2 }
+    input: { ask: 'Diagnose why a prescription climbed the whole ladder and its number did not go down', context: { graph: pipeline-council } }
     contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
   - { node_id: card, kind: hitl, recipe: 'cmd:pipeline-council-node', input: { operation: card }, max_visits: 1 }
   - node_id: route

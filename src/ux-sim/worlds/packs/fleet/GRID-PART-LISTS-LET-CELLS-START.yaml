@@ -1,0 +1,4 @@
+schema: 1
+world: fleet
+scenarios:
+  - { id: GRID-PART-LISTS-LET-CELLS-START, module: src/ux-sim/sim-world/green-grid/GRID-PART-LISTS-LET-CELLS-START.ts }

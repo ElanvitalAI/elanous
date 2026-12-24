@@ -17,7 +17,8 @@
 //   an item the door refused in the last hour is not tried again that hour, and a door that refused per_hour_max items in the last
 //   hour stops for the hour (breaker) — 12-17 02:10–04:10Z TC ran 2,798 mail-drain acts, every one refused, the same 4 cells 48 times.
 import { organId } from '../../loop-agent/organ-id.js';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tryAdvisoryFileLock, type AdvisoryLockOptions } from '../../storage/advisory-file-lock.js';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
@@ -99,36 +100,19 @@ export function readActDoors(organ: string, path = AUTHORITY, scope = organ, dem
 export const actsPath = (stateRoot: string, organ: string): string => join(stateRoot, 'elan', 'organs', organ, 'acts.jsonl');
 /** The act ledger · absent = none · a torn / corrupt line = throw (r1 should: an unreadable ledger never frees the hourly room). */
 export const readActs = (p: string): ActRow[] => (existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as ActRow) : []);
-// r1c m2: an OS advisory lock (flock · the kernel drops it when the holder dies) — no owner file, no reclaim, nothing to race. The lock
-// file is never unlinked (a replacement inode would let two holders lock different files). Same helper shape as auth/setup-link-tokens.
-type Flock = (fd: number, op: number) => number;
-let flockFn: Flock | null | undefined;
-function osFlock(): Flock | null {
-  if (flockFn !== undefined) return flockFn;
-  if (process.platform === 'win32') return (flockFn = null);
-  const { dlopen, FFIType } = require('bun:ffi') as typeof import('bun:ffi');
-  const lib = dlopen(process.platform === 'darwin' ? '/usr/lib/libSystem.B.dylib' : 'libc.so.6', { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
-  return (flockFn = lib.symbols.flock as Flock);
-}
-const LOCK_EX = 2; const LOCK_NB = 4; const LOCK_UN = 8; // not-policy: flock(2) constants
-/** One holder per organ door at a time (count → act → record is one critical section) · busy (or no OS lock on this platform) = null. */
-function withActLock<T>(dir: string, door: string, f: () => T): T | null {
-  mkdirSync(dir, { recursive: true });
-  const flock = osFlock();
-  if (!flock) return null;   // no OS lock here (Windows) — an act door never runs unlocked
-  const fd = openSync(join(dir, `.${door}.lock`), 'a');
-  try {
-    if (flock(fd, LOCK_EX | LOCK_NB) !== 0) return null;
-    try { return f(); } finally { flock(fd, LOCK_UN); }
-  } finally { closeSync(fd); }
-}
-
 /** Run one act door on items (capped by the organ's own act rows in the last hour) · the undo file is written before any act. */
-export function runActDoor(o: { readonly stateRoot: string; readonly organ: string; readonly door: ActDoor; readonly items: readonly ActItem[]; readonly port: ActPort; readonly now: Date }):
-  { readonly acted: readonly ActRow[]; readonly capped: number; readonly undoFile: string | null; readonly busy?: true; readonly remembered?: number; readonly breaker?: true; readonly stopped?: DoorStop } {
+export function runActDoor(o: { readonly stateRoot: string; readonly organ: string; readonly door: ActDoor; readonly items: readonly ActItem[]; readonly port: ActPort; readonly now: Date; readonly lockOptions?: AdvisoryLockOptions }):
+  { readonly acted: readonly ActRow[]; readonly capped: number; readonly undoFile: string | null; readonly busy?: true; readonly lockError?: string; readonly remembered?: number; readonly breaker?: true; readonly stopped?: DoorStop } {
   const p = actsPath(o.stateRoot, o.organ);
-  const held = withActLock(dirname(p), o.door.id, () => runLocked(o, p));
-  return held ?? { acted: [], capped: o.items.length, undoFile: null, busy: true };
+  let release: ReturnType<typeof tryAdvisoryFileLock>;
+  try { release = tryAdvisoryFileLock(join(dirname(p), `.${o.door.id}.lock`), o.lockOptions); }
+  catch (error) {
+    const lockError = String(error);
+    console.error(`act door ${o.organ}/${o.door.id} lock: ${lockError}`);
+    return { acted: [], capped: o.items.length, undoFile: null, busy: true, lockError };
+  }
+  if (!release) return { acted: [], capped: o.items.length, undoFile: null, busy: true };
+  try { return runLocked(o, p); } finally { release(); }
 }
 /** The door's own refusal without what differs from item to item: its own name and the numbers. Codes stay, so two different ones never add up. */
 const refusalOf = (r: ActRow): string | null => / · door refused: (.+)$/u.exec(r.why)?.[1]?.replaceAll(r.item, '<cell>').replace(/\d+/gu, '#') ?? null;

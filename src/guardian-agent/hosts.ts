@@ -15,8 +15,11 @@ import type { WorldActorEvent } from '../resource-ledger/world-ledger-events.js'
 import { foldWorld } from '../resource-ledger/world-registry.js';
 import { availabilityStep, liveAvailabilityPolicy, POLICY_ABSENT, type AvailabilityPolicy } from '../kit/resource-facts/availability.js';
 import type { WorldActor } from '../resource-ledger/world-types.js';
+import { DISK_NOTE, NOT_READY } from '../kit/resource-facts/host-tags.js';
 import { diskPressure } from '../kit/resource-facts/disk-pressure.js';
-import { diskHoldOf } from '../kit/reap/hand-wt-age.js';
+import { diskHoldOf, type DiskHold } from '../kit/reap/hand-wt-age.js';
+import { notReadyNote } from '../kit/host-readiness/index.js';
+import { loadRoomPolicy, stopGb, type RoomPolicy } from '../guardian/host-room-table.js';
 
 /** Paid VMs only as a last resort and never auto-started here — «paid» is the world ledger row's `paid` flag (resource facts),
  *  never a host list in code (HOST-CLASS-FROM-LEDGER · 대표 12-21 07:3x: a fixed `PAID_HOSTS` list kept aws4·aws5 out of the budget).
@@ -147,12 +150,31 @@ export function leasesByHost(events: readonly ResourceLedgerEvent[]): Record<str
   return out;
 }
 
+/** Pure: the disk hold of one host after this probe. The hold used to need the receipt of a finished clean-up, and nothing has started that
+ *  clean-up since #48802: a Mac with 22 GB left was never held (12-24). The free space alone decides now, on the lines of host-room.yaml. */
+function holdAfter(p: HostProbe, meta: WorldActor['meta'] | undefined, room: RoomPolicy | null, at: string): DiskHold | null {
+  const was = diskHoldOf(meta);
+  if (!room || !p.room || p.hq || meta?.hq === true || !p.reachable || !validDiskFreeMb(p.diskFreeMb)) return was;
+  const host = p.room, freeGb = p.diskFreeMb / 1024;
+  if (was) return freeGb >= stopGb(host, room, true) ? null : was;
+  return freeGb >= stopGb(host, room) ? null : { since: at, freeMb: p.diskFreeMb, why: `${Math.floor(freeGb)} GB free, ${stopGb(host, room)} GB needed` };
+}
+let roomWarned = false;
+/** An unreadable table changes no hold. */
+function roomPolicy(): RoomPolicy | null {
+  try { return loadRoomPolicy(); } catch (e) {
+    if (!roomWarned) { roomWarned = true; debug.log('guardian.lease', 'host-room-unreadable', { error: String(e).slice(0, 200) }, { level: 'warn' }); }
+    return null;
+  }
+}
+
 /** Pure: the world-actor events the 임대관 appends for this pulse's probes (changed rows only). */
 export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly Pick<WorldActor, 'id' | 'meta'>[], leases: Readonly<Record<string, number>>, now: Date, by = 'loop:guardian/lease', policy: AvailabilityPolicy = liveAvailabilityPolicy(), recovered = false, capacityPolicy?: CapacityPolicy): WorldActorEvent[] {
   const at = now.toISOString();
   // A batch can contain multiple probes for a host. Compare with the pending write too.
   const current = new Map(actors.map(a => [a.id, a.meta]));
   const rows: WorldActorEvent[] = [];
+  const room = roomPolicy();
   const cpuPolicy = probes.some(p => p.cpuTicks) ? capacityPolicy ?? loadCapacityPolicy() : null;
   for (const p of probes) {
     // Match the registry owner (host wins over vm), including cloud rows outside legacy defaults.
@@ -163,9 +185,11 @@ export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly P
     const prev = prevFacts(meta);
     // HAND-WORKTREE-AGE-HYGIENE: a host whose disk stayed under hand_wt_age.hold after the hand tree pass is reserved (out of
     // hand placement and pregate) until the same pass releases it — the maintenance window's note wins when both hold.
-    const disk = diskHoldOf(meta);
+    const disk = holdAfter(p, meta, room, at), held = JSON.stringify(disk) !== JSON.stringify(diskHoldOf(meta)) ? { diskHold: disk } : {};
     const base = hostFacts(p, leases[p.host] ?? 0, at, inWindow(meta) || disk !== null, recovered && prev ? { ...prev, unreachableSince: null } : prev, policy);
-    const next = disk && !inWindow(meta) ? { ...base, healthNote: `disk pressure — ${disk.why}`.slice(0, 160) } : base;
+    const unready = base.health === 'healthy' ? notReadyNote(meta) : null;
+    const next: HostFacts = disk && !inWindow(meta) ? { ...base, healthNote: `${DISK_NOTE} — ${disk.why}`.slice(0, 160) }
+      : unready ? { ...base, health: 'reserved', healthNote: unready } : base;
     // A probe without an answer clears the old reading: the row's stamp moves on, and a use from before would look fresh.
     const cpu = cpuRow(prev ?? { cpuUsed: num(meta?.cpuUsed), cpuTicks: readTicks(meta?.cpuTicks) }, p.reachable ? p.cpuTicks : null, p.ncpu, cpuPolicy);
     const observed = p.reachable && typeof p.ncpu === 'number' && Number.isFinite(p.ncpu) && p.ncpu > 0
@@ -189,12 +213,18 @@ export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly P
       const { load1, ncpu, leases, factsAt, memAvailGb, diskFreeMb } = next;
       const measured = { load1, ncpu, leases, memAvailGb, diskFreeMb };
       const age = now.getTime() - Date.parse(String(meta?.factsAt));
-      if (!writeCapacity && (cpu?.cpuUsed ?? null) === num(meta?.cpuUsed) && age >= 0 && age < FACTS_REFRESH_MS
+      // This writer owns no health word, except the one its own hold put there. Another's hold keeps its word, and a verdict that still
+      // says «not-ready» takes over when the disk is well again.
+      const note = String(meta?.healthNote ?? ''), ours = note.startsWith(DISK_NOTE), unready = notReadyNote(meta);
+      const word = !('diskHold' in held) || inWindow(meta) ? {}
+        : disk ? meta?.health === 'reserved' && !ours && !note.startsWith(NOT_READY) ? {} : { health: 'reserved', healthNote: next.healthNote }
+          : meta?.health === 'reserved' && ours ? unready ? { healthNote: unready } : { health: 'healthy', healthNote: null } : {};
+      if (!writeCapacity && !('diskHold' in held) && (cpu?.cpuUsed ?? null) === num(meta?.cpuUsed) && age >= 0 && age < FACTS_REFRESH_MS
         && Object.entries(measured).every(([key, value]) => value === undefined || meta?.[key] === value)) continue;
-      patch = { ...measured, factsAt, ...cpu, ...heartbeat };
+      patch = { ...measured, factsAt, ...cpu, ...heartbeat, ...held, ...word };
     } else {
-      if (!factsChanged(prev, { ...next, ...cpu }) && !writeCapacity) continue;
-      patch = { ...next, ...cpu, ...heartbeat, ...(meta && 'diskFreeMb' in meta ? { diskFreeMb: next.diskFreeMb ?? null } : {}),
+      if (!factsChanged(prev, { ...next, ...cpu }) && !writeCapacity && !('diskHold' in held)) continue;
+      patch = { ...next, ...held, ...cpu, ...heartbeat, ...(meta && 'diskFreeMb' in meta ? { diskFreeMb: next.diskFreeMb ?? null } : {}),
         healthNote: next.healthNote ?? null, unreachableSince: next.unreachableSince ?? null };
     }
     current.set(id, { ...meta, ...patch });

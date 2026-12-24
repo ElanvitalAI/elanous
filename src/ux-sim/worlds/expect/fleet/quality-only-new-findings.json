@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/QUALITY-ONLY-NEW-FINDINGS": {
+      "expect": "green",
+      "greenSince": "2026-12-24 QUALITY-ONLY-NEW-FINDINGS",
+      "reason": "Type diagnostics and selected Markdown brand-rule and bare-L2 lint findings are compared with main, ignoring line shifts and refusing attribution when main cannot be measured."
+    }
+  }
+}

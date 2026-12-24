@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SHELL-STALL-OVERRIDE-KEEPS-FLOOR": {
+      "expect": "green",
+      "reason": "Both overrides must respect the shared silent-command floor on the real Bash watchdog path.",
+      "greenSince": "SHELL-STALL-OVERRIDE-KEEPS-FLOOR"
+    }
+  }
+}

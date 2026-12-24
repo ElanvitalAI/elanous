@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-537A31FB18B94D7A5F1A-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The named test runs with a JUnit receipt; conductor re-placement and open PR harvest are simulated."
+    }
+  }
+}

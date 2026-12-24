@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-STORYBOARD-SHELL-P5": { "expect": "green", "reason": "Storyboard durations, record out and six rendered actions through the desktop window.", "greenSince": "2026-12-24" }
+  }
+}

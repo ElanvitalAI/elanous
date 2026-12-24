@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 import type { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
@@ -32,22 +32,31 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }) as unknown as typeof spawn,
     };
     const command = 'node --version';
+    const failures: string[] = [];
+    const compare = (row: string, part: string, expected: unknown, observed: unknown) => {
+      if (!isDeepStrictEqual(expected, observed)) failures.push(`${row} ${part}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`);
+    };
+    const absentPart = 'Windows에서 runNodeInstall이 찾은 sh가 Git Bash가 아니면 POSIX 설치 명령을 실행하지 않고 spawn 0 및 needs-sh를 반환한다';
+    const boundaryPart = '결함 재현 입력 경계(빈 값·중복·만료·경합) 하나';
+    const presentPart = 'Windows에서 runNodeInstall이 찾은 sh가 Git Bash이면 POSIX 설치 명령을 실행한다';
     for (const env of [{ PATH: '' }, { PATH: root }, { PATH: '', [bundle.root]: root }]) {
       const result = await runNodeInstall(command, { ...deps, env });
-      if (calls.length) return simWorldFailure(`unverified install spawn ${JSON.stringify(calls)}`);
-      if (!result || typeof result !== 'object' || result.reason !== 'needs-sh') return simWorldFailure('expected needs-sh');
+      const observed = { spawns: calls.length, reason: result && typeof result === 'object' ? result.reason : result };
+      compare('C1', absentPart, 0, observed.spawns);
+      compare('C1', absentPart, 'needs-sh', observed.reason);
+      compare('E1', boundaryPart, { spawns: 0, reason: 'needs-sh' }, observed);
     }
     files.add(git);
     const env = { ProgramFiles: root, PATH: root };
-    assert.equal(windowsInstallShell({ ...deps, env })?.found, true);
-    assert.equal(await runNodeInstall(command, { ...deps, env }), 0);
-    assert.deepEqual(calls, [[git, '-c', command]]);
+    compare('C1', presentPart, true, windowsInstallShell({ ...deps, env })?.found);
+    compare('C1', presentPart, 0, await runNodeInstall(command, { ...deps, env }));
+    compare('C1', presentPart, [[git, '-c', command]], calls);
     for (const shell of [newShellCommand, sideShellCommand, popupShellCommand]) {
-      assert.deepEqual(shell({ ...deps, env }), [pwsh, '-NoLogo']);
+      compare('C1', 'els delegates shell selection', [pwsh, '-NoLogo'], shell({ ...deps, env }));
     }
     const source = readFileSync(new URL('../../../els/cli-args.ts', import.meta.url), 'utf8');
-    if (/\.platform\b|['"]win32['"]/.test(source)) return simWorldFailure('els still branches on platform');
+    compare('C1', 'els delegates shell selection without platform branches', false, /\.platform\b|['"]win32['"]/.test(source));
     ctx.recorder.event('doctor.git-bash', { calls });
-    return { ok: true };
+    return failures.length ? simWorldFailure(failures.join('\n')) : { ok: true };
   },
 }];

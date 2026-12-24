@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-PREGATE-FOCUSED-ON-MERGE-TREE-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-pregate-focused-on-merge-tree-proof.ts

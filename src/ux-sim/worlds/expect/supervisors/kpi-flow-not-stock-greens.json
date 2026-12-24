@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/KPI-FLOW-NOT-STOCK-GREENS": {
+      "expect": "green",
+      "greenSince": "2026-12-24 KPI-FLOW-NOT-STOCK-GREENS",
+      "reason": "A synthetic board of 16 green cells with one yellow→green transition in the hour reads greens_per_hour = 1 on all three surfaces (throughput controller snapshot · judge butler butlerGreensLastHour · situation.json greensPerH) — the same countGreenTransitions door everywhere; one hour later the same stock reads 0 (stock is not flow), and a re-signed already-green or red→green cell never counts"
+    }
+  }
+}

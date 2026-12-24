@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48225": {
+      "expect": "green",
+      "greenSince": "SC-2084",
+      "reason": "A removed ladder policy must not strand previously open rows, nor route new breaches."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ASKED-GOAL-ENDS-OR-STARTS": {
+      "expect": "green",
+      "greenSince": "2026-12-24 ASKED-GOAL-ENDS-OR-STARTS",
+      "reason": "A goal asked for by hand is not offered to the server that refused it while another one is there; the third refusal, at the launch or at the door of the server, ends it with its reason."
+    }
+  }
+}

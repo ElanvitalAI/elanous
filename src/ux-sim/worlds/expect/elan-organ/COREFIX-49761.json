@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/COREFIX-49761": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Running and failed canaries cannot satisfy the daily trigger."
+    }
+  }
+}

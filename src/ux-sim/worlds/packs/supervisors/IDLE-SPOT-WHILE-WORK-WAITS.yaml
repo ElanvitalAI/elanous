@@ -1,5 +1,6 @@
 schema: 1
 world: supervisors
 scenarios:
+  # Sealed C1/E1/U1 cases enter through the guardian-spot-workers graph.
   - id: IDLE-SPOT-WHILE-WORK-WAITS
     module: src/ux-sim/sim-world/supervisors/IDLE-SPOT-WHILE-WORK-WAITS.ts

@@ -3,7 +3,7 @@
 // 127.0.0.1), the gate thread (worker.ts in a real Worker) running the real ledger door. Stand-ins: the read model's answers
 // and the «bun» the launcher would exec (a script that leaves a mark). Expectations are literals (rule 11). No shadow mode.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHqGate, FALLBACK_HQ_GATE_POLICY, hqGatePolicyPath, liveHqGatePolicy, parseHqQuery, type HqQuery } from './index.js';
@@ -96,10 +96,71 @@ describe('lever 1 · the launcher asks the resident gate before bun', () => {
     const hq = join(T, 'elanous-hq', 'seats', 'OP'); mkdirSync(hq, { recursive: true });
     expect((await eln(['work', 'next', '--seat', 'HAND-07'], {}, hq)).bun).toBe('');
   });
+  describe('without an address of its own it asks by this machine\'s tailnet name', () => {
+    const rigged = (name: string) => {
+      const home = join(T, name), bin = join(home, 'bin'), calls = join(home, 'calls'), kept = join(home, '.elanous', 'hq'), file = (n: string) => join(kept, n);
+      mkdirSync(bin, { recursive: true }); mkdirSync(kept, { recursive: true });
+      const put = (cmd: string, text: string) => { writeFileSync(join(bin, cmd), `#!/bin/sh\n${text}`); chmodSync(join(bin, cmd), 0o755); };
+      const tailscale = (say: string) => put('tailscale', `echo name >> '${calls}'\n${say}\n`);
+      const named = (n: string) => tailscale(`printf '{\\n  "Self": {\\n    "DNSName": "${n}.",\\n  }\\n}\\n'`);
+      // A stand-in for curl: the door answers the first word of the file `door`, and only by the name in its second word.
+      put('curl', `for a do case $prev in -o) b=$a;; -D) h=$a;; esac; prev=$a; done\necho "$prev" >> '${calls}'\nread -r st at < '${join(home, 'door')}'\ncase $prev in *"$at"*) ;; *) printf 000; exit 6;; esac\nprintf 'HTTP/1.1 %s\\r\\nx-eln-exit: 3\\r\\n' "$st" > "$h"; echo by-name > "$b"; printf '%s' "$st"\n`);
+      const old = (n: string, min: number) => { const at = new Date(Date.now() - min * 60_000); utimesSync(file(n), at, at); };
+      const seen = () => { const rows = existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n') : []; rmSync(calls, { force: true }); return rows; };
+      const door = (text: string) => writeFileSync(join(home, 'door'), `${text}\n`);
+      const settled = async (ok: () => boolean) => { for (let i = 0; i < 100 && !ok(); i++) await Bun.sleep(20); return ok(); };
+      const go = () => eln(['work', 'next', '--seat', 'HAND-07'], { HOME: home, PATH: `${bin}:/usr/bin:/bin`, ELANOUS_HQ_GATE_URL: '' });
+      return { file, tailscale, named, old, seen, door, settled, go };
+    };
+    const URL_OF = (n: string) => `https://${n}:31415/hq/q`;
+    test('the first call does not wait for the name, the next ones use it, and a refusal is not asked again for ten minutes', async () => {
+      const r = rigged('named'); r.named('hq.example.ts.net'); r.door('200 hq.example');
+      expect((await r.go()).out).toBe('via bun\n');
+      expect(await r.settled(() => existsSync(r.file('gate-name')))).toBe(true);
+      expect(r.seen()).toEqual(['name']);
+      expect([(await r.go()).out, r.seen()]).toEqual(['by-name\n', [URL_OF('hq.example.ts.net')]]); // the name is kept for a day
+      r.door('503 hq.example');
+      expect([(await r.go()).out, r.seen().length, existsSync(r.file('gate-refused'))]).toEqual(['via bun\n', 1, false]); // busy is no refusal
+      r.door('403 hq.example');
+      expect([(await r.go()).out, r.seen().length]).toEqual(['via bun\n', 1]);
+      r.door('200 hq.example');
+      expect([(await r.go()).out, r.seen()]).toEqual(['via bun\n', []]);
+      r.old('gate-refused', 11); // 출처: 12-24 60 of 60 refused
+      expect([(await r.go()).out, r.seen().length]).toEqual(['by-name\n', 1]);
+    });
+    test('tailscale that never answers holds no call and is not left running', async () => {
+      const r = rigged('hangs'), pid = r.file('pid'); r.tailscale(`echo $$ > '${pid}'\nexec sleep 60`); r.door('200 hq');
+      const at = Date.now(), first = await r.go();
+      expect([first.out, Date.now() - at < 3000]).toEqual(['via bun\n', true]); // 출처: the reading behind it is ended after 5 s
+      expect((await r.go()).out).toBe('via bun\n');
+      expect(r.seen()).toEqual(['name']);
+      const gone = () => { try { process.kill(Number(readFileSync(pid, 'utf8')), 0); return false; } catch { return true; } };
+      expect(gone()).toBe(false);
+      await Bun.sleep(5500);
+      expect(gone()).toBe(true);
+    }, 15_000);
+    test('a name that could not be read is read again after ten minutes, not at every call', async () => {
+      const r = rigged('empty'); r.tailscale('echo "{}"'); r.door('200 hq');
+      for (let i = 0; i < 3; i++) expect((await r.go()).out).toBe('via bun\n');
+      await Bun.sleep(200);
+      expect(r.seen()).toEqual(['name']);
+      r.old('gate-name-read', 11); await r.go(); await Bun.sleep(200);
+      expect(r.seen()).toEqual(['name']);
+    });
+    test('a name that changed: the call that finds nobody there goes the old way, and the new name is read', async () => {
+      const r = rigged('moved'); r.named('new.example.ts.net'); r.door('200 new.example');
+      writeFileSync(r.file('gate-name'), 'old.example.ts.net\n'); r.old('gate-name', 60);
+      expect([(await r.go()).out, r.seen()]).toEqual(['via bun\n', [URL_OF('old.example.ts.net')]]);
+      expect((await r.go()).out).toBe('via bun\n');
+      expect(await r.settled(() => readFileSync(r.file('gate-name'), 'utf8').startsWith('new.'))).toBe(true);
+      r.seen();
+      expect([(await r.go()).out, r.seen()]).toEqual(['by-name\n', [URL_OF('new.example.ts.net')]]);
+    });
+  });
   test('the numbers the script carries are the product\'s: nexus port · curl budget over the gate budget · install.sh sources it', () => {
     const text = readFileSync(FAST, 'utf8');
     expect(DEFAULT_NEXUS_HTTP_PORT).toBe(31415);
-    expect(text).toContain('${ELANOUS_HQ_GATE_URL:-http://127.0.0.1:31415}/hq/q');
+    expect(text).toContain('https://$eln_hq_b:31415');
     const maxTime = Number(/--max-time (\d+)/.exec(text)?.[1]);
     expect(maxTime * 1000).toBeGreaterThan(liveHqGatePolicy(hqGatePolicyPath()).queryTimeoutMs);
     expect(readFileSync(join(REPO, 'scripts', 'install.sh'), 'utf8')).toContain('node_modules/elanous/bin/hq-fast.sh');

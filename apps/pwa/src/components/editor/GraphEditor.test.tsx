@@ -6,6 +6,7 @@ import { RunGraphView } from '@/components/workflows/RunGraphView';
 import { GraphCanvasEditor } from './GraphCanvasEditor';
 import { GraphWizardEntry } from './GraphWizardChat';
 import type { GraphKindEntry } from '@/nexus/client';
+import { UNSAVED_CHECK_EVENT } from '@/lib/unsaved-edit';
 import { GraphEditor, GraphEditorPalette, GraphShareControl } from './GraphEditor';
 import { NexusProvider } from '@/nexus/hooks/use-nexus-context';
 import { createNexusClient, NexusApiError } from '@/nexus/client';
@@ -353,13 +354,18 @@ describe('GraphEditorPalette', () => {
     let root: ReturnType<typeof create> | undefined;
     const hadWindow = 'window' in globalThis;
     const priorWindow = (globalThis as { window?: unknown }).window;
-    (globalThis as { window?: unknown }).window = { addEventListener() {}, removeEventListener() {} };
+    const page = new EventTarget();
+    (globalThis as { window?: unknown }).window = page;
+    // What the chat asks before it closes this screen.
+    const holdsEdit = () => !page.dispatchEvent(new Event(UNSAVED_CHECK_EVENT, { cancelable: true }));
     try {
       await act(async () => { root = create(<NexusProvider client={client} queryClient={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><GraphEditor /></NexusProvider>); });
+      expect(holdsEdit()).toBe(false);
       const wide = root!.root.findAllByProps({ 'aria-label': '노드 팔레트' }).find((node) => node.type === 'div')!;
       const sections = wide.findAllByType('section');
       expect(sections.map((section) => section.props['aria-label'])).toEqual(['작업 노드', '실행 단계 노드']);
       await act(async () => { sections[0]!.findAllByType('button')[0]!.props.onClick(); sections[1]!.findAllByType('button')[0]!.props.onClick(); });
+      expect(holdsEdit()).toBe(true);
       const flow = root!.root.findByType(ReactFlow);
       expect(flow.props.nodes.map((node: { data: { graph: string } }) => node.data.graph)).toEqual(['workflow', 'harness']);
       const names = root!.root.findAllByType('input');
@@ -371,6 +377,7 @@ describe('GraphEditorPalette', () => {
         await act(async () => { section.findAllByType('button')[0]!.props.onClick(); });
         await act(async () => { section.findAllByType('button')[1]!.props.onClick(); });
       }
+      expect(holdsEdit()).toBe(false);
       const validated = requests.filter((request) => request.path === '/v1/graphs/validate');
       expect(validated.map((request) => request.body.graph)).toEqual(['workflow', 'workflow', 'harness', 'harness']);
       expect(validated.map((request) => (parseYaml(String(request.body.yaml)) as { nodes: unknown[] }).nodes.length)).toEqual([1, 1, 1, 1]);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-19F1B91C944EB9A6E1FE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The named recovery test runs and passes; a failed capsule retry retains its pinned target, and an open PR is not counted as landed."
+    }
+  }
+}

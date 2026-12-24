@@ -46,10 +46,14 @@ const liveSituation: SituationIo = {
   },
 };
 
+export function situationDue(at: number | null, now: number, refreshMin: number): boolean {
+  return at === null || now - at >= refreshMin * 60_000;
+}
+
 /** SITUATION-WRITER-LOST: the retired op-pulse (12-18) was the only schedule that wrote situation.json, so BRD judged from
  *  whatever someone's hand had last refreshed. A write that leaves the file old is an error, never a quiet ok. */
 export async function refreshSituation(root: string, now: number, refreshMin: number, io: SituationIo = liveSituation): Promise<{ outcome: 'ok'; situation: 'fresh' | 'written' }> {
-  const old = (at: number | null) => at === null || now - at >= refreshMin * 60_000;
+  const old = (at: number | null) => situationDue(at, now, refreshMin);
   if (!old(io.writtenAt(root))) return { outcome: 'ok', situation: 'fresh' };
   await io.write(root, new Date(now));
   if (old(io.writtenAt(root))) throw new Error('situation.json is still old after its write');
@@ -58,16 +62,16 @@ export async function refreshSituation(root: string, now: number, refreshMin: nu
 
 interface Context { input?: { vars?: { stateRoot?: string } }; nodeInput: { operation: string; refresh_min?: number } }
 
-export async function runStageMeterNode(context: Context, io?: { observe?: Observe; situation?: Partial<SituationIo> }): Promise<{ outcome: 'ok'; at: string; metrics: number } | { outcome: 'ok'; situation: 'fresh' | 'written' }> {
+export async function runStageMeterNode(context: Context, io?: { observe?: Observe; situation?: Partial<SituationIo> }): Promise<{ outcome: 'ok' | 'due'; at: string; metrics: number } | { outcome: 'ok'; situation: 'fresh' | 'written' }> {
   const root = context.input?.vars?.stateRoot ?? elanousStateRoot();
+  if (context.nodeInput.operation !== 'situation' && context.nodeInput.operation !== 'measure') throw new Error(`Unknown stage meter node ${context.nodeInput.operation}`);
+  const refreshMin = context.nodeInput.refresh_min;
+  if (typeof refreshMin !== 'number' || !Number.isFinite(refreshMin) || refreshMin <= 0) throw new Error('stage meter node requires positive refresh_min');
   if (context.nodeInput.operation === 'situation') {
-    const refreshMin = context.nodeInput.refresh_min;
-    if (typeof refreshMin !== 'number' || !Number.isFinite(refreshMin) || refreshMin <= 0) throw new Error('situation node requires positive refresh_min');
     return refreshSituation(root, Date.now(), refreshMin, { ...liveSituation, ...io?.situation });
   }
-  if (context.nodeInput.operation !== 'measure') throw new Error(`Unknown stage meter node ${context.nodeInput.operation}`);
   const row = await meterOnce(root, Date.now(), io?.observe ? { observe: io.observe } : undefined);
-  return { outcome: 'ok', at: row.at, metrics: Object.keys(row.metrics).length };
+  return { outcome: situationDue((io?.situation?.writtenAt ?? liveSituation.writtenAt)(root), Date.now(), refreshMin) ? 'due' : 'ok', at: row.at, metrics: Object.keys(row.metrics).length };
 }
 
 if (import.meta.main) {

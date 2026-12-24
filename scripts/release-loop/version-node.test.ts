@@ -1183,8 +1183,10 @@ function prepareTrackedCheckoutSnapshotIndex(project: string, indexPath: string,
     if (trackedPaths.has(file) && pathExists) addPaths.push(`:(literal)${file}`);
     else removePaths.push(`:(literal)${file}`);
   }
-  if (removePaths.length) runGit(['rm', '--cached', '--ignore-unmatch', '--', ...removePaths], snapshotEnv);
-  if (addPaths.length) runGit(['add', '-f', '--', ...addPaths], snapshotEnv);
+  // A sandbox may report the entire checkout as changed. Pass NUL-delimited pathspecs
+  // through stdin instead of exceeding the OS argument limit on large snapshots.
+  if (removePaths.length) runGit(['rm', '--cached', '--ignore-unmatch', '--pathspec-from-file=-', '--pathspec-file-nul'], snapshotEnv, `${removePaths.join('\0')}\0`);
+  if (addPaths.length) runGit(['add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], snapshotEnv, `${addPaths.join('\0')}\0`);
   return snapshotEnv;
 }
 
@@ -1384,7 +1386,9 @@ console.error('unsupported fake gh: ' + args.join(' ')); process.exit(2);
       GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z',
       GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z',
     }, 'simulation source fixture\n');
-    runGit(['push', remote, `${snapshotCommit}:refs/heads/census-source`], snapshotEnv);
+    // Seed the local fixture from the checkout's object store without pushing the
+    // synthetic commit or running the host checkout's pre-push policy hook.
+    runGit(['--git-dir', remote, 'fetch', project, `${snapshotCommit}:refs/heads/census-source`], snapshotEnv);
     runGit(['--git-dir', remote, 'update-ref', 'refs/heads/main', snapshotCommit], snapshotEnv);
     const sourceRoot = mkdtempSync(join(tmpdir(), 'dev-bump-source-'));
     const sourceRemote = join(sourceRoot, 'source.git');
@@ -1410,12 +1414,18 @@ console.error('unsupported fake gh: ' + args.join(' ')); process.exit(2);
   const stateRoot = join(fixtureRemote.root, 'state');
   mkdirSync(stateRoot);
   process.env.PATH = `${fakeBin}:${process.env.PATH}`;
+  // The real landing guard also checks the production root under HOME; keep it inside the fixture.
+  process.env.HOME = fixtureRemote.root;
   process.env.ELANOUS_STATE_DIR = stateRoot;
   process.env.ELANOUS_CONFIG_DIR = stateRoot;
+  // The simulated release runs as the authorized operator, not the invoking mission's seat.
+  process.env.ELANOUS_TRACK = 'OP';
   process.env.ELANOUS_GRAPH_CONTEXT = JSON.stringify({ input: { version: '0.2.4' } });
   process.env.DEV_BUMP_FAKE_GH_STATE = statePath;
   process.env.DEV_BUMP_FAKE_GH_CALLS = callsPath;
   process.env.DEV_BUMP_FAKE_GH_REMOTE = remote;
+  // This isolated local simulation has no train runner; the simulated operator is set above.
+  delete process.env.ELANOUS_TRAIN_RUNNER;
   for (const [key, value] of Object.entries(gitEnv)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;

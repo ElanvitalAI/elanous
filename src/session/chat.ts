@@ -13,6 +13,7 @@ import type { LLMToolSpec } from '../llm/tool-spec.js';
 // path is untouched — wiring that in is follow-up work the user can
 // approve separately (lots of UI surface; one bug = broken dashboard).
 
+import { toolFailure } from '../acp/tool-outcome.js';
 import { randomUUID } from 'node:crypto';
 import {
   createSession, appendMessage, loadSession,
@@ -316,7 +317,9 @@ export function truncateForPersist(value: unknown, maxChars: number): string {
  *  role). Args/result truncated. So "어떤 도구 호출했나"가 confabulation 이 아닌
  *  실제 기록으로 남는다. */
 export function buildToolTraceMessage(name: string, args: unknown, result: unknown): SerializedMessage {
-  const resultStr = truncateForPersist(result, 2000);
+  // The schedule card is drawn again from this record, so a long request must stay whole.
+  const resultStr = truncateForPersist(result, name === 'propose_schedule' ? 40_000 : 2000);
+  const failure = toolFailure(result);
   return {
     role: 'tool',
     content: `⚙️ ${name}`,
@@ -324,6 +327,8 @@ export function buildToolTraceMessage(name: string, args: unknown, result: unkno
     toolName: name,
     toolArgs: truncateForPersist(args, 1000),
     toolResult: resultStr,
+    // The stored text can be cut in the middle, so the reading of the whole answer is kept beside it.
+    ...(failure ? { toolFailure: failure } : {}),
     tokenEstimate: estimateTokens(resultStr),
   };
 }
@@ -1148,7 +1153,14 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
       onUsage,
       sessionId: llmOpts?.sessionId ?? opts.sessionId,
     };
-    text = await streamLLM(kept, (delta) => { opts.onDelta?.(delta); }, { ...plainOpts, provider, preferExplicitProvider: true });
+    let written = '';
+    try {
+      text = await streamLLM(kept, (delta, full) => { written = full; opts.onDelta?.(delta); }, { ...plainOpts, provider, preferExplicitProvider: true });
+    } catch (error) {
+      // The person stopped the answer: what was written stays in the chat, with the interrupted mark below.
+      if (!opts.signal?.aborted) throw error;
+      text = written;
+    }
   }
   // OPENROUTER-CLAUDE(CEO 11-17 · P0) — 공급자 실패·빈 응답을 «완료»로 넘기지 않는다(화면 ✗ ⊕ turn.* 사건).
   //   🩸 골 루프 갈래는 auth_rejected 를 turnFailed 로만 접어 1초 빈 «Turn done» 을 냈다.

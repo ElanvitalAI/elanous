@@ -53,6 +53,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(page.parts.brains!.at, null); assert.match(page.parts.brains!.why!, /ENOENT/);
       assert.equal(page.seats, null);
       assert.equal(page.parts.fleet!.late, false);
+      // saved work HQ cannot read is one line on the page, and the line leaves by itself when a read works
+      const copies = (host: object) => put('loop-agents/fleet-conductor/checkpoints.json', { goals: { 'LAND-REPAIR-501-a1': { at: at(-5), head: 'cccc' } }, hosts: { 'big-1': host } });
+      const said = () => { const p = readRunTable(universeRoot, new Date(T0)); return [p.parts.saved!.why ?? null, p.runs.find(r => r.goal === 'LAND-REPAIR-501-a1')!.head]; };
+      copies({ pulledAt: at(-1), ok: false, failed: 4, since: at(-9), stuck: true, why: 'fetch: timed out' });
+      assert.deepEqual(said(), [`the work saved on big-1 was not read 4 times in a row since ${at(-9)}: fetch: timed out`, 'cccc']);
+      copies({ pulledAt: at(0), ok: true, refs: 1 });
+      assert.deepEqual(said(), [null, 'cccc']);
       recorder.event('run-table.page', { runs: page.runs.length, parts: Object.keys(page.parts) });
       return { ok: true };
     } catch (e) { return { ok: false, reason: 'the page of runs is not whole', diff: String(e).replace(/\s+/g, ' ') }; }

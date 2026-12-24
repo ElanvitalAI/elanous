@@ -1,8 +1,9 @@
 // GOAL-SPOT-GATE-MIRROR-PUSH-PROOF — the contract scene for SPOT-GATE-MIRROR-PUSH.
 // The judge looks up supervisors/GOAL-SPOT-GATE-MIRROR-PUSH-PROOF. The proof is the same real path as the
 // ops scene (real gate_mirror probe, real readiness admission, real git push), registered under this id.
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readinessContractPath } from '../../../kit/host-readiness/contract.js';
 import { gateMirrorScene } from '../ops/spot-gate-mirror-push.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
@@ -16,7 +17,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const r = await gateMirrorScene(mkdtempSync(join(ctx.universeRoot, 'gate-mirror-proof-')));
       ctx.recorder.event('gate.mirror.proof', r);
       const [none, empty, seeded] = r.hosts;
+      const gateMirrorLine = readFileSync(readinessContractPath(), 'utf8').split('\n').find(line => line.trimStart().startsWith('gate_mirror:')) ?? '';
       const want: [string, boolean][] = [
+        [`gate_mirror exposes the seeding remedy: ${gateMirrorLine}`, gateMirrorLine.includes('Seed the mirror') && gateMirrorLine.includes('rc=128')],
         [`B-SHARD requires gate_mirror: ${r.bundleShard.join(',')}`, r.bundleShard.includes('gate_mirror')],
         [`B-PREGATE requires gate_mirror: ${r.bundleGate.join(',')}`, r.bundleGate.includes('gate_mirror')],
         [`no mirror: probe fails and every gate lane is held: ${none!.probe}`, none!.probe === false && GATE_LANES.every(l => !!none!.lanes[l]?.includes('gate_mirror'))],
@@ -26,6 +29,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         [`seeded host: probe ok · push rc 0 · admitted: ${seeded!.probe} ${seeded!.push}`, seeded!.probe === true && seeded!.push === 0 && GATE_LANES.every(l => seeded!.lanes[l] === null)],
         [`hand-only host without a mirror stays in hand-placement: ${none!.lanes['hand-placement']}`, none!.lanes['hand-placement'] === null],
         [`gate/shard jobs only to the seeded host: ${JSON.stringify(r.dispatched)}`, GATE_LANES.every(l => JSON.stringify(r.dispatched[l]) === '["sim-seeded"]')],
+        [`desk assignments only to the seeded host: ${JSON.stringify(r.deskAssignments)}`, JSON.stringify(r.deskAssignments) === '["sim-seeded"]'],
+        [`shard execution only on the seeded host: ${JSON.stringify(r.shardHosts)}`, JSON.stringify(r.shardHosts) === '["sim-seeded"]'],
         [`mutant without gate_mirror admits the mirror-less host to tsc: ${r.mutantTsc}`, r.mutantTsc === null],
       ];
       const bad = want.filter(([, ok]) => !ok).map(([m]) => m);

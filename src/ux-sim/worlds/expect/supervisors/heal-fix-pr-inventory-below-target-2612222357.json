@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-PR-INVENTORY-BELOW-TARGET-2612222357": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "WATCH retains the inventory warning and wakes the landing graph; a failed host is held temporarily while another host places work."
+    }
+  }
+}

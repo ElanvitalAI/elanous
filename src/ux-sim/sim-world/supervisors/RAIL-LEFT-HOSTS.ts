@@ -145,7 +145,7 @@ async function verifyPartialRail(
   const first = await s.run(failingHosts);
   const missingSteps = HQ_LATER_STEPS.filter(step => !first.path.includes(step));
   if (missingSteps.length) {
-    return { ok: false, diff: `${label}: HQ later steps skipped: ${missingSteps.join(',')} (path=${first.path.join('->')})` };
+    return { ok: false, diff: `${label}: expected all HQ later steps ${HQ_LATER_STEPS.join(',')}, observed path=${first.path.join('->')} (missing=${missingSteps.join(',')})` };
   }
   const canaries = s.canaries();
   if (canaries.length !== 1 || canaries[0] !== s.sha) {
@@ -171,7 +171,7 @@ async function verifyPartialRail(
   const second = await s.run([]);
   const missedOnRetry = failingHosts.filter(h => !s.calls.includes(h));
   if (missedOnRetry.length || second.status !== 'done' || !second.path.includes('done-mark')) {
-    return { ok: false, diff: `${label}: next install did not finish left hosts: missed=${missedOnRetry.join(',')} status=${second.status} path=${second.path.join('->')}` };
+    return { ok: false, diff: `${label}: expected retry hosts ${failingHosts.join(',')} with status=done and done-mark, observed missed=${missedOnRetry.join(',')} status=${second.status} path=${second.path.join('->')}` };
   }
   const entryAfterSecond = s.lastLedgerEntry();
   if (!entryAfterSecond || entryAfterSecond.rc !== 0) {
@@ -188,14 +188,16 @@ async function verifyPartialRail(
 }
 
 async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+  // A scene-only seam lets the reporting contract inject case failures through this entry point.
+  const verify = (ctx as SimWorldScenarioContext & { verifyPartialRail?: typeof verifyPartialRail }).verifyPartialRail ?? verifyPartialRail;
   // C1: 1 disconnected server in a multi-host install — HQ later steps all run and left host stays in ledger.
-  const c1 = await verifyPartialRail(ctx, 'c1', [`hq-${ctx.seed}`, 'left-1', 'ok-1', 'ok-2'], ['left-1']);
-  if (!c1.ok) return simWorldFailure(c1.diff);
+  const c1 = await verify(ctx, 'c1', [`hq-${ctx.seed}`, 'left-1', 'ok-1', 'ok-2'], ['left-1']);
 
   // E1: 3 unresponsive servers out of 10 total — HQ canary and els-restart run without stopping, and left hosts stay in ledger for the next install.
   const e1Hosts = [`hq-${ctx.seed}`, 'ok-1', 'ok-2', 'ok-3', 'ok-4', 'ok-5', 'ok-6', 'left-1', 'left-2', 'left-3'];
-  const e1 = await verifyPartialRail(ctx, 'e1', e1Hosts, ['left-1', 'left-2', 'left-3']);
-  if (!e1.ok) return simWorldFailure(e1.diff);
+  const e1 = await verify(ctx, 'e1', e1Hosts, ['left-1', 'left-2', 'left-3']);
+  const failures = [c1, e1].flatMap(result => result.ok ? [] : [result.diff.replace(/[\r\n]+/g, ' ')]);
+  if (failures.length) return simWorldFailure(failures.join(' | '));
 
   return { ok: true };
 }

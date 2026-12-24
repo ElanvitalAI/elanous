@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/UNDO-SEAL-KEEPS-EVERY-PART": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Partial seals retain every part until a complete red replacement."
+    }
+  }
+}

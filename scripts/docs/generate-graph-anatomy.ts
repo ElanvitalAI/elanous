@@ -28,6 +28,7 @@ import {
 } from '../../src/self-implement/graph-yaml.js';
 import { flattenGraphTemplate } from '../../src/self-implement/graph-unit-resolver.js';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { isWeave } from '../../src/graph-v2/graph-document.js';
 
 /** drafts/ · overlays/ 는 스캔에서 뺀다(실측 10-05). 그 이름인 디렉터리와 그 아래는 안 읽는다. */
 const EXCLUDED_DIR_NAMES = new Set(['drafts', 'overlays']);
@@ -86,9 +87,10 @@ function edgeLinesOf(template: GraphTemplateSpec): string[] {
  */
 function isRunnerDir(abs: string): boolean { return existsSync(join(abs, 'recipes.yaml')); }
 
-function parseLikeRunner(source: string, label: string): ReturnType<typeof parseGraphTemplateYaml> {
+function parseLikeRunner(source: string, label: string, file: string): ReturnType<typeof parseGraphTemplateYaml> {
   let raw: unknown;
   try { raw = parseYaml(source); } catch { return parseGraphTemplateYaml(source, label); }
+  if (isWeave(raw)) return parseGraphTemplateYaml(source, label, file);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return parseGraphTemplateYaml(source, label);
   const document = raw as Record<string, unknown>;
   if (Array.isArray(document.nodes)) {
@@ -114,7 +116,7 @@ function loadDir(abs: string): GraphLoadResult {
       let source: string;
       try { source = readFileSync(join(abs, file), 'utf8'); }
       catch (error) { errors.push({ path: file, message: `읽기 실패: ${String(error)}` }); continue; }
-      const parsed = parseGraphTemplateYaml(source, file);
+      const parsed = parseGraphTemplateYaml(source, file, join(abs, file));
       if (!parsed.template || parsed.errors.length) continue;
       try { templates[parsed.template.graphId] = flattenGraphTemplate(parsed.template, join(abs, file)); }
       catch (error) { errors.push({ path: file, message: `unit 펼침 실패: ${error instanceof Error ? error.message : String(error)}` }); }
@@ -131,7 +133,7 @@ function loadDir(abs: string): GraphLoadResult {
     let source: string;
     try { source = readFileSync(join(abs, file), 'utf8'); }
     catch (error) { errors.push({ path: file, message: `읽기 실패: ${String(error)}` }); continue; }
-    const result = parseLikeRunner(source, file);
+    const result = parseLikeRunner(source, file, join(abs, file));
     errors.push(...result.errors);
     warnings.push(...result.warnings);
     if (!result.template) continue;
@@ -191,7 +193,7 @@ function graphIdPaths(graphsRoot: string, dir: string): ReadonlyMap<string, stri
     let source: string;
     try { source = readFileSync(join(abs, name), 'utf8'); }
     catch { continue; }
-    const parsed = isRunnerDir(abs) ? parseLikeRunner(source, name) : parseGraphTemplateYaml(source, name);
+    const parsed = isRunnerDir(abs) ? parseLikeRunner(source, name, join(abs, name)) : parseGraphTemplateYaml(source, name, join(abs, name));
     if (!parsed.template) continue;
     const rel = `${prefix}${name}`;
     const prev = paths.get(parsed.template.graphId);

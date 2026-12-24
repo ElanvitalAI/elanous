@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-ELANOUS-INSTALLER-STUDIO-MCP-BUNDLE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-ELANOUS-INSTALLER-STUDIO-MCP-BUNDLE-PROOF.ts }

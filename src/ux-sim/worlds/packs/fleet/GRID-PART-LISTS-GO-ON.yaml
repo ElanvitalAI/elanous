@@ -1,0 +1,4 @@
+schema: 1
+world: fleet
+scenarios:
+  - { id: GRID-PART-LISTS-GO-ON, module: src/ux-sim/sim-world/green-grid/GRID-PART-LISTS-GO-ON.ts }

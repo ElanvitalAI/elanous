@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-501107": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-501107",
+      "reason": "The hourly health proof runs and is discoverable on an isolated hand board; the exact mail is deduplicated and E4 resumes on a changed head or supplied scene."
+    }
+  }
+}

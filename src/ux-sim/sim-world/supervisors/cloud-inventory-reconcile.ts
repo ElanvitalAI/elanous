@@ -41,6 +41,13 @@ async function runCloudInventoryReconcile(ctx: SimWorldScenarioContext): Promise
   const clean = await reconcileCloudInventory({ ...base, now: t1, census: async () => cleanCensus,
     previous: { deadlines: [], costReportAt: t0.toISOString() } });
   const legacyClean = await reconcileClouds({ schema, facts, recentlyProposed: () => false, now: t1, census: async () => cleanCensus });
+  // A new machine is entered while the clouds are asked: their answer does not know it. The next round does, and one that is really gone is found then.
+  const born = `spot-aws-new-s${ctx.seed}`; mine.add(born);
+  const during = await reconcileClouds({ schema, facts, recentlyProposed: () => false, now: t1, census: async () => {
+    writeHost({ op: 'add', host: born, addTags: ['cloud:aws'], by: 'GUARDIAN', reason: 'simulation' }, { ledgerPath: ledger, now: t0, schema });
+    return cleanCensus;
+  } });
+  const later = await reconcileClouds({ schema, facts, recentlyProposed: () => false, now: t1, census: async () => cleanCensus });
   resetResourceFactsCache();
 
   const observed = {
@@ -54,6 +61,7 @@ async function runCloudInventoryReconcile(ctx: SimWorldScenarioContext): Promise
     second: { deadlines: second.deadlines.map(d => ({ host: d.host, detectedAt: d.detectedAt, overdue: d.overdue })), cost: second.costReport !== null },
     clean: { status: clean.status, incidents: clean.incidents.length, deadlines: clean.deadlines.length, cost: clean.costReport !== null,
       sameAsMain: JSON.stringify(clean.report) === JSON.stringify(legacyClean) },
+    born: [during, later].map(r => r.drift.map(d => `${d.kind}:${d.host}`)),
   };
   ctx.recorder.event('cloud-inventory-reconcile', observed);
   const expected = {
@@ -78,6 +86,7 @@ async function runCloudInventoryReconcile(ctx: SimWorldScenarioContext): Promise
     },
     second: { deadlines: [{ host: stray, detectedAt: '2026-12-11T01:00:00.000Z', overdue: true }], cost: false },
     clean: { status: 'clean', incidents: 0, deadlines: 0, cost: false, sameAsMain: true },
+    born: [[], [`registry-missing:${born}`]],
   };
   const ok = JSON.stringify(observed) === JSON.stringify(expected);
   return ok ? { ok: true } : { ok: false, diff: `expected ${JSON.stringify(expected)}, got ${JSON.stringify(observed)}` };

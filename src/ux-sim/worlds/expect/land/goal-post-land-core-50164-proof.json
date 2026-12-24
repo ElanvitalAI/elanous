@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-50164-PROOF": {
+      "expect": "green",
+      "reason": "Real fed KPI reports capsule output and preserves unavailable evidence.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
 import { createSecretPrompt } from '../onboarding/secret-prompt.js';
 import { registerSecretCommands, runProcess, syncEncryptedBundleOverSsh } from './secret-cli.js';
+import { registerSecretSiteCommand } from './secret-site-cli.js';
 import { createEmptySecretCliMock } from './secret-cli.test-helpers.js';
 import { decryptSecretBundle, encryptSecretBundle } from '../nexus/config/secrets/transfer.js';
 import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
@@ -512,5 +513,52 @@ test('secret move seals static typed slots and imports them into an empty isolat
     else resetElanousConfigDir();
     useBackend(previousBackend);
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+
+test('site save accepts only bounded piped JSON and never exposes input in errors', async () => {
+  async function run(text: string, options: { tty?: boolean; check?: boolean; fail?: boolean } = {}) {
+    const program = new Command().exitOverride();
+    const lines: string[] = [], errors: string[] = [];
+    const entries: Record<string, string>[] = [];
+    let code = -1;
+    registerSecretSiteCommand(program.command('secret'), {
+      initializeBackend: () => {}, isStdinTTY: () => !!options.tty,
+      readInput: async () => text,
+      getSecret: async () => 'existing-synthetic-user',
+      importSecrets: async values => {
+        if (options.fail) throw new Error(text);
+        entries.push(values);
+        return { imported: true, conflicts: [], changedSinceConfirmation: false };
+      },
+      output: { log: line => lines.push(line), error: line => errors.push(line) },
+      setExitCode: value => { code = value; },
+    });
+    await program.parseAsync(['node', 'elanous', 'secret', 'site', 'sample.invalid', '--save-stdin', ...(options.check ? ['--check'] : [])]);
+    return { lines, errors, entries, code };
+  }
+  const payload = JSON.stringify({ username: 'synthetic-user', password: 'synthetic-password' });
+  const valid = await run(payload);
+  expect(valid.lines).toEqual(['{"saved":true}']);
+  expect(valid.entries).toEqual([{ 'site:sample.invalid:username': 'synthetic-user', 'site:sample.invalid:password': 'synthetic-password' }]);
+  expect(valid.code).toBe(0);
+  const emptyUsername = await run(JSON.stringify({ username: '', password: 'synthetic-password' }));
+  expect(emptyUsername.lines).toEqual(['{"saved":true}']);
+  expect(emptyUsername.entries).toEqual([{ 'site:sample.invalid:username': '', 'site:sample.invalid:password': 'synthetic-password' }]);
+  const passwordOnly = await run(JSON.stringify({ password: 'synthetic-password' }));
+  expect(passwordOnly.lines).toEqual(['{"saved":true}']);
+  expect(passwordOnly.entries).toEqual([{ 'site:sample.invalid:password': 'synthetic-password' }]);
+  for (const [input, opts] of [[payload, { tty: true }], [payload, { check: true }], [payload, { fail: true }],
+    [JSON.stringify({ password: '' }), {}], [JSON.stringify({ password: 'x', extra: 'x' }), {}],
+    [JSON.stringify({ username: 1, password: 'x' }), {}], [JSON.stringify(['x']), {}],
+    [JSON.stringify({ password: 'x'.repeat(65536) }), {}], ['not-json', {}]] as const) {
+    const result = await run(input, opts);
+    expect(result.code).toBe(1);
+    expect(result.lines).toEqual([]);
+    expect(result.entries).toEqual([]);
+    expect(result.errors).toEqual(['secret site failed']);
+    expect(JSON.stringify(result.errors)).not.toContain('synthetic-user');
+    expect(JSON.stringify(result.errors)).not.toContain('synthetic-password');
   }
 });

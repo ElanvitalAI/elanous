@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { buildRuntimeOverlayState, evaluateOverlayCondition, l1OverlayStateInput, parseOverlayCondition } from './graph-overlay-condition.js';
+import { evaluateOverlayCondition as evaluateExtractedCondition } from './graph-condition-eval.js';
 import { enableLandingFreeze, disableLandingFreeze, readLandingFreeze } from '../release-loop/landing-freeze.js';
 import { resolveRunContract } from './graph-run-contract.js';
 import { routeGate } from './graph-authority.js';
@@ -18,6 +19,12 @@ import { projectRunLedgerSteps } from './run-step-projection.js';
 import { GRAPH_SPECS, GRAPH_TEMPLATES } from './graph-templates.js';
 import type { GraphOverlaySpec } from './graph-overlay-yaml.js';
 import { RUN_STOP_CLASSES } from './run-stop.js';
+
+test('extracted evaluator preserves the public overlay outcomes', () => {
+  for (const [condition, state] of [['attempts >= 2', { attempts: 3 }], ['attempts >= 2', {}], ['attempts >= 2;', { attempts: 3 }]] as const) { // 출처: #53437 same sample as the public evaluator below, not a limit
+    expect(evaluateExtractedCondition(condition, state)).toEqual(evaluateOverlayCondition(condition, state));
+  }
+});
 
 describe('RFC §5 4단계 — applies_when 을 «코드»가 판정한다', () => {
   test('수 비교 — 참·거짓이 갈린다', () => {

@@ -50,6 +50,7 @@ export function browserCursor(cdp: Cdp, active = () => true) {
           globalThis.elanousCursorTop = id;
           globalThis.removeElanousCursor?.();
           const host = document.createElement('div');
+          (globalThis.elanousCursorHosts ??= new WeakSet()).add(host);
           host.style.cssText = 'all: initial !important; position: fixed !important; inset: 0 !important; pointer-events: none !important; z-index: ${policy.layer} !important';
           host.setAttribute('aria-hidden', 'true');
           const root = host.attachShadow({ mode: 'closed' });

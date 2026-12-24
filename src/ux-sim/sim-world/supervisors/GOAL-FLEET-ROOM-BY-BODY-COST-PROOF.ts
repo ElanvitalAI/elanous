@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { appendAct } from '../../../kit/res-organs/world-rows-live.js';
 import { healMeasurements } from '../../../kit/host-readiness/capability.js';
 import { deskJobsKept, fleetRoomReader, type RunningBody } from '../../../kit/gate-desk/placement.js';
-import { fleetStageRoom } from '../../../kit/stage-slots/live.js';
+import { bodiesOf, fleetStageRoom } from '../../../kit/stage-slots/live.js';
 import type { HostFact } from '../../../kit/resource-facts/types.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -16,7 +16,7 @@ export function bodyCostScene(root: string, edge: Edge) {
     'root_disk', 'root_scratch', 'repo_fresh', 'relay_status', 'brain_login', 'pty_spawn', 'unheld', 'tailnet_name', ...disk ? [] : ['data_disk']];
   const readiness = { verdict: 'ready' as const, at, failed: [], repoLagH: 0, passed };
   const f: HostFact = { host: 'worker-a', roles: ['hand'], paid: true, paidApproved: true, hq: false, health: 'healthy', priority: 0, ncpu: 32, load1: edge === 'missions-running' ? 14 : edge === 'msb1-17-46' ? 24.76 : 2,
-    loadAt: at, memAvailGb: edge === 'little-ram' ? 21 : edge === 'msb1-17-46' ? 327 : 60, diskFreeMb: edge === 'root-disk-unknown' ? null : (edge === 'root-disk-low' ? 23 : 105) * 1024, note: null, source: 'ledger', readiness,   // not-policy: scene facts
+    loadAt: at, memAvailGb: edge === 'little-ram' ? 21 : edge === 'msb1-17-46' ? 327 : 60, diskFreeMb: edge === 'root-disk-unknown' ? null : (edge === 'root-disk-low' ? 33 : 105) * 1024, note: null, source: 'ledger', readiness,   // not-policy: scene facts
     capability: healMeasurements(readiness, null), ...disk ? { tags: ['role:hand', 'billing:on-demand'] } : { preemptible: true } };
   const room = fleetRoomReader(now, root, { facts: [f], evidence: [f], slots: null }, { event() {} }, true);
   const ask = (body: 'subagent' | 'child-harness' | 'codex-mission', running: readonly RunningBody[]) => room(f.host, running.length, body, running);
@@ -47,8 +47,13 @@ export function bodyCostScene(root: string, edge: Edge) {
     const alone = fleetStageRoom([f], now, new Map(), 0);
     assert.ok(alone > 0);
     assert.equal(fleetStageRoom([f, closed], now, new Map([[closed.host, eight]]), eight.length) - eight.length, alone);
-    const twoGoals = [{ body: 'child-harness' as const, at: hourAgo }];
-    assert.equal(fleetStageRoom([f], now, new Map([[f.host, twoGoals]]), 4) - 4, fleetStageRoom([f], now, new Map([[f.host, twoGoals]]), 1) - 1, 'one batch of four goals takes one place, not four');   // not-policy: scene count
+    const open: HostFact = { ...f, diskFreeMb: 200 * 1024 };   // not-policy: scene facts (disk above subagent RAM limit)
+    const openRoom = fleetRoomReader(now, root, { facts: [open], evidence: [open], slots: null }, { event() {} }, true);
+    const oneBody = [{ body: 'child-harness' as const, at: hourAgo }];
+    assert.equal(fleetStageRoom([open], now, new Map([[open.host, oneBody]]), 4) - 4, fleetStageRoom([open], now, new Map([[open.host, oneBody]]), 1) - 1, 'one batch of four goals takes one place, not four');   // not-policy: scene count
+    assert.equal(fleetStageRoom([open], now, new Map([[open.host, oneBody]]), 4) - 4, openRoom(open.host, 4, 'subagent', oneBody).left, 'admission leaves the same room when four goals share one body');   // not-policy: scene count
+    const fourGoals = bodiesOf({ goals: ['g1', 'g2', 'g3', 'g4'], resourceBody: 'child-harness', at: hourAgo });
+    assert.equal(fleetStageRoom([open], now, new Map([[open.host, fourGoals]]), 4) - 4, openRoom(open.host, fourGoals.length, 'subagent', fourGoals).left, 'the stage cap and admission leave the same room for a multi-goal batch');   // not-policy: scene count
   }
   if (edge === 'little-ram') {   // 17:43: an idle 18-core server with 21 GiB free read «batch cap» although nothing ran on it
     const none = ask('codex-mission', []);
@@ -82,11 +87,11 @@ export function bodyCostScene(root: string, edge: Edge) {
     const light = ask('subagent', []), child = ask('child-harness', []);
     if (edge === 'root-disk') {
       assert.ok(light.left > 0 && child.left > 0, `a fixed server works from its root disk: ${JSON.stringify([light, child])}`);
-      assert.ok(light.left <= 17, 'the free root disk bounds how many: (105 - 20) / 5');   // not-policy: scene facts
+      assert.ok(light.left <= 15, 'the free root disk bounds how many: (105 - 30) / 5');   // not-policy: scene facts
       assert.ok(fleetStageRoom([f], now, new Map(), 0) > 0, 'the stage cap opens for a server that takes child harnesses and no mission');
     } else {
       assert.deepEqual([light.left, child.left], [0, 0], 'a root disk near its floor, or one nobody measured, takes nothing');
-      assert.match(light.detail ?? '', edge === 'root-disk-low' ? /^23 GiB disk free/ : /^unknown GiB disk free/);
+      assert.match(light.detail ?? '', edge === 'root-disk-low' ? /^33 GiB disk free/ : /^unknown GiB disk free/);
     }
   }
 }

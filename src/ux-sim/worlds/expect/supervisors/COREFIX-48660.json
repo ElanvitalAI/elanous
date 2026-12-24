@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48660": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The original ops scene and module remain available alongside the supervisors entry."
+    }
+  }
+}

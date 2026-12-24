@@ -6,6 +6,7 @@
 // the companion hub and the CLI share them. Card state = the last line for that card id (append-only, fold on read).
 
 import type { CursorStatus } from '../browser-shared/browser-agent-cursor.js';
+import { browserApprovalWords } from '../browser-shared/browser-approval-words.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
@@ -19,6 +20,7 @@ export const BROWSER_RUN_COMPLETE = 'run-complete';
 
 export interface BrainPick { id: string; model: string; why: string }
 export interface StepReceipt {
+  approvalLocale?: string;
   id: string;
   run: string;
   actorId?: string;
@@ -71,6 +73,9 @@ export interface StepCard {
   ctx: PageContext;
   status: CardStatus;
   manualBrowserAction?: true;
+  /** The existing chat permission door alone may authorize its in-memory continuation. */
+  chatBrowserAction?: true;
+  approvalLocale?: string;
   browserTarget?: 'person-browser';
   answeredVia?: string;
   answeredAt?: string;
@@ -188,10 +193,10 @@ export class StepLedger {
 
   /* ── step decision cards ── */
 
-  raiseCard(c: Omit<StepCard, 'id' | 'createdAt' | 'expiresAt' | 'status'>): StepCard {
+  raiseCard(c: Omit<StepCard, 'id' | 'createdAt' | 'expiresAt' | 'status'>, ttlMs = this.policy.consent.cardTtlMs): StepCard {
     const now = this.now();
     mkdirSync(this.dir, { recursive: true });
-    const card: StepCard = { ...c, id: newId('c', now), createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + this.policy.consent.cardTtlMs).toISOString(), status: 'pending' };
+    const card: StepCard = { ...c, id: newId('c', now), createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + ttlMs).toISOString(), status: 'pending' };
     appendFileSync(this.path(this.policy.receipts.cards), `${JSON.stringify(card)}\n`);
     return card;
   }
@@ -294,6 +299,11 @@ export function promotedGraphYaml(steps: readonly StepReceipt[], kind: PromoteKi
 
 /** The card as text + buttons (product text — English). Telegram/Discord/web push render this shape; the data is `bstep:<id>:<answer>`. */
 export function stepCardView(card: StepCard): StepCardView {
+  if (card.chatBrowserAction) {
+    const text = card.status === 'pending' ? 'The approval card is in this chat.' : card.status === 'approved' ? 'Approved in the chat'
+      : card.status === 'declined' ? 'Declined in the chat' : 'Approval expired';
+    return { text: `${browserApprovalWords(text, card.approvalLocale)}\n${card.detail}\n${card.url}`, buttons: [] };
+  }
   const lines = [
     card.question,
     card.detail,

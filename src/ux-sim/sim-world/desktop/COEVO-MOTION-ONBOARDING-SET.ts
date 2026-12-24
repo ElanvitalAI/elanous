@@ -68,7 +68,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(proof.shots.filter((s: { status: string }) => s.status === 'needs-human').length, topic === 'install' ? 1 : 0);
       ctx.recorder.event('onboarding.private', { runId, topic, qc: proof.qc });
     }
-    const repair = JSON.parse(readFileSync(join(storeDir, 'recipe-repairs.jsonl'), 'utf8').trim());
+    const repairs = readFileSync(join(storeDir, 'recipe-repairs.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(repairs.length, 2);
+    assert.equal(repairs[0].source, 'replay');
+    assert.equal(repairs[0].scenario, runId);
+    const repair = repairs[1];
+    assert.equal(repair.scenario, 'signup');
     assert.equal(repair.runId, runId);
     assert.equal(repair.recipeId, store.load(recipeKey('signup', app))!.id);
     assert.equal(repair.step, 2);

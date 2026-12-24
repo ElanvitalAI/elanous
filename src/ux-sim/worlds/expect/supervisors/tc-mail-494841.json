@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-494841": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-494841 partial intake proof",
+      "reason": "Synthetic intake retains the request and deduplicates after an acknowledgement failure; this does not establish repair, throughput or a final reply."
+    }
+  }
+}

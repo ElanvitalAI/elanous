@@ -106,7 +106,7 @@ test('RELEASE-RUN-LAUNCH-SEAT-GUARD keeps read-only preflight diagnostics for no
 
 test('RELEASE-RUN-LAUNCH-SEAT-GUARD lets countdown report diagnostics and blocks only run-input for non-owner seats', () => isolated(async (root) => {
   addItem('0.2.18', { id: 'A1', title: 'cell A1', owner: 'TC' });
-  setItem('0.2.18', 'A1', { status: 'green' }, 'TC');
+  setItem('0.2.18', 'A1', { status: 'green' }, 'OP');
   fakeRun(join(root, 'graph-runs', 'release-loop'), 'r1', '0.2.17', '2026-10-06T09:00:00.000Z', 600);
   let inputChecked = false;
   const result = await runReleaseCountdown('0.2.18', deps(root, {
@@ -350,7 +350,7 @@ test('RELEASE-PREFLIGHT-CATCH-FOUR: each missing/corrupt cutoff prerequisite blo
 
 test('RELEASE-PREFLIGHT-CATCH-FOUR: countdown assigns all four findings to T−60', () => isolated(async (root) => {
   addItem('0.2.18', { id: 'A1', title: 'cell A1', owner: 'TC' });
-  setItem('0.2.18', 'A1', { status: 'green' }, 'TC');
+  setItem('0.2.18', 'A1', { status: 'green' }, 'OP');
   const result = await runReleaseCountdown('0.2.18', deps(root, {
     manifest: () => ({ cutoff: { sha: 'b'.repeat(40) }, fragments: { byPr: 1, byNextMd: 1, unlinked: 0, unknown: 0 }, escalate: [] }),
     gateSlot: () => ({ dispatcherPaused: true, podTargetFrom: 6, podTargetTo: 2 }),
@@ -415,7 +415,7 @@ test('default path: the stored schedule and cutChecklistGate at the cut decide �
   setSchedule('0.2.18', { cutAt: '2026-10-07T06:00:00+09:00', landBy: '2026-10-07T05:30:00+09:00' }, 'test');
   addItem('0.2.18', { id: 'P0CELL', title: 'p0 yellow', owner: 'TC', priority: 'P0' });
   addItem('0.2.18', { id: 'DONE1', title: 'done', owner: 'TC' });
-  setItem('0.2.18', 'DONE1', { status: 'green' }, 'TC');
+  setItem('0.2.18', 'DONE1', { status: 'green' }, 'OP');
   const cut = new Date('2026-10-06T21:00:00.000Z');
   expect(cutChecklistGate('0.2.18', '2026-10-06T20:30:00.000Z', cut).blocked).toContain('P0CELL');
   const { schedule: _schedule, ...rest } = deps(root);
@@ -430,7 +430,7 @@ test('default path: the stored schedule and cutChecklistGate at the cut decide �
 
 test('a blocking (P0) POSTPUB-VERIFY cell left in the release is ⛔ with a move suggestion, and nothing is written', () => isolated(async (root) => {
   addItem('0.2.18', { id: 'A1', title: 'landed feature', owner: 'TC' });
-  setItem('0.2.18', 'A1', { status: 'green' }, 'TC');
+  setItem('0.2.18', 'A1', { status: 'green' }, 'OP');
   addItem('0.2.18', { id: 'POSTPUB-VERIFY', title: '발행 뒤 1시간 실측', owner: 'OP', priority: 'P0' });
   const before = JSON.stringify(listChecklist('0.2.18'));
   const result = await releasePreflight('0.2.18', deps(root));
@@ -449,7 +449,7 @@ test('post-publish cells that do not block (move · green · done) still warn wi
   addItem('0.2.18', { id: 'POSTPUB-KIND', title: 'kind', owner: 'TC' });
   setItem('0.2.18', 'POSTPUB-KIND', { disposition: 'move' }, 'TC');
   addItem('0.2.18', { id: 'POSTPUB-GREEN', title: 'g', owner: 'TC' });
-  setItem('0.2.18', 'POSTPUB-GREEN', { status: 'green' }, 'TC');
+  setItem('0.2.18', 'POSTPUB-GREEN', { status: 'green' }, 'OP');
   addItem('0.2.18', { id: 'POSTPUB-DONE', title: 'd', owner: 'TC' });
   setItem('0.2.18', 'POSTPUB-DONE', { status: 'done' }, 'TC');
   const result = await releasePreflight('0.2.18', deps(root));
@@ -462,7 +462,7 @@ test('post-publish cells that do not block (move · green · done) still warn wi
 }));
 
 test('an all-green checklist with measured headroom is ok', () => isolated(async (root) => {
-  for (const id of ['A1', 'A2']) { addItem('0.2.18', { id, title: `cell ${id}`, owner: 'TC' }); setItem('0.2.18', id, { status: 'green' }, 'TC'); }
+  for (const id of ['A1', 'A2']) { addItem('0.2.18', { id, title: `cell ${id}`, owner: 'TC' }); setItem('0.2.18', id, { status: 'green' }, 'OP'); }
   const runs = join(root, 'graph-runs', 'release-loop');
   fakeRun(runs, 'r1', '0.2.17', '2026-10-06T09:00:00.000Z', 3600);
   // Measured from the `gate` node (start → next node start), not from `checklist-gate`.
@@ -552,7 +552,7 @@ test('real CLI: without release.loop.gatePodPool, preflight surfaces the actual 
     const cli = (...args: string[]) => simCli(['--config-dir', root, 'release', ...args], { allowPaths: [['release', 'preflight'], ['release', 'run']], cwd: repo, env });
     const dry = await cli('run', '--version', '0.2.18', '--dry-run', '--json');
     const dryError = (JSON.parse(dry.stdout.trim().split('\n').at(-1)!) as { error: string }).error;
-    expect(dryError).toContain('release.loop.gatePodPool is required');
+    expect(dryError).toContain('release.loop.gatePodPool or --gate-pod-pool is required by release ops policy');
     const run = await cli('preflight', '--version', '0.2.18', '--json');
     expect(run.exitCode).toBe(1);
     const result = JSON.parse(run.stdout.trim().split('\n').at(-1)!) as { findings: Array<{ check: string; level: string; message: string }> };
@@ -692,7 +692,7 @@ const SLOT_OK = { dispatcherPaused: true, podTargetFrom: 6, podTargetTo: 2 };
 
 test('RELEASE-COUNTDOWN-SEQUENCE: T−120→T0 단계를 녹색 한 화면으로 내보내고 전부 녹색이면 통과', () => isolated(async (root) => {
   addItem('0.2.18', { id: 'A1', title: 'cell A1', owner: 'TC' });
-  setItem('0.2.18', 'A1', { status: 'green' }, 'TC');
+  setItem('0.2.18', 'A1', { status: 'green' }, 'OP');
   const runs = join(root, 'graph-runs', 'release-loop');
   fakeRun(runs, 'r1', '0.2.17', '2026-10-06T09:00:00.000Z', 600);
   const ledger = join(root, 'release', 'nonconformance.jsonl');

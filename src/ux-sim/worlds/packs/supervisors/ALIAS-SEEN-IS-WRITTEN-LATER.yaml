@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ALIAS-SEEN-IS-WRITTEN-LATER, module: src/ux-sim/sim-world/supervisors/ALIAS-SEEN-IS-WRITTEN-LATER.ts }

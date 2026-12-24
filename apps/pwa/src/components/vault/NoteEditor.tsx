@@ -6,6 +6,7 @@
 // (/v1/vault/file·409 mtime conflict 처리)·auto-save(debounce)·wikilink 자동완성(OP3 seam).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useUnsavedEdit } from '@/lib/unsaved-edit';
 import { VaultMarkdown } from '@/components/vault/VaultMarkdown';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { Button } from '@/components/ui/button';
@@ -71,6 +72,7 @@ export function NoteEditor({ path, onClose }: { path: string; onClose: () => voi
     }).catch(() => setAc(null));
   }, [api]);
 
+  useUnsavedEdit(save !== 'clean' && save !== 'saved');
   // auto-save(2.5s debounce·dirty 일 때만) + 자동완성 갱신.
   const onChange = useCallback((v: string, caret: number) => {
     setText(v); setSave('dirty');

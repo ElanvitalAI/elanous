@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-2CDE72A021BA-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-TYPES-2CDE72A021BA",
+      "reason": "The real Windows demo CLI accepts an actionable UIA event and its frame and target accesses typecheck."
+    }
+  }
+}

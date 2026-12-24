@@ -7,7 +7,7 @@ import { resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config
 import { addItem, claimItem, listChecklist } from '../../release-loop/checklist.js';
 import { extractOpenPrCellIds } from '../supply-watermark/index.js';
 import {
-  cellBusyWhy, claimsFromHistory, conductorGoalsInFlight, evidencePrNumbers, liveClaimUntil, loadCellBusyPolicy, openPrCellMap, parseCellBusyPolicy, prCellIds, titleHeadCells,
+  cellBusyWhy, claimsFromHistory, conductorGoalPrsInFlight, conductorGoalsInFlight, evidencePrNumbers, liveClaimUntil, loadCellBusyPolicy, openPrCellMap, parseCellBusyPolicy, prCellIds, titleHeadCells,
 } from './index.js';
 
 const policy = loadCellBusyPolicy();
@@ -60,6 +60,22 @@ describe('open PRs naming a cell', () => {
     expect(evidencePrNumbers('pr:45931\nmerge:c46f9f750fe (#45935) · #45931 중복으로 닫음')).toEqual([45931]);
     expect(evidencePrNumbers('#45940 @d9d7505d(OP · D2·D3 한 PR)')).toEqual([45940]);
     expect(evidencePrNumbers(null)).toEqual([]);
+  });
+
+  test('CELL-PR-LINK-READ-BY-ASSIGN-REST-SHARED-LOOKUP: a branch names a cell (upper-case ids · capsule segments are not ids)', () => {
+    expect([...prCellIds({ branch: 'HAND-03/cell-pr-link-rest', title: '[TC] tidy the reader', state: 'OPEN' })]).toContain('CELL-PR-LINK-REST');
+    expect([...prCellIds({ branch: 'tc-h1/fail-struct-3757', title: 'fix', state: 'OPEN' })]).toContain('FAIL-STRUCT-3757');
+    expect([...prCellIds({ branch: 'capsule/60f2425f-7691-4c47-990d-9319cfc3d3e5', title: 'x', state: 'OPEN' })]).toEqual([]);
+  });
+
+  test('fleet goal.pr: the conductor row carries its pr — the why string and the shared pr map', () => {
+    const ledger = { goals: {
+      'G-1': { id: 'CELL-A', version: 'V1', status: 'placed', host: 'h1', pr: 53148 },
+      'G-2': { id: 'CELL-B', version: 'V1', status: 'done', pr: 1 },
+      'G-3': { id: 'CELL-C', version: 'V1', status: 'placed' },
+    } };
+    expect(conductorGoalsInFlight(ledger, 'V1').get('CELL-A')).toBe('fleet conductor goal placed on h1 · pr #53148');
+    expect(conductorGoalPrsInFlight(ledger, 'V1')).toEqual(new Map([['CELL-A', [53148]]]));
   });
 });
 

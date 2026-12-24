@@ -1,21 +1,64 @@
+import { cellReviewScope, cellPromiseHash, cellReviewPersonRead } from './cell-review-scope.js';
 import { readSimSummaries, scenesNamed, type SceneSourceAt, type SimSummaryIn } from './sim-evidence.js';
 import { findingProven, findingRepaired } from './finding-proof.js';
 import { edgeRuling, type EdgeRuling } from './edge-ruling.js';
 import { reviewFacts } from './review-index.js';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { measureCellCode } from '../../agent-substrate/cell-review-code.js';
+import { checkCellReview, type CellReviewRecord } from '../../agent-substrate/cell-review-record.js';
+import type { GoalContract } from '../goal-contract/index.js';
+import { indexLandLedger } from '../../land-graph/ledger-index.js';
 import { join } from 'node:path';
-import { gitAt } from '../../git-fs/smart-run.js';
+import { gitAt, type GitRun } from '../../git-fs/smart-run.js';
 import type { PregateReceipt } from '../receipt/index.js';
 import { createReceiptIdentity, loadReceiptIdentityPolicy, sharedIdentityStore, type IdentityMatch, type ReceiptIdentityPolicy } from '../receipt-identity/index.js';
 import { localFocusedRaw, parseFocused } from '../../land-graph/receipt-evidence.js';
 import { acceptReviewRecord } from '../resource-facts/index.js';
 import { loadJudgeStandards } from '../judge-standards/index.js';
-import { SECURITY4, coveredCore, type CoverEvidence, type SceneCover, cellHoldMark, isUnfinished, openCore, reviewScenePass, type ReviewFinding, type ScenePass } from '../review-loop/proof.js';
+import { SECURITY4, readReviewProof, coveredCore, type CoverEvidence, type SceneCover, cellHoldMark, isUnfinished, openCore, reviewScenePass, type ReviewFinding, type ScenePass } from '../review-loop/proof.js';
 import { stageLedgerPath, type StageRow } from '../stage-ledger/index.js';
 import {
   projectReviewLedger, readJudgeReview, readLandReview, REVIEW_STAGE, reviewSubject,
   type ReviewLedgerProjection, type ReviewStageEntry,
 } from '../stage-ledger/review.js';
+
+/** Judge-only cell review. Absence leaves PR reviews authoritative; unreadable inputs defer this cell for one tick.
+ * A known block survives measurement failure. The tick records the reason without caching a transient refusal. */
+export function judgeCellReview(input: { stateRoot: string; repo: string; main: string | null; cell: string; row: CellReviewRow; history: CellReviewHistory }): { clear: boolean; blocking: boolean; deferred?: boolean; reasons: string[] } | null {
+  if (!/^[A-Za-z0-9_-]+$/u.test(input.cell)) return null;
+  const directory = join(input.stateRoot, 'review-results');
+  let files: string[];
+  try { files = readdirSync(directory).filter(f => f.replace(/-[0-9a-f]{12}\.json$/iu, '') === `cell-${input.cell}` && /^cell-[A-Za-z0-9_-]+-[0-9a-f]{12}\.json$/iu.test(f)); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    return { clear: false, blocking: false, deferred: true, reasons: [`cell review directory unreadable: ${String(error)}`] };
+  }
+  if (!files.length) return null;
+  let blocking = false;
+  try {
+    files.sort((a, b) => statSync(join(directory, b)).mtimeMs - statSync(join(directory, a)).mtimeMs || b.localeCompare(a));
+    const record = JSON.parse(readFileSync(join(directory, files[0]!), 'utf8')) as CellReviewRecord;
+    if (!Array.isArray(record.landings) || !Array.isArray(record.oldFindings) || !Array.isArray(record.newCoreFindings) ||
+      record.oldFindings.some(f => !f || typeof f.id !== 'string' || !f.answer || typeof f.answer !== 'object') ||
+      record.landings.some(l => !l || !Number.isSafeInteger(l.pr) || typeof l.landing !== 'string') ||
+      typeof record.cell !== 'string' || typeof record.rowsHash !== 'string' || typeof record.codeHash !== 'string' ||
+      typeof record.reviewer !== 'string' || typeof record.reviewed !== 'boolean' || !['pass', 'warn', 'fail'].includes(record.verdict) ||
+      record.newCoreFindings.some(f => typeof f !== 'string') ||
+      typeof record.mainCommit !== 'string' || !files[0]!.endsWith(`-${record.mainCommit.slice(0, 12)}.json`)) throw new Error('invalid cell review record');
+    if (!Array.isArray(record.rowAnswers)) return { clear: false, blocking: false, reasons: ['completion row answers missing; review must be asked again'] };
+    // A review that never ran (the cell is outside the scope) found nothing, so it blocks nothing.
+    blocking = record.reviewed === true && (record.verdict === 'fail' || record.newCoreFindings.length > 0 || record.oldFindings.some(f => f.answer.status === 'still there')
+      || record.rowAnswers.some(r => r?.status === 'broken'));
+    if (!input.main) return { clear: false, blocking, deferred: !blocking, reasons: ['main commit unavailable'] };
+    const measured = measureCellReviewInput(input.cell, input.main, input.repo, input.stateRoot, { row: input.row, history: input.history });
+    const scope = cellReviewScope({ ...measured.scopeInput, source: 'judge', stage: 'read', securityKind: record.securityKind, personRead: cellReviewPersonRead(input.repo, input.cell) });
+    // A cell outside the scope gains nothing from its record; the pull request reviews stay authoritative.
+    if (!scope.eligible) return { clear: false, blocking, reasons: scope.reasons };
+    const result = checkCellReview(record, { ...measured, oldFindingIds: measured.oldFindings.map(f => f.id) });
+    return { ...result, blocking };
+  } catch (error) { return { clear: false, blocking, deferred: !blocking, reasons: [`cell review unmeasured: ${String(error)}`] }; }
+}
 
 /** A fixed core finding is proven by a named regression at the head, or by a recorded finding proof (JUDGE-FINDING-PROOF-LINK). */
 function findingPin(stateRoot: string, pr: number, head: string, receipt?: PregateReceipt | null, repo?: string) {
@@ -376,4 +419,165 @@ export function reviewCarryDoor(repo: string, stateRoot: string, opts: { readonl
     ...(opts.store === false ? {} : { store: sharedIdentityStore(stateRoot) }),
     ensure: (h) => { if (current > 0 && git(['cat-file', '-e', `${h}^{commit}`]).status !== 0) git(['fetch', '-q', 'origin', `pull/${current}/head`]); } });
   return (pr, oldHead, newHead) => { current = pr; try { return door.carries('review-clear', oldHead, newHead); } finally { current = 0; } };
+}
+
+
+/** The completion promise, supplied by the judge's fresh board read or the command's board lookup. */
+export interface CellReviewRow {
+  readonly title?: string;
+  readonly body?: string;
+  readonly evidence?: string;
+  readonly source?: string;
+  readonly doneCriterion?: string;
+  readonly contract?: GoalContract;
+}
+
+export type CellReviewHistory = () => { mainCommit: string; commits: ReadonlyMap<number, string> };
+
+/** Lazy per-tick snapshot: no record means no git call; all reviewed cells share one bounded history read, including failures. */
+export function cellReviewHistory(repo: string, commit: string, git: GitRun = gitAt(repo)): CellReviewHistory {
+  let snapshot: ReturnType<CellReviewHistory> | undefined;
+  let failure: unknown;
+  return () => {
+    if (failure) throw failure;
+    if (snapshot) return snapshot;
+    try {
+      const read = (args: string[]) => {
+        const r = git(args, { timeoutMs: 10_000 });
+        if (r.timedOut || r.status !== 0) throw Error(`cell input git ${args[0]} failed: ${r.stderr}`);
+        return r.stdout.trim();
+      };
+      const mainCommit = read(['rev-parse', '--verify', `${commit}^{commit}`]);
+      const log = read(['log', '--first-parent', '--format=%H%x09%s', mainCommit]);
+      const commits = new Map<number, string>();
+      for (const line of log.split('\n')) {
+        const match = /^([0-9a-f]{40,64})\t.*\(#(\d+)\)\s*$/u.exec(line);
+        if (match && !commits.has(Number(match[2]))) commits.set(Number(match[2]), match[1]!);
+      }
+      snapshot = { mainCommit, commits };
+      return snapshot;
+    } catch (error) { failure = error; throw error; }
+  };
+}
+
+const RESTRICTED = /security[- ]?4|\b(?:money|payments?|billing|delet(?:e|ion)|customers?)\b|보안|결제|금전|삭제|고객/iu;
+/** A security, money, deletion or customer cell. Its findings and signatures stay with a person. */
+export const restrictedCell = (item: Pick<CellReviewRow, 'title' | 'body' | 'doneCriterion' | 'contract'> & { readonly id: string }): boolean =>
+  RESTRICTED.test([item.id, item.title, item.body, item.doneCriterion].join(' ')) ||
+  !!item.contract?.core.some(r => r.security4 && r.security4 !== 'none') ||
+  RESTRICTED.test([...(item.contract?.core.map(r => r.claim) ?? []), ...(item.contract?.edges.map(r => r.case) ?? []), ...(item.contract?.universe?.map(r => r.event) ?? [])].join(' '));
+
+/** CELL-REVIEW-COMMAND-TO-JUDGE: one measurement of rows, squash landings, current code and unresolved core findings.
+ * Observation: hashes and ordered ids explain staleness; unavailable inputs refuse the command and defer the judge.
+ * Repair: supply the missing landing/read or rerun the review on the changed promise, code or findings. */
+export function measureCellReviewInput(cell: string, commit: string | undefined, repo: string, stateRoot: string,
+  options: { row?: CellReviewRow; history?: CellReviewHistory } = {}) {
+  const { assignedVersions } = require('../../release-loop/feature-store.js') as typeof import('../../release-loop/feature-store.js');
+  const { listChecklist } = require('../../release-loop/checklist.js') as typeof import('../../release-loop/checklist.js');
+  const { releaseLedgerRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
+  const { evidencePrRefs } = require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js');
+  const findRow = (): CellReviewRow => {
+    const boardRoot = releaseLedgerRoot();
+    const found = assignedVersions(boardRoot).flatMap(v => listChecklist(v, boardRoot).items.filter(i => i.id === cell));
+    if (found.length !== 1) throw Error(`cell ${cell}: expected one board row, found ${found.length}`);
+    return found[0]!;
+  };
+  const item = options.row ?? findRow();
+  const rows = JSON.stringify({ core: item.contract?.core ?? [], edges: item.contract?.edges ?? [],
+    universe: item.contract?.universe ?? [], doneCriterion: item.doneCriterion ?? null });
+  if (!item.contract && !item.doneCriterion?.trim()) throw Error(`cell ${cell}: completion rows missing`);
+  const { mainCommit, commits } = (options.history ?? cellReviewHistory(repo, commit ?? 'origin/main'))();
+  // The command may select an older main snapshot, but never a side branch. The judge already pins its measured main.
+  if (!options.history && gitAt(repo)(['merge-base', '--is-ancestor', mainCommit, 'origin/main'], { timeoutMs: 10_000 }).status !== 0)
+    throw Error('requested commit is not on main');
+  const prs = evidencePrRefs([item.evidence, item.source].join(' ')).sort((a, b) => a - b);
+  if (!prs.length) throw Error(`cell ${cell}: no landed pull requests`);
+  const landings = prs.map(pr => { const landing = commits.get(pr); if (!landing) throw Error(`PR ${pr} has no landing on measured main`); return { pr, landing }; });
+  const code = measureCellCode(repo, mainCommit, landings);
+  const scopeInput = { cell, title: item.title, body: item.body, doneCriterion: item.doneCriterion, contract: item.contract, files: code.files.map(f => f.path), source: 'command' as const };
+  const scope = cellReviewScope({ ...scopeInput, stage: 'prepare' });
+  if (!scope.eligible) throw Error(scope.reasons.join(' / '));
+  const oldFindings = cellOpenFindings(stateRoot, landings);
+  const rowIds = item.contract ? [...item.contract.core, ...item.contract.edges, ...(item.contract.universe ?? [])].map(r => r.id) : ['C1'];
+  if (!rowIds.length || rowIds.some(id => !id.trim() || /[\r\n]/u.test(id)) || new Set(rowIds).size !== rowIds.length) throw Error(`cell ${cell}: invalid completion row ids`);
+  const rowsHash = createHash('sha256').update(rows).digest('hex');
+  return { cell, mainCommit, landings, rows, rowsHash, codeHash: code.hash, files: code.files, oldFindings, rowIds, scopeInput, needsSecurityKind: scope.needsSecurityKind, promiseHash: item.contract ? cellPromiseHash(item.contract, item.doneCriterion) : undefined };
+}
+
+/** Merge the judge's live/gap projection, every rotated generation, and saved results before resolving findings.
+ * Explicit ids survive projection copies. Text joins legacy id-less copies to them; order is independent of storage/file order.
+ * Only a later explicit fixed answer at the landed head closes an old finding. Undated opens remain conservative. */
+function cellOpenFindings(stateRoot: string, landings: readonly { pr: number; landing: string }[]): { id: string; text: string }[] {
+  type Observation = { pr: number; head: string; time?: number; findings: readonly ReviewFinding[]; must: readonly string[] };
+  const observations: Observation[] = [];
+  const timeOf = (value: unknown): number | undefined => {
+    const time = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN;
+    return Number.isFinite(time) ? time : undefined;
+  };
+  const addEntry = (entry: ReviewStageEntry) => {
+    // A running retry retains the previous result's findings; starting it cannot erase those opens.
+    if (entry.scope === 'security-4') return;
+    if (entry.invalidFindings) throw Error(`invalid ledger core findings for PR ${entry.pr}`);
+    observations.push({ pr: entry.pr, head: entry.head, time: timeOf(entry.finishedAt), findings: entry.findings ?? [], must: entry.must });
+  };
+  const path = stageLedgerPath(stateRoot, REVIEW_STAGE);
+  for (const { pr } of landings) {
+    const facts = reviewFacts(stateRoot, pr);
+    if ('error' in facts) throw Error(facts.error);
+    for (const entry of facts.projection.entries.values()) addEntry(entry);
+    for (let generation = 1; generation <= ROTATED_GENERATIONS; generation++) {
+      const projection = rotatedProjection(`${path}.${generation}`);
+      if (!projection && existsSync(`${path}.${generation}`)) throw Error('rotated review ledger unreadable');
+      for (const entry of projection?.entries.values() ?? []) if (entry.pr === pr) addEntry(entry);
+    }
+  }
+  const dir = join(stateRoot, 'review-results');
+  // Every writer puts the pull request number into the file name. The folder holds tens of thousands of results, so only those are read.
+  const named = new RegExp(`(?:^|[^0-9])(?:${landings.map(l => l.pr).join('|')})(?:[^0-9]|$)`, 'u');
+  for (const file of existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.json') && !f.startsWith('cell-') && named.test(f)).sort() : []) {
+    let row: Record<string, unknown>;
+    try { row = JSON.parse(readFileSync(join(dir, file), 'utf8')) as Record<string, unknown>; }
+    catch { if (landings.some(({ pr }) => file.includes(`-${pr}-`))) throw Error(`unreadable saved review ${file}`); continue; }
+    const pr = Number(row.pr);
+    if (!landings.some(l => l.pr === pr) || row.reviewed !== true || row.invalid === true || row.reviewScope === 'security-4') continue;
+    const proof = readReviewProof(row);
+    if (proof.invalidFindings) throw Error(`invalid saved core findings for PR ${pr}`);
+    observations.push({ pr, head: typeof row.headCommit === 'string' ? row.headCommit : '', time: timeOf(row.reviewedAt ?? row.at),
+      findings: proof.findings ?? [], must: Array.isArray(row.mustFix) ? row.mustFix.filter((t): t is string => typeof t === 'string') : [] });
+  }
+  const heads = indexLandLedger(join(stateRoot, 'land-graph', 'ledger.jsonl')).landedHeads();
+  type Answer = { id?: string; text: string; fixed: boolean; time?: number; atHead: boolean };
+  const result: { id: string; text: string }[] = [];
+  for (const { pr, landing } of landings) {
+    const answers: Answer[] = [];
+    for (const row of observations.filter(o => o.pr === pr)) {
+      const core = row.findings.filter(f => f.class === 'core');
+      const findings: readonly ReviewFinding[] = [...core, ...row.must.filter(text => !core.some(f => f.text === text && f.fixed !== true))
+        .map(text => ({ text, class: 'core' as const }))];
+      for (const f of findings) {
+        const id = (f as ReviewFinding & { id?: unknown }).id;
+        answers.push({ ...(typeof id === 'string' && id ? { id } : {}), text: f.text, fixed: f.fixed === true,
+          time: row.time, atHead: row.head === (heads.get(pr) ?? landing) });
+      }
+    }
+    // Union aliases by id OR exact text so an id-less ledger and its saved projection are one finding.
+    const groups: Answer[][] = [];
+    for (const answer of answers) {
+      const matching = groups.filter(group => group.some(a => a.text === answer.text || (a.id && a.id === answer.id)));
+      const group = [answer, ...matching.flat()];
+      for (const match of matching) groups.splice(groups.indexOf(match), 1);
+      groups.push(group);
+    }
+    for (const group of groups) {
+      const opens = group.filter(a => !a.fixed);
+      if (!opens.length) continue;
+      const fixed = group.filter(a => a.fixed && a.atHead && a.time !== undefined);
+      if (opens.every(a => a.time !== undefined && fixed.some(f => f.time! > a.time!))) continue;
+      const ids = group.flatMap(a => a.id ? [a.id] : []).sort();
+      const texts = opens.map(a => a.text).sort();
+      const text = texts[0]!;
+      result.push({ id: `${pr}:${ids[0] ?? createHash('sha256').update(text).digest('hex')}`, text });
+    }
+  }
+  return result.sort((a, b) => a.id.localeCompare(b.id));
 }

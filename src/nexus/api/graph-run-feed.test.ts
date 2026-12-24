@@ -159,7 +159,7 @@ describe('state facts → organ refs · map evidence · ARG rewires (pure)', () 
     graphId: 'g', runId: 'r', status: 'done', path: ['a', 'm', 'o'], startedAt: '2026-12-11T15:00:00.000Z',
     graphExtensionLedger: { graphHash: 'h1', ext: {} },
     nodes: [
-      { nodeId: 'a', ok: true, exit: 0, executed: true },
+      { nodeId: 'a', ok: true, exit: 0, executed: true, output: JSON.stringify({ outcome: 'ok', evidence: { road: { road: 'browser', reason: 'The page is open.' } } }) },
       { nodeId: 'm', ok: true, exit: 0, executed: true, output: JSON.stringify({ outcome: 'done', evidence: { totalItems: 40, doneCount: 12 } }) },
       { nodeId: 'o', ok: true, exit: 0, executed: true, output: JSON.stringify({ outcome: 'done', evidence: { organ, generation: gen } }) },
     ],
@@ -179,6 +179,7 @@ describe('state facts → organ refs · map evidence · ARG rewires (pure)', () 
     expect(l.steps.filter((s) => s.type === 'node-exit').map((s) => [s.seq, (s as { outcome: string }).outcome])).toEqual([[2, 'ok'], [4, 'done'], [6, 'done']]);
     expect(l.steps.find((s) => s.type === 'edge-rerouted')).toMatchObject({ seq: 3, from: 'a', to: 'o', was: 'm', decider: 'captain' });
     expect(l.maps).toEqual({ m: { done: 12, total: 40 } });
+    expect(l.roads).toEqual({ a: { road: 'browser', reason: 'The page is open.' } });
     expect(l.organRefs).toEqual({ o: { organ, gen }, o2: { organ, gen } });
   });
   test('the PWA folds the organ lines with foldStage → organ badge · replay before the organ shows none', () => {
@@ -190,6 +191,8 @@ describe('state facts → organ refs · map evidence · ARG rewires (pure)', () 
     expect(o.nodes.o!.organ!.elans).toBeGreaterThan(0);
     expect(o.nodes.o2).toBeUndefined(); // no lines fetched for o2 → no badge, not zeros
     expect(o.nodes.m!.map).toEqual({ done: 12, total: 40 });
+    expect(o.nodes.a!.road).toEqual({ road: 'browser', reason: 'The page is open.' });
+    expect(runOverlay(ledger, { uptoSeq: 2 }).nodes.a!.road).toBeUndefined();
     // seqs 1-2 are dated before the organ's lines → at that cut the organ had not happened yet
     expect(runOverlay(ledger, { uptoSeq: 2 }).nodes.o!.organ).toBeNull();
     // no policy → no badge (never zeros)

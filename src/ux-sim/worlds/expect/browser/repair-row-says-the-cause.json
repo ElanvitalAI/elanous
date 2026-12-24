@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/REPAIR-ROW-SAYS-THE-CAUSE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Repair and reaction identify replanning failure without screen or error text."
+    }
+  }
+}

@@ -91,9 +91,9 @@ describe('TRAIN-VERIFY-RECEIPT-TRANSIENT (shipped policy · real graph)', () => 
     expect([w.lands, r.sentBack.map((s) => s.pr).sort(), w.calls.get(PRS[0]!)]).toEqual([[], [...PRS].sort(), 1 + 1 + 3]);
   });
 
-  test('③ a real fact (head moved) is never retried', async () => {
+  test('③ a real fact (head moved) is never retried, and holds back only its own PR', async () => {
     const w = world(() => false, new Set([44210]));
     const r = await run(w, AFTER);
-    expect([w.rows.filter((x) => x.event === 'train.verify-retry').length, w.lands, r.sentBack.map((s) => s.pr).includes(44210)]).toEqual([0, [], true]);
+    expect([w.rows.filter((x) => x.event === 'train.verify-retry').length, [...w.lands].sort(), r.sentBack.map((s) => s.pr)]).toEqual([0, [43646, 43932, 44054, 44212, 44218, 44224], [44210]]);
   });
 });

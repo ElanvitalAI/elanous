@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: WAIT-SAYS-THE-SERVERS
+    module: src/ux-sim/sim-world/fleet/wait-says-the-servers.ts
+  - id: WAIT-SAYS-THE-SERVERS-ALL-FULL
+    module: src/ux-sim/sim-world/fleet/wait-says-the-servers.ts
+  - id: WAIT-SAYS-THE-SERVERS-DRAIN-IS-THE-REASON
+    module: src/ux-sim/sim-world/fleet/wait-says-the-servers.ts

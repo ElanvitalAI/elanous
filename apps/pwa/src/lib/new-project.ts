@@ -64,6 +64,24 @@ export async function createProjectByName(client: Client, typed: string, policy:
   }
 }
 
+/** A folder name for a request typed in the chat («동네 빵집 홈페이지 만들어 줘» → «동네 빵집 홈페이지»). */
+export function projectNameForLine(line: string): string {
+  const clean = line.replace(/[\\/:*?"<>|\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const asked = clean.replace(/\s*(?:하나\s*)?(?:좀\s*)?(?:만들어|써|짜|그려|해)\s*(?:줘|주세요|줄래).*$/u, '');
+  const words = (asked.length > 1 ? asked : clean).split(' ');
+  let name = '';
+  for (const word of words) { if (name && name.length + word.length >= 40) break; name = name ? `${name} ${word}` : word; }
+  return name.slice(0, 40).replace(/^[.\s]+|[.\s]+$/gu, '') || 'Elanous project';
+}
+
+/** No project yet: a new one named after the request. A folder of that name that is already there is left alone («… 2»). */
+export async function createProjectForLine(client: Client, line: string): Promise<NewProjectOutcome> {
+  const name = projectNameForLine(line);
+  let outcome = await createProjectByName(client, name);
+  for (let n = 2; n < 20 && !outcome.ok && outcome.existingPath; n += 1) outcome = await createProjectByName(client, `${name} ${n}`);
+  return outcome;
+}
+
 /** An existing folder as a project: the project already registered for it is reused (never a second one). */
 export async function openFolderAsProject(client: Client, folder: string): Promise<NewProjectOutcome> {
   try {

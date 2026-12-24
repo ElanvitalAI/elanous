@@ -129,7 +129,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const overrideCap = gateRemoteHostCap(overrideSettings, spots[0].host, lookup);
     if (overrideCap !== 5) problems.push({ kind: 'hostCaps-override', actual: overrideCap, expect: 5 });
 
-    // E1 / U1: 12-13 8c/61G spot at load 0.2 gets slotCap 3 in the gate-desk room from the ledger slots knob.
+    // E1 / U1: 12-13 8c/61G spot at load 0.2 has a ledger slots knob of 3: a ceiling. Its memory holds two checks of 21 GB.
     const store = liveDeskStore(ctx.universeRoot);
     const s61Fact = lookup(spots[1].host);
     const deskFacts = s61Fact ? [{ ...s61Fact, ncpu: 8, spotProfile: { tailnetIp: null, ramGiB: 61 }, preemptible: true, roles: ['gate'] as const, health: 'healthy' as const, loadAt: new Date(T0).toISOString(), guardian: { ...s61Fact.guardian, capacity: { ...(s61Fact.guardian?.capacity as Record<string, unknown> | undefined), cores: 8, memGb: 61 } } }] : [];
@@ -138,8 +138,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       facts: deskFacts,
       settings: defaultSettings,
     });
-    if ((room61?.slotCap ?? 0) !== policyCap) {
-      problems.push({ kind: 'desk-room-61g', actual: room61?.slotCap ?? null, expect: policyCap });
+    if ((room61?.slotCap ?? 0) !== 2) {
+      problems.push({ kind: 'desk-room-61g', actual: room61?.slotCap ?? null, expect: 2 });
     }
 
     ctx.recorder.event('spot-hostcap-proof', { problems });

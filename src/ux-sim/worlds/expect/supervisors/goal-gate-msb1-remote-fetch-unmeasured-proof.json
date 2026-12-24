@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GATE-MSB1-REMOTE-FETCH-UNMEASURED-PROOF": {
+      "expect": "green",
+      "greenSince": "GATE-MSB1-REMOTE-FETCH-UNMEASURED",
+      "reason": "The real remote slot script recovers a stale worktree and measures; a failed candidate is reported and retried."
+    }
+  }
+}

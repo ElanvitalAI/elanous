@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HEAL-SUCCESS-RATIO-FROM-RUN-DOCTOR": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The shipped run-doctor tick and loop view command show empty, mixed, and recovered heal-success ratios."
+    }
+  }
+}

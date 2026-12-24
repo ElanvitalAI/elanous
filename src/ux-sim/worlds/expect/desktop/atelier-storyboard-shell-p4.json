@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-STORYBOARD-SHELL-P4": { "expect": "green", "reason": "Independent storyboard desktop edge cases.", "greenSince": "2026-12-24" }
+  }
+}

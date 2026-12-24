@@ -57,8 +57,8 @@ const sit = (r: Readings) => r.situation!.value as Sit;
 const stageScenes: Scene[] = [
   { name: '함대 산출 미달', stage: 'fleet', owner: 'FLEET-LEAD', signal: 'fleet_goals_done_per_hour', edit: r => { sit(r).fleetGoalsDonePerHour = 4; } },
   { name: '함대 실패율', stage: 'fleet', owner: 'FLEET-LEAD', signal: 'fleet_fail_ratio', edit: r => { (r.fleet_lead!.value as Sit).fleet_fail_ratio = 0.8; } },
-  { name: 'PR 재고 초과', stage: 'inventory', owner: 'RUN-DOCTOR', signal: 'open_pr_inventory', edit: r => { sit(r).openPrInventory = 312; } },
-  { name: 'RED 방치', stage: 'inventory', owner: 'RUN-DOCTOR', signal: 'red_fail_untouched_4h', edit: r => { sit(r).redFailUntouched4h = 116; } },
+  { name: 'PR 재고 초과', stage: 'inventory', owner: 'TC', signal: 'open_pr_inventory', edit: r => { sit(r).openPrInventory = 312; } },
+  { name: 'RED 방치', stage: 'inventory', owner: 'TC', signal: 'red_fail_untouched_4h', edit: r => { sit(r).redFailUntouched4h = 116; } },
   { name: '레일 설치 지연', stage: 'rail', owner: 'RELEASE-ROCKET', signal: 'ops_install_lag_min', edit: r => { sit(r).opsInstallLagMin = 240; } },
   { name: '레일 설치 실패', stage: 'rail', owner: 'RELEASE-ROCKET', signal: 'rail_install_failed', edit: r => { sit(r).lastInstall = { outcome: 'failed' }; } },
   { name: '게이트 room 0', stage: 'capacity', owner: 'TC', signal: 'pool_room_zero',

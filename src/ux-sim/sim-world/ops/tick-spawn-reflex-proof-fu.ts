@@ -27,6 +27,11 @@ async function replay(root: string, reflex: boolean) {
       },
     }, repo, root);
     deps.vars.seatState = root;
+    // Recreate the incident's six-slot ordinary lane, independent of today's host and short-run policy.
+    deps.tickLimit = 6;
+    deps.tickThink = { ...deps.tickThink!, ceiling: 6 };
+    deps.tickShort = undefined;
+    deps.tickStages = new Map();
     async function fire(graphId: string) {
       registerTrigger(db, { ...desk, graphId, lane: graphId === desk.graphId ? desk.lane : undefined }, { now, packageRoot: repo });
       requestFire(db, graphId, now);
@@ -45,7 +50,8 @@ async function replay(root: string, reflex: boolean) {
 
     // Use the shipped run-launch body and recipe. The empty host registry keeps the job queued.
     const child = spawnElanousSync(['loop', 'trigger', 'run-launch', row.runId, '--state-root', root], {
-      cwd: repo, stateDir: root, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: root, ELANOUS_CONFIG_DIR: root },
+      cwd: repo, stateDir: root, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: root, ELANOUS_CONFIG_DIR: root,
+        NODE_ENV: process.env.NODE_ENV ?? 'production' },
     });
     const result = readLaunch(db, row.runId);
     const report = existsSync(goal) ? JSON.parse(readFileSync(goal, 'utf8')) : undefined;

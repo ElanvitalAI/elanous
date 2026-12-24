@@ -68,16 +68,26 @@ test('the shipped chain: every implement route has a family the policy can read'
   expect(policy.roles.implement!.order!.map(id => [id, !!catalogCandidate(policy, id)?.family]).filter(([, ok]) => !ok)).toEqual([]);
 });
 
-test('runs without a result: the same body and the same week only · the reason names the count and what runs now', () => {
-  const lost = (route: string, n: number, at = NOW - H): BrainFact[] => runs('agy', 0, n, 'implement', { route, at: new Date(at).toISOString() });
-  const at = (events: BrainFact[], out: number, body = 'capsule') => {
-    const r = brainFor({ role: 'implement', host: 'h', candidates: [AGY, GPT], needs: { work: 'implement', body }, inBody: { agy: out }, nowMs: NOW, admit: () => null }, facts({}, foldBrainFacts(events)), policy);
+test('no answer: only the brain counts · five on one server close that server · five servers close the brain · one result opens', () => {
+  const lost = (hosts: string[], over: Partial<BrainFact> = {}): BrainFact[] => hosts.map((host, i) => runs('agy', 0, 1, 'implement', { host, route: 'agy-r', fault: true, at: new Date((over.at ? Date.parse(over.at) : NOW - H) - i * 60_000).toISOString() })[0]!).map(f => ({ ...f, ...over, at: f.at }));
+  const at = (events: BrainFact[], here: number, body = 'capsule', out = Math.max(here, 1)) => {
+    const r = brainFor({ role: 'implement', host: 'h', candidates: [AGY, GPT], needs: { work: 'implement', body }, inBody: { agy: out, 'agy@h': here }, nowMs: NOW, admit: () => null }, facts({}, foldBrainFacts(events)), policy);
     return r.ok ? [r.id, r.skipped.find(x => x.id === 'agy-r')?.why ?? ''] : [r.refused];
   };
-  const free = at([], 3)[0];
-  expect(free).toBe('agy-r');
-  expect(at(lost('agy-r', 5), 0)[0]).toBe('agy-r');
-  expect(at(lost('agy-r', 5), 1)).toEqual(['gpt-r', 'its last 5 capsule runs gave no result: one goal at a time until one does, and 1 is running']);
-  expect(at(lost('agy-r', 5), 1, 'mission')[0]).toBe('agy-r');
-  expect(at(lost('agy-r', 5, NOW - 8 * 24 * H), 1)[0]).toBe('agy-r');
+  const five = ['h', 'h', 'h', 'h', 'h'], apart = ['a', 'b', 'c', 'd', 'e'], ok = (host: string) => runs('agy', 1, 0, 'implement', { host, route: 'agy-r', at: new Date(NOW - 60_000).toISOString() });
+  expect(at([], 3)[0]).toBe('agy-r');
+  // its own server: one at a time there, and no other server hears of it
+  expect(at(lost(five), 0)[0]).toBe('agy-r');
+  expect(at(lost(five), 1)).toEqual(['gpt-r', 'it gave no answer in 5 capsule runs on this server: one goal at a time here until one gives a result, and 1 is running']);
+  expect(at(lost(['x', 'x', 'x', 'x', 'x']), 1)[0]).toBe('agy-r');
+  // five servers: everywhere
+  expect(at(lost(apart), 0)).toEqual(['gpt-r', 'it gave no answer on 5 servers since its last capsule result: one goal at a time until one gives a result, and 1 is running']);
+  // one result opens it: here for this server, anywhere for all of them
+  expect(at([...lost(five), ...ok('h')], 1)[0]).toBe('agy-r');
+  expect(at([...lost(apart), ...ok('z')], 0)[0]).toBe('agy-r');
+  // the goal or the server ended the work · another body · last week
+  expect(at(lost(five, { fault: false }), 1)[0]).toBe('agy-r');
+  expect(at(lost(five), 1, 'mission')[0]).toBe('agy-r');
+  expect(at(lost(five, { at: new Date(NOW - 8 * 24 * H).toISOString() }), 1)[0]).toBe('agy-r');
 });
+

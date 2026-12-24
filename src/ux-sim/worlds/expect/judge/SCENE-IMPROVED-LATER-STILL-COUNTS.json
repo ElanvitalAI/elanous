@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/SCENE-IMPROVED-LATER-STILL-COUNTS": {
+      "expect": "green",
+      "greenSince": "SCENE-IMPROVED-LATER-STILL-COUNTS",
+      "reason": "A later improved scene counts only with a green run of the exact text on main at a cited landing."
+    }
+  }
+}

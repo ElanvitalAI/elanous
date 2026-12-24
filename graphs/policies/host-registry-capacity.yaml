@@ -56,6 +56,12 @@ capacity_knobs:
     integer: true
     default: 0
     means: 1 = a person read the list of folders that exist only on this server, and it may be powered off with them on its disk.
+  delete_files_read:
+    min: 0
+    max: 1
+    integer: true
+    default: 0
+    means: 1 = a person read the list of work HQ could not take from this server, and it may be deleted with it.
   # HOST-MEMORY-LEDGER-BODIES (12-23): one ledger of memory seats per host, shared by type checks and fleet bodies.
   memory_seats:
     min: 0

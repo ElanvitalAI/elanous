@@ -81,7 +81,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       id: `incident:${key}`, at: AT + i, source: 'incident', sender: 'PULSE', kind: 'request', incident_key: key, body: `[P1] ${key}` })!);
     const lateAt = Math.max(...late.map(r => r.due ?? 0)), passes = [1, 2].map(i => runCapacitySupervisor(lateRoot, 'card', lateAt + i).cards);
     const lateMail = new MsgStore(join(lateRoot, 'msg', 'messages.db')), owner = late[0]!.owner!;
-    let lateSeen: unknown;
+    let lateSeen!: { decisions: string[]; passes: number[]; op: number; owner: number; goals: (string | number | undefined)[][] };
     try { lateSeen = { decisions: late.map(r => r.decision), passes, op: lateMail.list('OP').length, owner: lateMail.list(owner).length, goals: failures(lateRoot).map(f => [f.ref?.split(':').at(-1), f.count]).sort() }; } finally { lateMail.close(); }
     ctx.recorder.event('op.late-owner', { lateSeen });
 
@@ -111,8 +111,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { ok: JSON.stringify(asked) === JSON.stringify(['brain-high', 'brain-high', 'brain-base']) && chosen.brain === 'ok' && chosen.candidate?.cause_key === 'judge_queue_median_wait' && chosen.asks === 3, reason: 'two brain-high refusals did not fall through to the next grade' },
       { ok: refusals.every(row => 'refused' in row && oneLine(row.refused) && row.refused.startsWith('refused: ')) && JSON.stringify(after) === JSON.stringify(before), reason: 'out-of-contract input was not refused in one line with zero state change' },
     ];
-    checks.push({ ok: JSON.stringify(lateSeen) === JSON.stringify({ decisions: ['direct', 'direct', 'direct'], passes: [3, 0], op: 0, owner: 3, goals: [['pr-review-must-fix', 2], ['pr-tsc-preflight', 1]] }), reason: `a missed deadline did not become one repair goal: ${JSON.stringify(lateSeen)}` });
-    const failed = checks.find(check => !check.ok);
-    return failed ? { ok: false, diff: failed.reason, reason: failed.reason } : { ok: true };
+    const goalExpected = [['pr-review-must-fix', 2], ['pr-tsc-preflight', 1]];
+    const goalOk = JSON.stringify(lateSeen.goals) === JSON.stringify(goalExpected);
+    const sameIncident = lateSeen.goals.filter(goal => goal[0] === 'pr-review-must-fix');
+    const repeatedOk = JSON.stringify(sameIncident) === JSON.stringify([['pr-review-must-fix', 2]]) && JSON.stringify(lateSeen.passes) === JSON.stringify([3, 0]);
+    const lines: string[] = [];
+    const report = (ok: boolean, row: string, part: string, expected: unknown, observed: unknown) => {
+      if (!ok) lines.push(`${row} ${part}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`);
+    };
+    report(goalOk, 'C1', 'One repair goal for every owner and incident-type pair', goalExpected, lateSeen.goals);
+    report(lateSeen.op === 0, 'C1', 'Nothing goes to OP', 0, lateSeen.op);
+    report(repeatedOk, 'E1', 'One goal when the same incident is late repeatedly', { goals: [['pr-review-must-fix', 2]], passes: [3, 0] }, { goals: sameIncident, passes: lateSeen.passes });
+    report(goalOk, 'U1', 'One repair goal for every owner and incident-type pair', goalExpected, lateSeen.goals);
+    report(lateSeen.op === 0, 'U1', 'Nothing goes to OP', 0, lateSeen.op);
+    const expected = { decisions: ['direct', 'direct', 'direct'], passes: [3, 0], op: 0, owner: 3, goals: goalExpected };
+    checks.push({ ok: JSON.stringify(lateSeen) === JSON.stringify(expected), reason: `C1 deadline inspection: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(lateSeen)}` });
+    for (const check of checks) if (!check.ok) lines.push(check.reason.includes(': expected ') ? check.reason : `C1 ${check.reason}: expected true, observed false`);
+    return lines.length ? { ok: false, diff: lines.join('\n'), reason: lines[0] } : { ok: true };
   },
 }];

@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PWA-FONT-LOCAL
+    module: src/ux-sim/sim-world/supervisors/PWA-FONT-LOCAL.ts
+    packages: [apps/pwa]
+    tools: [bun]

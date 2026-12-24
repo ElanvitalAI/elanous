@@ -162,7 +162,6 @@ export function collectDispatcherInputs(hqRoot: string, home: string, shareAll =
       .map(file => ({ name: file.slice(0, -5), path: join(boardDir, file), required: true })),
     { name: 'task-agent-actions', path: join(home, '.elanous', 'task-agent-actions.json'), required: true },
     { name: 'handed', path: join(feeder, 'handed.txt'), required: false },
-    { name: 'open-pr-files', path: join(feeder, `openpr-${seatKey}.json`), required: false },
     { name: 'landed-cells', path: join(feeder, 'landed-cells.txt'), required: false },
     { name: 'skip-memo', path: join(feeder, 'skip-memo.tsv'), required: false },
     { name: 'assign', path: join(feeder, 'assign.json'), required: false },

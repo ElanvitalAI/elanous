@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/CUSTOMER-NO-INTERNAL-DECISION-CARD": {
+      "expect": "green",
+      "reason": "On a PC with no federation file an organ's own trouble makes no decision card; its question about the result still does, and in a federation nothing changes.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

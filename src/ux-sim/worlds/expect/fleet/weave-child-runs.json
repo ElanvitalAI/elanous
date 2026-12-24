@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-CHILD-RUNS": {
+      "expect": "green",
+      "reason": "Workflow iteration children match the old form and use a bounded independent window",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

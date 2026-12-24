@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GREEN-GRID-BRAIN-FULL-WAITS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A full brain waits and records expiration."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-488448": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-MAIL-488448",
+      "reason": "CLEAR proof is discoverable and E4 resumes after a scene or head change."
+    }
+  }
+}

@@ -1,7 +1,7 @@
 # Several independent answers, one judge.
 apiVersion: elanous/v1
 kind: Union
-metadata: { name: judged-vote }
+metadata: { name: judged-vote, version: 1, open: [/spec/bodies, /spec/topology, /spec/placement], fixed: [/spec/output, /spec/budgets, /spec/topology/stages/*/gate] }
 spec:
   goal: Replaced by the mission.
   scope: { paths: [.], risk: low }

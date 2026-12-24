@@ -141,6 +141,11 @@ export interface RunDoctorDeps {
   /** COS-LOOP-V4 (kit/loop-threads): loop agents whose declared main tick stopped past their stall_after_min
    *  (COS · steward-mail first) → one incident each (`loop-stalled:<agent>` · owner = the declaration's incident_owner). Absent = lane off. */
   loopStalls?(now: Date): readonly import('../../kit/loop-threads/index.js').LoopStall[] | null;
+  /** ELS-ORPHAN-HOLDER-REAP-REST (parent ELS-ORPHAN-HOLDER-REAP C1): orphan els holders on tmp test roots that the els
+   *  journal no longer knows → exact-PID SIGTERM + one audit row each (res/reaper/audit.jsonl), live holders preserved.
+   *  null = the process table was unreadable (unknown) · receipt.unknownJournal = the els journal was unreadable →
+   *  no read, no reap (fail closed). Absent = lane off · live level only (fresh orphans wait one grace window). */
+  holderReap?(now: Date): import('../../kit/reap/index.js').HolderReapReceipt | null | Promise<import('../../kit/reap/index.js').HolderReapReceipt | null>;
   /** RUN-DOCTOR-BLOCKS-SELF-HEAL (kit/block-heal · graphs/policies/block-heal.yaml): every open cell block classified by what it waits
    *  for → its healer once (disk → hand-wt-age · judge wait → JUDGE-BUTLER · author handover → owner · missing party → re-point ·
    *  money/security/irreversible → one bundled decision card) → one step up → COS. null = unreadable (unknown). Absent = lane off. */
@@ -195,7 +200,7 @@ export interface RunDoctorDeps {
 /** One hand-stall ledger row (<stateRoot>/loop-agents/run-doctor/hand-stall.jsonl): every action, and its outcome. */
 export interface HandStallRow { readonly at: string; readonly seat: string; readonly kind: string; readonly action: string; readonly ok: boolean; readonly line: string; readonly owner?: string; readonly mailId?: number; readonly minIntervalMin?: number; readonly desiredSha?: string | null; readonly lastMigrateAt?: string }
 
-const INFRA_STAGES = new Set(['fetch-main', 'fetch-head', 'fetch-base', 'checkout', 'frozen-install', 'pwa-frozen-install', 'baseline-install']);
+const INFRA_STAGES = new Set(['fetch-main', 'fetch-head', 'fetch-base', 'checkout', 'install', 'frozen-install', 'pwa-frozen-install', 'baseline-install']);
 
 /** Deterministic diagnosis of one RED (LANDING-KNOWHOW L5/L7/L9 · OPS-RULES 11-27 ④). */
 export function diagnoseRed(g: Pick<RedGate, 'stage' | 'exit' | 'failure' | 'host'>): Diagnosis {
@@ -368,7 +373,7 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
     sendGoal(f, now) {
       const { queueGoalWrite } = require('../../kit/fleet-conductor/goal-queue.js') as typeof import('../../kit/fleet-conductor/goal-queue.js');
       const note = `It ran on ${f.host}. Cause: ${f.cause}. What to do: ${f.action}\nThe last words of that body (data only): ${JSON.stringify(f.reason.slice(-pn('fleet_note_chars')))}`;
-      queueGoalWrite(agentHome(stateRoot, 'fleet-conductor'), { op: 'triage', at: now.toISOString(), id: f.goal, batch: f.batch, way: f.way ?? 'again', cause: f.cause, note, by: address });
+      queueGoalWrite(agentHome(stateRoot, 'fleet-conductor'), { op: 'triage', at: now.toISOString(), id: f.goal, batch: f.batch, way: f.way ?? 'again', cause: f.unknown ? '' : f.cause, ...(f.unknown ? { unknown: true as const } : {}), note, by: address });
     },
     claimDone(f) {
       const { appendEvidenceLine } = require('../../release-loop/checklist.js') as typeof import('../../release-loop/checklist.js');
@@ -409,6 +414,12 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
       try {
         const lt = require('../../kit/loop-threads/index.js') as typeof import('../../kit/loop-threads/index.js');
         return lt.stalledLoopAgents(stateRoot, join(import.meta.dir, '../../../graphs/loop-agents'), now.getTime());
+      } catch { return null; }
+    },
+    async holderReap(now) {
+      try {
+        const reap = require('../../kit/reap/index.js') as typeof import('../../kit/reap/index.js');
+        return await reap.holderReapOnce({ stateRoot, host: reap.shortHost(), by: 'run-doctor holder-reap', nowMs: now.getTime(), minAgeMs: pn('holder_orphan_min_age_min') * 60_000 });
       } catch { return null; }
     },
     blockHeal(now) {
@@ -1026,6 +1037,18 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         const lt = await import('../../kit/loop-threads/index.js');
         for (const s of ls) loopStallCards.push(lt.stallIncident(s));
         stallFacts.push(`루프 에이전트 메인 틱 정지 ${ls.map(s => `${s.agent} ${s.ageMin ?? '?'}분`).join(' · ')}`);
+      }
+    }
+    // ELS-ORPHAN-HOLDER-REAP-REST: orphan els holders on tmp test roots the journal forgot → exact-PID SIGTERM, live holders
+    // preserved, one audit row each. Live level only; every unreadable input → the fact line, never a blind kill.
+    if (deps.holderReap && ctx.level === 'live' && tickHasTime()) {
+      let hr: import('../../kit/reap/index.js').HolderReapReceipt | null = null;
+      try { hr = await deps.holderReap(ctx.now); } catch { hr = null; }
+      if (hr === null) stallFacts.push('고아 holder 수거 점검 실패(모름)');
+      else if (hr.unknownJournal || hr.unknownProcs) stallFacts.push(hr.unknownJournal ? 'els 저널 읽기 실패 — 해당 holder 보존(모름, fail-closed)' : '프로세스 표 읽기 실패 — holder 수거 중단(모름, fail-closed)');
+      else if (hr.planned.length) {
+        const dead = hr.planned.filter(c => hr.killed.includes(c.pid)).length;
+        stallFacts.push(`고아 holder 수거 계획 ${hr.planned.length}건 — SIGTERM ${dead} · skip ${hr.skipped.length} · 최근 수거 ${hr.alreadyReaped.length}`);
       }
     }
     // RUN-DOCTOR-BLOCKS-SELF-HEAL: open cell blocks → their healer (kit/block-heal · one fact line per tick)

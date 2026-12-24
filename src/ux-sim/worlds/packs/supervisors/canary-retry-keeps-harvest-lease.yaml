@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CANARY-RETRY-KEEPS-HARVEST-LEASE
+    module: src/ux-sim/sim-world/supervisors/canary-retry-keeps-harvest-lease.ts

@@ -6,7 +6,7 @@ import { parse } from 'yaml';
 import { defaultChecklistEvidenceRunDeps } from '../../cli/release-checklist-read-cli.js';
 import { gitAt, type GitRun } from '../../git-fs/smart-run.js';
 import { proveFinding, reviewThatRaised, type FindingProofRow, type ReviewedHead } from './finding-proof.js';
-import { savedReviewAt } from './contract-review.js';
+import { restrictedCell, savedReviewAt } from './contract-review.js';
 import { findingGone, makerFamily, liveGoneReviewer, type GoneReviewer } from './finding-gone.js';
 import type { EvidenceDispatchOutcome, EvidenceRunRequest } from '../../release-loop/checklist-evidence-run.js';
 import { listChecklist } from '../../release-loop/checklist.js';
@@ -17,7 +17,9 @@ export interface FindingProofRequest { readonly version: string; readonly cell: 
   /** The later pull request that fixed a finding which was open when the cell landed. */
   readonly repair?: { pr: number; landed: string; /** The brains that wrote it, as the mission record names them. */ makers: readonly string[] } }
 /** What the live run reads outside the state root. A scene replaces the board and the test host. */
-export interface FindingProofDoors { readonly repo: string; readonly scenesOf: (version: string, cell: string) => readonly string[]; readonly hosts: () => { local: string; test: readonly string[] };
+export interface FindingProofDoors { readonly repo: string; readonly scenesOf: (version: string, cell: string) => readonly string[];
+  /** A security, money, deletion or customer cell. A cell that is not found counts as one. */
+  readonly restricted: (version: string, cell: string) => boolean; readonly hosts: () => { local: string; test: readonly string[] };
   readonly dispatch: (request: EvidenceRunRequest) => EvidenceDispatchOutcome; readonly reviewer: GoneReviewer }
 
 export function liveDoors(): FindingProofDoors {
@@ -28,6 +30,7 @@ export function liveDoors(): FindingProofDoors {
       const contract = listChecklist(version).items.find((item) => item.id === cell)?.contract;
       return contract ? [...contract.core, ...contract.edges, ...(contract.universe ?? [])].flatMap((row) => row.proof.kind === 'sim' ? [row.proof.ref] : []) : [];
     },
+    restricted: (version, cell) => { const item = listChecklist(version).items.find((row) => row.id === cell); return !item || restrictedCell(item); },
     // The same list the dispatch below admits, so no host is asked that it would refuse. Headquarters is never in it.
     hosts: () => ({ local: deps.localHost(), test: placementRemoteHosts('test-run', 'finding-proof') }),
     dispatch: (request) => deps.dispatch(request),
@@ -105,6 +108,6 @@ export async function liveFindingProof(stateRoot: string, request: FindingProofR
     throw new Error(`No test host ran the scene: ${why.join(' · ') || 'none registered'}`);
   };
   return proveFinding(stateRoot, git, { cell: request.cell, pr: request.pr, head: review.head, landed, main, review, earlier, ...(repair ? { repair } : {}), finding: request.finding, scene: request.scene,
-    cellScenes: [...doors.scenesOf(request.version, request.cell), ...(repair?.scenes ?? [])], undo: request.undo,
-    ...(repair ? { gone: (text: string, fixLines) => findingGone({ git, main, finding: text, raised: { pr: request.pr, landed }, repair, fixLines, scene: request.scene, makers: [...request.repair!.makers, ...signedBy(git, repair)] }, doors.reviewer) } : {}) }, runScene);
+    cellScenes: [...doors.scenesOf(request.version, request.cell), ...(repair?.scenes ?? [])], undo: request.undo, restricted: doors.restricted(request.version, request.cell),
+    ...(repair ? { gone: (text: string, fixLines, red) => findingGone({ git, main, finding: text, raised: { pr: request.pr, landed }, repair, fixLines, scene: request.scene, red, makers: [...request.repair!.makers, ...signedBy(git, repair)] }, doors.reviewer) } : {}) }, runScene);
 }

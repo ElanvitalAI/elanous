@@ -24,7 +24,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return { verdict: 'green', detail: 'passed' };
       } } }, policy);
     const result = await check('commit-1', 'main', [], false);
-    if (result.verdict !== 'green' || calls.join(',') !== 'busy,spare') return simWorldFailure('capacity retry failed', JSON.stringify({ result, calls }));
+    if (result.verdict !== 'green' || calls.join(',') !== 'busy,spare') return simWorldFailure(`Capacity retry failed: expected green and busy,spare, observed ${result.verdict} and ${calls.join(',')}.`, JSON.stringify({ result, calls }));
 
     // E1 (verdict only): both eligible hosts really refuse this shard; never use the combined check.
     // The missing capacity reason in the returned detail is a product gap, not a green assertion.
@@ -35,7 +35,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return { verdict: 'unmeasured', detail: 'ratchet: queued for guardian capacity', signature: 'ratchet:no-free-slot' };
       } } }, policy);
     const heldResult = await held('commit-held', 'main', [], false);
-    if (heldCalls.join(',') !== 'busy,spare' || heldResult.verdict !== 'unmeasured') return simWorldFailure('all hosts unmeasured must stay unmeasured', JSON.stringify({ result: heldResult, calls: heldCalls }));
+    if (heldCalls.join(',') !== 'busy,spare' || heldResult.verdict !== 'unmeasured') return simWorldFailure(`All hosts refused: expected unmeasured and busy,spare, observed ${heldResult.verdict} and ${heldCalls.join(',')}.`, JSON.stringify({ result: heldResult, calls: heldCalls }));
+
+    // E1: absence of a pool and absence of an eligible host are distinct unmeasured causes.
+    for (const scenario of [
+      { name: 'empty pool', pool: [], capable: undefined, detail: 'no pool host', signature: 'pool:empty' },
+      { name: 'no eligible host', pool: [busy], capable: () => [], detail: 'ratchet: no untried eligible host', signature: 'ratchet:no-capable-host' },
+    ]) {
+      let shardCalls = 0;
+      const unavailable = createTrainCheck({ now: () => 0, ledger: row => ctx.recorder.event('train-unavailable', row),
+        check: async () => { throw Error('combined check'); },
+        shards: { pool: async () => scenario.pool, ...(scenario.capable ? { capable: scenario.capable } : {}),
+          run: async () => { shardCalls++; throw Error('unavailable host was used'); } } }, policy);
+      const actual = await unavailable(`commit-${scenario.name}`, 'main', [], false);
+      const expected = { verdict: 'unmeasured', detail: scenario.detail, signature: scenario.signature };
+      if (actual.verdict !== expected.verdict || actual.detail !== expected.detail || actual.signature !== expected.signature || shardCalls !== 0)
+        return simWorldFailure(`${scenario.name} must remain unmeasured with its reason: expected ${JSON.stringify(expected)} and 0 shard calls, observed ${JSON.stringify(actual)} and ${shardCalls} shard calls.`);
+    }
 
     const dir = join(ctx.universeRoot, 'fleet', 'conductor');
     mkdirSync(dir, { recursive: true });
@@ -53,10 +69,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const d = { dir, now: new Date('2026-12-21T10:00:00Z'), runId: 'sim', policy: { ...conductor, yield: { ...conductor.yield, explorationShare: 0 } }, ports };
     nodeAutopsy(d);
     nodePlace(d);
-    if (launches.length !== 1 || JSON.stringify(launches[0]?.[0]?.files) !== JSON.stringify(['src/land-graph/train/check.ts'])) return simWorldFailure('retry lost pin', JSON.stringify({ launches, goal: readLedger(d).goals[id] }));
+    if (launches.length !== 1 || JSON.stringify(launches[0]?.[0]?.files) !== JSON.stringify(['src/land-graph/train/check.ts'])) return simWorldFailure(`Retry pin is wrong: expected one launch with src/land-graph/train/check.ts, observed ${launches.length} launches with ${JSON.stringify(launches[0]?.[0]?.files)}.`, JSON.stringify({ launches, goal: readLedger(d).goals[id] }));
     reply = JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id, state: 'done', summary: `CHILD_RESULT ${id} pr=123 head=abcdef1234567890` }] });
     const harvest = nodeHarvest(d);
-    if (JSON.stringify(harvest.queued) !== '[123]') return simWorldFailure('open PR not harvested', JSON.stringify(harvest));
+    if (JSON.stringify(harvest.queued) !== '[123]') return simWorldFailure(`Open PR harvest is wrong: expected [123], observed ${JSON.stringify(harvest.queued)}.`, JSON.stringify(harvest));
     return { ok: true };
   },
 }];

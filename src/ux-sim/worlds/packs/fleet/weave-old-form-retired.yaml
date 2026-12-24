@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: WEAVE-OLD-FORM-RETIRED
+    module: src/ux-sim/sim-world/fleet/weave-old-form-retired.ts

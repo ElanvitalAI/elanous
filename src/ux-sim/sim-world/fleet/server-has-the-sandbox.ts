@@ -45,7 +45,7 @@ async function probe(root: string, server: Server): Promise<{ first: string; sai
   assert.ok(sent.indexOf(sandboxInstall) > sent.indexOf(line), 'the sweep does not send the install');
   const other = await sentTo({ ...bare(server), roles: ['gate'] });   // a server that takes no implementation work
   assert.ok(other.includes(line) && !other.includes(sandboxInstall), 'a server that takes no implementation work was changed');
-  const sweep = (script: string) => spawnSync('/bin/sh', ['-c', script], { env: { PATH: bin }, encoding: 'utf8' }).stdout.trim();
+  const sweep = (script: string) => spawnSync('/bin/sh', ['-c', script], { env: { PATH: bin } as unknown as NodeJS.ProcessEnv, encoding: 'utf8' }).stdout.trim();
   const first = sweep(line); sweep(`${sandboxInstall}\nwait`);
   return { first, said: sweep(line), installs: readFileSync(log, 'utf8').split('\n').filter(Boolean) };
 }

@@ -25,7 +25,14 @@ export function judgeEvidenceDemand(root: string, now: number, current?: { jobs:
   if (fresh && Array.isArray(tick.notSigned)) evidence.push(...tick.notSigned.filter(r => r && /^Waiting for (fleet )?PR facts\b/.test(r.why ?? '')));
   evidence.push(...(current?.factsWaiting ?? []).map(c => ({ cell: c.id, waitsOn: c.waitsOn })));
   const uncelled = evidence.filter(r => typeof r.cell !== 'string' || r.cell === '').length;
-  const cells = new Map(evidence.map((r, i) => [typeof r.cell === 'string' && r.cell !== '' ? 'cell:' + r.cell : 'row:' + i, r]));
+  const cells = new Map<string, Waiting>();
+  for (const [i, r] of evidence.entries()) {
+    const key = typeof r.cell === 'string' && r.cell !== '' ? 'cell:' + r.cell : 'row:' + i;
+    const previous = cells.get(key)?.since;
+    const valid = (since?: string) => Number.isFinite(Date.parse(since ?? '')) && Date.parse(since!) <= now;
+    const since = valid(previous) && (!valid(r.since) || Date.parse(previous!) < Date.parse(r.since!)) ? previous : r.since;
+    cells.set(key, { ...r, since });
+  }
   // Count every queued job; a cell already represented by a queued job is not a second unit.
   // A pr-facts job names its PR, not the cells: a cell that waits on that PR's facts is the same demand, not one more body.
   const queuedCells = new Set(queued.map(j => j.params.cell).filter(Boolean));

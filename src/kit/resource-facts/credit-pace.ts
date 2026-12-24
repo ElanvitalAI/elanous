@@ -26,6 +26,18 @@ export function paceTrendPerHour(samples: readonly PaceSample[], minWindowMs: nu
   return drop / hours;
 }
 
+/** Pure: when the average falls to the line if nothing more is spent (ms) — null when it is not over the line. Older samples leave the
+ *  window meanwhile, so the real moment may come earlier, never later. */
+export function paceClearsAt(samples: readonly PaceSample[], dailyBudget: number | null, minWindowMs: number, trendMultiple: number): number | null {
+  const trend = paceTrendPerHour(samples, minWindowMs);
+  if (trend === null || dailyBudget === null || dailyBudget <= 0) return null;
+  const limit = (dailyBudget / 24) * trendMultiple;
+  if (trend <= limit) return null;
+  let start = samples[0]!;
+  for (const s of samples) if (s.balance > start.balance) start = s;
+  return start.at + (start.balance - samples.at(-1)!.balance) / limit * 3_600_000;
+}
+
 /** Pure: the `<provider>:<account>:credits:pace` level from the trend — L1 when over 2 × the hourly share of the
  *  daily budget, else L0. No budget / no trend → L0 (unknown never escalates). */
 export function paceLevel(prev: LevelRow | undefined, samples: readonly PaceSample[], dailyBudget: number | null, now: Date, minWindowMs: number, trendMultiple: number): LevelRow {

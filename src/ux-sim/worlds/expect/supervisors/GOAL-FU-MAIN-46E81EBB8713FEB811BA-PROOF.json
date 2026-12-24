@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-46E81EBB8713FEB811BA-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-46E81EBB8713FEB811BA",
+      "reason": "The TC prescription scenario exercises the current canary liaison and escalation routes."
+    }
+  }
+}

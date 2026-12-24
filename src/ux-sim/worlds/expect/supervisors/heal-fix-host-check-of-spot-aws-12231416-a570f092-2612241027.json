@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-HOST-CHECK-OF-SPOT-AWS-12231416-A570F092-2612241027": {
+      "expect": "green",
+      "greenSince": "2026-12-24 host sanity unconfirmed retirement replay",
+      "reason": "Unconfirmed retirement remains isolated and the next run proceeds"
+    }
+  }
+}

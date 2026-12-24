@@ -47,12 +47,14 @@ export function fakeMeshy(opts: FakeMeshyOptions = {}) {
     missingModelLink: !!opts.missingModelLink,
   };
   const calls = { creates: 0, polls: 0 };
+  const requests: Array<{ method: string; path: string }> = [];
   const pollsUntilDone = opts.pollsUntilDone ?? 2;
   let n = 0;
 
   const fetch = async (url: string, init: RequestInit): Promise<Response> => {
     auths.add(new Headers(init.headers).get('authorization') ?? '');
     const u = new URL(url);
+    requests.push({ method: init.method ?? 'GET', path: u.pathname });
     const isTextCreate = init.method === 'POST' && u.pathname === '/openapi/v2/text-to-3d';
     const isImageCreate = init.method === 'POST' && u.pathname === '/openapi/v1/image-to-3d';
     if (isTextCreate || isImageCreate) {
@@ -109,7 +111,7 @@ export function fakeMeshy(opts: FakeMeshyOptions = {}) {
       api_key: key,
     });
   };
-  return { fetch, tasks, auths, state, calls, peak: () => peak };
+  return { fetch, tasks, auths, state, calls, requests, peak: () => peak };
 }
 
 export function gen3dRecoveryFixture(opts: {
@@ -119,7 +121,11 @@ export function gen3dRecoveryFixture(opts: {
   finish?: FakeMeshyFinish;
   create?: FakeMeshyOptions['create'];
   pollMs?: number;
+  stopDuringPoll?: boolean;
+  queueProbe?: boolean;
+  stopOnRefusal?: boolean;
 } = {}) {
+  const stop = new AbortController();
   const ownedRoot = !opts.root;
   const root = opts.root ?? mkdtempSync(join(tmpdir(), 'gen3d-recover-'));
   mkdirSync(root, { recursive: true });
@@ -134,7 +140,7 @@ export function gen3dRecoveryFixture(opts: {
     provider: spec.provider,
     secretRef: 'meshy-fixture',
     allow: [job],
-    budgetMicros: price,
+    budgetMicros: opts.queueProbe ? price * 2 : price,
     perSeatMicros: price,
     expiresAt: '2099-01-01T00:00:00Z',
     runsPerHour: policy.defaults.runsPerSeatPerHour,
@@ -165,9 +171,22 @@ export function gen3dRecoveryFixture(opts: {
     pollsUntilDone: 1,
   });
   const pollMs = opts.pollMs ?? Math.max(1000, Math.floor((spec.maxSeconds * 1000) / 4));
+  let releasePoll!: () => void;
+  let pollEntered!: () => void;
+  const pollBlocked = new Promise<void>(resolve => { pollEntered = resolve; });
+  const pollGate = new Promise<void>(resolve => { releasePoll = resolve; });
+  let firstPoll = true;
   const adapter = meshyAdapter({
-    fetch: meshy.fetch,
-    sleep: async (ms) => { time += ms; },
+    maxConcurrent: opts.queueProbe ? 1 : undefined,
+    fetch: async (url, init) => {
+      if (opts.queueProbe && firstPoll && (init?.method ?? 'GET') === 'GET') {
+        firstPoll = false; pollEntered(); await pollGate;
+      }
+      const response = await meshy.fetch(url, init!);
+      if (opts.stopOnRefusal && response.status === 402) stop.abort();
+      return response;
+    },
+    sleep: async (ms) => { time += ms; if (opts.stopDuringPoll) stop.abort(); },
     now: () => time,
     pollMs,
     apiBase: 'https://api.meshy.test',
@@ -196,10 +215,11 @@ export function gen3dRecoveryFixture(opts: {
   const input = job === 'image-to-3d-meshy'
     ? { image_b64: FAKE_MESHY_JPEG.toString('base64') }
     : { prompt: 'a minimal exhibition stool' };
-  const post = async (path: string, body: object, seat = owner) => {
+  const post = async (path: string, body: object, seat = owner, signal?: AbortSignal) => {
     const response = await fetch(`${ORIGIN}/v1/grant/${path}`, {
       method: 'POST',
       headers: { authorization: `Bearer ${seat.token}` },
+      ...(path === 'run' && (signal || opts.stopDuringPoll || opts.stopOnRefusal) ? { signal: signal ?? stop.signal } : {}),
       body: JSON.stringify(body),
     });
     return {
@@ -220,7 +240,8 @@ export function gen3dRecoveryFixture(opts: {
     copies: () => copies,
     advance: (ms: number) => { time += ms; },
     now: () => time,
-    run: (seat = owner) => post('run', { job, input }, seat),
+    run: (seat = owner, signal?: AbortSignal) => post('run', { job, input }, seat, signal),
+    pollBlocked, releasePoll,
     recover: (seat = owner, request_id = '0193a1b2-task-0001') => post('recover', { request_id }, seat),
     ledger: () => store.db.query('SELECT entry_id,kind,delta_micros FROM compute_grant_ledger ORDER BY rowid').all(),
     cost: () => store.committed(grant.id),
@@ -230,10 +251,88 @@ export function gen3dRecoveryFixture(opts: {
   };
 }
 
+// Each refusal is exercised in its own billed run so that a previous guard cannot mask it.
+async function recoveryEdges(): Promise<string[]> {
+  type Fixture = ReturnType<typeof gen3dRecoveryFixture>;
+  type Initial = Awaited<ReturnType<Fixture['run']>>;
+  const finish = async (f: Fixture) => {
+    const cost = f.cost();
+    const ledger = JSON.stringify(f.ledger());
+    const polls = f.meshy.calls.polls;
+    const requestCount = f.meshy.requests.length;
+    f.meshy.state.finish = 'SUCCEEDED';
+    const response = await f.recover();
+    const url = response.body.output?.modelUrl;
+    const download = url ? await f.fetch(url, { headers: { authorization: `Bearer ${f.owner.token}` } }) : null;
+    const bytes = download ? Buffer.from(await download.arrayBuffer()) : null;
+    return { response, bytes, costDelta: f.cost() - cost, ledgerSame: JSON.stringify(f.ledger()) === ledger,
+      polls: f.meshy.calls.polls - polls, creates: f.meshy.calls.creates, copies: f.copies(), requests: f.meshy.requests.slice(requestCount) };
+  };
+  const kept = async (f: Fixture) => {
+    const x = await finish(f);
+    return [x.response.status, x.response.body.output?.format, x.response.body.output?.fileStatus, x.bytes?.equals(FAKE_MESHY_GLB), x.copies];
+  };
+  const polling = async (f: Fixture) => { const x = await finish(f); return [x.polls, x.creates, x.requests]; };
+  const cost = async (f: Fixture) => { const x = await finish(f); return [x.response.body.cost, x.costDelta, x.ledgerSame]; };
+  const cases: Array<{ part: string; event: (f: Fixture, initial: Initial) => Promise<unknown>; expect: unknown }> = [
+    { part: 'C1.1 billed deadline timeout', event: async (f, r) => [r.status, r.body.error?.message, f.cost(), f.meshy.calls.creates], expect: [502, 'poll-timeout', 600000, 1] },
+    { part: 'C1.2 task id kept', event: async (f, r) => [r.body.request_id, !!f.store.recovery(f.owner.seat, '0193a1b2-task-0001')], expect: ['0193a1b2-task-0001', true] },
+    { part: 'C1.3 model recovered and kept', event: kept, expect: [200, 'glb', 'kept', true, 1] },
+    { part: 'C1.4 status polling only', event: polling, expect: [1, 1, [{ method: 'GET', path: '/openapi/v1/image-to-3d/0193a1b2-task-0001' }]] },
+    { part: 'C1.5 zero added cost', event: cost, expect: [usd(0), 0, true] },
+    { part: 'U1.1 billed relay timeout', event: async (f, r) => [r.status, r.body.error?.message, f.cost(), f.meshy.calls.creates], expect: [502, 'poll-timeout', 600000, 1] },
+    { part: 'U1.2 task id kept', event: async (f, r) => [r.body.request_id, !!f.store.recovery(f.owner.seat, '0193a1b2-task-0001')], expect: ['0193a1b2-task-0001', true] },
+    { part: 'U1.3 relay recovers GLB', event: kept, expect: [200, 'glb', 'kept', true, 1] },
+    { part: 'U1.4 relay status polling only', event: polling, expect: [1, 1, [{ method: 'GET', path: '/openapi/v1/image-to-3d/0193a1b2-task-0001' }]] },
+    { part: 'U1.5 relay ledger unchanged', event: cost, expect: [usd(0), 0, true] },
+    { part: 'E1.8 no second create', event: async f => (await finish(f)).creates, expect: 1 },
+    { part: 'E1.6 stopped billed task recovered', event: async () => {
+      const s = gen3dRecoveryFixture({ stopDuringPoll: true });
+      try {
+        const r = await s.run();
+        const records = s.store.db.query("SELECT request_id FROM compute_grant_ledger WHERE request_id IS NOT NULL").all();
+        const count = s.ledger().length;
+        const x = await finish(s);
+        return [r.body.request_id, records.length, x.response.status, x.response.body.output?.format, x.response.body.output?.fileStatus,
+          x.bytes?.equals(FAKE_MESHY_GLB), x.polls, x.creates, x.requests, x.costDelta, s.ledger().length === count];
+      } finally { s.close(); }
+    }, expect: ['0193a1b2-task-0001', 1, 200, 'glb', 'kept', true, 1, 1,
+      [{ method: 'GET', path: '/openapi/v1/image-to-3d/0193a1b2-task-0001' }], 0, true] },
+    // E1.7 queued stop is a product gap: expected [0,0,0], observed [0,1,600000].
+    { part: 'E1.7 refused create leaves no recovery', event: async () => {
+      const c = gen3dRecoveryFixture({ create: 'refuse', stopOnRefusal: true });
+      try {
+        await c.run();
+        const records = c.store.db.query('SELECT request_id FROM compute_grant_ledger WHERE seat_id=? AND request_id IS NOT NULL').all(c.owner.seat).length;
+        return [records, c.meshy.tasks.size, c.cost()];
+      } finally { c.close(); }
+    }, expect: [0, 0, 0] },
+    { part: 'E1.1 still-running task', event: async f => (await f.recover()).body.status, expect: 'pending' },
+    { part: 'E1.2 failed task', event: async f => { f.meshy.state.finish = 'FAILED'; return (await f.recover()).body.error?.code; }, expect: 'run-failed' },
+    { part: 'E1.3 another seat', event: async f => (await f.recover(f.other)).body.error?.code, expect: 'not-found' },
+    { part: 'E1.4 expired recovery', event: async f => { f.advance(f.policy.recovery!.windowMs); return (await f.recover()).body.error?.code; }, expect: 'recover-expired' },
+    { part: 'E1.5 exhausted recovery', event: async f => { for (let i = 0; i < f.policy.recovery!.maxAttempts; i++) await f.recover(); return (await f.recover()).body.error?.code; }, expect: 'recover-exhausted' },
+  ];
+  const failures: string[] = [];
+  for (const row of cases) {
+    const f = gen3dRecoveryFixture();
+    try {
+      const initial = await f.run();
+      const observed = await row.event(f, initial);
+      if (JSON.stringify(observed) !== JSON.stringify(row.expect)) failures.push(`${row.part}: expected ${JSON.stringify(row.expect)}, observed ${JSON.stringify(observed)}`);
+    } catch (e) {
+      failures.push(`${row.part}: expected ${JSON.stringify(row.expect)}, observed exception ${String(e)}`);
+    } finally { f.close(); }
+  }
+  return failures;
+}
+
 export const simWorldScenarios: SimWorldScenario[] = [{
   id: 'ATELIER-GEN3D-RECOVER',
   title: 'Recover one billed Meshy 3D model on its original seat at zero added cost',
   async run(ctx) {
+    const edgeFailures = await recoveryEdges();
+    if (edgeFailures.length) return { ok: false, reason: edgeFailures.join('\u2028'), diff: edgeFailures.join('\u2028') };
     const f = gen3dRecoveryFixture({ root: join(ctx.universeRoot, 'gen3d-recover') });
     try {
       const cwd = realpathSync(f.root);

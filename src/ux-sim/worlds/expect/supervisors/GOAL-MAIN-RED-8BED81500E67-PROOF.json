@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-RED-8BED81500E67-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-RED-8BED81500E67",
+      "reason": "Runs the real case-twin ratchet against the current index and the historical conflicting tree in an isolated repository."
+    }
+  }
+}

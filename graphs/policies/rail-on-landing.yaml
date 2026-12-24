@@ -32,11 +32,15 @@ council:
   # that found a defect holds it, and the seat below gets the cause and what to do. Security files always wait for an answer.
   release_after_min: 30
   release_seat: RELEASE-ROCKET
-# INSTALL-ANY-TIME (CEO 12-23 22:42): the regular install is hourly, a high-leverage repair comes after 30 minutes, and an ask or an urgent patch any time.
+# The regular install is hourly; a high-leverage repair has its own spacing. A named commit or urgent patch can go at once.
 spacing_min: 60
 leverage_spacing_min: 30
-# `rail.now` from one of these seats without `hosts` asks for an install now: no spacing, no wait for the running canary. A question about
-# security files comes out at once. What is left: an officially GREEN commit, no other install at the same time, the answer to that question.
+# The trigger whose installation requests wait for HQ load to fall.
+load_wait_graph: rail
+load5_max: 80
+load_wait_max_min: 40
+# A seat's `rail.now` without `hosts` and with `expected_sha` goes at once. Without a commit it waits for spacing from the last install's end,
+# or the usual due time if earlier. A named commit still brings a security question at once and needs a GREEN build and its answer.
 ask_now: { actors: [OP, DIRECTOR, CROWN], valid_min: 60 }
 # An install waits this long at most while the cut or the publish step of the release really runs, then goes on.
 release_step_wait_min: 10

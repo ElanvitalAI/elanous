@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-492274": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The original request is filed once, the missing contract scene is registered, and its two PR-birth checks run."
+    }
+  }
+}

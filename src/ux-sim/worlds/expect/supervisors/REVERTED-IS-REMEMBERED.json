@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVERTED-IS-REMEMBERED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A trial read late whose number fell counts as a failure, so the next lever is taken."
+    }
+  }
+}

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GREEN-SELF-WAKE-CANCEL-SURVIVES-A-STOP, module: src/ux-sim/sim-world/supervisors/GREEN-SELF-WAKE-CANCEL-SURVIVES-A-STOP.ts }

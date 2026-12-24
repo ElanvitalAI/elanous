@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: BODY-TMP-CLEANED, module: src/ux-sim/sim-world/supervisors/BODY-TMP-CLEANED.ts }

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: RAIL-LEFT-HOSTS-EACH-CASE-SPEAKS, module: src/ux-sim/sim-world/supervisors/RAIL-LEFT-HOSTS-EACH-CASE-SPEAKS.ts }

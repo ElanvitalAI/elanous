@@ -1,7 +1,7 @@
 // HQ-QUERY-GATE — the remote hand wrapper's read path, run for real (bash ⊕ curl ⊕ a gate on 127.0.0.1 · ssh is a stand-in).
 // Expectations are literals (rule 11).
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -14,6 +14,7 @@ const BIN = join(T, 'bin');
 const SSH_LOG = join(T, 'ssh.log');
 let server: ReturnType<typeof Bun.serve>;
 const asked: string[] = [];
+const models: Array<string | undefined> = [];
 
 beforeAll(() => {
   mkdirSync(BIN, { recursive: true });
@@ -23,6 +24,7 @@ beforeAll(() => {
   const gate = createHqGate({
     policy: () => FALLBACK_HQ_GATE_POLICY,
     run: async (q) => {
+      if (q.query === 'work-next') models.push(q.handModel);
       asked.push(q.query === 'work-next' ? `work-next ${q.seat}` : q.query === 'msg-list' ? `msg-list ${q.argv.join(' ')}` : q.query === 'hq-tool' ? `hq-tool ${q.seat} ${q.runtime}` : q.query);
       if (q.query === 'work-next' && q.seat === 'HAND-CLAIM') return { kind: 'needs-cli', why: 'claimable C-1', ageMs: 0 };
       if (q.query === 'msg-list') return { kind: 'answered', code: 0, stdout: '[]\n', stderr: '+2 더 · --after 41\n', ageMs: 0, source: 'ledger' };
@@ -47,6 +49,17 @@ async function runWrapper(seat: string, args: string[], gateUrl: string, gateDom
 }
 
 describe('remote hand wrapper — HQ gate first, ssh on any miss', () => {
+  test('the locally observed model reaches both the gate and the CLI fallback', async () => {
+    const bin = join(T, '.local/share/elanous/bin/eln');
+    mkdirSync(join(T, '.local/share/elanous/bin'), { recursive: true });
+    writeFileSync(bin, '#!/bin/sh\nprintf "sim-model\\n"\n', { mode: 0o755 });
+    try {
+      await runWrapper('HAND-07', ['work', 'next'], `http://127.0.0.1:${server.port}`);
+      expect(models.at(-1)).toBe('sim-model');
+      const claim = await runWrapper('HAND-CLAIM', ['work', 'next'], `http://127.0.0.1:${server.port}`);
+      expect(claim.ssh).toContain('ELANOUS_HAND_MODEL=sim-model');
+    } finally { rmSync(bin, { force: true }); }
+  });
   test('work next answered by the gate: the CLI text, its exit code, no ssh', async () => {
     const r = await runWrapper('HAND-07', ['work', 'next'], `http://127.0.0.1:${server.port}`);
     expect([r.rc, r.out, r.ssh]).toEqual([3, '일감 0 — HAND-07 claimable 0 (0.4.3)\n', '']);

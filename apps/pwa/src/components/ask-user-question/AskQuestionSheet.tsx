@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { useWords } from '@/lib/screen-words';
 import {
   ASK_OTHER_LABEL,
   type AskQuestion,
@@ -64,12 +65,14 @@ interface InternalProps {
   onChatAboutThis: () => void;
 }
 
-function AskQuestionSheetBody({
+/** Exported for its test: the dialog around it draws into a portal. */
+export function AskQuestionSheetBody({
   request,
   onSubmit,
   onCancel,
   onChatAboutThis,
 }: InternalProps) {
+  const t = useWords();
   /** question.id → selected labels. multi-select 시 Set 처럼 다중 · single
    *  은 1 원소. Other 선택은 `ASK_OTHER_LABEL` sentinel 로 표현. */
   const [selections, setSelections] = useState<Record<string, Set<string>>>(() =>
@@ -82,7 +85,7 @@ function AskQuestionSheetBody({
 
   const navigationTitle = request.questions.length === 1
     ? request.questions[0]!.header
-    : 'Pick options';
+    : t('Pick options');
 
   const canSubmit = useMemo(() => {
     for (const q of request.questions) {
@@ -157,7 +160,7 @@ function AskQuestionSheetBody({
         {request.questions.length === 1 ? (
           <DialogDescription>{request.questions[0]!.question}</DialogDescription>
         ) : (
-          <DialogDescription>{request.questions.length} questions</DialogDescription>
+          <DialogDescription>{t('{count} questions', { count: request.questions.length })}</DialogDescription>
         )}
       </DialogHeader>
 
@@ -182,13 +185,13 @@ function AskQuestionSheetBody({
         <Button
           variant="ghost"
           onClick={onChatAboutThis}
-          aria-label="Chat about this"
+          aria-label={t('Chat about this')}
         >
-          💬 Chat about this
+          💬 {t('Chat about this')}
         </Button>
         <div className="flex gap-2">
-          <Button variant="outline" onClick={onCancel}>Cancel</Button>
-          <Button onClick={handleSubmit} disabled={!canSubmit}>Submit</Button>
+          <Button variant="outline" onClick={onCancel}>{t('Cancel')}</Button>
+          <Button onClick={handleSubmit} disabled={!canSubmit}>{t('Submit')}</Button>
         </div>
       </DialogFooter>
     </>
@@ -207,6 +210,7 @@ interface QuestionSectionProps {
 
 function QuestionSection(props: QuestionSectionProps) {
   const { question: q } = props;
+  const t = useWords();
   return (
     <section className="flex flex-col gap-2">
       {/* Per-question header — chip + question text. Single-question
@@ -218,7 +222,7 @@ function QuestionSection(props: QuestionSectionProps) {
             {q.header}
           </span>
           {q.multiSelect ? (
-            <span className="text-xs text-muted-foreground">multi-select</span>
+            <span className="text-xs text-muted-foreground">{t('Choose one or more')}</span>
           ) : null}
         </div>
       ) : null}
@@ -236,7 +240,7 @@ function QuestionSection(props: QuestionSectionProps) {
           <>
             <OptionRow
               multi={q.multiSelect ?? false}
-              option={{ label: 'Other', description: 'Type your own response' }}
+              option={{ label: t('Other'), description: t('Type your own response') }}
               selected={props.otherActive}
               onToggle={props.onToggleOther}
             />
@@ -244,8 +248,8 @@ function QuestionSection(props: QuestionSectionProps) {
               <Input
                 value={props.otherText}
                 onChange={(e) => props.onOtherText(e.target.value)}
-                placeholder="Type your own response"
-                aria-label="Other response"
+                placeholder={t('Type your own response')}
+                aria-label={t('Type your own response')}
                 className="ml-8"
               />
             ) : null}

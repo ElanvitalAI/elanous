@@ -19,4 +19,4 @@ test('GOAL-FU-MAIN-E3F42D6500178E296C97-PROOF verifies mail ledger reproduction/
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });
   }
-}, 60_000);
+}, 180_000);

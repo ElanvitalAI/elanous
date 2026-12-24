@@ -1,3 +1,4 @@
+import { serviceHeld } from '../process/service-hold';
 import { describe, expect, test, spyOn } from 'bun:test';
 import { resolve, join, dirname } from 'node:path';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, rmdirSync, renameSync, unlinkSync, utimesSync, readFileSync, lstatSync, readlinkSync, symlinkSync, existsSync, copyFileSync, chmodSync, readdirSync } from 'node:fs';
@@ -74,6 +75,24 @@ describe('runReleaseUpdate — release installer', () => {
     };
     return { prefix, packageRoot, calls, urls, lines, deps, setInstalledVersion: (value: string) => { installedVersion = value; }, cleanup: () => rmSync(prefix, { recursive: true, force: true }) };
   }
+
+  test('the desktop app is told the service is down on purpose from before the stop to the end, also when the install fails', async () => {
+    for (const status of [0, 1] as const) {
+      const f = setup();
+      const serviceHoldDir = join(f.prefix, 'config');
+      const seen: string[] = [];
+      const look = (at: string) => { seen.push(`${at}:${serviceHeld(serviceHoldDir)}`); };
+      try {
+        const result = await runReleaseUpdate({}, { ...f.deps, os: 'win32', serviceHoldDir,
+          shell: { env: { NODE_ENV: 'test', PATH: 'C:\\Tools' }, existsSync: path => path.endsWith('pwsh.exe') },
+          windowsStop: { probeState: () => { look('stop'); return { kind: 'stopped' }; } },
+          run: () => { look('install'); return { status, stderr: 'x' }; } });
+        expect(seen).toEqual(['stop:true', 'install:true']);
+        expect(result.exitCode).toBe(status);
+        expect(serviceHeld(serviceHoldDir)).toBe(false);
+      } finally { f.cleanup(); }
+    }
+  });
 
   test('win32 merges Path and PATH in insertion order before spawning', async () => {
     const f = setup();

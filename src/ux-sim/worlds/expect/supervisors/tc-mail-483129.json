@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-483129": {
+      "expect": "green",
+      "reason": "A synthetic request preserves the PR and head and the retired seatless OP scene runs; synthetic clearance is not a real review.",
+      "greenSince": "TC-MAIL-483129"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-489745": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-MAIL-489745",
+      "reason": "The CLEAR proof is registered, E4 resumes, and the review-loop mail is filed once with its boundary intact."
+    }
+  }
+}

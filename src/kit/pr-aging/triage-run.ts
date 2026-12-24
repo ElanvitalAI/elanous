@@ -10,11 +10,14 @@ import { classify as classifyDoors, deriveFlags, type TriageRow as DoorRow } fro
 import type { standingJobs } from '../pr-triage/node.js';
 import { fleetProtections, fleetTriageRows, type FleetFacts, type FleetPr, type FleetTriagePolicy } from './fleet-triage.js';
 
+import { failedAlike, noteFailures, readFailures, writeFailures, type RepeatRule } from './repeat-failure.js';
 import { recard, type Assignment } from './lead-fleet.js';
 import type { CellBoard } from '../../ux-sim/elan-sim/sweep/findings.js';
 
 type Bucket = 'recovery' | 're-implement' | 'merge-regate' | 'repair' | 'queue' | 'pregate' | 'hand-back' | 'dup-close' | 'absorbed-close' | 'stale-close' | 'keep';
 export async function runTriageShards(o: {
+  checkRoom?: number | null; checkCeiling?: number; repairLimit?: number;
+  /** The same failure this many times on one head: wait (repeat-failure.ts). Absent = never wait. */ sameFailure?: Omit<RepeatRule, 'now'>;
   cleanup?: ReadonlyMap<number, import('./cleanup.js').Cleanup>;
   recover?: (row: TriageRow) => Promise<{ fresh: boolean }>;
   lead?: Map<number, Assignment>;
@@ -42,6 +45,8 @@ export async function runTriageShards(o: {
       ({ bucket, shard, row: { pr: p.pr, head: p.head, cls, why, ...extra } });
     const keep = (why: string) => result('keep', 'keep', why);
     const back = (why: string, incident: string) => result('hand-back', 'incident', why, { incident });
+    // Person-only protection also holds cleanup and lead assignments.
+    if (f.personOnly) return keep('Person review required');
     // A same-head GREEN receipt is not authority to mutate a sensitive PR.
     if (security4Hits(p.files ?? []).length || p.labels.some(l => /security|sec-?4/i.test(l)) ||
         p.landRefusals.includes('security-finding') || p.redSteps.some(step => /security/i.test(step)))
@@ -158,16 +163,23 @@ export async function runTriageShards(o: {
     return keep(row.why);
   }
   const shards = Array.from({ length: Math.ceil(inputs.length / width) }, (_, i) => inputs.slice(i * width, (i + 1) * width));
+  const failures = readFailures(o.home), repeat = o.sameFailure && { ...o.sameFailure, now };
   const plans = (await Promise.all(shards.map(async (batch, i) => {
     const out = [];
     for (const row of triageRows(batch, policy, now.getTime(), index)) out.push(await classify(row, i));
     return out;
-  }))).flat();
+  }))).flat().map(plan => {
+    const { pr, head } = plan.row;
+    const why = repeat ? failedAlike(failures, pr, head, plan.bucket, repeat) : null;
+    if (!why) return plan;
+    pending.delete(pr);
+    return { ...plan, bucket: 'keep' as const, row: { pr, head, cls: 'keep' as const, why } };
+  });
   const rows = plans.map(x => x.row);
   const dispatched: TriageAct[] = [];
-  let budget = policy.perRun.pregate;
+  let budget = o.repairLimit ?? policy.perRun.pregate;
   for (const row of rows) {
-    if (o.cleanup?.get(row.pr)?.action === 'recover' && o.recover) {
+    if (plans.find(p => p.row === row)?.bucket === 'recovery' && o.recover) {
       try {
         const state = o.expired() ? 'deferred' : (await o.recover(row)).fresh ? 'launched' : 'launched-before';
         dispatched.push({ ...row, state });
@@ -176,13 +188,22 @@ export async function runTriageShards(o: {
     }
     const door = pending.get(row.pr);
     if (!door || !o.doors) continue;
-    const action = o.expired() || budget <= 0
-      ? { state: 'deferred' as const, why: 'Run budget reached' } : await o.doors.send(door);
+    const action = o.expired() ? { state: 'deferred' as const, why: 'No time left (0)' } : budget <= 0
+      ? { state: 'deferred' as const, why: `No repair room (${budget})` } : await o.doors.send(door);
     if (action.state === 'launched' || action.state === 'failed') budget--;
     dispatched.push({ ...row, ...action });
   }
-  const applied = applyTriage(rows, { ...policy, perRun: { ...policy.perRun, pregate: budget } },
-    { ...o.effects, expired: o.expired }, o.jobs, now);
+  const room = o.checkRoom;
+  const ceiling = o.checkCeiling ?? policy.perRun.pregate;
+  // The ceiling is the way to stop it: it holds too when the room was not measured.
+  const limit = Math.min(ceiling, room == null ? policy.perRun.pregate : Math.max(0, Math.floor(room)));
+  const source = new Map(inputs.map(p => [p.pr, p]));
+  const ordered = [...rows].sort((a, b) => a.cls === 'pregate' && b.cls === 'pregate'
+    ? Number(source.get(a.pr)!.olderReceipt) - Number(source.get(b.pr)!.olderReceipt) ||
+      (source.get(b.pr)!.headAt?.at ?? -Infinity) - (source.get(a.pr)!.headAt?.at ?? -Infinity)
+    : a.cls === 'pregate' ? -1 : b.cls === 'pregate' ? 1 : 0);
+  const applied = applyTriage(ordered, { ...policy, perRun: { ...policy.perRun, pregate: limit } },
+    { ...o.effects, expired: o.expired }, o.jobs, now, room == null ? `No check room (${limit}; room not measured)` : `No check room (${limit})`, room != null);
   applied.acts.push(...dispatched);
   const actions = new Map(applied.acts.map(a => [a.pr, a]));
   const ledger = plans.map(({ bucket, shard, row }) => {
@@ -192,6 +213,7 @@ export async function runTriageShards(o: {
       state: bucket === 're-implement' ? 'recarded' : action?.state === 'readied' ? 'queued' : action?.state ?? 'kept', why: action?.why ?? row.why };
   });
   mkdirSync(o.home, { recursive: true });
+  if (repeat) writeFailures(o.home, noteFailures(failures, ledger, new Set(inputs.map(p => p.pr)), repeat));
   if (ledger.length) appendFileSync(join(o.home, 'pr-triage.jsonl'), ledger.map(x => JSON.stringify(x)).join('\n') + '\n');
   return { ...applied, ledger, facts };
 }

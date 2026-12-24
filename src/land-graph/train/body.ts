@@ -70,7 +70,10 @@ interface CheapStage {
   waiting?: Record<number, string>;
   /** PRs whose GREEN was taken although main gained a ratchet: the gates of this ride must measure it */
   overRatchet?: readonly number[];
+  /** when the oldest desk GREEN of these cars was measured */
+  greenAt?: number;
   carriedFrom?: Record<number, string>;
+  deskGreen?: Record<number, { main: string; job: string; gainedJob?: string }>;
 }
 export interface CheckResult extends CheapStage { failingTests?: string[]; measuredHost?: string; infra?: boolean; /** green without a result: what was not measured */ unmeasured?: string; verdict: CheckVerdict; detail: string; signature?: string; redHosts?: Partial<Record<ShardKind, string>>; /** repo paths the failing output names (ownership-first eject) */ failingFiles?: string[] }
 
@@ -129,14 +132,18 @@ export interface TrainPorts {
     cut(): boolean;
     check(commit: string, main: string, cars: readonly Car[], signal?: AbortSignal, excluded?: ReadonlySet<string>): Promise<CheckResult>;
     post(car: Car): Promise<unknown>;
+    /** MEASURED-BEFORE-IT-BOARDS: the cars that have no check for today's main. Asked for one, a car names its job; '' = the desk is full, not asked. */
+    unmeasured?(cars: readonly Car[], /** each lands by itself, on the desk's word */ alone: boolean, /** false = only read, no check is ordered */ order?: boolean): Map<number, string>;
   };
   check(commit: string, main: string, cars: readonly Car[], opts: { isolation: boolean; signal?: AbortSignal; excluded?: ReadonlySet<string> }): Promise<CheckResult>;
   /** Land one car with the batch receipt of the passing check (main · commit · pr → head). Never merges anything else. */
-  land(car: Car, receipt: LandReceipt, signal?: AbortSignal, beforeLand?: () => boolean, drillAdmission?: DepartureLease): Promise<{ landed: boolean; detail: string; mergeSha?: string; /** not landed for a transport reason (merge API · timeout) — requeue, never a refusal */ held?: boolean; guardInfra?: boolean; stopTrain?: boolean; refLock?: boolean }>;
+  land(car: Car, receipt: LandReceipt, signal?: AbortSignal, beforeLand?: () => boolean, drillAdmission?: DepartureLease): Promise<{ landed: boolean; detail: string; mergeSha?: string; /** not landed for a transport reason (merge API · timeout) — requeue, never a refusal */ held?: boolean; guardInfra?: boolean; stopTrain?: boolean; refLock?: boolean; mergeFailed?: boolean }>;
   /** LAND-VERDICT-ROW: the desk's own newest row for this PR head, read again at the merge door. */
   headVerdict?(car: Car): 'green' | 'red' | 'none';
+  /** SYSTEM-MEASURES-ITS-SHARE: the ticket the desk's own young GREEN of this very head gives. */
+  deskTicket?(pr: number, head: string): string | undefined;
   /** GREEN-OUTLIVES-MAIN: the car's check on `from` still answers on `to` (kit/receipt-carry). Absent = any main move re-checks. */
-  covers?(car: Car, from: string, to: string): boolean;
+  covers?(car: Car, from: string, to: string, /** READS-AFTER-LANDING: it was checked and lands as the only one */ alone?: boolean): boolean;
   /** LAND-SYSTEM-SHARE: percent of PR numbers this system may land now (absent = 100). */
   systemSharePct?(car?: Car): number;
   /** SYSTEM-LANDS-NAMED-KINDS: the kinds of this PR that the system may not land yet (absent = none). */
@@ -241,7 +248,15 @@ interface Speculation { probe: Probe; base: Current; built: Awaited<ReturnType<T
 
 /** The handlers bound to one run's state (exported for the graph runner registry and tests). */
 export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePolicy: LandTrainPolicy, out: TrainRunResult, signal?: AbortSignal, beforeLand?: () => boolean, drillAdmission?: DepartureLease): Record<string, InProcessHandler> {
-  ports = { ...ports, ledger: withBodyAttribution(queue, ports.ledger.bind(ports), ports.now.bind(ports)) };
+  const originalPorts = ports;
+  const ledger = withBodyAttribution(queue, originalPorts.ledger.bind(originalPorts), originalPorts.now.bind(originalPorts));
+  ports = new Proxy(originalPorts, {
+    get(target, key) {
+      if (key === 'ledger') return ledger;
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
   let policy = basePolicy;
   const head = (cars: readonly Car[]) => cars.map((c) => c.pr);
   const pending: Probe[] = [];
@@ -383,8 +398,13 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
    *  during the check, each read «state MERGED» → transport hold → `invalid` → all 6 sent back · landed 0 · 11× in 3000 rows).
    *  verifyReceipt says «state MERGED» only after the PR's head matched the car's (same head or same patch-id), so main already
    *  holds exactly the change the bundle check measured: that car leaves the train (`train.landed-by-other`), the rest land. */
+  const mergedElsewhere = new Set<number>();
+  /** A stacked child carries its parent's commits. False once the parent is on main, or when it never was in this run. */
+  const parentStayedOut = (car: Car): boolean => car.stackParent !== undefined && queue.some((q) => q.pr === car.stackParent)
+    && !mergedElsewhere.has(car.stackParent) && !out.landed.some((l) => l.pr === car.stackParent);
   const landedByOther = (car: Car, result: { why: string }, train: number | null): boolean => {
     if (result.why !== 'state MERGED') return false;
+    mergedElsewhere.add(car.pr);
     ports.ledger({ event: 'train.landed-by-other', pr: car.pr, head: car.head, ...(train !== null ? { train } : {}) });
     return true;
   };
@@ -462,11 +482,18 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
       return { ...exhausted, detail: retry.detail };
     return retry;
   };
-  const waitForJobs = (cars: readonly Car[], waiting: Record<number, string>) => {
-    for (const { pr, head } of cars) {
-      const jobKey = waiting[pr] ?? Object.values(waiting)[0]!;
+  // WAIT-ONLY-FOR-YOUR-OWN-CHECK (12-24 04:38): five cars rode, three of them green on up to 27 mains, and all five were put down on the check of
+  // another car. When it ended, others had their files. Only a car whose own check still runs waits, and a car stacked on it; the rest is built and checked again.
+  const waitForJobs = (cars: readonly Car[], waiting: Record<number, string>, ejects = 0): boolean => {
+    const parentOf = new Map(queue.map(c => [c.pr, c.stackParent]));
+    const keyOf = (pr: number): string | undefined => { for (let p: number | undefined = pr, n = 0; p !== undefined && n < 64; p = parentOf.get(p), n++) if (waiting[p]) return waiting[p]; return undefined; };
+    const named = cars.some(c => keyOf(c.pr)), rest = named ? cars.filter(c => !keyOf(c.pr)) : [];
+    for (const { pr, head } of cars) if (!rest.some(c => c.pr === pr)) {
+      const jobKey = keyOf(pr) ?? Object.values(waiting)[0]!;
       out.sentBack.push({ pr, why: jobKey, park: { head, jobKey } });
     }
+    if (rest.length) { pending.unshift({ cars: rest, ejects }); ports.ledger({ event: 'train.rest-goes-on', cars: head(rest), waiting: head(cars.filter(c => keyOf(c.pr))) }); }
+    return rest.length > 0;
   };
   const holdInfra = (cars: readonly Car[]) => {
     for (const car of cars) out.sentBack.push({ pr: car.pr, infra: true, why: 'Infrastructure retry exhausted',
@@ -475,7 +502,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
   // Re-enter verdict on the exact failed rebuild. The build node checks main again before reuse.
   const revisit = (main: string, built: Awaited<ReturnType<TrainPorts['build']>>, result: CheckResult) => {
     dropSpeculation('combined recheck failed');
-    if (result.waiting) return waitForJobs(built.merged, result.waiting);
+    if (result.waiting) { waitForJobs(built.merged, result.waiting); return; }
     if (result.infra) return holdInfra(built.merged);
     if (built.merged.length === 1 && current?.cars.length === 1) {
       out.sentBack.push({ pr: built.merged[0]!.pr, why: 'Solo recheck failed: ' + result.detail });
@@ -737,9 +764,9 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
           }
           // TM-LEVERS-FROM-REFUSAL-TAXONOMY: each hourly leader pulls its own lever or leaves one Rx row (cause · due · verify).
           if (sv.act) await sv.act(s, new Date(nowMs));
-          else if (sv.remedy) {
+          if (sv.remedy) {
             try {
-              const remedies = applyTaxonomyRemedies(s.remedies, { ...sv.remedy, history, now: new Date(nowMs) });
+              const remedies = applyTaxonomyRemedies([...(!sv.act ? s.remedies : []), ...s.acts.filter(act => act.act === 'hitl' && act.category === 'knob')], { ...sv.remedy, history, now: new Date(nowMs) });
               for (const r of remedies) ports.ledger({ event: 'train.taxonomy', code: r.code, category: r.category, owner: r.owner, lever: r.lever, pulled: r.pulled, why: r.why.slice(0, 300), ...(r.rx ? { rx: r.rx } : {}) });
             } catch (e) { ports.ledger({ event: 'train.taxonomy', act: 'error', reason: String(e).slice(0, 200) }); }
           }
@@ -892,11 +919,11 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
       if (signal?.aborted) return ok({ stopped: true });
       count(r);
       c.waiting = r.waiting;
-      c.carriedFrom = r.carriedFrom;
+      c.carriedFrom = r.carriedFrom; c.deskGreen = r.deskGreen;
       c.unmeasured = r.unmeasured;
       c.infra = r.infra;
       c.sig = r.signature ?? r.detail;
-      if (r.verdict === 'red' && c.cars.length > 1) for (const car of c.cars) reddened.add(carKey(car));
+      if (r.verdict === 'red') for (const car of c.cars) reddened.add(carKey(car));
       if (r.verdict === 'red') c.failingTests = r.failingTests?.length ? r.failingTests : redFailKey(c.sig, []);
       if (r.verdict === 'red' && r.signature) c.measuredRed = { signature: r.signature, hosts: r.redHosts };
       const frame = /(?:^|[\s("'\\/])((?:src|scripts|test|apps|graphs)\/[\w./-]+\.[\w]+)(?=[:(]\d+)/m.exec(r.detail + ' ' + c.sig)?.[1];
@@ -921,23 +948,30 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
       if (ports.verifyReceipt) {
         const updated: Car[] = [];
         let removedInvalid = false;
+        const removed = new Set<number>();
         const before = new Map(c.cars.map((car) => [car.pr, car.head]));
         for (const car of c.cars) {
           const result = await verifyCar(car);
           if ('why' in result && landedByOther(car, result, c.id)) continue;
           if ('why' in result) {
-            removedInvalid = true;
+            removedInvalid = true; removed.add(car.pr);
             if (result.reboard) {
               out.sentBack.push({ pr: car.pr, why: `reboard-wait: ${result.why}` });
               ports.ledger({ event: 'train.reboard-wait', pr: car.pr, from: car.head, to: result.reboard.to, why: result.why });
             } else if (result.reviewFail) parkReviewFail(car, result.why);
             else hold(car, result.why, false, true);
           } else if (result.reviewRequired && !car.reviewRequired) {
-            removedInvalid = true;
+            removedInvalid = true; removed.add(car.pr);
             out.sentBack.push({ pr: car.pr, why: 'review required after receipt revalidation' });
           } else updated.push({ ...car, head: result.head ?? car.head, receipt: result.receipt ?? car.receipt, boarding: result.boarding ?? car.boarding });
         }
-        if (!updated.length) { dropSpeculation('every car landed by another lane'); return ok({ landed: 0, cars: 0 }); }
+        // A stacked child carries its parent's commits: without its parent it would land what the parent may not. The others go on.
+        for (let i = updated.findIndex((car) => removed.has(car.stackParent ?? -1)); i >= 0; i = updated.findIndex((car) => removed.has(car.stackParent ?? -1))) {
+          const [child] = updated.splice(i, 1);
+          removed.add(child!.pr);
+          out.sentBack.push({ pr: child!.pr, why: `stack parent #${child!.stackParent} left the bundle` });
+        }
+        if (!updated.length) { dropSpeculation(removedInvalid ? 'no car may land' : 'every car landed by another lane'); return ok({ landed: 0, cars: 0 }); }
         if (updated.length !== c.cars.length && !removedInvalid) { dropSpeculation('a car landed by another lane'); c.cars = updated; }
         if (removedInvalid || updated.some((car) => car.head !== before.get(car.pr))) {
           const built = await ports.build(c.main, updated);
@@ -949,7 +983,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
           const same = !updated.every(eligible) && ports.sameTree ? await ports.sameTree(c.commit!, built.commit) : false;
           if (!same) {
             const checked = await runCheck(built.commit, c.main, built.merged, c.isolation !== false, 0, false, true);
-            c.carriedFrom = checked.carriedFrom;
+            c.carriedFrom = checked.carriedFrom; c.deskGreen = checked.deskGreen;
             c.unmeasured = checked.unmeasured;
             count(checked);
             ports.ledger({ event: 'train.check', run: runTag, train: c.id, commit: built.commit, verdict: checked.verdict, cars: head(built.merged), isolation: c.isolation !== false, detail: checked.detail.slice(0, 400), revalidated: true });
@@ -964,8 +998,14 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
         }
       }
       let receipt: LandReceipt = { main: c.main, commit: c.commit!, prs: Object.fromEntries(c.cars.map((car) => [String(car.pr), car.head])), checks: c.cars.every(eligible) ? FAST_CHECKS : c.isolation === false ? 'ratchet+tsc (scene-only train · isolation skipped)' : 'ratchet+tsc+isolation', ...(c.unmeasured ? { unmeasured: c.unmeasured } : {}) };
-      let landed = 0;
+      let landed = 0, mergeFailures = 0, rebuildRest = false;
       for (const [index, car] of c.cars.entries()) {
+        // The parent was refused, held or sent back in this run: its commits must not reach main inside the child.
+        if (parentStayedOut(car)) {
+          out.sentBack.push({ pr: car.pr, why: `stack parent #${car.stackParent} did not land` });
+          ports.ledger({ event: 'train.stack-wait', pr: car.pr, parent: car.stackParent });
+          continue;
+        }
         if (ports.verifyReceipt) {
           const verified = await verifyCar(car);
           if ('why' in verified && landedByOther(car, verified, c.id)) continue;
@@ -986,24 +1026,27 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
         const attempt = async (): ReturnType<typeof landOwned> => {
           if (missionLandingWait(c.cars.slice(index), policy, ports.now()) !== null)
             return { landed: false, held: true, stopTrain: true, detail: 'Mission landing window closed during revalidation' };
-          if (fast) {
+          if (fast || rebuildRest) {
             const tip = await ports.main();
-            if (eligible(car) && heavyReason(car.files, policy, fast.cut())) return { landed: false, held: true, stopTrain: true, detail: 'Release cut started. Reboard for review.' };
+            if (fast && eligible(car) && heavyReason(car.files, policy, fast.cut())) return { landed: false, held: true, stopTrain: true, detail: 'Release cut started. Reboard for review.' };
             const rest = c.cars.slice(index);
-            if (tip !== receipt.main && !rest.every(x => ports.covers?.(x, receipt.main, tip))) {
+            if (rebuildRest || (tip !== receipt.main && !rest.every(x => ports.covers?.(x, receipt.main, tip)))) {
               const built = await ports.build(tip, rest);
               if (!built.commit || built.merged.length !== rest.length) return { landed: false, held: true, stopTrain: true, detail: 'New main conflicts with train' };
               const checked = await runCheck(built.commit, tip, rest, !trainSkipsIsolation(rest, policy), 0, false, true);
-              c.carriedFrom = checked.carriedFrom;
+              c.carriedFrom = checked.carriedFrom; c.deskGreen = checked.deskGreen;
               c.unmeasured = checked.unmeasured;
               count(checked);
               ports.ledger({ event: 'train.tip-recheck', main: tip, commit: built.commit, cars: head(rest), verdict: checked.verdict, detail: checked.detail });
               if (checked.verdict !== 'green') {
-                revisit(tip, built, checked);
+                if (rebuildRest && checked.verdict === 'red') {
+                  for (const later of rest) out.sentBack.push({ pr: later.pr, why: `Recheck after merge failure was red: ${checked.detail}` });
+                } else revisit(tip, built, checked);
                 revisiting = true;
                 return { landed: false, held: true, detail: checked.detail };
               }
               receipt = { ...receipt, unmeasured: checked.unmeasured, main: tip, commit: built.commit, prs: Object.fromEntries(rest.map(x => [x.pr, x.head])) };
+              rebuildRest = false;
             }
           }
           const windowOpen = () => missionLandingWait(c.cars.slice(index), policy, ports.now()) === null && (!beforeLand || beforeLand());
@@ -1044,7 +1087,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
           catch (error) { ports.ledger({ event: 'train.post-review-error', pr: car.pr, head: car.head, detail: String(error) }); }
         }
         const deferred = car.receipt.startsWith('opwaiver-');
-        ports.ledger({ ...(r.landed && c.carriedFrom?.[car.pr] ? { carriedFrom: c.carriedFrom[car.pr] } : {}), ...(deferred ? { pregate: 'post-land' } : {}), event: r.landed ? 'train.landed' : r.held ? 'train.land-held' : 'train.land-refused', run: runTag, train: c.id, pr: car.pr, head: car.head, detail: r.guardInfra || /stale-base-revert/.test(r.detail) ? r.detail : r.detail.slice(0, 300), ...(r.mergeSha ? { mergeSha: r.mergeSha } : {}) });
+        ports.ledger({ ...(r.landed && c.deskGreen?.[car.pr] ? { deskGreen: c.deskGreen[car.pr] } : {}), ...(r.landed && c.carriedFrom?.[car.pr] ? { carriedFrom: c.carriedFrom[car.pr] } : {}), ...(deferred ? { pregate: 'post-land' } : {}), event: r.landed ? 'train.landed' : r.held ? 'train.land-held' : 'train.land-refused', run: runTag, train: c.id, pr: car.pr, head: car.head, detail: r.guardInfra || /stale-base-revert/.test(r.detail) ? r.detail : r.detail.slice(0, 300), ...(r.mergeSha ? { mergeSha: r.mergeSha } : {}) });
         if (r.landed && deferred) {
           const event = { event: 'train.post-pregate', pr: car.pr, head: car.head, mergeSha: r.mergeSha };
           try {
@@ -1059,8 +1102,24 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
           }
         }
         if (r.guardInfra) return ok({ landed, cars: c.cars.length });
+        if (!r.landed && r.mergeFailed && ++mergeFailures === 1) {
+          const removed = new Set([car.pr]);
+          for (let i = index + 1; i < c.cars.length;) {
+            const child = c.cars[i]!;
+            if (!removed.has(child.stackParent ?? -1)) { i++; continue; }
+            removed.add(child.pr); c.cars.splice(i, 1);
+            out.sentBack.push({ pr: child.pr, why: `stack parent #${child.stackParent} did not land` });
+          }
+          const rest = c.cars.slice(index + 1);
+          ports.ledger({ event: 'train.car-skipped', pr: car.pr, head: car.head, detail: r.detail, cars: head(rest) });
+          dropSpeculation('merge failed');
+          rebuildRest = rest.length > 0;
+          continue;
+        }
         if (r.stopTrain) {
-          for (const later of c.cars.slice(index + 1)) out.sentBack.push({ pr: later.pr, infra: true, park: { head: later.head, backoff: true }, why: 'Train stopped before this car could land' });
+          for (const later of c.cars.slice(index + 1)) out.sentBack.push(r.detail.startsWith(REVIEW_FAIL_AFTER_BOARDING) || r.detail.startsWith('held: ')
+            ? { pr: later.pr, why: 'Requeue after another car was held' }
+            : { pr: later.pr, infra: true, park: { head: later.head, backoff: true }, why: 'Train stopped before this car could land' });
           dropSpeculation('train stopped');
           return ok({ landed, cars: c.cars.length });
         }
@@ -1282,8 +1341,8 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
       // TRAIN-BUNDLE-FIRST: an unmeasured check is a host fact — the same cars stay together and are checked again on other hosts
       // (policy check.unmeasured_keep_bundle) before they go back to the queue.
       if (current!.waiting) {
-        waitForJobs(current!.cars, current!.waiting);
-        return ok({ cars: current!.cars.length });
+        const again = waitForJobs(current!.cars, current!.waiting, current!.ejects);
+        return ok({ cars: current!.cars.length, ...(again && { again }) });
       }
       if (current!.infra) {
         holdInfra(current!.cars);

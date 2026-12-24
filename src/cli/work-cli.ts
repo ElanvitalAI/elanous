@@ -36,6 +36,10 @@ export function registerWorkCommands(program: Command, hqDeps?: HqDeps): void {
     .action(async (opts: { scope?: string; seat?: string; version?: string; json?: boolean }) => {
       process.exitCode = await (await import('../steward/space/work-next-cli.js')).runWorkNextCli(opts);
     });
+  workCmd.command('hand-model').description('Read the model recorded by the calling session').action(async () => {
+    const model = (await import('../kit/work-pull/hand-model.js')).localHandModel();
+    if (model) console.log(model);
+  });
   workCmd.command('claim <cell>').description('Claim ONE named cell — a request at DSP\'s assign door (the same rules as `work next`: WIP 1 first · ready · single writer · area) · never a different cell · an umbrella/decision cell is refused (not work) · exit 0 claimed · 4 continue your own cell · 3 not claimable (why) · 2/5 refused')
     .option('--seat <seat>', 'calling seat (default: ELANOUS_TRACK, then this directory\'s seat)')
     .option('--version <v>', 'checklist version (default: the first walked board that carries the cell)')
@@ -206,6 +210,13 @@ export function registerWorkCommands(program: Command, hqDeps?: HqDeps): void {
     });
   // DEV-REVIEW-COMMON — the review units the TA journey and the hand path share (graphs/review/*.yaml · src/kit/dev-review).
   const workReviewCmd = workCmd.command('review').description('Shared dev review (graphs/review): cell-review⊕pre-impl on a cell · post-impl on a PR\'s first pregate · same judge line as the judge butler');
+  workReviewCmd.command('test-break').description('Review trusted PR tests against changed-line mutations in disposable copies (not an OS sandbox)')
+    .option('--cwd <path>', 'repository root (default: current directory)')
+    .requiredOption('--changed <file:line>', 'changed source line (repeatable)', (v: string, a: string[]) => [...a, v], [] as string[])
+    .requiredOption('--test-file <file>', 'in-tree Bun test file (repeatable)', (v: string, a: string[]) => [...a, v], [] as string[])
+    .action(async (opts: { cwd?: string; changed: string[]; testFile: string[] }) => {
+      process.exitCode = (await import('../kit/quality/test-break-cli.js')).runTestBreakCli({ cwd: opts.cwd, changed: opts.changed, test: opts.testFile });
+    });
   workReviewCmd.command('cell <cell>').description('cell-review@1 (doneCriterion: empty → write · weak → strengthen append-only · judge split) then pre-impl@1 (edges → FU cells now) — `work next` runs this detached on every claim')
     .option('--version <v>', 'checklist version (default: current dev)')
     .option('--dry-run', 'judge and record only — write nothing to the board')

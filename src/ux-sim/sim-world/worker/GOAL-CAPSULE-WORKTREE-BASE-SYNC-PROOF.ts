@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { withCapsuleBase, capsuleBaseSyncPolicy } from '../../../worker/fleet-child-harness-worktree.js';
@@ -153,7 +153,50 @@ withCapsuleBase(repo, head, null, git, () => {
   for (const i of [1, 2]) check(git(join(root, `body-${i}`), ['rev-parse', 'HEAD']).trim() === head, 'body did not start at pinned head');
 }
 
+async function bootstrapLockScene(root: string) {
+  const failures: string[] = [];
+  for (const missing of [false, true]) {
+    const dir = join(root, missing ? 'missing' : 'present'); mkdirSync(dir);
+    const { repo } = fixture(dir);
+    const mirror = join(dir, 'mirror.git'), checkout = join(dir, 'fleet');
+    git(dir, ['clone', '-q', '--bare', repo, mirror]);
+    if (missing) git(repo, ['commit', '-q', '--allow-empty', '-m', 'new head']);
+    const head = git(repo, ['rev-parse', 'HEAD']).trim();
+    const marker = join(dir, 'held'), program = join(dir, 'holder.ts');
+    const modulePath = resolve(import.meta.dir, '../../../worker/fleet-child-harness-worktree.ts');
+    writeFileSync(program, `import { withCapsuleBase } from ${JSON.stringify(modulePath)};
+import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+const [repo, head, marker] = process.argv.slice(2);
+withCapsuleBase(repo, head, null, (cwd, args) => execFileSync('git', ['-C', cwd, ...args], {encoding:'utf8'}), () => {
+  writeFileSync(marker, 'held'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500);
+});`);
+    const holder = Bun.spawn([process.execPath, program, mirror, missing ? git(mirror, ['rev-parse', 'HEAD']).trim() : head, marker], { stdout: 'pipe', stderr: 'pipe' });
+    for (let i = 0; i < 200 && !existsSync(marker); i++) await Bun.sleep(10);
+    if (!existsSync(marker)) { failures.push(`C1: expected capsule lock held, observed holder not ready`); await holder.exited; continue; }
+    const bin = join(dir, 'bin'), log = join(dir, 'git.log'); mkdirSync(bin);
+    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(realGit)} "$@"\n`, { mode: 0o755 });
+    const policy = loadFleetConductorPolicy();
+    const script = fleetCheckoutScript({ ...policy, placement: { ...policy.placement, remoteRepo: checkout } }, mirror, head);
+    const bootstrap = Bun.spawn(['bash', '-c', script], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdout: 'pipe', stderr: 'pipe' });
+    await Bun.sleep(700);
+    const calls = existsSync(log) ? readFileSync(log, 'utf8') : '';
+    const earlyFetch = calls.split('\n').some(line => line.startsWith('fetch '));
+    const earlyAdd = calls.split('\n').some(line => line.startsWith('worktree add '));
+    if (missing && earlyFetch) failures.push('C1: expected bootstrap fetch to wait for capsule lock, observed fetch while held');
+    if (earlyAdd) failures.push(`E1: expected ${missing ? 'missing' : 'present'}-head registration to wait for capsule lock, observed worktree add while held`);
+    if (earlyFetch || earlyAdd) failures.push(`U1: expected shipped bootstrap to wait for capsule lock, observed ${earlyFetch ? 'fetch' : 'worktree add'} while held`);
+    const holderCode = await holder.exited, bootstrapCode = await bootstrap.exited;
+    const stderr = await new Response(bootstrap.stderr).text();
+    if (holderCode !== 0 || bootstrapCode !== 0 || !existsSync(join(checkout, '.git')) || git(checkout, ['rev-parse', 'HEAD']).trim() !== head)
+      failures.push(`E1: expected ${missing ? 'missing' : 'present'} head bootstrap success at ${head}, observed holder=${holderCode} bootstrap=${bootstrapCode} ${stderr.trim()}`);
+  }
+  if (failures.length) throw Error(failures.join('\u2028'));
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
+  ['COREFIX-49851', bootstrapLockScene],
   ['GOAL-CAPSULE-WORKTREE-BASE-SYNC-PROOF', warmScene],
   ['CAPSULE-BASE-HQ-PIN-MOVING-MAIN', pinnedBaseScene],
   ['CAPSULE-BASE-SYNC-CONCURRENT', concurrentScene],

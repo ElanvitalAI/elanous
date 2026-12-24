@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/RECEIPT-ASK-CANCELLED-IS-ASKED-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The judge asks again for cancelled landed checks"
+    }
+  }
+}

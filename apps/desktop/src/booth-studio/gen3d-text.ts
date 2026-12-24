@@ -56,6 +56,10 @@ export function createGen3dTextSession() {
       current = undefined;
       return bytes;
     },
+    /** The cost question was answered with «no»: the picture can be used again. */
+    putBack(id: string, bytes: Uint8Array) {
+      current ??= { id, controller: new AbortController(), bytes };
+    },
   };
 }
 

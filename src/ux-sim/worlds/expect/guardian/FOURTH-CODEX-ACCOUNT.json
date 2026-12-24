@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/FOURTH-CODEX-ACCOUNT": {
+      "expect": "green",
+      "greenSince": "2026-12-24 FOURTH-CODEX-ACCOUNT",
+      "reason": "The fourth codex account takes conversations up to its line, never pays, is not chosen before its login exists, and paid credits stay closed while it has room."
+    }
+  }
+}

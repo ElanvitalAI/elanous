@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-BATCH-REQUEUE-2612230434": {
+      "expect": "green",
+      "reason": "Replayed cars continue around one synthetic late review failure and retry after bounded backoff.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

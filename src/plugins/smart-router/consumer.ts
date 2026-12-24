@@ -13,10 +13,19 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { paidPlansOpen } from '../../members/paid-plans.js';
 import { checkPluginFeature, type FeatureGrant } from '../core/feature-entitlements.js';
 
 /** Host-owned membership resolver. Graph input cannot grant itself a tier. */
-export interface MembershipResolver { currentTier(): string | null | undefined }
+export interface MembershipResolver {
+  currentTier(): string | null | undefined;
+  /** Set by the host: false = paid plans are not open yet, so the table's plans are not asked (src/members/paid-plans.ts). Absent = the table decides. */
+  readonly paidOpen?: boolean;
+}
+
+/** May this row be used without the plan it names? Not when it makes extra AI calls that can run on credit we pay for. */
+export const openToEveryone = (member: MembershipResolver, row: { readonly key: string; readonly spendsElanousCredit?: boolean } | undefined): boolean =>
+  member.paidOpen === false && row !== undefined && row.spendsElanousCredit !== true;
 
 export const SMART_ROUTER_TIERS = ['free', 'pro', 'advanced'] as const;
 export type SmartRouterTier = (typeof SMART_ROUTER_TIERS)[number];
@@ -41,7 +50,10 @@ export const DEFAULT_SMART_ROUTER_TABLE = join(import.meta.dir, '../../../plugin
 /** 단일 기능 판정 — 표를 못 읽으면 invalid-table 로 거부(fail-closed). */
 export function authorizeRouterFeature(feature: string, member: MembershipResolver, tablePath = DEFAULT_SMART_ROUTER_TABLE): FeatureGrant {
   try {
-    return checkPluginFeature(JSON.parse(readFileSync(tablePath, 'utf8')), feature, member.currentTier());
+    const table = JSON.parse(readFileSync(tablePath, 'utf8'));
+    const grant = checkPluginFeature(table, feature, member.currentTier());
+    if (grant.allowed || grant.reason === 'invalid-table' || grant.reason === 'unknown-feature') return grant;
+    return openToEveryone(member, table.features.find((row: { key: string }) => row.key === feature)) ? { allowed: true, reason: 'granted' } : grant;
   } catch {
     return { allowed: false, reason: 'invalid-table' };
   }
@@ -56,6 +68,13 @@ export interface RouterTierSummary {
   readonly savingsHistoryDays: number;
 }
 
+/** How many days of savings this member may read. */
+export function savingsHistoryDays(member: MembershipResolver): number {
+  if (member.paidOpen === false) return ROUTER_SAVINGS_HISTORY_DAYS.advanced;
+  const tier = member.currentTier();
+  return ROUTER_SAVINGS_HISTORY_DAYS[isSmartRouterTier(tier) ? tier : 'free'];
+}
+
 /** 등급 한 줄 요약 — 기능 플래그 세트 + 기록 상한. 등급을 못 읽으면 null(비회원 = 가입 동선). */
 export function summarizeRouterTier(member: MembershipResolver, tablePath = DEFAULT_SMART_ROUTER_TABLE): RouterTierSummary | null {
   const tier = member.currentTier();
@@ -66,16 +85,16 @@ export function summarizeRouterTier(member: MembershipResolver, tablePath = DEFA
   } catch {
     return null;
   }
-  const features = (table as { features?: Array<{ key: string; grant: Record<string, boolean> }> }).features ?? [];
+  const features = (table as { features?: Array<{ key: string; grant: Record<string, boolean>; spendsElanousCredit?: boolean }> }).features ?? [];
   const grantedFeatures: string[] = [];
   const deniedFeatures: string[] = [];
   for (const row of features) {
-    if (row.grant[tier] === true) grantedFeatures.push(row.key);
+    if (row.grant[tier] === true || openToEveryone(member, row)) grantedFeatures.push(row.key);
     else deniedFeatures.push(row.key);
   }
   grantedFeatures.sort();
   deniedFeatures.sort();
-  return { tier, grantedFeatures, deniedFeatures, savingsHistoryDays: ROUTER_SAVINGS_HISTORY_DAYS[tier] };
+  return { tier, grantedFeatures, deniedFeatures, savingsHistoryDays: savingsHistoryDays(member) };
 }
 
 // ── 코어 칸 배선(한 몸 원칙 — orchestration-core CoreModules.gate · JUD-B #125712) ────────
@@ -84,7 +103,7 @@ export function summarizeRouterTier(member: MembershipResolver, tablePath = DEFA
 
 /** 회원 등급의 호스트 공급원 — env ELANOUS_ROUTER_TIER, 없으면 free(fail-closed · 그래프 입력이 등급을 만들 수 없다). */
 export function envMembershipResolver(env: NodeJS.ProcessEnv = process.env): MembershipResolver {
-  return { currentTier: () => env.ELANOUS_ROUTER_TIER ?? 'free' };
+  return { currentTier: () => env.ELANOUS_ROUTER_TIER ?? 'free', paidOpen: paidPlansOpen() };
 }
 
 /** 결정 → 기능 키: base/섞기정책 올림 = 기본 자동 라우팅(무료 허용) · ADVISOR 완료직전 = 1회 판정(무료 허용) · 그 외 ADVISOR = 세 순간(프로+). 출처: entitlements.json 각 행 grant. */

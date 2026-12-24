@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SCENE-AUTHOR-8B6A0752EFC4E792C191F3F4": {
+      "expect": "red",
+      "reason": "Current main keeps an explicit live migration failure actionable even on a down host.",
+      "redReason": "down host failed migrations are not skipped"
+    }
+  }
+}

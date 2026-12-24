@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-50305-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-50305",
+      "reason": "Synthetic receipts exercise the real rehearsal command, process exit status, recovery, and a missing-scene policy."
+    }
+  }
+}

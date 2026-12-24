@@ -20,6 +20,13 @@ export const DEFAULT_RELEASE_GRAPH_SCHEMA_PATH = resolve(
   '../../graphs/release/release-graph.schema.yaml',
 );
 
+export interface OwnGraphFields {
+  readonly graph: readonly string[];
+  readonly loop: readonly string[];
+  readonly node: readonly string[];
+  readonly edge: readonly string[];
+}
+
 export interface GraphV2Schema {
   readonly apiVersion: string;
   readonly targetApiVersion: string;
@@ -34,6 +41,9 @@ export interface GraphV2Schema {
   };
   readonly capLevels: readonly string[];
   readonly loopFields: readonly string[];
+  /** Words that only a graph of our own may write: the runner takes `runnerFields`, our other tools read `readerFields` from the file. */
+  readonly runnerFields: OwnGraphFields;
+  readonly readerFields: OwnGraphFields;
   readonly loopBudgetFields: readonly string[];
   readonly nodeFields: {
     readonly required: readonly string[];
@@ -86,6 +96,12 @@ function asStringList(value: unknown, field: string): readonly string[] {
   return Object.freeze(value.map((v) => v.trim()));
 }
 
+function ownGraphFields(value: unknown, section: string): OwnGraphFields {
+  const fields = asRecord(value);
+  return Object.freeze({ graph: asStringList(fields?.graph, `${section}.graph`), loop: asStringList(fields?.loop, `${section}.loop`),
+    node: asStringList(fields?.node, `${section}.node`), edge: asStringList(fields?.edge, `${section}.edge`) });
+}
+
 export function parseGraphV2Schema(raw: unknown): GraphV2Schema {
   const doc = asRecord(raw);
   if (!doc || doc.apiVersion !== GRAPH_V2_SCHEMA_API_VERSION || doc.targetApiVersion !== GRAPH_V2_TARGET_API_VERSION) {
@@ -114,6 +130,8 @@ export function parseGraphV2Schema(raw: unknown): GraphV2Schema {
     }),
     capLevels: asStringList(doc.capLevels, 'capLevels'),
     loopFields: asStringList(doc.loopFields, 'loopFields'),
+    runnerFields: ownGraphFields(doc.runnerFields, 'runnerFields'),
+    readerFields: ownGraphFields(doc.readerFields, 'readerFields'),
     loopBudgetFields: asStringList(doc.loopBudgetFields, 'loopBudgetFields'),
     nodeFields: Object.freeze({
       required: asStringList(nodeFields.required, 'nodeFields.required'),
@@ -213,6 +231,9 @@ export function validateGraphV2AgainstSchema(
       if (!node || typeof node.id !== 'string' || !node.id.trim()) {
         issues.push({ path: `nodes[${idx}].id`, message: 'node.id is required' });
         continue;
+      }
+      if (node.irreversible !== undefined && typeof node.irreversible !== 'boolean') {
+        issues.push({ path: `nodes[${idx}].irreversible`, message: 'node.irreversible must be a boolean' });
       }
       if (node.browser !== undefined) {
         const parsed = parseBrowserPort(node.browser);

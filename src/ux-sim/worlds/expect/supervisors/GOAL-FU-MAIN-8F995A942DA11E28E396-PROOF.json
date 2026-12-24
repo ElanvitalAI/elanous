@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-8F995A942DA11E28E396-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-8F995A942DA11E28E396",
+      "reason": "The real ChatInput gate rejects a second instruction while retaining its draft; recovery re-placement and harvest are simulated."
+    }
+  }
+}

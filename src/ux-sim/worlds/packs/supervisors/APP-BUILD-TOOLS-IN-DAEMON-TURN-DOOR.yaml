@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: APP-BUILD-TOOLS-IN-DAEMON-TURN-DOOR
+    module: src/ux-sim/sim-world/supervisors/APP-BUILD-TOOLS-IN-DAEMON-TURN-DOOR.ts

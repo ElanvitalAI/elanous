@@ -3,3 +3,5 @@ world: graph
 scenarios:
   - id: WEAVE-PLAY-AB
     module: src/ux-sim/sim-world/graph/weave-play-ab.ts
+  - id: WEAVE-PLAY-AB-CORE-REST-HASH-TIE
+    module: src/ux-sim/sim-world/graph/weave-play-ab.ts

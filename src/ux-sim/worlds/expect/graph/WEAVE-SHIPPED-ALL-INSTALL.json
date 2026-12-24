@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-SHIPPED-ALL-INSTALL": {
+      "expect": "green",
+      "greenSince": "2026-12-24 WEAVE-SHIPPED-ALL-INSTALL",
+      "reason": "All shipped Weave graphs install and pass strict lowering."
+    }
+  }
+}

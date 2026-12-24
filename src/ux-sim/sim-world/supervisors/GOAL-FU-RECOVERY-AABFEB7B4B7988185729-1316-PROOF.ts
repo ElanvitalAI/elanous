@@ -3,6 +3,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { GIT_LOCATION_ENV_KEYS } from '../../../git-fs/location-env.js';
 import { checkShipHead, installCapsulePush } from '../../../worker/capsule-pre-push.js';
+import { loadFleetConductorPolicy, nodeHarvest, readLedger, walkConductorGraph, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { kindOf } from '../../../kit/fleet-conductor/index.js';
+import { batchRow, goal, world } from '../fleet/fleet-place-in-two-minutes.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
@@ -81,6 +84,44 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
         reason: shipError ? `checkShipHead failed with inherited GIT_DIR: ${shipError}` : 'shared git config changed or push failed',
         diff: JSON.stringify({ shipError, pushStatus: pushed.status, pushStderr: pushed.stderr, unchanged }),
       };
+    }
+    // U1: the conductor consumes a capsule's result and the external PR service says it is open.
+    const dir = join(root, 'conductor');
+    mkdirSync(dir, { recursive: true });
+    const id = 'FU-RECOVERY-AABFEB7B4B7988185729-1316';
+    const at = '2026-12-21T10:00:00.000Z';
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ pregates: {}, goals: { [id]: {
+      id, version: '0.4.25', priority: 'P0', title: id, kind: 'implement', world: 'fleet', done: 'Open a PR', route: 'goal', why: 'recovery', at,
+      status: 'placed', batch: 'first', attempts: 0, triedHosts: [],
+    } }, batches: { first: { id: 'first', host: 'worker', goals: [id], at, state: 'placed', account: null, executionPath: 'capsule', hostClass: 'local', goalKinds: { [id]: 'implement' } } } }));
+    // The PR service is external to the conductor and reports this PR open.
+    const ports = { mail: () => true, hosts: () => ['worker'], crossStatus: () => new Map(), mainSubjectsRead: () => [], boardList: () => [],
+      readBatch: () => JSON.stringify({ envelopes: [{ id, state: 'done', summary: `CHILD_RESULT ${id} pr=52264 head=abcdef1` }] }),
+      prView: () => ({ state: 'OPEN', isDraft: false, head: 'abcdef1', branch: 'worker/recovery', base: 'main', title: id, body: '', labels: [], isCrossRepository: false }),
+    } as unknown as ConductorPorts;
+    const deps = { dir, now: new Date('2026-12-21T10:12:00.000Z'), runId: 'sim', policy: loadFleetConductorPolicy(), ports };
+    nodeHarvest(deps);
+    const ledger = readLedger(deps);
+    const observed = { state: ledger.batches.first?.state, outcome: ledger.batches.first?.outcomes?.find(row => row.goal === id)?.class, pr: ledger.goals[id]?.pr };
+    ctx.recorder.event('recovery-open-pr-harvest', observed);
+    if (observed.state !== 'harvested' || observed.outcome !== 'pr' || observed.pr !== 52264) {
+      const message = `U1 open PR harvest expected harvested/pr/#52264, observed ${JSON.stringify(observed)}`;
+      return { ok: false, reason: message, diff: message };
+    }
+
+    const w = world(root, 'retry', { goals: [{ ...goal(id, 'placed', 'first'), kind: kindOf(id, deps.policy), files: undefined }], batches: [batchRow('first', [id])], hosts: ['h1', 'h2'] });
+    w.seen.ended.push('first');
+    const retryPorts = { ...w.d('ports').ports,
+      readBatch: (_host: string, batch: string) => batch === 'first' ? JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id, state: 'failed', summary: 'first stopped\nfirst last line' }] }) : null,
+    } as unknown as ConductorPorts;
+    let path = await walkConductorGraph({ ...w.d('retry'), ports: retryPorts });
+    if (w.goals()[id]?.status !== 'placed') path = await walkConductorGraph({ ...w.d('retry-due', 420), ports: retryPorts });
+    const retry = w.goals()[id];
+    const retryObserved = { launches: w.seen.launched, status: retry?.status, batch: retry?.batch, first: readLedger(w.d('read')).batches.first?.state, path: path.path };
+    ctx.recorder.event('recovery-retry', retryObserved);
+    if (retryObserved.first !== 'harvested' || retryObserved.status !== 'placed' || retryObserved.batch === 'first' || !retryObserved.launches.includes(`h2:${id}`)) {
+      const message = `E1 failed first capsule expected harvested then a second placement on h2, observed ${JSON.stringify(retryObserved)}`;
+      return { ok: false, reason: message, diff: message };
     }
     return { ok: true };
   } finally {

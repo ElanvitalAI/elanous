@@ -234,10 +234,12 @@ export function adoptionContractGaps(contract: unknown, policy: GraphAdoptionPol
 /** One observation row of a graph (adoption.jsonl · written by the detect tick). */
 export interface AdoptionObserved {
   readonly at: string; readonly graphId: string; readonly file: string; readonly owner: string; readonly windowH: number;
-  readonly runs: number; readonly okRuns: number; readonly legacyCalls: number; readonly legacySources: readonly string[];
+  readonly runs: number; readonly okRuns: number; readonly legacyCalls: number | null; readonly legacySources: readonly string[];
   readonly registered: boolean; readonly lastRunAt: string | null;
   /** runs read from the step ledger — completion is known only for these (graph-runs dirs count as runs, not as completed) */
   readonly ledgerRuns?: number;
+  /** Number of step-ledger rows in the window; null means the ledger could not be measured. */
+  readonly ledgerRows?: number | null;
 }
 
 export type GateVerdict = { need: 'n/a' } | { need: 'met'; note: string } | { need: 'missing'; why: string };
@@ -263,13 +265,24 @@ export function adoptionCellGate(cell: CellLike, observe: (graphId: string) => A
   const minRows = Math.max(a.live?.min_rows ?? 0, policy.cells.live.minRows);
   const legacyMax = Math.min(a.live?.legacy_calls ?? 0, policy.cells.live.legacyCalls);
   if (!o) return { need: 'missing', why: `전환 칸 live 관측 없음 — ${id} 의 adoption 관측 행이 없다(수호자 adoption 노드가 재면 다음 틱에 다시 판정)` };
+  const validCount = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+  if (o.graphId !== id || !validCount(o.runs) || !validCount(o.okRuns) || !validCount(o.legacyCalls) || !Array.isArray(o.legacySources) || !o.legacySources.every(s => typeof s === 'string')) {
+    return { need: 'missing', why: `전환 칸 관측 행이 유효하지 않음 — ${id}` };
+  }
+  if (!validCount(o.ledgerRuns) || !validCount(o.ledgerRows)) return { need: 'missing', why: `Adoption observation has missing or invalid counts — ${id}; measure again` };
   const ageH = (now.getTime() - Date.parse(o.at)) / 3_600_000;
-  if (!(ageH <= windowH)) return { need: 'missing', why: `전환 칸 live 관측이 낡음 — ${id} 관측 ${o.at} (${Math.round(ageH)}h 전 > ${windowH}h)` };
-  if (!Number.isFinite(o.windowH) || o.windowH <= 0 || o.windowH > windowH) return { need: 'missing', why: `전환 칸 관측 창 불일치 — ${id} 관측 ${o.windowH}h > 허용 ${windowH}h 또는 유효하지 않음 (관측을 다시 실행)` };
+  if (!(ageH >= 0 && ageH <= windowH)) return { need: 'missing', why: `전환 칸 live 관측이 낡음 — ${id} 관측 ${o.at} (${Math.round(ageH)}h 전 > ${windowH}h)` };
+  if (!Number.isFinite(o.windowH) || o.windowH <= 0 || o.windowH !== windowH) return { need: 'missing', why: `전환 칸 관측 창 불일치 — ${id} 관측 ${o.windowH}h, 필요 ${windowH}h (관측을 다시 실행)` };
   if (o.runs < minRows) return { need: 'missing', why: `전환 칸 실제 런 부족 — ${id} 최근 ${o.windowH}h 런 ${o.runs} < ${minRows} (연결만으론 완료 아님)` };
+  if (o.okRuns > o.runs) return { need: 'missing', why: `전환 칸 관측 행이 유효하지 않음 — ${id} 완료 런이 전체 런보다 많음` };
   // runs that never complete are no adoption either (rail: 38 runs, all incident · review #45164 r2)
   if (o.okRuns < minRows) return { need: 'missing', why: `전환 칸 완료 런 부족 — ${id} 최근 ${o.windowH}h 런 ${o.runs} 중 완료 ${o.okRuns} < ${minRows} (돌지만 결과가 기대와 다름${(o.ledgerRuns ?? 0) === 0 ? ' · 단계 원장 런 0 — 완료는 ops-graphs/<id>.jsonl 단계 원장으로만 잰다' : ''})` };
-  if (o.legacyCalls > legacyMax) return { need: 'missing', why: `옛 경로가 아직 live — ${id} 최근 ${o.windowH}h 옛 경로 실행 ${o.legacyCalls} (${o.legacySources.slice(0, 3).join(' · ')})` };
+  if (o.ledgerRuns! < minRows || o.ledgerRows! < minRows) return { need: 'missing', why: `Adoption step ledger runs insufficient — ${id}: ${o.ledgerRuns} < ${minRows}` };
+  if (o.legacyCalls! > legacyMax) return { need: 'missing', why: `옛 경로가 아직 live — ${id} 최근 ${o.windowH}h 옛 경로 실행 ${o.legacyCalls} (${o.legacySources.slice(0, 3).join(' · ')})` };
+  const lastRun = typeof o.lastRunAt === 'string' ? Date.parse(o.lastRunAt) : NaN;
+  if (!Number.isFinite(lastRun) || lastRun > Date.parse(o.at) || lastRun < now.getTime() - windowH * 3_600_000) {
+    return { need: 'missing', why: `전환 칸 최근 실제 런 시각 없음 — ${id} 최근 ${windowH}h` };
+  }
   const after = /^\s*effect-after:\s*(.+)$/mu.exec(ev)?.[1]?.trim();
   if (!after) return { need: 'missing', why: `효과 후 값 없음 — 근거에 «effect-after: ${a.live?.effect?.metric} <값>» 줄(전 ${a.live?.effect?.before})` };
   if (!handoffOk) return { need: 'missing', why: '인계 칸 없음 — 근거에 «handoff: <칸 id> …» 줄이 없다' };
@@ -285,6 +298,15 @@ export function latestAdoption(ledgerPath: string, graphId: string): AdoptionObs
     if (!line.includes(`"${graphId}"`)) continue;
     try { const r = JSON.parse(line) as AdoptionObserved; if (r.graphId === graphId && (!best || r.at > best.at)) best = r; } catch { /* torn line */ }
   }
+  // Upgrade legacy observations on demand, independently of the daily stamp.
+  // The ledger is measured in the original window, not fabricated or persisted.
+  if (best && best.ledgerRows === undefined && typeof best.at === 'string' && Number.isFinite(Date.parse(best.at)) && Number.isFinite(best.windowH) && best.windowH > 0 && /^[A-Za-z0-9_-]+$/u.test(graphId)) {
+    const until = new Date(best.at);
+    const measured = liveRuns(dirname(dirname(ledgerPath)), graphId, new Date(until.getTime() - best.windowH * 3_600_000), until);
+    const ledgerRuns = best.ledgerRuns === undefined ? measured.ledgerRuns :
+      typeof best.ledgerRuns === 'number' && Number.isSafeInteger(best.ledgerRuns) && best.ledgerRuns >= 0 ? Math.min(best.ledgerRuns, measured.ledgerRuns) : best.ledgerRuns;
+    return { ...best, ledgerRuns, ledgerRows: measured.ledgerRows };
+  }
   return best;
 }
 
@@ -296,9 +318,9 @@ export interface DetectInput {
   /** when the graph file entered the repo (null = unknown → not «idle» yet) */
   declaredAt(file: string): Date | null;
   /** real runs of the graph in the window (step ledger run ids ⊕ graph-runs dirs) */
-  runs(graphId: string, since: Date): { runs: number; okRuns: number; lastRunAt: string | null; ledgerRuns?: number };
-  /** old-path executions in the window (crontab · launchd · ps · seat-state triggers that fired · legacy-shim ledger rows) */
-  legacy(entry: OpsWorkEntry, since: Date): { count: number; sources: string[] };
+  runs(graphId: string, since: Date): { runs: number; okRuns: number; lastRunAt: string | null; ledgerRuns?: number; ledgerRows?: number | null };
+  /** Null count means at least one source could not be measured. */
+  legacy(entry: OpsWorkEntry, since: Date): { count: number | null; knownCount?: number; sources: string[] };
   registered(entry: OpsWorkEntry): boolean;
   readonly policy: GraphAdoptionPolicy;
   readonly now: Date;
@@ -315,7 +337,7 @@ export function adoptionFindings(input: DetectInput): { rows: AdoptionObserved[]
     const registered = input.registered(e);
     const owner = e.header.owner || d.incident.ownerDefault;
     rows.push({ at: now.toISOString(), graphId: e.graphId, file: e.file, owner, windowH: d.windowH, runs: r.runs, okRuns: r.okRuns,
-      legacyCalls: legacy.count, legacySources: legacy.sources.slice(0, 5), registered, lastRunAt: r.lastRunAt, ledgerRuns: r.ledgerRuns ?? 0 });
+      legacyCalls: legacy.count, legacySources: legacy.sources.slice(0, 5), registered, lastRunAt: r.lastRunAt, ledgerRuns: r.ledgerRuns, ledgerRows: r.ledgerRows ?? null });
     const declared = input.declaredAt(e.file);
     const old = declared ? (now.getTime() - declared.getTime()) / 86_400_000 >= d.idleAfterDays : false;
     if (r.runs === 0 && old && (e.header.replaces.length || registered)) {
@@ -328,9 +350,9 @@ export function adoptionFindings(input: DetectInput): { rows: AdoptionObserved[]
       findings.push({ key: `${d.incident.keyPrefix}failing:${e.graphId}`, graphId: e.graphId, owner, kind: 'failing',
         detail: `돌지만 결과가 기대와 다름 — ${e.file} 최근 ${d.windowH}h 런 ${r.ledgerRuns} 중 완료(ok) 0${e.header.effect ? ` · 기대 효과: ${e.header.effect}` : ''} — 처방: 단계 원장 ops-graphs/${e.graphId}.jsonl 의 첫 실패 노드부터` });
     }
-    if (legacy.count > 0) {
+    if ((legacy.knownCount ?? legacy.count ?? 0) > 0) {
       findings.push({ key: `${d.incident.keyPrefix}legacy-live:${e.graphId}`, graphId: e.graphId, owner, kind: 'legacy-live',
-        detail: `대체한다면서 옛 경로가 live — ${e.file} 가 대체하는 ${e.header.replaces.map(base).join(', ')} 옛 경로 흔적 ${legacy.count}(최근 ${d.windowH}h 트리거 발화·shim 호출 ⊕ 지금 등록·실행 중인 crontab·launchd·프로세스) (${legacy.sources.slice(0, 3).join(' · ')}) · 그래프 런 ${r.runs} — 처방: 그 호출처를 그래프 문으로 옮기고 옛 경로는 얇은 shim(caller 기록) → 은퇴` });
+        detail: `대체한다면서 옛 경로가 live — ${e.file} 가 대체하는 ${e.header.replaces.map(base).join(', ')} 옛 경로 흔적 ${legacy.knownCount ?? legacy.count}(최근 ${d.windowH}h 트리거 발화·shim 호출 ⊕ 지금 등록·실행 중인 crontab·launchd·프로세스) (${legacy.sources.slice(0, 3).join(' · ')}) · 그래프 런 ${r.runs} — 처방: 그 호출처를 그래프 문으로 옮기고 옛 경로는 얇은 shim(caller 기록) → 은퇴` });
     }
   }
   // Give expiry cards priority within the daily incident budget.
@@ -366,8 +388,9 @@ export function adoptionTick(input: DetectInput, ports: AdoptionTickPorts): { sk
   const raised = findings.slice(0, policy.detect.incident.maxPerTick).map(f => ({ key: f.key, outcome: ports.raise(f) }));
   const live = new Set(findings.map(f => f.key));
   const resolved: string[] = [];
+  const incomplete = rows.some(r => r.legacyCalls === null || r.ledgerRows === null || r.ledgerRows === undefined);
   for (const key of ports.openKeys()) {
-    if (!key.startsWith(policy.detect.incident.keyPrefix) || live.has(key)) continue;
+    if (incomplete || !key.startsWith(policy.detect.incident.keyPrefix) || live.has(key)) continue;
     ports.resolve(key, 'no longer found by the daily adoption measure'); resolved.push(key);
   }
   return { skipped: false, rows: rows.length, raised, resolved, deferred: Math.max(0, findings.length - raised.length) };
@@ -375,16 +398,19 @@ export function adoptionTick(input: DetectInput, ports: AdoptionTickPorts): { sk
 
 // ── live readers ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
 /** Runs of a graph since `since`: distinct run ids in {stateRoot}/ops-graphs/<id>.jsonl ⊕ run dirs in {stateRoot}/graph-runs/<id>. */
-export function liveRuns(stateRoot: string, graphId: string, since: Date): { runs: number; okRuns: number; lastRunAt: string | null; ledgerRuns: number } {
+export function liveRuns(stateRoot: string, graphId: string, since: Date, until?: Date): { runs: number; okRuns: number; lastRunAt: string | null; ledgerRuns: number; ledgerRows: number | null } {
   const ids = new Set<string>(); const failed = new Set<string>(); const last = new Map<string, { at: string; outcome?: string }>(); let lastAt: string | null = null;
+  let ledgerRows: number | null = 0;
   try {
     for (const line of readFileSync(join(stateRoot, 'ops-graphs', `${graphId}.jsonl`), 'utf8').split('\n')) {
       if (!line) continue;
       try {
         const r = JSON.parse(line) as { at?: string; runId?: string; outcome?: string; builtin?: string };
-        if (!r.at || !r.runId) continue;
+        if (!r.at || !r.runId || !Number.isFinite(Date.parse(r.at))) { ledgerRows = null; continue; }
+        if (until && Date.parse(r.at) > until.getTime()) continue;
         if (!lastAt || r.at > lastAt) lastAt = r.at;
         if (Date.parse(r.at) < since.getTime()) continue;
+        if (ledgerRows !== null) ledgerRows++;
         ids.add(r.runId);
         // a run completed when it raised no incident AND its last row is ok — a tolerated step fail followed by ok steps (rail
         // trigger-register) completed · a run that stopped on a fail (lock busy · a graph without an incident node) did not ·
@@ -392,9 +418,9 @@ export function liveRuns(stateRoot: string, graphId: string, since: Date): { run
         if (r.builtin === 'incident') failed.add(r.runId); // the graph's own failure terminal
         const prev = last.get(r.runId);
         if (!prev || r.at >= prev.at) last.set(r.runId, { at: r.at, ...(r.outcome ? { outcome: r.outcome } : {}) });
-      } catch { /* torn line */ }
+      } catch { ledgerRows = null; }
     }
-  } catch { /* no step ledger */ }
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') ledgerRows = null; }
   const ledgerRuns = ids.size;
   const okRuns = [...ids].filter(id => !failed.has(id) && last.get(id)?.outcome === 'ok').length;
   const dir = join(stateRoot, 'graph-runs', graphId);
@@ -408,18 +434,22 @@ export function liveRuns(stateRoot: string, graphId: string, since: Date): { run
       }
     } catch { /* unreadable */ }
   }
-  return { runs: ids.size, okRuns, lastRunAt: lastAt, ledgerRuns };
+  return { runs: ids.size, okRuns, lastRunAt: lastAt, ledgerRuns, ledgerRows };
 }
 
 /** Step-ledger rows whose caller is a legacy shim (the old path still being the entrance) since `since`. */
-export function legacyShimRows(stateRoot: string, graphId: string, since: Date): number {
+export function legacyShimRows(stateRoot: string, graphId: string, since: Date): number | null {
   let n = 0;
   try {
     for (const line of readFileSync(join(stateRoot, 'ops-graphs', `${graphId}.jsonl`), 'utf8').split('\n')) {
-      if (!line.includes('legacy-shim:')) continue;
-      try { const r = JSON.parse(line) as { at?: string; caller?: string }; if (r.at && Date.parse(r.at) >= since.getTime() && r.caller?.startsWith('legacy-shim:')) n++; } catch { /* torn */ }
+      if (!line) continue;
+      try {
+        const r = JSON.parse(line) as { at?: string; caller?: string };
+        if (!r.at || !Number.isFinite(Date.parse(r.at))) return null;
+        if (Date.parse(r.at) >= since.getTime() && r.caller?.startsWith('legacy-shim:')) n++;
+      } catch { return null; }
     }
-  } catch { /* none */ }
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null; }
   return n;
 }
 
@@ -434,17 +464,18 @@ if (import.meta.main && (process.argv.includes('--tick') || process.argv.include
   const stateRoot = process.env.ELANOUS_STATE_DIR || (await import('../../instance/resolve.js')).effectiveInstanceRoot();
   const seatState = (await import('../../loops/trigger-cli.js')).seatStateRoot();
   const entries = listOpsWork(OPS_WORK_REPO).filter(e => e.header.replaces.length || /^graphs\/ops\//u.test(e.file));
-  const { sightings } = census.collectSightings(census.liveCensusReaders(home), opsPolicy, home);
+  const { sightings, unread } = census.collectSightings(census.liveCensusReaders(home), opsPolicy, home);
   // the trigger registry: which graphs are registered, and seat-state triggers that fired a replaced script in the window
-  let triggerRows: { graphId: string; file: string }[] = []; let firesSince: (graphId: string, since: Date) => number = () => 0;
+  let triggerRows: { graphId: string; file: string }[] = []; let registryReadable = false; let firesSince: (graphId: string, since: Date) => number = () => 0;
   try {
     const { Database } = await import('bun:sqlite');
     const reg = await import('../../loops/trigger-ledger-read.js');
     const db = new Database(reg.triggerRegistryPath(stateRoot), { readonly: true });
     triggerRows = reg.listTriggers(db).map(r => ({ graphId: r.graphId, file: String((r as { file?: string }).file ?? '') }));
     firesSince = (g, since) => reg.listFires(db, g, 200).filter(f => f.dispatchedAt && Date.parse(f.dispatchedAt) >= since.getTime()).length;
+    registryReadable = true;
   } catch { /* registry unreadable → registered false · no trigger fires counted */ }
-  const fileText = (p: string): string => { try { return readFileSync(p.startsWith('/') ? p : join(OPS_WORK_REPO, p), 'utf8'); } catch { return ''; } };
+  const fileText = (p: string): string | null => { try { return readFileSync(p.startsWith('/') ? p : join(OPS_WORK_REPO, p), 'utf8'); } catch { return null; } };
   const expand = (p: string) => census.normalizeScriptPath(p.replaceAll('{seatState}', seatState), home);
   const input: DetectInput = {
     entries, policy, now: new Date(),
@@ -454,18 +485,23 @@ if (import.meta.main && (process.argv.includes('--tick') || process.argv.include
     registered: e => triggerRows.some(t => t.graphId === e.graphId && (t.file === e.file || t.file.endsWith(`/${e.file}`))),
     legacy: (e, since) => {
       const paths = new Set(e.header.replaces.map(expand)); const names = new Set(e.header.replaces.map(base));
-      const sources: string[] = []; let count = 0;
-      for (const s of sightings) if (paths.has(s.path)) { count++; sources.push(`${s.source}:${base(s.path)}`); }
+      const sources: string[] = []; let count = 0; let unknown = unread.length > 0 || !registryReadable;
+      for (const s of sightings) if (paths.has(s.path) && !policy.references.skip.some(re => re.test(s.line))) { count++; sources.push(`${s.source}:${base(s.path)}`); }
       for (const t of triggerRows) {
-        if (!t.file || t.file.startsWith('graphs/') || t.graphId === e.graphId) continue;
+        if (!t.file || t.file.startsWith('graphs/') || t.graphId === e.graphId || policy.references.skip.some(re => re.test(t.file))) continue;
         const body = fileText(t.file);
+        if (body === null) { unknown = true; continue; }
         if (![...names].some(n => body.includes(n))) continue;
-        const n = firesSince(t.graphId, since);
-        if (n) { count += n; sources.push(`trigger:${t.graphId}×${n}`); }
+        try {
+          const n = firesSince(t.graphId, since);
+          if (n) { count += n; sources.push(`trigger:${t.graphId}×${n}`); }
+        } catch { unknown = true; }
       }
       const shim = legacyShimRows(stateRoot, e.graphId, since);
-      if (shim) { count += shim; sources.push(`legacy-shim×${shim}`); }
-      return { count, sources };
+      if (shim === null) unknown = true;
+      else if (shim) { count += shim; sources.push(`legacy-shim×${shim}`); }
+      if (unknown) sources.push(`unread:${unread.join(',') || 'registry/ledger'}`);
+      return { count: unknown ? null : count, knownCount: count, sources };
     },
   };
   if (process.argv.includes('--dry')) { // measure only — no ledger row, no incident (observation for an operator or a scene)

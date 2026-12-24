@@ -208,6 +208,21 @@ test('a timed-out idle probe leaves other readings available', async () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('a partial idle observation is visible and not cached as complete', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'doctor-idle-partial-'));
+  try {
+    const bounded = { ...config, policy: { ...config.policy, probe_limits: { idle: config.policy.probe_limits?.idle ?? fixtureProbeLimit } } };
+    const idle = mock(async () => ({ idleWithWork: [{ seat: 'READY', sinceMs: 1 }],
+      stalledHolders: [{ seat: 'BUSY', sinceMs: 2 }], unmeasuredSeats: ['FAILED'] }));
+    const io = { idle, jobKindZeroSuccess: async () => [], env: { ...process.env, LAND_TRAIN_QUEUE: '' } };
+    const first = await observe(root, at, bounded, io);
+    expect(first.metrics).toMatchObject({ idle_with_work: 1, stalled_hands: 1 });
+    expect(first.probes?.idle).toMatchObject({ ok: false, error: 'partial idle observation: FAILED' });
+    await observe(root, at + 1, bounded, io);
+    expect(idle).toHaveBeenCalledTimes(2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('observe bounds the real job-kind child when the incident ledger blocks', async () => {
   const root = mkdtempSync(join(tmpdir(), 'doctor-probe-child-'));
   try {

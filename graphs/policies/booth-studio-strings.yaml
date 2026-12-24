@@ -7,10 +7,19 @@ shards:
   - brand
   - canvas
   - concept
+  - concept-words
   - editor
+  - edit
   - error
+  - look
+  - forms
   - misc
+  - project
+  - promo
+  - proposal
   - settings
+  - shelf
+  - setup
   - status
   - storyboard
   - tour

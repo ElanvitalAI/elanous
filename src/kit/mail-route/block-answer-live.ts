@@ -3,7 +3,7 @@
 // one mail per block). Three callers, one path: the block door (`eln work block`, at once), the steward tick (every 10 min, the
 // blocks still open) and `eln work answer` (OP's batch: the same table by pattern, or a manual answer).
 import { closeCellBlock, withCellBlockLedger } from '../work-pull/block-close.js';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { debug } from '../../debug/log.js';
@@ -128,13 +128,29 @@ export function liveInferBlockAbout(cell: string, version: string, seat: string,
     if (!policy.inferAbout.kinds.size) return '';
     const { listChecklist } = req<typeof import('../../release-loop/checklist.js')>('../../release-loop/checklist.js');
     const { liveWorkNextContext } = req<typeof import('../work-pull/board-walk-live.js')>('../work-pull/board-walk-live.js');
-    const { prNamesCell } = req<typeof import('../../steward/space/cell-wait.js')>('../../steward/space/cell-wait.js');
+    const { prCellIds } = req<typeof import('../cell-busy/index.js')>('../cell-busy/index.js');
     const c = (listChecklist(version).items as unknown as LookupCell[]).find((x) => x.id === cell);
     const otherWriter = !!c?.writer && c.writer.seat.trim().toUpperCase() !== seat.trim().toUpperCase();
     let cellPr = false;
-    if (!otherWriter) { try { cellPr = liveWorkNextContext(Date.now()).openPrs().some((pr) => prNamesCell(pr, cell)); } catch { cellPr = false; } }
+    // SHARED-LOOKUP: the shared matcher (branch · title · body · pr.cell) or the fleet conductor's in-flight goal pr —
+    // the assignment door sees the same sources as work next and the who door, not a title-only one.
+    if (!otherWriter) {
+      try { cellPr = liveWorkNextContext(Date.now()).openPrs().some((pr) => prCellIds(pr).has(cell)); } catch { cellPr = false; }
+      if (!cellPr) cellPr = conductorPrsFor(cell, version).length > 0;
+    }
     return inferBlockAbout({ kind, about: '', otherWriter, cellPr }, policy.inferAbout);
   } catch { return ''; }
+}
+
+/** CELL-PR-LINK-READ-BY-ASSIGN-REST-SHARED-LOOKUP — the fleet conductor's in-flight goal pr for a cell (the ledger row's
+ *  `pr`): one shared fleet goal.pr source for the who door's evidence PRs and the block door's --about inference, the
+ *  same one work next reads. Fail-soft (unreadable/absent = no rows). */
+function conductorPrsFor(cell: string, version: string): number[] {
+  try {
+    const { conductorGoalPrsInFlight } = req<typeof import('../cell-busy/index.js')>('../cell-busy/index.js');
+    const file = join(effectiveInstanceRoot(), 'loop-agents', 'fleet-conductor', 'ledger.json');
+    return existsSync(file) ? (conductorGoalPrsInFlight(JSON.parse(readFileSync(file, 'utf8')), version).get(cell) ?? []) : [];
+  } catch { return []; }
 }
 
 type LookupCell = { readonly id: string; readonly status: string; readonly owner?: string; readonly writer?: { readonly seat: string; readonly at: string } };
@@ -143,7 +159,7 @@ type LookupCell = { readonly id: string; readonly status: string; readonly owner
  *  is fail-soft (unreadable = not counted · the line names only what was read). */
 function liveLookups(nowMs: number, pull: { writerLeaseMin: number; doorPrHoldMin: number }) {
   const { pregateGreenDir } = req<typeof import('../../commitment/pregate-receipt-dir.js')>('../../commitment/pregate-receipt-dir.js');
-  const { prNamesCell } = req<typeof import('../../steward/space/cell-wait.js')>('../../steward/space/cell-wait.js');
+  const { prCellIds } = req<typeof import('../cell-busy/index.js')>('../cell-busy/index.js');
   let receiptNames: string[] | null = null;
   const receiptsFor = (pr: number): RunnerReceipt[] => {
     const dir = pregateGreenDir();
@@ -183,11 +199,16 @@ function liveLookups(nowMs: number, pull: { writerLeaseMin: number; doorPrHoldMi
       return s ? [{ runId: id, lastAt: s.lastAt, terminal: s.terminal?.cls ?? null, path }] : [];
     } catch { return []; }
   };
+  // SHARED-LOOKUP: the fleet conductor's in-flight goal pr for this cell (fleet goal.pr, the shared module-level source)
+  // joins the who door's evidence PR numbers.
   return (id: string, b: OpenBlock, cells: readonly LookupCell[], prs: Parameters<typeof blockFacts>[0]['prs']): { state?: 'none' | 'live' | 'stale'; line: string; ev?: RunnerEvidence } | null => {
     if (id === 'runner-status') {
       const refs = blockRefIds(b.refs);
-      const named = prs.filter((pr) => prNamesCell(pr, b.cell) || refs.prs.includes(pr.number));
-      const prNums = [...new Set([...refs.prs, ...named.map((pr) => pr.number)])];
+      // SHARED-LOOKUP: the matcher work next uses (branch · title head · (CELL) · body 칸: · the pr's cell field), not a
+      // title-only one — plus the fleet conductor's in-flight goal pr for this cell (fleet goal.pr), so a branch-only or
+      // body-only PR still answers «who writes this cell» instead of a false «none».
+      const named = prs.filter((pr) => prCellIds(pr).has(b.cell) || refs.prs.includes(pr.number));
+      const prNums = [...new Set([...refs.prs, ...named.map((pr) => pr.number), ...conductorPrsFor(b.cell, b.version)])];
       const cell = cells.find((c) => c.id === b.cell);
       const writer = cell?.writer && cell.writer.seat.trim().toUpperCase() !== b.by.trim().toUpperCase() ? cell.writer : null;
       const ev: RunnerEvidence = {

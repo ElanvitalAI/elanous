@@ -70,7 +70,7 @@ export function matchBehavior(
   const row = rows?.get(expect.row!);
   const unresolved = { expect, pass: false, why: `${expect.row} · 미정 — 일치하는 행동 기대표 행 없음` };
   if (!row || !tick?.woke) return unresolved;
-  const count = tick.actions.length;
+  const count = tick.events.filter(event => event.kind === 'acted').length;
   if ('request' in row) {
     const requested = input?.brain?.slice(0, tick.resources.brainCalls).some(answer =>
       parseTurn(answer).commands.some(command => command.cmd === row.request));

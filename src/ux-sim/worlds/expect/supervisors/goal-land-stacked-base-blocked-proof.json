@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-STACKED-BASE-BLOCKED-PROOF": {
+      "expect": "green",
+      "reason": "The real train intake refuses inherited review-blocked commits and releases the child when the base clears or lands.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

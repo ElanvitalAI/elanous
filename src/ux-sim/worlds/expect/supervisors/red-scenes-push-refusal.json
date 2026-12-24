@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RED-SCENES-PUSH-REFUSAL": {
+      "expect": "green",
+      "reason": "All sixteen existing fleet scenes retain their behavioral checks through real push and body paths.",
+      "greenSince": "RED-SCENES-PUSH-REFUSAL"
+    }
+  }
+}

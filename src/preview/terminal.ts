@@ -919,6 +919,8 @@ export class PreviewTerminal {
   get cols(): number { return this.term.cols; }
   get rows(): number { return this.term.rows; }
   get pid(): number { return this.pty?.pid ?? 0; }   // registry 모드는 pid 미노출(0)
+  /** The shell's process in both ways of starting it; 0 = none. For reading only (does a command hold the terminal?). */
+  get shellPid(): number { return this.pty?.pid ?? this.registryHandle?.pid ?? 0; }
 
   /** Current cursor position in emulator-grid coordinates
    *  (0-indexed). Returns null while the user is scrolled back
@@ -930,6 +932,23 @@ export class PreviewTerminal {
     if (this.scrollOffset !== 0) return null;
     const active = this.term.buffer.active;
     return { row: active.cursorY, col: active.cursorX };
+  }
+
+  /** The present screen as text, once the emulator has read everything written before this call. */
+  renderNow(): Promise<string> {
+    return new Promise((resolve) => { this.term.write('', () => resolve(this.render())); });
+  }
+
+  /** What draws the present screen on another terminal of this size: each row at its place, then the cursor. Waits until the
+   *  emulator has read everything written before this call. */
+  paintNow(): Promise<string> {
+    return new Promise((resolve) => {
+      this.term.write('', () => {
+        const rows = this.render().split('\n').map((row, y) => `\x1b[${y + 1};1H\x1b[2K${row.replace(/ +$/, '')}`);
+        const { cursorX, cursorY } = this.term.buffer.active;
+        resolve(`${rows.join('')}\x1b[${cursorY + 1};${cursorX + 1}H`);
+      });
+    });
   }
 
   // ── NT-A2 — bookmark + slice (ShellRunner PTY engine support) ──

@@ -58,7 +58,7 @@ test('judge tick carries bound merged PR facts into scale dispatch', async () =>
   const ports: ButlerPorts = { memory: fileMemory(mkdtempSync(join(tmpdir(), 'judge-scale-head-'))), merged: new Set([40494]), freshFacts: () => facts, readCell: () => cell, sign: () => {}, expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null };
   const tick = await runTick({ now: new Date('2026-12-01T09:00:00Z'), version: '0.3.38', cells: [cell], prFacts: facts, holds: [], blocks: [], hands: [] }, ports);
   const items = judgeQueueItems(tick, T0, 120_000);
-  expect(items.map(item => [item.cell, item.pr, item.head])).toEqual([['CELL-A', 40494, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa']]);
+  expect(items.map(item => [item.cell, item.pr, item.head])).toEqual([['CELL-A', undefined, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa']]); // the PR has landed: the run is the cell's, at the landed head
 });
 
 test('actual judge queue reasons dispatch signable work without bypassing human holds', () => {

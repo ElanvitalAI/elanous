@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GH-DOOR-ASKS-IF-CHANGED": {
+      "expect": "green",
+      "greenSince": "2026-12-24 GH-DOOR-ASKS-IF-CHANGED",
+      "reason": "A repeated read of one pull request through the shared gh door asks GitHub only whether it changed. GitHub counts no request when it did not."
+    }
+  }
+}

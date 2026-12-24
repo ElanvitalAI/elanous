@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { policiesDir, withOpsValues } from '../kit/ops-values/reader.js';
 import { psProcessStartMs, START_TOLERANCE_MS } from '../process/ps-start.js';
 import { triggerRegistryPath } from './trigger-ledger-read.js';
@@ -60,7 +61,7 @@ export async function serveTicks(db: Database, stateRoot: string, first: string,
   const rev = row && revision(pinned, row);
   let config: ReturnType<typeof policy> | undefined;
   try {
-    if (row && rev && process.platform !== 'win32' && parse(readFileSync(row.graphPath, 'utf8'))?.loop?.from_agent) {
+    if (row && rev && process.platform !== 'win32' && readGraphFile(row.graphPath)?.loop?.from_agent) {
       config = policy(stateRoot);
     }
   } catch (error) { console.warn('resident tick unavailable', error); }

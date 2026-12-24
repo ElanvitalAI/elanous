@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: QUALITY-KNOWN-HOLES-IN-PARTS
+    module: src/ux-sim/sim-world/fleet/quality-known-holes-in-parts.ts

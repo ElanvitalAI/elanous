@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-RECIPE-TO-BROWSER-UNIFY": {
+      "expect": "green",
+      "reason": "A mixed recipe replays through the shipped provider and a failed API promotion retains its screen steps and reason.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

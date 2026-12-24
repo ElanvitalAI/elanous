@@ -21,6 +21,7 @@ import { uploadAttachments, type AttachmentMeta } from '@/lib/upload-attachment'
 import { NEXUS_URL_MISSING } from '@/lib/nexus-url-missing';
 import { LOCAL_NOTE_LIMIT_NOTICE } from '@/lib/local-note-attach';
 import { extractPickedFiles } from '@/lib/chat-paste-drop';
+import { takePickedFiles } from '../../../../../src/domains/picked-files';
 
 interface Props {
   onAttached?: (entries: AttachmentMeta[]) => void;
@@ -35,15 +36,13 @@ export function FileAttachButton({ onAttached, chatLimits = false, onLocalFiles 
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const onPick = async (ev: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
-    const list = ev.target.files;
-    ev.target.value = '';
-    if (!list || list.length === 0) return;
-    if (onLocalFiles) { onLocalFiles(Array.from(list)); return; }
+    const picked = takePickedFiles(ev.target);
+    if (picked.length === 0) return;
+    if (onLocalFiles) { onLocalFiles(picked); return; }
     if (!config.baseUrl) {
       toast.error(NEXUS_URL_MISSING);
       return;
     }
-    const picked = Array.from(list);
     const selected = chatLimits ? extractPickedFiles(picked) : { files: picked.map(file => ({ file, filename: file.name })), tooLarge: 0, tooMany: 0 };
     if (selected.tooLarge) toast.error(`파일당 최대 10MiB입니다 · ${selected.tooLarge}개 제외`);
     if (selected.tooMany) toast.error(`한 번에 최대 10개입니다 · ${selected.tooMany}개 제외`);

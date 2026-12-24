@@ -9,7 +9,7 @@ import { loadRailPolicy, projectRail, readRailRows } from '../kit/stage-ledger/r
 import { withFileLockSync } from '../storage/file-lock.js';
 import { appendTriggerEvent, triggerEventLedgerPath } from './trigger-events.js';
 import { liveRailInputs, railUnknownDueAt } from './trigger-facts.js';
-import { actor, askedRange, decisions, greenRange, inspectLanding, landingFacts, newHeld, railWhy, receipts, riskSummary, rows, safePrefix, verdict, type Landing } from './rail-landing.js';
+import { actor, askedNow, askedRange, decisions, greenRange, inspectLanding, landingFacts, newHeld, railWhy, receipts, riskSummary, rows, safePrefix, verdict, type Landing } from './rail-landing.js';
 import type { Held } from './rail-held.js';
 import { landingPolicy } from './rail-landing-policy.js';
 import { approvalGap, unreadDefaults, withCouncilLock } from './rail-council.js';
@@ -38,6 +38,7 @@ function council(root: string, l: Landing, now: Date, ledger: DecisionLedger, re
       { key: 'b', label: 'Reject', consequence: 'Hold this operations batch' }],
     recommendation: { option: c.default === 'install' && !unproven && !security ? 'a' : 'b', why: unproven ? 'Read why the canary is not green first' : security ? 'Security files require an answer' : 'Landing policy deadline default' },
     ...(files ? { pendingQuestion: 'Files to read before an approval: ' + files } : {}),
+    ...(security ? { answerCheck: { kind: 'council-approval' as const, option: 'a', files: inspectLanding(repo, ...l.pair.split('..') as [string, string]).riskFiles ?? [] } } : {}),
   }, cardRef);
   // A later change to an already-asked security file supersedes the old question,
   // including a revert: its replacement has its own deadline and reminder key.
@@ -62,8 +63,9 @@ function council(root: string, l: Landing, now: Date, ledger: DecisionLedger, re
           body: `🚨 Security install question reminder ${n}: ${card.id} still needs an answer. No installation is authorized. ${files}` }, `${cardRef}:reminder:${n}`);
       }
     } finally { store.close(); }
-    if (security || +now < Date.parse(card.dueAt!)) return { card: card.id };
+    if (+now < Date.parse(card.dueAt!)) return { card: card.id };
     if (unproven) return unanswered(root, l, card, ref, now, ledger, security);
+    if (security) return { card: card.id };
     ledger.decide(card.id, c.default === 'install' ? 'a' : 'b', { kind: 'auto', agent: actor, delegation: ref });
   }
   const answer = ledger.show(card.id);
@@ -123,7 +125,7 @@ function cardFailed(root: string, row: { at: string; pair?: string }, error: unk
 /** One line to the handoff seat when the wait begins (without 🚨 its inbox parks machine mail for a digest). The key makes a second one impossible. */
 function tellHeld(root: string, held: Held, l: Landing) {
   const p = landingPolicy(root), store = openMsgStore(defaultMsgStorePath(root));
-  try { store.appendWithProvenance({ from: p.owner, to: p.handoff, kind: 'request',
+  try { store.appendWithProvenance({ from: p.owner, to: held.to ?? p.handoff, kind: 'request',
     body: `🚨 The next install waits: ${held.text}. ${l.shas.length} landed changes are not on HQ, and a GREEN build is ready.` }, 'rail-held:' + held.key); }
   finally { store.close(); }
 }
@@ -153,6 +155,15 @@ export function runLanding(input: TriggerRunInput, now = new Date(), info?: { co
     }
     const l = inputs.landing;
     const repo = join(seatState, '../repo.git');
+    // OLDER-ASK-DOES-NOT-REPLACE: the ask that lost to an open one for a newer commit is closed with its reason, so it does not try again later.
+    const replaced: { id: string; sha: string; by: string }[] = [];
+    if (l) askedNow(root, l.pair.split('..')[0]!, +now, inputs.lastRailAt, replaced);
+    if (replaced.length) {
+      const { openTriggerRegistry } = require('./trigger-registry.js') as typeof import('./trigger-registry.js');
+      const { closeNamedRetries } = require('./trigger-retry-aside.js') as typeof import('./trigger-retry-aside.js');
+      const db = openTriggerRegistry(root);
+      try { for (const r of replaced) closeNamedRetries(db, 'rail', r.sha, `an open ask for the newer commit ${r.by} contains ${r.sha}; ask again with replace=yes to install the older one`, now); } finally { db.close(); }
+    }
     const asked = l && askedRange(root, l, undefined, +now);
     // A failed or unmeasured canary of the installed build is a risk of its own: the council is asked, nothing installs by itself.
     const unproven = !!l && installedCanary(root, l.pair.split('..')[0]!, +now) === 'not-green';
@@ -215,7 +226,10 @@ export function runLanding(input: TriggerRunInput, now = new Date(), info?: { co
         // Make the authorization durable before the event becomes visible to another tick.
         if (result.decision && !prior) appendFileSync(decisions(root), JSON.stringify({ ...row, ...result }) + '\n');
         if (recovery === 'retry' || (result.decision && f['rail.installPending'] && result.decision !== 'reject')) {
-          const path = triggerEventLedgerPath(root), id = urgent ? 'rail-' + urgent + (recovery ? '-retry' : '') : 'rail-' + (q ?? l).batch;
+          // SAME-LEVERAGE-NEXT-INSTALL (12-25 00:36): an install that ended before the urgent commit leaves the same urgent commit for the next one.
+          // An id of that commit alone took the approved next install for the one already asked for, so it names the installed build too.
+          const base = l.pair.split('..')[0]!.slice(0, 12);
+          const path = triggerEventLedgerPath(root), id = urgent ? 'rail-' + urgent + '-from-' + base + (recovery ? '-retry' : '') : 'rail-' + (q ?? l).batch;
           if (!existsSync(path) || !readFileSync(path, 'utf8').includes(JSON.stringify(id))) {
             const why = urgent ? railWhy(urgent, !!recovery) : 'ops landing ' + (q ?? l).shas.slice(0, 40).map(s => s.slice(0, 12)).join(' ');
             appendTriggerEvent(path, 'rail.now', { actor, why, ...(urgent ? { recovery_key: why } : {}) }, now, id);

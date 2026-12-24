@@ -4,7 +4,7 @@
     "supervisors/GOAL-ONE-51713-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-23 COREFIX-51713",
-      "reason": "DSP hand-steward preserves a folded COS unanswered-assign alert until every cell in it has been unclaimed, so remaining cells are retried on the next tick when only part of the batch succeeds."
+      "reason": "DSP retries folded alerts after partial success; only assign-kind messages with the SEAT-ASSIGN prefix are classified as seat assignments. The DSP store wiring is not yet covered by this scene."
     }
   }
 }

@@ -1,0 +1,5 @@
+schema: 1
+world: elan
+scenarios:
+  - id: TRAIN-MANAGER-EXPECTATION-BOUNDARY
+    module: src/ux-sim/sim-world/elan/train-manager-expectation-boundary.ts

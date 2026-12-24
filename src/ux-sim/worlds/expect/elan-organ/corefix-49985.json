@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/COREFIX-49985": {
+      "expect": "green",
+      "reason": "The remote review host submits one receipt step for every review step.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

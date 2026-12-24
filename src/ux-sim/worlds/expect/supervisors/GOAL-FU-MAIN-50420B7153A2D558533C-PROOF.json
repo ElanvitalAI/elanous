@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-FU-MAIN-50420B7153A2D558533C-PROOF":{"expect":"green","greenSince":"2026-12-23","reason":"The named test runs through Bun, and the conductor places a pinned retry and harvests a simulated open PR."}}}

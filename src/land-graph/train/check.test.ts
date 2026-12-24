@@ -50,6 +50,14 @@ function dissentCheck(verdicts: Record<string, 'red' | 'green'>, failed: string[
   }, { check: { shards: ['tsc'], avoidHosts: [], infraRed: [], hostRedStreak: 2 } } as unknown as LandTrainPolicy);
 }
 
+test('a green before a red for the same car records the red host failure without hiding the red', async () => {
+  const failed: string[][] = [], ledger: Record<string, unknown>[] = [];
+  const check = dissentCheck({ 'spot-aws-12211826-e8413691': 'red', msb1: 'green' }, failed, ledger);
+  expect((await check('first', 'main', [car49250], false, 1)).verdict).toBe('green');
+  expect((await check('second', 'main', [car49250], false)).verdict).toBe('red');
+  expect(failed).toEqual([['spot-aws-12211826-e8413691', 'tsc', 'red disproved by green on msb1']]);
+});
+
 test('a car red that the re-check on other hosts measures green counts once against the red host', async () => {
   const failed: string[][] = [], ledger: Record<string, unknown>[] = [];
   const verdicts = { 'spot-aws-12211826-e8413691': 'red', 'msb1': 'green', 'spot-aws-12211826-f1d3c86a': 'green' } as const;
@@ -107,4 +115,36 @@ test('gates shard skips shardCarry lookup and record while tsc uses them', async
   }, { check: { shards: ['gates', 'tsc'], avoidHosts: [], infraRed: [] } } as unknown as LandTrainPolicy);
   expect((await check('c1', 'm1', [car49250], false)).verdict).toBe('green');
   expect(calls).toEqual(['lookup:tsc', 'record:tsc']);
+});
+
+test('a ratchet already rehosted by its dispatcher is not retried a third time', async () => {
+  const calls: string[] = [];
+  const rows: Record<string, unknown>[] = [];
+  const run = createTrainCheck({
+    check: async () => ({ verdict: 'green', detail: '' }), now: () => 0,
+    ledger: row => { rows.push(row); },
+    shards: {
+      pool: async () => ['first', 'second', 'third'].map(host => ({ host, spot: false })),
+      run: async (_kind, host) => {
+        calls.push(host.host);
+        return { verdict: 'unmeasured', infra: true, detail: 'ratchet timeout', measuredHost: 'second', priorUnmeasured: [{ host: 'first', rc: 2 }] };
+      },
+    },
+  }, { check: { shards: ['ratchet'], avoidHosts: [], infraRed: [], timeoutSec: 900 } } as unknown as LandTrainPolicy);
+  const result = await run('candidate', 'base', [], false);
+  expect(calls).toEqual(['first']);
+  expect(result.verdict).toBe('unmeasured');
+  expect(result.infra).toBe(true);
+  expect(rows.filter(row => row.event === 'train.shard-rehost')).toHaveLength(0);
+});
+
+test('suite timeout with no proven lower-load host is not retried by the outer pool', async () => {
+  const calls: string[] = [];
+  const run = createTrainCheck({
+    check: async () => ({ verdict: 'green', detail: '' }), now: () => 0, ledger: () => {},
+    shards: { pool: async () => ['first', 'second'].map(host => ({ host, spot: false })),
+      run: async (_kind, host) => { calls.push(host.host); return { verdict: 'unmeasured', infra: true, detail: 'suite timeout', signature: 'ratchet:no-independent-host' }; } },
+  }, { check: { shards: ['ratchet'], avoidHosts: [], infraRed: [], timeoutSec: 900 } } as unknown as LandTrainPolicy);
+  expect((await run('candidate', 'base', [], false)).verdict).toBe('unmeasured');
+  expect(calls).toEqual(['first']);
 });

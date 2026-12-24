@@ -38,14 +38,23 @@ export function planGateSpawnSeparatedShards(files: readonly string[], durations
   if (regular.length && spawn.length && shardCount < 2) {
     throw new Error('gate spawn lane needs at least two shards when regular and spawn tests coexist');
   }
-  const spawnShardCount = Math.min(GATE_SPAWN_LANE_SHARDS, spawn.length, shardCount - (regular.length ? 1 : 0));
-  const regularCount = regular.length ? shardCount - spawnShardCount : 0;
-  return {
-    shards: [
-      ...(regular.length ? planShards(regular, durations, regularCount) : []),
-      ...(spawn.length ? planShards(spawn, durations, spawnShardCount) : []),
-    ],
-    spawnFiles: spawn,
-    spawnShardCount,
-  };
+  const maxSpawn = Math.min(GATE_SPAWN_LANE_SHARDS, spawn.length, shardCount - (regular.length ? 1 : 0));
+  if (!spawn.length) return { shards: regular.length ? planShards(regular, durations, shardCount) : [], spawnFiles: spawn, spawnShardCount: 0 };
+  if (!regular.length) return { shards: planShards(spawn, durations, maxSpawn), spawnFiles: spawn, spawnShardCount: maxSpawn };
+  // The median belongs to the whole suite, not to whichever lane a new file enters.
+  const known = files.map(file => durations.get(file)).filter((value): value is number => value !== undefined && Number.isFinite(value) && value >= 0).sort((a, b) => a - b);
+  const median = known.length ? (known[Math.floor((known.length - 1) / 2)]! + known[Math.floor(known.length / 2)]!) / 2 : 1;
+  const weights = new Map(durations);
+  for (const file of files) {
+    const value = weights.get(file);
+    if (value === undefined || !Number.isFinite(value) || value < 0) weights.set(file, median);
+  }
+  let best: { shards: Array<{ files: string[]; plannedSeconds: number }>; spawnShardCount: number; max: number } | undefined;
+  for (let count = maxSpawn; count >= 1; count--) {
+    const shards = [...planShards(regular, weights, shardCount - count), ...planShards(spawn, weights, count)];
+    const max = Math.max(...shards.map(shard => shard.plannedSeconds));
+    if (!best || max < best.max) best = { shards, spawnShardCount: count, max };
+  }
+  if (!best) throw new Error('invalid shard count');
+  return { shards: best.shards, spawnFiles: spawn, spawnShardCount: best.spawnShardCount };
 }

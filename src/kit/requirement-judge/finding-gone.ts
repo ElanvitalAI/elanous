@@ -8,14 +8,16 @@ import { reviewEngineFamily } from '../../agent-substrate/review-engine-validity
 
 export interface GoneQuote { readonly file: string; readonly line: number; readonly text: string }
 export interface GoneAnswer { readonly id: string; readonly answer: 'gone' | 'still-there' | 'other-repair' | 'cannot-tell'; readonly now: GoneQuote; readonly fix: GoneQuote;
-  readonly scene_shows: 'yes' | 'no'; readonly scene_line: GoneQuote; readonly missing: string; readonly why: string }
+  readonly scene_shows: 'yes' | 'no'; readonly scene_line: GoneQuote; readonly red_says: string; readonly missing: string; readonly why: string }
 export interface FixLine { readonly file: string; readonly line: number; readonly text: string; /** The repair took this line out. */ readonly gone?: true }
 /** Kept with the proof: who answered, who made the repair, on which commit, the digest of the question and the whole answer. */
 export interface GoneCheck { readonly brain: string; readonly makers: readonly string[]; readonly commit: string; readonly asked: string; readonly answer: GoneAnswer }
 /** A reviewer whose brain is none of the makers. */
 export type GoneReviewer = (makers: ReadonlySet<string>) => Promise<{ readonly brain: string; ask(question: string): Promise<{ text: string; brain?: string }> } | { readonly refused: string }>;
 export interface GoneInput { readonly git: GitRun; readonly main: string; readonly finding: string; readonly raised: { pr: number; landed: string }; readonly repair: { pr: number; landed: string };
-  readonly fixLines: readonly FixLine[]; readonly scene: string; readonly makers: readonly string[] }
+  readonly fixLines: readonly FixLine[]; readonly scene: string; readonly makers: readonly string[];
+  /** What the scene said when the repair lines were taken out. */
+  readonly red: string }
 
 const KNOWN = new Set(['claude', 'gpt', 'gemini', 'grok', 'glm']), BARRED = new Set(['grok', 'glm']);
 const WHOLE_FILE = 1_500, QUESTION_CAP = 600_000; // not-policy: the reader gets whole functions, never a cut file; a larger question is refused
@@ -44,10 +46,11 @@ Rules:
 2. If a finding names several cases, every case must be gone. If one is left, answer "still-there" and name it.
 3. For "gone", quote in \`now\` one to six lines copied exactly from the current code that make the defect impossible, with their file and first line number, and quote in \`fix\` at least one of the given repair lines.
 4. Say in \`scene_shows\` whether the named scene drives the condition of this finding: "yes" with the line of the scene that does, or "no".
-5. When in doubt answer "cannot-tell". Never answer for a finding that was not given.
+5. Quote in \`red_says\` the words of the red result (what the scene said when the repair lines were taken out) that state the defect of this finding. Leave it empty when the red result states something else.
+6. When in doubt answer "cannot-tell". Never answer for a finding that was not given.
 
 Return JSON only:
-{"schema":"finding-gone@1","answers":[{"id":"<id>","answer":"gone|still-there|other-repair|cannot-tell","now":{"file":"","line":0,"text":""},"fix":{"file":"","line":0,"text":""},"scene_shows":"yes|no","scene_line":{"file":"","line":0,"text":""},"missing":"","why":"one sentence"}]}`;
+{"schema":"finding-gone@1","answers":[{"id":"<id>","answer":"gone|still-there|other-repair|cannot-tell","now":{"file":"","line":0,"text":""},"fix":{"file":"","line":0,"text":""},"scene_shows":"yes|no","scene_line":{"file":"","line":0,"text":""},"red_says":"","missing":"","why":"one sentence"}]}`;
 
 const show = (git: GitRun, commit: string, file: string): string[] | null => { const r = git(['show', `${commit}:${file}`]); return r.status === 0 ? r.stdout.replace(/\n$/u, '').split('\n') : null; };
 
@@ -112,15 +115,15 @@ export async function findingGone(input: GoneInput, reviewer: GoneReviewer): Pro
 
   let extra = '';
   for (let round = 0; round < 2; round++) {
-    const words = `${input.finding}\n${extra}`, names = new Set(words.match(/[A-Za-z_$][\w$]{2,}/gu) ?? []);
-    const files = [...new Set([...fixLines.map((l) => l.file), ...(words.match(SOURCE) ?? [])])].filter((file) => show(git, main, file));
+    const asked = `${input.finding}\n${extra}`, names = new Set(asked.match(/[A-Za-z_$][\w$]{2,}/gu) ?? []);
+    const files = [...new Set([...fixLines.map((l) => l.file), ...(asked.match(SOURCE) ?? [])])].filter((file) => show(git, main, file));
     // The repair's line numbers are those of its own commit; on main the same lines are found by their words.
     const near = (file: string, lines: readonly string[]): number[] => fixLines.filter((l) => l.file === file).flatMap((l) => { const at = lines.findIndex((line) => line === l.text); return at < 0 ? [l.line] : [at + 1]; });
     const question = [HEAD, '', `=== CURRENT COMMIT ${main} · REPAIR #${repair.pr} ${repair.landed} ===`, `=== FINDING ${id} · raised on #${raised.pr} ${raised.landed} ===`, input.finding,
       '--- code it was raised on ---', ...files.map((file) => { const lines = show(git, raised.landed, file); return lines ? part(lines, file, near(file, lines), names) : `${file}: not there yet`; }),
       '--- repair lines ---', ...fixLines.map((l) => `${l.file}:${l.line} ${l.gone ? 'taken out' : 'put in'}: ${l.text}`),
       '--- current code ---', ...files.map((file) => { const lines = show(git, main, file)!; return part(lines, file, near(file, lines), names); }),
-      `--- scene ${input.scene} ---`, part(scene, module, [1], names)].join('\n');
+      `--- scene ${input.scene} ---`, part(scene, module, [1], names), '--- red result ---', input.red].join('\n');
     if (question.length > QUESTION_CAP) return { refused: `The question is too long for one reviewer (${question.length} characters)` };
     const said = await chosen.ask(question), brain = said.brain ?? chosen.brain;
     const same = barredReviewer(reviewEngineFamily(brain) ?? reviewEngineFamily(chosen.brain), makers);
@@ -133,6 +136,11 @@ export async function findingGone(input: GoneInput, reviewer: GoneReviewer): Pro
     if (!stands(answer.now, show(git, main, answer.now?.file ?? ''))) return { refused: 'The reviewer says gone but quotes code that is not on main' };
     if (!fix.length || !fix.every((line) => fixLines.some((l) => l.file === answer.fix.file && l.text.trim() === line))) return { refused: 'The reviewer says gone but quotes no given repair line' };
     if (answer.scene_shows !== 'yes' || answer.scene_line?.file !== module || !stands(answer.scene_line, scene)) return { refused: `The reviewer does not see ${input.scene} drive this finding` };
+    const words = (text: unknown): string => String(text ?? '').replace(/\s+/gu, ' ').trim(), red = words(answer.red_says);
+    // The verdict line, a scene name or a check id alone says nothing about the defect.
+    const told = red.replace(/^(?:FAIL|RED)\s+\S+.*?\d+ms(?:\s*·)?/u, '').replaceAll(input.scene, '').replaceAll(input.scene.split('/').at(-1)!, '').replace(/\b(?:FAIL|RED|[CEU]\d+(?:\.\d+)?)\b:?/gu, '').trim();
+    if (told.length < 12 || told.split(' ').length < 3) return { refused: `The reviewer quotes too little of the red result of ${input.scene}` }; // not-policy: fewer than three words name no defect
+    if (!words(input.red).includes(red)) return { refused: `The reviewer does not find the finding in the red result of ${input.scene}` };
     return { check: { brain, makers: [...makers].sort(), commit: main, asked: createHash('sha256').update(question).digest('hex'), answer } };
   }
   return { refused: 'The reviewer cannot tell' };

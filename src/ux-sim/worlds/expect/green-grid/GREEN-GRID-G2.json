@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "green-grid/GREEN-GRID-G2": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A captain that was cut off and answers late is not counted."
+    }
+  }
+}

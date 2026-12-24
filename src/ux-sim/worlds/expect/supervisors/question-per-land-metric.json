@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/QUESTION-PER-LAND-METRIC": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Partial evidence: COS and qa-retro report hand questions per landing separately from other questions."
+    }
+  }
+}

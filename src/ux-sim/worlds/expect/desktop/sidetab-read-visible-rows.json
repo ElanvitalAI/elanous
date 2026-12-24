@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SIDETAB-READ-VISIBLE-ROWS": {
+      "expect": "green",
+      "reason": "Only visible PTY screens are read during workspace scrolling.",
+      "greenSince": "SIDETAB-READ-VISIBLE-ROWS"
+    }
+  }
+}

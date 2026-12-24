@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GREEN-CAPSULE-HARVEST-OUTCOME-ROW-PLACE": {
+      "expect": "green",
+      "reason": "Goals completed before or between ticks are skipped while unfinished work places.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

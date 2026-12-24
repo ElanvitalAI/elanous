@@ -1,0 +1,1 @@
+{ schema: 1, world: land, scenarios: [{ id: URGENT-SWITCH-GOES-BACK, module: src/ux-sim/sim-world/land/urgent-switch-goes-back.ts }] }

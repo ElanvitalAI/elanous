@@ -1,0 +1,57 @@
+preview: { width: 960, height: 640, zoom: 1.02 }
+text: { color: '#17202B', background: '#FFFFFF', backgroundOpacity: 0.9, sizeRatio: 0.14, maxWidthRatio: 0.65, center: 0.5, centerX: 0.4, centerY: 0.6, maxHeightRatio: 0.55, lineHeight: 1.25, fontMaxPx: 300 }
+render: { wallRoughness: 0.85, panelRoughness: 0.75, sunHeight: 2, areaDigits: 2, halfTurnDeg: 180 }
+planner:
+  prompt: 'Create exactly three distinct exhibition booth plans. Return Korean text when the brief is Korean. Coordinates x and z are fractions of booth width and depth from -0.5 to 0.5. Keep furniture fully inside the booth. Give each prop an asset from the list when one fits, otherwise an empty string, and in `for` the exact required element of the brief that the prop shows, otherwise an empty string. Every plan has one shelf:product-stand for the product. colors are six-digit hex strings. prompts describe visual backgrounds without lettering. texts contain exact panel copy. Brief:'
+  maxBriefLength: 2048
+  timeoutMs: 120000
+backgroundPrompt: 'Create a background image only. Do not render words, letters, logos or numbers.'
+# The place of the product: a stand with «product here» on it, in every concept. Fractions of the booth size.
+productPlace: { item: product-stand, name: concept-words.piece.product, middle: 0.12, searchSteps: 24 }
+# Words of a brief and what shows them. `part` = something every booth of that shape already has.
+needs:
+  - { id: consult, words: [상담, 미팅, 회의, 테이블, 탁자, consult, meeting, table], assets: ['shelf:meeting-table', 'shelf:lounge-chair'] }
+  - { id: screen, words: [화면, 스크린, 영상, 모니터, screen, video, monitor], assets: ['shelf:screen-stand'] }
+  - { id: brochure, words: [책자, 카탈로그, 브로슈어, 전단, brochure, catalog, leaflet], assets: ['shelf:brochure-stand'] }
+  - { id: plant, words: [식물, 화분, plant], assets: ['shelf:potted-plant'] }
+  - { id: seat, words: [의자, 좌석, 쉼터, chair, seat, lounge], assets: ['shelf:lounge-chair', 'shelf:bar-stool', 'shelf:meeting-table'] }
+  - { id: reception, words: [안내대, 안내 데스크, 접수, 카운터, reception, counter, welcome], assets: ['shelf:reception-counter'], part: counter-body, partName: concept-words.piece.counter }
+  - { id: sign, words: [간판, 상호, sign, name board], assets: ['shelf:hanging-sign'], part: fascia-board, partName: concept-words.piece.sign }
+  - { id: product, words: [제품, 상품, 전시, 체험, 시연, 샘플, product, display, demo, experience, hands-on, sample], assets: ['shelf:product-stand', 'shelf:display-pedestal', 'shelf:display-pedestal-low', 'shelf:display-pedestal-high', 'shelf:wall-shelf'] }
+# How many pieces one item of the shelf shows in the picture. An item that is not here counts as one, by its own name.
+furniture:
+  meeting-table: { table: 1, chair: 2 }
+  lounge-chair: { chair: 1 }
+  bar-stool: { chair: 1 }
+  reception-counter: { counter: 1 }
+  product-stand: { product: 1 }
+colorNames:
+  white: '#FFFFFF'
+  offWhite: '#F4F5F7'
+  cream: '#FFF4E4'
+  beige: '#E3D2B4'
+  oak: '#C78A5C'
+  walnut: '#6B4530'
+  brown: '#8B5A2B'
+  lightGrey: '#D0D6DF'
+  grey: '#8A9099'
+  charcoal: '#3C4149'
+  navy: '#283244'
+  black: '#111111'
+  red: '#D62828'
+  burgundy: '#7A1F35'
+  coral: '#FF7F6B'
+  pink: '#F5A9C0'
+  orange: '#F76707'
+  yellow: '#FFC833'
+  gold: '#B8923A'
+  olive: '#627756'
+  green: '#2F9E44'
+  lightGreen: '#B5DDA4'
+  forest: '#1F4D36'
+  mint: '#9FE0CF'
+  teal: '#12808A'
+  sky: '#9CCBF2'
+  blue: '#245CCC'
+  purple: '#7447C4'
+  lavender: '#C9B8F0'

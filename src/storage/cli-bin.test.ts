@@ -2,11 +2,21 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gcloudSearchPaths } from '../cli/role-cli.js';
+import { gcloudSearchPaths, _setSystemGcloudPathsForTesting } from '../cli/role-cli.js';
+import { gcloudSearchPaths as storageGcloudSearchPaths } from './gcloud-paths.js';
 import { _setCliBinSearchForTesting, cliBinCandidates, resolveCliBin } from './cli-bin.js';
 
 afterEach(() => {
   _setCliBinSearchForTesting(null);
+  _setSystemGcloudPathsForTesting(null);
+});
+
+test('role and storage share the same ordered cloud CLI paths', () => {
+  const synthetic = join(tmpdir(), 'synthetic-cloud-cli');
+  _setSystemGcloudPathsForTesting([synthetic]);
+  expect(storageGcloudSearchPaths()[0]).toBe(synthetic);
+  expect(gcloudSearchPaths()).toEqual(storageGcloudSearchPaths());
+  expect(cliBinCandidates('gcloud')).toEqual(storageGcloudSearchPaths());
 });
 
 describe('resolveCliBin', () => {

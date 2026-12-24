@@ -28,6 +28,7 @@ import { activeHolds, classifyStartFailure, readAbsent, redactTail } from '../ki
 import { readVmOrgans } from '../kit/res-organs/live.js';
 import { recordHostChange } from '../resource-ledger/host-change.js';
 import { resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
+import { startedHere } from '../version/node-script.js';
 
 export interface NodeContext {
   graphId?: string; runId?: string;
@@ -520,7 +521,7 @@ export function runNode(command: string, ctx: NodeContext, deps: NodeDeps = {}):
   }
 }
 
-if (import.meta.main) {
+if (startedHere(import.meta)) {
   try {
     const path = process.env.ELANOUS_GRAPH_CONTEXT;
     const ctx = path && existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as NodeContext : {};

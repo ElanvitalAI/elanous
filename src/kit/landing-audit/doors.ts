@@ -45,12 +45,12 @@ export function openAsks(prev: readonly AuditRow[], fromMs: number): { pr: numbe
 }
 
 /** `met` = what each tried act of one door met. The same cause again = one more in its row · a tried act the door held that met something
- *  else = the cause is over · a door nothing knocked on stays, until nothing has needed it for two probes. */
+ *  else = the cause is over · a stopped door stays until a held act answers; an unstopped door expires after two probes. */
 function meet(doors: readonly Door[], act: string, about: (cause: string) => boolean, met: readonly { key: string; cause: string | null }[], nowMs: number, p: DoorStop): Door[] {
   const at = new Date(nowMs).toISOString();
   const next = doors.filter(d => {
     if (d.act !== act || !about(d.cause) || met.some(m => m.cause === d.cause)) return true;
-    return !met.some(m => d.all || d.prs.includes(m.key)) && nowMs - Date.parse(d.tried_at) < 2 * p.probe_hours * HOUR;
+    return !met.some(m => d.all || d.prs.includes(m.key)) && (d.times >= p.after || nowMs - Date.parse(d.tried_at) < 2 * p.probe_hours * HOUR);
   });
   for (const cause of new Set(met.flatMap(m => (m.cause === null ? [] : [m.cause])))) {
     const k = next.findIndex(d => d.act === act && d.cause === cause); const old = next[k];
@@ -75,6 +75,8 @@ export function heldBack(doors: readonly Door[], acts: readonly ActRow[], nowMs:
   const out = new Map<ActRow, Door>();
   for (const d of doors) {
     if (d.times < p.after) continue;
+    // Legacy merged-PR refusals were not broken doors. Drain the stopped backlog immediately after the repair door learns this answer.
+    if (d.act === 'repair-goal' && d.cause === 'rc 2 autopilot goal repair: PR ## is MERGED') continue;
     let probe = nowMs - Date.parse(d.tried_at) >= p.probe_hours * HOUR;
     for (const a of acts) {
       if (a.act !== d.act || out.has(a) || !(d.all || d.prs.includes(keyOf(a)))) continue;

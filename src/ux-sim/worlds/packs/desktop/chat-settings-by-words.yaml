@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CHAT-SETTINGS-BY-WORDS
+    module: src/ux-sim/sim-world/desktop/chat-settings-by-words.ts

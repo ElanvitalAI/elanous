@@ -51,7 +51,7 @@ const NO_LEDGER: SeatAnswer = { ok: true, body() {}, release() {}, leave() {} };
 
 /** The sizes this batch must use · null = no seats. HQ's word comes first and stays beside the ledger; a batch started here by hand reads it
  *  there, then this host's own knob. A batch started inside a body asks for nothing: it must not wait while its parent holds a seat. */
-function sizesHere(env: NodeJS.ProcessEnv, dir: string, knobs: () => (host: string) => KnobCarrier | undefined): Record<string, number> | null {
+function sizesHere(env: Readonly<Record<string, string | undefined>>, dir: string, knobs: () => (host: string) => KnobCarrier | undefined): Record<string, number> | null {
   const said = env[BODY_SEATS_ENV];
   if (said === HELD || (!said && env.ELANOUS_PARENT_WORKER_ID)) return null;
   if (said) return noteBodySeats(env, dir);
@@ -60,7 +60,7 @@ function sizesHere(env: NodeJS.ProcessEnv, dir: string, knobs: () => (host: stri
 }
 
 /** Keep what HQ said with this launch beside the ledger, for the processes that do not get its environment (a mission's worker). */
-export function noteBodySeats(env: NodeJS.ProcessEnv = process.env, dir = loadTscRadiusPolicy().slots.dir): Record<string, number> | null {
+export function noteBodySeats(env: Readonly<Record<string, string | undefined>> = process.env, dir = loadTscRadiusPolicy().slots.dir): Record<string, number> | null {
   const said = env[BODY_SEATS_ENV];
   if (!said || said === HELD) return null;
   const sizes = said === OFF ? null : JSON.parse(said) as Record<string, number>;
@@ -69,7 +69,7 @@ export function noteBodySeats(env: NodeJS.ProcessEnv = process.env, dir = loadTs
 }
 
 /** The memory seats of this host for one batch · null = the batch starts its bodies as before. */
-export function takeBodySeats(env: NodeJS.ProcessEnv = process.env, deps: { readonly slots?: TscRadiusPolicy['slots']; readonly ports?: SlotPorts;
+export function takeBodySeats(env: Record<string, string | undefined> = process.env, deps: { readonly slots?: TscRadiusPolicy['slots']; readonly ports?: SlotPorts;
   readonly knobs?: (host: string) => KnobCarrier | undefined } = {}): BodySeats | null {
   let told: Record<string, number> | null = null;
   try { told = sizesHere(env, (deps.slots ?? loadTscRadiusPolicy().slots).dir, () => deps.knobs ?? liveKnobLookup()); }

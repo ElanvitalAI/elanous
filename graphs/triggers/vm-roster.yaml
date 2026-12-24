@@ -20,7 +20,7 @@ loop:
     Report = «클라우드 오늘 $N (VM별)» from 10-minute samples · over the daily cap = one incident a day.
   owner: OP
   trigger:
-    cron: '*/10 * * * *'
+    cron: '4-59/10 * * * *'
   goal:
     kind: file-mtime
     path: '{seatState}/RES/graph-state/vm-roster/last-report.json'

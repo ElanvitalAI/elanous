@@ -6,7 +6,8 @@ import { dirname, join } from 'node:path';
 import { currentHashes, readUndoStore, rowTextHash } from './store.js';
 
 const temps: string[] = [];
-afterEach(() => { for (const path of temps.splice(0)) rmSync(path, { recursive: true, force: true }); });
+const originalEnv = { ...process.env };
+afterEach(() => { process.env = { ...originalEnv }; for (const path of temps.splice(0)) rmSync(path, { recursive: true, force: true }); });
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'undo-store-')); temps.push(root);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 'a@b', GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 'a@b' }, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -31,6 +32,8 @@ test('empty and corrupt stores are distinguished; row hash trims', () => {
 test('hashes follow committed scene imports and products, not checkout changes', () => {
   const { root, put, git, commit } = fixture();
   const old = currentHashes(root, commit, 'demo/CASE', ['src/product.ts']);
+  expect(() => currentHashes(root, commit, 'demo/CASE', ['src/product.ts', 'src/missing.ts'])).toThrow();
+  expect(currentHashes(root, commit, 'demo/CASE', ['src/product.ts', 'src/missing.ts'], { omitUnreadableProducts: true })).toEqual(old);
   expect(Object.keys(old.sceneFiles).sort()).toEqual(['src/ux-sim/sim-world/demo/case.ts', 'src/ux-sim/sim-world/demo/helper.ts', 'src/ux-sim/worlds/packs/demo/CASE.yaml#CASE']);
   put('src/ux-sim/sim-world/demo/helper.ts', 'changed'); put('src/product.ts', 'changed');
   expect(currentHashes(root, commit, 'demo/CASE', ['src/product.ts'])).toEqual(old);

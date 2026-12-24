@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50567-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Idle hands claim waiting work, including coordinator-held cells, without double claims."
+    }
+  }
+}

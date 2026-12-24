@@ -1,0 +1,19 @@
+# ATELIER-MOTION-PROVENANCE — sidecar provenance manifest and git-add guard for rendered motion artifacts.
+graph_id: motion-provenance
+version: 2
+entry_node: write_provenance
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: write_provenance
+    kind: agent
+    recipe: 'handler:motion-provenance-write'
+    max_visits: 1
+  - node_id: verify_delivery
+    kind: judge
+    recipe: 'handler:motion-provenance-verify'
+    max_visits: 1
+  - { node_id: done, kind: judge, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: judge, recipe: none, max_visits: 1 }
+edges:
+  - { from: write_provenance, on: outcome, map: { ok: verify_delivery, rejected: failed, unmeasurable: failed } }
+  - { from: verify_delivery, on: outcome, map: { delivered: done, rejected: failed, unmeasurable: failed } }

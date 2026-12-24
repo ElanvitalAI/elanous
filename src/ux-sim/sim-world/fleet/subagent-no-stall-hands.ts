@@ -4,8 +4,8 @@ import { serveHands } from '../../../worker/residence-hands-thread.js';
 import { realChildHarnessHost, type ChildHarnessHost } from '../../../worker/fleet-child-harness.js';
 
 export const SLOW_MS = 1200;
-export const slowHost = (die = false): ChildHarnessHost => ({ ...realChildHarnessHost, prExists: () => true, git(cwd, args, timeoutMs) {
-  if (args[0] === 'worktree' && args[1] === 'add') { if (die) process.exit(7); Bun.sleepSync(SLOW_MS); }
+export const slowHost = (die = false, slowMs = SLOW_MS): ChildHarnessHost => ({ ...realChildHarnessHost, prExists: () => true, git(cwd, args, timeoutMs) {
+  if (args[0] === 'worktree' && args[1] === 'add') { if (die) process.exit(7); Bun.sleepSync(slowMs); }
   return realChildHarnessHost.git(cwd, args, timeoutMs);
 } });
 export const options = { rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null, spotCheckpointPolicy: null, salvagePushPolicy: null };

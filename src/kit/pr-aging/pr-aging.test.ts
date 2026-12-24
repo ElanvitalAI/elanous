@@ -154,6 +154,7 @@ describe('PR triage policy (graphs/policies/pr-aging.yaml triage:)', () => {
       kpi: { greenDraftPrsMax: 0, inactivePrsMax: 0, openPrsMax: 150 },
       readyHold: { bodyChars: 6000, markers: expect.any(Array) },
       harvest: { agentBranchPrefixes: ['fleet/', 'capsule/', 'self-impl/'], agentKeepLabels: ['elanous:keep'], idleHours: 2, abandonedHours: 72, proofPaths: expect.any(Array) },
+      fleetLabels: ['elanous:fleet'],
     });
     // PR-TRIAGE-DRAFT-HARVEST: what counts as a proof file on a done agent draft
     expect(triage.harvest!.proofPaths.map(m => m.source)).toEqual(['\\.test\\.[cm]?[jt]sx?$', '\\.sim\\.test\\.', '(^|\\/)scenes?\\/', '(^|\\/)sim-world\\/', '\\.contract\\.yaml$']);
@@ -183,6 +184,20 @@ describe('PR triage classification (sim edges)', () => {
     expect(rows.find(r => r.pr === 109)!.why).toBe('head 9d unchanged · board unreadable — cell status unknown, not closed');
     expect(rows.find(r => r.pr === 108)!.why).toBe('head 9d unchanged ≥ 7d · cell CELL-B green · no same-head GREEN');
     expect(rows.find(r => r.pr === 111)!.why).toBe('no cell · same head as another open PR');
+  });
+
+  test('a fleet label preserves every separate keep label', () => {
+    const green = { green: 'LIGHT_PASS_NOT_FULL_GATE' as const, held: false };
+    const fleet = tp(201, { ...green, labels: ['elanous:fleet'], headRef: 'fleet/implement-201' });
+    const mixedKeep = tp(202, { ...green, labels: ['elanous:fleet', 'elanous:keep'], headRef: 'fleet/implement-202' });
+    const hold = tp(203, { ...green, labels: ['elanous:fleet', 'hold:review'], headRef: 'fleet/implement-203' });
+    const doNot = tp(204, { ...green, labels: ['elanous:fleet', 'elanous:do-not-land'], headRef: 'fleet/implement-204' });
+    const human = tp(205, { ...green, labels: ['elanous:keep'], headRef: 'person/keep-205' });
+    const rows = triageRows([fleet, mixedKeep, hold, doNot, human], triage, NOW);
+    expect(rows.map(r => [r.pr, r.cls])).toEqual([[201, 'ready'], [202, 'keep'], [203, 'keep'], [204, 'keep'], [205, 'keep']]);
+    expect(rows.find(r => r.pr === 203)!.why).toBe('label hold:review');
+    expect(rows.find(r => r.pr === 204)!.why).toBe('label elanous:do-not-land');
+    expect(triageKpi([fleet, mixedKeep, hold, doNot, human], triage, NOW).green_draft_prs).toBe(1);
   });
 
   test('KPI before and after the run · breaches name the KPI over its policy maximum', () => {

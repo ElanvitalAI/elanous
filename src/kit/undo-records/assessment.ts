@@ -42,7 +42,7 @@ const holds = (p: NumberPromise, n: number): boolean => {
 
 /** Check one row against current content hashes. Records MUST be authenticated by the caller;
  * proposal files or arbitrary JSON are not an acceptable source for `records`. */
-export function assessRow(row: Row, current: Current, records: readonly Measurement[]): Assessment {
+export function assessRow(row: Row, current: Current | ((record: Measurement) => Current | null), records: readonly Measurement[]): Assessment {
   const fail = (part: string, cause: string): Assessment => ({ proven: false, row: row.id, part, cause });
   if (!row.parts.length) return fail('', 'no parts listed');
   if (!row.textHash || !row.scene) return fail('', 'row text or scene missing');
@@ -55,9 +55,11 @@ export function assessRow(row: Row, current: Current, records: readonly Measurem
     const problems: string[] = [];
     const valid = candidates.some(r => {
       let cause = '';
+      const now = typeof current === 'function' ? current(r) : current;
       if (r.rowHash !== row.textHash) cause = 'row text changed';
-      else if (r.scene !== row.scene || !hashesEqual(r.sceneFiles, current.sceneFiles)) cause = 'scene changed';
-      else if (!hashesEqual(r.productFiles, current.productFiles)) cause = 'product files changed';
+      else if (!now) cause = 'current files unreadable';
+      else if (now && (r.scene !== row.scene || !hashesEqual(r.sceneFiles, now.sceneFiles))) cause = 'scene changed';
+      else if (now && !hashesEqual(r.productFiles, now.productFiles)) cause = 'product files changed';
       else if (!r.commit || !r.patch || !r.server || !r.time || !r.firstRedLine.trim()) cause = 'incomplete measurement';
       else if (r.without !== 'red') cause = 'scene did not turn red';
       else if (r.greenSeeds.length !== 5 || ![1, 2, 3, 4, 5].every(s => r.greenSeeds.includes(s))) cause = 'green seeds 1..5 missing';

@@ -33,7 +33,8 @@
         "graph:read",
         "memory:read",
         "card:emit",
-        "paper:propose"
+        "paper:propose",
+        "market"
       ],
       "authoredTrust": "builtin",
       "packs": [

@@ -1,7 +1,7 @@
 # One question read from three sides, then one report.
 apiVersion: elanous/v1
 kind: Union
-metadata: { name: research-three-ways }
+metadata: { name: research-three-ways, version: 1, open: [/spec/bodies, /spec/topology, /spec/placement], fixed: [/spec/output, /spec/budgets, /spec/topology/stages/*/gate] }
 spec:
   goal: Replaced by the mission.
   scope: { paths: [.], risk: low }

@@ -10,8 +10,8 @@
 // repair: a stored layout that does not read back falls back field by field (never a blank centre).
 
 // `app` = an app run from the Apps screen (DESKTOP-APPS-FIND-RUN · DESKTOP-SHELL-REDESIGN §5h) — one app, one cell.
-export type CellKind = 'chat' | 'terminal' | 'browser' | 'files' | 'app' | 'canvas';
-const KINDS: readonly CellKind[] = ['chat', 'terminal', 'browser', 'files', 'app', 'canvas'];
+export type CellKind = 'chat' | 'terminal' | 'browser' | 'files' | 'app' | 'canvas' | 'screen';
+const KINDS: readonly CellKind[] = ['chat', 'terminal', 'browser', 'files', 'app', 'canvas', 'screen'];
 export type CollapseRank = 'attention' | CellKind;
 
 export interface DesktopCellLayoutPolicy {
@@ -116,6 +116,8 @@ export interface CellSpec {
   readonly launcher?: string | null;
   /** App cells: which app, its name, where it runs (an https address · checked when read back) and the devices allowed. */
   readonly app?: { readonly id: string; readonly name: string; readonly entry: string; readonly allow: readonly string[] };
+  /** Screen cells: one screen of the menu tree (its id, label and `/route`). */
+  readonly screen?: { readonly id: string; readonly label: string; readonly route: `/${string}` };
 }
 
 export interface CellState {
@@ -424,6 +426,7 @@ export function writeCellState(state: CellState): string {
       id: c.id, kind: c.kind, ...(c.empty ? { empty: true } : {}), ...(c.poppedOut ? { poppedOut: true } : {}),
       ...(c.terminalId ? { terminalId: c.terminalId, launcher: c.launcher ?? null } : {}),
       ...(c.kind === 'app' && c.app ? { app: c.app } : {}),
+      ...(c.kind === 'screen' && c.screen ? { screen: c.screen } : {}),
     })),
     focus: state.focus, companion: state.companion, stripTop: state.stripTop, view: state.view, sizes: state.sizes,
   });
@@ -450,8 +453,10 @@ export function readCellState(text: string | null, policy: DesktopCellLayoutPoli
       : {};
     const app = c.kind === 'app' ? readAppCell(c.app) : undefined;
     if (c.kind === 'app' && !app) continue; // an app cell that does not say what to run is dropped
+    const screen = c.kind === 'screen' ? readScreenCell(c.screen) : undefined;
+    if (c.kind === 'screen' && !screen) continue;
     // A terminal without a PTY id is kept (a picker not answered yet); the host mints its id before it starts one.
-    cells.push({ id: c.id, kind: c.kind as CellKind, ...(c.empty === true ? { empty: true } : {}), ...(c.poppedOut === true ? { poppedOut: true } : {}), ...terminal, ...(app ? { app } : {}) });
+    cells.push({ id: c.id, kind: c.kind as CellKind, ...(c.empty === true ? { empty: true } : {}), ...(c.poppedOut === true ? { poppedOut: true } : {}), ...terminal, ...(app ? { app } : {}), ...(screen ? { screen } : {}) });
   }
   if (cells.length === 0) return fallback;
   // Only an empty or popped-out browser left: the centre would be blank — the default cells come back in front of it.
@@ -545,6 +550,13 @@ export function reconcileNativeCells(state: CellState, native: NativeCellsState,
     s = endDriving(s);
   }
   return s;
+}
+
+/** A stored screen cell: only a plain path of the app itself (it is framed on the shell's own origin). */
+export function readScreenCell(raw: unknown): CellSpec['screen'] | undefined {
+  const s = raw as { id?: unknown; label?: unknown; route?: unknown } | null | undefined;
+  if (typeof s?.id !== 'string' || !/^[a-z][a-z0-9-]{0,62}$/.test(s.id) || typeof s.label !== 'string' || typeof s.route !== 'string') return undefined;
+  return /^\/[a-z0-9-]+(?:\/[a-z0-9-]+)*$/.test(s.route) ? { id: s.id, label: s.label.slice(0, 60), route: s.route as `/${string}` } : undefined;
 }
 
 /** What an app cell remembers, read back: the id, the name and an https (or loopback http) address only. */

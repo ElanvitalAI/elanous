@@ -18,6 +18,7 @@ import {
   deleteScheduleRow, setNote, parseCronLine, scriptName, wrapCronLine, wrapShellCronLine, unwrapCronLine, sharesCrontabLine, reindexCrontabEntry, repoRoot,
   type ScheduleRow,
 } from './schedule-registry.js';
+import { CHAT_CLOCK, changeChatClockJob, moveToChatClock } from './chat-clock.js';
 import { surfaceEventsDbPath, openSurfaceEventsDb, recallEvents } from './surface-events.js';
 
 export const SCHEDULE_MANAGE_SPEC: LLMToolSpec = {
@@ -199,6 +200,19 @@ export async function dispatchScheduleManage(args: Record<string, unknown>): Pro
     const target = byId(String(args.id ?? ''));
     if (isAmbiguous(target)) return { error: `id 모호(여러 잡 매칭): ${target.ambiguous.join(', ')} — 더 긴 id 사용.` };
     if (!target) return { error: `잡 없음: ${args.id} (list로 id 확인).` };
+    // CHAT-SCHEDULE-OWN-CLOCK — an Automation of the chat has no crontab line; the service's own clock reads the row.
+    if (target.run_via === CHAT_CLOCK) {
+      if (action !== 'enable' && action !== 'disable' && action !== 'delete') return { error: `${action} is not possible for a chat Automation. Change it in the chat.`, id: target.id };
+      try { changeChatClockJob(sdb, target.id, action); } catch (error) { return { error: error instanceof Error ? error.message : String(error), id: target.id }; }
+      return { [`${action}d`]: target.name, id: target.id, changed: true };
+    }
+    if (action === 'move') {
+      if (target.source !== 'crontab' || !target.raw) return { error: 'Only a crontab Automation of the chat can be moved.', id: target.id };
+      const moved = moveToChatClock(sdb, target, () => { applyCrontab(removeLineFromCrontab(current, target.raw!)); });
+      if ('error' in moved) return moved;
+      deleteScheduleRow(sdb, target.id);
+      return { moved: target.name, id: moved.id, movedFrom: target.id, changed: true };
+    }
     if (action === 'delete') {
       // ★ 내부 기억 정합 — crontab 제거 + registry 명시 삭제(스캔미러는 upsert만). raw 부재
       //   (crontab 에 이미 없는 stale)면 registry 만 정리(정합 복구).

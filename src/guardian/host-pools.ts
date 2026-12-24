@@ -7,7 +7,7 @@
 //      · overlap — a host in two pools whose load passes a pool's load_max stays only in the pool with the fewest other members
 //                  (ledger order on a tie) · a host in two pools under every load_max is left as it is
 //      · borrow  — a pool with no member under its load_max takes the least-loaded measured host of another pool that still keeps
-//                  min_hosts members under load · the tag moves (removed there, added here), so the pools stay separate
+//                  min_hosts members · the tag moves (removed there, added here), so the pools stay separate
 //    and applies each move as one registry `tag` write by GUARDIAN (src/resource-ledger/host-registry.ts writeHost).
 // 세 얼굴: 관측 = the tick's report (pools · moves · results) ⊕ {stateRoot}/host-registry/reconcile/pools.json · 판단 근거 = the pool rows ⊕
 //          each host's load1 · cores · tags · 수복과 인계 = a move is a registry write (audit row) · an unmeasured host is never lent.
@@ -61,10 +61,10 @@ export function planHostPools(hosts: readonly HostFact[], schema: HostTagSchema)
     for (const q of pools) {
       if (q === p) continue;
       const room = [...member.get(q.id)!].filter(h => available(h, q));
-      if (room.length - 1 < q.minHosts) continue;
+      if (member.get(q.id)!.size - 1 < q.minHosts) continue;
       for (const h of room) {
         const load = loadOf(byHost.get(h)!);
-        if (load === null || load > p.loadMax || member.get(p.id)!.has(h)) continue;
+        if (load === null || load > p.loadMax || member.get(p.id)!.has(h) || moves.some(m => m.kind === 'borrow' && m.host === h)) continue;
         if (!pick || load < pick.load || (load === pick.load && h < pick.host)) pick = { host: h, from: q, load };
       }
     }

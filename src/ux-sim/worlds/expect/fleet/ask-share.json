@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ASKS-KEEP-TO-SHARE-ROSTER-WAITS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "While roster goals wait, asks take three places of ten."
+    },
+    "fleet/ASKS-KEEP-TO-SHARE-NOBODY-ELSE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "With no roster goal waiting, asks take every place."
+    },
+    "fleet/ASKS-KEEP-TO-SHARE-ROOM-LEFT": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "With places left after the roster goals, asks past their share take them."
+    },
+    "fleet/ASKS-KEEP-TO-SHARE-ROSTER-CANNOT-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A roster goal that may not run on the server leaves the place to an ask."
+    },
+    "fleet/ASKS-KEEP-TO-SHARE-FIRST-GOES": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Of two places one still goes to an ask."
+    },
+    "fleet/ASKS-KEEP-TO-SHARE-OVER-NOW": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Asks over their share keep running and the next places go to the roster."
+    },
+    "fleet/ASKS-KEEP-TO-SHARE-CEO-NAMED": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "An ask for a cell on the CEO list goes first and counts as the roster."
+    }
+  }
+}

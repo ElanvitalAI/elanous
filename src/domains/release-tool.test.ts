@@ -300,7 +300,10 @@ test('move-item invokes the feature ledger once after approval; schedule writes 
   expect(calls).toBe(1);
   expect(listChecklist('0.2.10').items).toHaveLength(0);
   expect(listChecklist('0.2.11').items[0]?.id).toBe('MOVE');
-  expect(history('MOVE').at(-1)).toMatchObject({ field: 'move', by: 'owner' });
+  expect(history('MOVE').filter(event => event.field === 'move')).toHaveLength(1);
+  expect(history('MOVE').find(event => event.field === 'move')).toMatchObject({
+    field: 'move', by: 'owner', from: '0.2.10', to: '0.2.11', version: '0.2.11',
+  });
   await dispatchReleaseChange({ action: 'set-schedule', version: '0.2.11', cutAt: '2026-10-03T08:00:00+09:00' }, human, { confirm: confirm(true) });
   expect(getSchedule('0.2.11')?.updatedBy).toBe('owner');
   const status = dispatchReleaseStatus({ version: '0.2.11' }, { now: new Date('2026-10-02T00:00:00Z'), latestRun: () => null });

@@ -192,7 +192,7 @@ export function systemCaBundle(system: string | string[], readable = readableFil
   return bundle;
 }
 
-interface Verifier { platform?: NodeJS.Platform; caBundle?: string; run?: WinSignCommandRunner }
+export interface Verifier { platform?: NodeJS.Platform; caBundle?: string; run?: WinSignCommandRunner }
 
 export function verifyInstaller(file: string, publisher: string, sha256: string, policy: FeedPolicy, verifier: Verifier = {}) {
   const tools = policy.windows_authenticode;

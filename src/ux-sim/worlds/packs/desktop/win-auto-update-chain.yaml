@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-AUTO-UPDATE-CHAIN
+    module: src/ux-sim/sim-world/desktop/win-auto-update-chain.ts
+  - id: WIN-AUTO-UPDATE-REAL-ENTRY
+    module: src/ux-sim/sim-world/desktop/WIN-AUTO-UPDATE-REAL-ENTRY.ts

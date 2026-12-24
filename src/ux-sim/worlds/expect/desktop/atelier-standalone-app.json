@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-STANDALONE-APP": { "expect": "green", "reason": "Single-instance studio lifecycle on Windows and macOS and quiet missing update feed.", "greenSince": "2026-12-14" }
+  }
+}

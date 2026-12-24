@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/QUALITY-KNOWN-HOLES-IN-PARTS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The daily UTC trigger and real OSV query path create one task card per advisory; reachability and stale-result display remain."
+    }
+  }
+}

@@ -234,8 +234,8 @@ function validUnitValueSchema(value: unknown, depth = 0): value is Record<string
   return schema.enum === undefined || (Array.isArray(schema.enum) && schema.enum.length > 0);
 }
 
-/** ⛔ 던지지 않는다. 못 읽은 것은 `errors` 로, 읽었지만 의심스러운 것은 `warnings` 로 낸다. */
-export function parseGraphTemplateYaml(source: string, label = '<inline>'): GraphParseResult {
+/** ⛔ 던지지 않는다. 못 읽은 것은 `errors` 로, 읽었지만 의심스러운 것은 `warnings` 로 낸다. `file` = 실제 경로(위브가 우리 파일인지 이것으로 가린다). */
+export function parseGraphTemplateYaml(source: string, label = '<inline>', file = label): GraphParseResult {
   const errors: GraphParseIssue[] = [];
   const warnings: GraphParseIssue[] = [];
   let raw: unknown;
@@ -248,6 +248,9 @@ export function parseGraphTemplateYaml(source: string, label = '<inline>'): Grap
     return { errors: [{ path: label, message: 'YAML 최상위가 맵이 아니다' }], warnings };
   }
   const doc = raw as Record<string, unknown>;
+  // A graph file may be written as Weave: everybody who asks this parser gets the same template (lazy: the lowering itself uses this parser).
+  if (doc.apiVersion === 'elanous.dev/graph/v2')
+    return (require('../graph-v2/graph-document.js') as typeof import('../graph-v2/graph-document.js')).lowerGraphFile(source, file, { label });
 
   const graphId = typeof doc.graph_id === 'string' ? doc.graph_id : undefined;
   if (graphId === undefined) errors.push({ path: `${label}/graph_id`, message: 'graph_id 가 없거나 문자열이 아니다' });
@@ -1047,7 +1050,7 @@ export function loadGraphTemplates(dir: string): GraphLoadResult {
     let source: string;
     try { source = readFileSync(full, 'utf8'); }
     catch (error) { errors.push({ path: full, message: `읽기 실패: ${error instanceof Error ? error.message : String(error)}` }); continue; }
-    const result = parseGraphTemplateYaml(source, file);
+    const result = parseGraphTemplateYaml(source, file, full);
     errors.push(...result.errors);
     warnings.push(...result.warnings);
     if (!result.template) continue;

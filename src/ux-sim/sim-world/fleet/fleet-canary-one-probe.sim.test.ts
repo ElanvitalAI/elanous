@@ -92,7 +92,7 @@ test('1/1 implement S10 opens bulk even when both repair probes fail (observe in
     expect(fact.outcome).toBe('ok');
     expect(fact.result.fact).toBe('fleet-canary-open');
     expect(bulkHeld(w.root)).toBe(false);
-    expect(w.cards).toEqual(['TC', 'TC']);
+    expect(w.cards).toEqual(['TC']); // one incident per cause
   } finally { w.done(); }
 });
 

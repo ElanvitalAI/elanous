@@ -6,6 +6,7 @@
 # paragraph ({pr} · {branch} · {head} filled). Salvage-push never runs for a repair (its work belongs to the PR branch).
 repair_target:
   focused_test_minutes: 10
+  pr_read_attempts: 3
   recovery: partial-red
   runtime: graph-repair
   remote: origin

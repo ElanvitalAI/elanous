@@ -525,3 +525,22 @@ describe('pregate demand ceiling replaces the fixed desk knob', () => {
     expect((tick({ test: 1 }).snapshot.stages.test as StageSlotsSnapshotStage).cap).toBe((tick().snapshot.stages.test as StageSlotsSnapshotStage).cap);
   });
 });
+
+describe('CHECK-PLACES-FOLLOW-THE-WINDOW (12-25 01:06 · 17 checks waited, 8 ran, 28 were allowed)', () => {
+  const at = (min: number, waiting: number, running: number) => ({ at: T + min * M, stage: 'cheap-check' as const, waiting, running, cap: 28, done: 0, refused: {} });
+  const desk = { ...parseStageSlotsPolicy(doc()).stages['cheap-check']!, ceiling: 28 };
+  const plan = (rows: ReturnType<typeof at>[], over: { policy?: typeof desk; laneRoom?: number } = {}) => planStageCap({ now: rows.at(-1)!.at, stage: 'cheap-check', policy: desk,
+    signals: rows, current: 24, lastChangeAt: null, laneRoom: 40, ghShareLeft: null, ...over });
+  test('a quiet look does not take the places the last half hour needed', () => {
+    expect(plan([at(0, 15, 26), at(20, 0, 5)]).cap).toBe(28);
+    expect(plan([at(0, 5, 13), at(20, 0, 5)]).cap).toBe(18);
+  });
+  test('after the window has been quiet the places shrink', () => expect(plan([at(0, 15, 26), at(31, 0, 5)]).cap).toBe(5));
+  test('a lower ceiling and less room bind at once', () => {
+    expect(plan([at(0, 15, 26), at(20, 0, 5)], { policy: { ...desk, ceiling: 12 } }).cap).toBe(12);
+    expect(plan([at(0, 15, 26), at(20, 0, 5)], { laneRoom: 9 }).cap).toBe(9);
+  });
+  test('a lane that is not on the desk follows the moment as before', () => {
+    expect(plan([at(0, 15, 26), at(20, 0, 5)], { policy: { ...desk, demand: { ...desk.demand!, queue: 'fleet' } } }).cap).toBe(5);
+  });
+});

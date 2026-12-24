@@ -14,6 +14,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { githubAutomationToken } from '../auth/github-app-token.js';
+import { admitPregateBirth, loadPregateBirthPolicy, submitPregateBirth, type PregateBirthPr } from '../worker/capsule-pregate.js';
 import { debug, redactSecretText } from '../debug/log.js';
 import { POD_GITHUB_CREDENTIAL_TOKEN_ENV, POD_GITHUB_CREDENTIAL_URL_ENV } from '../nexus/api/pod-credential-api.js';
 import { prepareHandPr } from '../git-fs/ratchet-preflight.js';
@@ -38,7 +39,7 @@ import { isReleaseDevBumpPrIdentity, loadVersionBumpPolicy } from '../cli/pr-lan
  *  이제 err 에 stderr 를 담아 upsertPr 가 실패 단계·사유를 구조화해 반환한다. */
 export interface CmdResult { ok: boolean; out: string; err?: string; /** 실제 종료 코드 — defaultCmdRunner 만 채운다(스텁은 ok 로만 판정). */ rc?: number }
 /** 명령 실행 추상화(주입형·테스트 스텁) — git/gh 를 실제로 돌리지 않고 로직 검증. */
-export type CmdRunner = (cmd: string, args: readonly string[], opts?: { cwd?: string; timeoutMs?: number }) => CmdResult;
+export type CmdRunner = (cmd: string, args: readonly string[], opts?: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv }) => CmdResult;
 
 const GH_TOKEN_REFRESH_WINDOW_MS = 10 * 60_000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 120_000;
@@ -119,7 +120,7 @@ export function commandResultFromSpawn(input: {
 export const defaultCmdRunner: CmdRunner = (cmd, args, opts) => {
   try {
     // Relay only applies to gh; without it, retain caller GH_TOKEN and the existing App fallback.
-    const env = cmd === 'gh' ? ghAutomationEnv(process.env) : process.env;
+    const env = cmd === 'gh' ? ghAutomationEnv({ ...process.env, ...opts?.env }) : { ...process.env, ...opts?.env };
     // bun ≥1.4 applies Node's 1MB default maxBuffer and silently truncates (`gh pr diff`, file lists) — raise it and
     // never read an overflow as success.
     const timeoutMs = opts?.timeoutMs ?? (cmd === 'gh' ? DEFAULT_PR_GH_COMMAND_TIMEOUT_MS : DEFAULT_COMMAND_TIMEOUT_MS);
@@ -526,7 +527,7 @@ function heldReleaseDevBump(input: UpsertPrInput, base: string, run: CmdRunner):
   if (!input.landCurrentHead || !input.draft) return false;
   const policy = loadVersionBumpPolicy();
   if (!policy?.devBumpBranch?.test(input.branch) || !policy.devBumpTitle?.test(input.title)) return false;
-  const diff = run('git', ['-C', input.worktreePath, 'diff', '--unified=0', `${base}...HEAD`]);
+  const diff = run('git', ['-C', input.worktreePath, 'diff', '--no-color', '--unified=0', `${base}...HEAD`]);
   return diff.ok && isReleaseDevBumpPrIdentity({ diff: diff.out, branch: input.branch, title: input.title }, policy).ok;
 }
 
@@ -835,6 +836,7 @@ export function makePrManager(
   runner: CmdRunner = defaultCmdRunner,
   createGuard?: (input: { cwd: string; base: string | undefined; seat: Seat | null; body: string }, run: CmdRunner) => GuardVerdict,
   recordUnmeasured: typeof recordGuardUnmeasured = recordGuardUnmeasured,
+  enqueuePregate = runner === defaultCmdRunner ? submitPregateBirth : undefined,
 ): PrManager {
   const observedRunner: CmdRunner = (cmd, args, opts) => {
     if (cmd !== 'gh') return runner(cmd, args, opts);
@@ -914,7 +916,7 @@ export function makePrManager(
     return outcome;
   };
   const findPrForBranch = (branch: string, cwd?: string): string | null => findPrForBranchOutcome(branch, cwd).url;
-  return {
+  const manager: PrManager = {
     findPrForBranch,
     findPrForBranchOutcome,
     upsertPr(candidateInput) {
@@ -1419,4 +1421,21 @@ export function makePrManager(
       return { ok: false, kind: 'unknown' };
     },
   };
+  const upsert = manager.upsertPr;
+  manager.upsertPr = input => {
+    const result = upsert(input);
+    if (!result.ok || !enqueuePregate) return result;
+    try {
+      const policy = loadPregateBirthPolicy();
+      const url = new URL(result.url.trim());
+      if (url.hostname !== 'github.com' || !url.pathname.startsWith(`/${policy.repository}/pull/`)) return result;
+      const view = run('gh', ['pr', 'view', result.url.trim(), '--json', 'number,state,isDraft,headRefOid'], { cwd: input.worktreePath });
+      if (!view.ok) throw new Error('PR identity lookup failed');
+      admitPregateBirth(JSON.parse(view.out) as PregateBirthPr, enqueuePregate);
+    } catch (error) {
+      debug.log('pregate.birth', 'upsert-enqueue-failed', { error: String(error) }, { level: 'warn' });
+    }
+    return result;
+  };
+  return manager;
 }

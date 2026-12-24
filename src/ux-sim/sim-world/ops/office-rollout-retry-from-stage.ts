@@ -112,6 +112,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           },
         };
 
+        // A succeeded PC with an incomplete ledger must still be ignored. Separately,
+        // a later complete receipt must be honoured after the failed stage resumes.
+        const distinctRoot = join(simRoot, 'c1-distinct-state');
+        const distinct = readOfficeRollout('office-batch-1', stateRoot)!;
+        delete distinct.pcs['pc-alpha']!.receipts.code;
+        distinct.pcs['pc-beta']!.receipts.code = { stage: 'code', status: 'completed', completedAt: stamp, runId: 'prior-run' };
+        delete distinct.pcs['pc-gamma'];
+        saveOfficeRolloutState(distinct, distinctRoot);
+        const distinctCalls: string[] = [];
+        const distinctRetry = await retryOfficeRollout({ rolloutId: 'office-batch-1', stateRoot: distinctRoot, runId: 'c1-distinct', now,
+          runner: { runStage(pcId, stage) { distinctCalls.push(`${pcId}:${stage}`); return { ok: true }; } } });
+        if (!distinctRetry.ok || JSON.stringify(distinctRetry.skippedSucceededPcs) !== JSON.stringify(['pc-alpha'])
+          || distinctRetry.targetedPcs.includes('pc-alpha') || distinctCalls.some(call => call.startsWith('pc-alpha:'))) {
+          return fail(`C1 succeeded PC with missing receipt must not be retried: ${JSON.stringify({ distinctRetry, distinctCalls })}`);
+        }
+        if (JSON.stringify(distinctRetry.resumedFromStage) !== JSON.stringify([{ pcId: 'pc-beta', stage: 'doctor', halfDone: false, outcome: 'succeeded' }])
+          || JSON.stringify(distinctCalls) !== JSON.stringify(['pc-beta:doctor'])
+          || readOfficeRollout('office-batch-1', distinctRoot)?.pcs['pc-beta']?.receipts.code?.runId !== 'prior-run') {
+          return fail(`C1 completed receipt after resume must be skipped: ${JSON.stringify({ distinctRetry, distinctCalls })}`);
+        }
+
         const retry = await retryOfficeRollout({ rolloutId: 'office-batch-1', runner, stateRoot, runId: 'retry-pass-1', now });
         ctx.recorder.event('office-rollout.retry', {
           targetedPcs: retry.targetedPcs,
@@ -121,6 +142,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           deviceCalls: devices.allCalls(),
         });
 
+        // U1: the injected partial-failure ledger went through the shipped retry
+        // entry and produced durable retry receipts, not just a shadow response.
+        const persisted = readOfficeRollout('office-batch-1', stateRoot);
+        if (!retry.ok || JSON.stringify(retry.targetedPcs) !== JSON.stringify(['pc-beta', 'pc-gamma'])
+          || JSON.stringify(retry.resumedFromStage) !== JSON.stringify([
+            { pcId: 'pc-beta', stage: 'doctor', halfDone: false, outcome: 'succeeded' },
+            { pcId: 'pc-gamma', stage: 'code', halfDone: false, outcome: 'needs-human' },
+          ]) || JSON.stringify(devices.allCalls()) !== JSON.stringify(['pc-beta:doctor', 'pc-beta:code', 'pc-gamma:code'])
+          || persisted?.lastRunId !== 'retry-pass-1' || persisted.pcs['pc-beta']?.receipts.doctor?.runId !== 'retry-pass-1'
+          || persisted.pcs['pc-gamma']?.status !== 'needs-human') {
+          return fail(`U1 real retry entry did not persist partial-failure outcome: ${JSON.stringify({ retry, persisted })}`);
+        }
         if (!retry.ok) return fail(`Expected retry ok=true, got refused=${retry.refused}`);
         if (JSON.stringify(retry.skippedSucceededPcs) !== JSON.stringify(['pc-alpha'])) {
           return fail(`Expected pc-alpha skipped as succeeded, got ${JSON.stringify(retry.skippedSucceededPcs)}`);
@@ -188,7 +221,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
               failedStage: null,
               inProgressStage: 'install',
               lastReason: 'PC rebooted mid-install',
-              receipts: {},
+              // A later receipt from before the interrupted install is stale.
+              receipts: { doctor: { stage: 'doctor', status: 'completed', completedAt: stamp, runId: 'reboot-run' } },
               updatedAt: stamp,
             },
           },
@@ -221,6 +255,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (JSON.stringify(devices.allCalls()) !== JSON.stringify(['pc-delta:install', 'pc-delta:doctor', 'pc-delta:code'])) {
           return fail(`E1 expected install->doctor->code calls, got ${JSON.stringify(devices.allCalls())}`);
         }
+        const doctorReceipt = readOfficeRollout('office-reboot-1', stateRoot)?.pcs['pc-delta']?.receipts.doctor;
+        if (doctorReceipt?.runId !== 'e1-retry' || doctorReceipt.status !== 'completed') {
+          return fail(`E1 stale later doctor receipt was not replaced: ${JSON.stringify(doctorReceipt)}`);
+        }
       }
 
       // ── 4. E2: code already redeemed → apply stage skipped, not failed ─────────────────────────────────────────────────
@@ -252,6 +290,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           createdAt: stamp,
           updatedAt: stamp,
         }, stateRoot);
+
+        // Probe-based redemption is distinct from a runStage redemption outcome.
+        const probeRoot = join(simRoot, 'e2-probe-state');
+        saveOfficeRolloutState(readOfficeRollout('office-redeem-1', stateRoot)!, probeRoot);
+        const probeCalls: string[] = [];
+        const probeRetry = await retryOfficeRollout({ rolloutId: 'office-redeem-1', stateRoot: probeRoot, runId: 'e2-probe', now,
+          runner: {
+            probeStage: (pcId, stage) => stage === 'code' && existsSync(join(devices.devDir(pcId), 'code.redeemed')) ? 'already-redeemed' : 'pending',
+            runStage(pcId, stage) { probeCalls.push(`${pcId}:${stage}`); return { ok: false, reason: 'must not apply redeemed code' }; },
+          },
+        });
+        const probePc = readOfficeRollout('office-redeem-1', probeRoot)?.pcs['pc-epsilon'];
+        if (!probeRetry.ok || probePc?.status !== 'succeeded' || probePc.receipts.code?.status !== 'skipped-already-redeemed'
+          || probeRetry.exhaustedCards.length !== 0 || probeCalls.length !== 0) {
+          return fail(`E2 redeemed probe must skip apply and succeed: ${JSON.stringify({ probeRetry, probeCalls })}`);
+        }
 
         const retry = await retryOfficeRollout({
           rolloutId: 'office-redeem-1',

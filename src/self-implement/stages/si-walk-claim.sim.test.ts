@@ -66,5 +66,6 @@ test('a step that ends on a failure stage carries its cause into the node result
   expect(result.stage).toBe('aborted');
   const ledger = JSON.parse(readFileSync(join(root, 'graph-runs', 'si-pipeline', `${result.graphRunId}.json`), 'utf8')) as { nodes: { nodeId: string; error?: string }[] };
   const impl = ledger.nodes.find((n) => n.nodeId === 'implement');
-  expect(impl?.error).toBe('aborted: child exited 1: provider auth refused');
+  // #48342 preserves the cause and adds the implementation-abort classification.
+  expect(impl?.error).toBe('implement-abort=other · aborted: child exited 1: provider auth refused');
 });

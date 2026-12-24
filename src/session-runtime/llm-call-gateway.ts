@@ -3,6 +3,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { debug, getAmbientParentSessionId, getAmbientSessionId } from '../debug/log.js';
 import { processTuiLogTag } from '../debug/tui-log-tag.js';
 import { noteLlmRoute } from '../llm/fallback-active.js';
+import { paidSpendStop } from '../kit/resource-facts/paid-stop.js';
+import { sanitizeProviderFailureReason } from './retry-policy.js';
 
 // Declared in the LLM type leaf (CHAIN-CUT-3); re-exported here unchanged.
 import type { LlmCallSelectionSource, LLMRequestHooks } from '../llm/types.js';
@@ -21,10 +23,23 @@ export interface LlmCallContext {
   /** What the caller (or the screen) asked for. When it differs from the provider/model actually called, one `mismatch` warn row follows the attempt row. */
   requestedProvider?: string;
   requestedModel?: string;
+  /** PAID-CALL-SAYS-WHO-AND-WHY — why the brains before this one did not answer (skipped · failed). */
+  passedOver?: string;
 }
 const context = new AsyncLocalStorage<LlmCallContext>();
 export function withLlmCallContext<T>(fields: LlmCallContext, work: () => T): T {
   return context.run({ ...context.getStore(), ...fields }, work);
+}
+
+const SOURCE_SAYS: Readonly<Record<LlmCallSelectionSource, string>> = {
+  explicit: 'the caller picked this provider itself', session: 'the session is set to this provider',
+  config: 'this provider is the configured default', fallback: 'an earlier provider failed',
+};
+/** Who made the call now running and why this provider answers it — never blank, so a call nobody described says so. */
+export function llmCallerNow(fields: LlmCallContext = {}): { by: string; why: string; model?: string } {
+  const c = { ...context.getStore(), ...fields };
+  const why = c.passedOver?.trim() || (c.selectionSource ? SOURCE_SAYS[c.selectionSource] : 'the caller did not say');
+  return { by: c.requestedBy ?? 'the caller did not say', why: sanitizeProviderFailureReason(why), ...(c.model ? { model: c.model } : {}) };
 }
 
 /** Exactly one attempt row, emitted BEFORE the network send (including rejected/aborted sends). */
@@ -36,11 +51,13 @@ export function llmNetworkFetch(url: string | URL, init: RequestInit, fields: Ll
 export function llmNetworkSend(
   url: string | URL, _init: RequestInit, fields: LlmCallContext, send: () => Promise<Response>,
 ): Promise<Response> {
-  return llmObserveSend(url, fields, send);
+  try { return llmObserveSend(url, fields, send); } catch (stop) { return Promise.reject(stop); }
 }
 
 /** Observe non-fetch transports (including SDKs) at their actual invocation, preserving their native result type. */
 export function llmObserveSend<T>(url: string | URL, fields: LlmCallContext, send: () => T): T {
+  const stop = paidSpendStop(url, () => llmCallerNow(fields));
+  if (stop) throw stop;
   return observeSend(url, fields, () => {
     notifyRequest(fields.requestHooks, 'onRequestSent');
     return send();

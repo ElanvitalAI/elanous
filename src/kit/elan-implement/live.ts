@@ -3,7 +3,7 @@
 // Doors (the ones that already exist — nothing new is spawned beside them):
 //   main-thread   = seatAssign(POOL) (src/seat/seat-assign.ts · the same door as `eln seat assign POOL <cell>`) — a tab's main thread
 //                   is one per tab: the assign door refuses a busy hand (wip-1) · stop = unassign the cell back to the board
-//   harness-child = local fleet batch · subagent = exactly one body for one lease: a PR-branch worktree XOR a CLI child
+//   harness-child = local fleet batch · subagent = one CLI child per lease
 //   (M5-SUBAGENT-BODY-DOOR). A pre-upgrade handle that names both is a CLI child; its worktree is not a second body.
 // Ledger: <stateRoot>/elan/implement/<actor>/ledger.jsonl (one row per action · the harvest row = pr · head · commits · body) ⊕ state.json.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -24,13 +24,8 @@ export const ELAN_IMPLEMENT_GRAPH = join(import.meta.dir, '../../../graphs/elans
 /** The proof a capsule body's goal contract names (this kit's scene test). */
 export const ELAN_IMPLEMENT_PROOF = 'src/ux-sim/sim-world/supervisors/GOAL-ELAN-IMPLEMENTS-VIA-BODY-PROOF.sim.test.ts';
 
-/** One subagent lease uses exactly one body. `pr-worktree` checks out the PR branch and does not start a CLI child.
- *  `cli-child` starts one CLI child and does not check out a worktree. A handle cannot name both. */
+/** Legacy worktree handles remain recognizable for cleanup; new starts require a CLI child. */
 export type SubagentBody = 'pr-worktree' | 'cli-child';
-
-export function subagentBodyFor(input: { pr: number | null; brain?: string | null }): SubagentBody {
-  return input.pr !== null && !input.brain ? 'pr-worktree' : 'cli-child';
-}
 
 export interface SubagentDoorPorts {
   readonly runs: string;
@@ -46,20 +41,6 @@ export interface SubagentDoorPorts {
 /** Start one subagent lease on exactly one body. The other body's port is not called. */
 export async function startSubagentBody(t: { cell: string; pr: number | null; brief: string; brain?: string; branch: string; head: string },
   ports: SubagentDoorPorts): Promise<DoorStart> {
-  if (subagentBodyFor(t) === 'pr-worktree') {
-    if (!t.branch || !/^[0-9a-f]{7,64}$/i.test(t.head)) return { refused: 'PR branch worktree needs a branch and a commit' };
-    const dir = join(ports.runs, `pr-${t.pr}`);
-    if (ports.exists(dir)) return { refused: 'this lease already has a PR branch worktree' };
-    ports.mkdir(ports.runs);
-    const fetched = ports.git(['fetch', '--quiet', 'origin', `+refs/heads/${t.branch}:refs/elan-implement/${t.pr}`]);
-    if (fetched.status !== 0) return { refused: `fetch ${t.branch}: ${fetched.stderr.trim().slice(0, 160)}` };
-    const added = ports.git(['worktree', 'add', '--detach', dir, `refs/elan-implement/${t.pr}`]);
-    if (added.status !== 0) {
-      ports.git(['worktree', 'remove', '--force', dir]);
-      return { refused: `worktree: ${added.stderr.trim().slice(0, 160)}` };
-    }
-    return { run: `worktree:${dir}` };
-  }
   if (!t.brain || !ports.allowedBrains.includes(t.brain)) return { refused: 'no eligible mission brain' };
   return ports.cli({ cell: t.cell, brief: t.brief, brain: t.brain });
 }
@@ -342,7 +323,7 @@ export async function liveElanImplementWorld(stateRoot: string, actor: string): 
         const { seatAssign } = await import('../../seat/seat-assign.js');
         const { liveSeatAssignDeps } = await import('../../seat/seat-assign-live.js');
         const r = await seatAssign({ seat: 'POOL', cellId: t.cell, actor, version: t.version, caller: 'elan-implement',
-          why: `${actor} 엘란이 ${t.cell} 을 손탭 메인 쓰레드에 임대 — 커밋 진척 감독 · 멈추면 캡슐 몸으로 재임대` }, liveSeatAssignDeps());
+          ...(t.pr !== null ? { repairPr: t.pr } : {}), why: `${actor} 엘란이 ${t.cell} 을 손탭 메인 쓰레드에 임대 — 커밋 진척 감독 · 멈추면 캡슐 몸으로 재임대` }, liveSeatAssignDeps());
         return r.ok ? { run: `seat:${r.seat}:${t.cell}`, holder: r.seat } : { refused: `${r.code}: ${r.reason}`.slice(0, 200) };
       },
       async observe(l) {
@@ -372,7 +353,7 @@ export async function liveElanImplementWorld(stateRoot: string, actor: string): 
       async observe(l) {
         const held = subagentRunBody(l.run);
         if (held.body === 'pr-worktree') {
-          return held.dir && existsSync(held.dir) ? { state: 'working', note: 'PR branch worktree' } : { state: 'gone', note: 'PR branch worktree missing' };
+          return { state: 'gone', note: 'PR branch worktree has no worker' };
         }
         if (l.run.startsWith('mission:')) {
           const s = missionState(held.id);

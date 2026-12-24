@@ -22,6 +22,8 @@ export interface HostProbe { readonly factsOnly?: boolean; readonly host: string
   /** Remote output proves the command answered, even when no measurement or exit code survived. */
   readonly commandFailure?: 'probe-command-failed' | 'unknown';
   readonly rawOutput?: Buffer;
+  /** What the resolved facts say this machine is: a spot's own row can miss it. Its disk is held only against this; absent = no hold changes. */
+  readonly room?: { readonly paid: boolean; readonly preemptible?: boolean; readonly tags?: readonly string[] };
 }
 
 const short = (h: string) => h.split('.')[0]!.toLowerCase();

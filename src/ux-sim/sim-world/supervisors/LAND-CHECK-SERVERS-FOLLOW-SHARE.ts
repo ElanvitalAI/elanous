@@ -162,6 +162,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
       return null;
     };
 
+    const seen = (queued: number, ageMin = 0) => { mkdirSync(join(root, 'gate-desk'), { recursive: true }); writeFileSync(join(root, 'gate-desk', 'last-scale.json'), JSON.stringify({ at: new Date(now - ageMin * 60_000).toISOString(), lanes: [{ lane: 'cheap-check', queued, running: 0 }] })); };
     // 1. Baseline at share = 0: all 5 gate hosts serve pregate; cheap-check only sees hand-1.
     const set0 = await setOpsValue({ key: 'land-train.yaml#system_share_pct', value: 0, by: 'OP', why: 'baseline 0' }, { stateRoot: root, now: new Date(now) });
     assert.equal(set0.ok, true, set0.error);
@@ -196,6 +197,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     if (!poolRow40 || !poolRow40.ledger || String(poolRow40.effective) === 'none') {
       return fail('pool-ledger-row-not-updated-at-share-60', { poolRow40 });
     }
+    seen(20); // the landing checks need every moved server
     const parity60 = assertRouteParity('share-60', ['fixed-g1', 'fixed-g2', 'cloud-g1'], ['cloud-g2', 'cloud-g3']);
     if (parity60) return parity60;
 
@@ -238,6 +240,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     now += 10_000;
     const set100 = await setOpsValue({ key: 'land-train.yaml#system_share_pct', value: 100, by: 'OP', why: 'full share' }, { stateRoot: root, now: new Date(now) });
     assert.equal(set100.ok, true, set100.error);
+    seen(20);
     const cheap100 = hostsFor('cheap-check', { facts: facts(), probe, nowMs: now });
     const pregate100 = hostsFor('pregate', { facts: facts(), probe, nowMs: now });
     for (const h of gateHosts) {
@@ -248,7 +251,6 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     if (parity100) return parity100;
 
     // DESK-SHARES-CHECK-SERVERS: a moved server that no landing check needs takes the other checks (12-23 20:03: 179 waited, 31 servers idle).
-    const seen = (queued: number, ageMin = 0) => { mkdirSync(join(root, 'gate-desk'), { recursive: true }); writeFileSync(join(root, 'gate-desk', 'last-scale.json'), JSON.stringify({ at: new Date(now - ageMin * 60_000).toISOString(), lanes: [{ lane: 'cheap-check', queued, running: 0 }] })); };
     const open = () => hostsFor('pregate', { facts: facts(), probe, nowMs: now }).filter(h => gateHosts.includes(h)).length;
     for (const j of store.list().filter(x => x.status === 'running' || x.status === 'queued')) { if (j.status === 'running') finish(store, j.key, j.attempt, { rc: 0 }, now); else store.write({ ...j, status: 'cancelled' }); }
     const waits = submit(store, kinds, { kind: 'pregate-light', by: 'hand-line', params: { pr: '301', head: HEAD(301) } }, now).job;
@@ -257,7 +259,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     seen(2);
     if (open() !== gateHosts.length - 3) return fail('two-landing-checks-keep-three-servers', { open: open() });
     seen(0, 30);
-    if (open() !== 0) return fail('an-old-count-says-nothing', { open: open() });
+    if (open() !== gateHosts.length - 1) return fail('an-old-count-still-decides', { open: open() });
     seen(0);
     const lent = liveDispatch(root, now, { launch }), took = store.read(waits.key);
     if (took?.status !== 'running' || !took.host || !gateHosts.includes(took.host)) return fail('idle-moved-servers-left-the-other-checks-waiting', { took, waiting: lent.waiting });

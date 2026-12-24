@@ -20,6 +20,11 @@
       "expect": "green",
       "greenSince": "2026-12-23",
       "reason": "FLEET-PRS-LAND-BY-THEMSELVES: a core finding, a conflict with main and a share of 0 stop a fleet PR as before."
+    },
+    "land/FLEET-PRS-LAND-NAMED-SOURCE-KEEPS-PERSON-PATHS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "SYSTEM-NAMED-SOURCE-KEEPS-PERSON-PATHS: with source and policy named, plain code lands and secrets, money, an installer, real input and deletion wait for a person."
     }
   }
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CAPSULE-REFUSAL-HELD-AT-LAND": {
+      "expect": "green",
+      "reason": "The shared landing veto holds a capsule refusal and leaves an ordinary PR alone.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

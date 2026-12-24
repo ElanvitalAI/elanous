@@ -245,9 +245,10 @@ export function pickRoute(input: { policy: RoutePolicy; use: string; usage: read
     const u = routeUsedPct(def, input.usage);
     const h = routeHealthy(input.health[id], nowMs, { probeError: u.probeError, ...(input.snapshotTs !== undefined ? { snapshotTs: input.snapshotTs } : {}) });
     allowed.push({ id, def, used: u.usedPct, healthy: h.healthy });
+    if (curveOf(input.curve)(def.provider, u.usedPct) <= 0) curveOff.add(id);
     if (!h.healthy) { skipped.push({ route: id, reason: `unhealthy: ${h.why}` }); continue; }
     if (u.usedPct !== null && u.usedPct >= policy.capPct) { skipped.push({ route: id, reason: `${u.usedPct}% used ≥ cap ${policy.capPct}%` }); continue; }
-    if (curveOf(input.curve)(def.provider, u.usedPct) <= 0) { skipped.push({ route: id, reason: `${u.usedPct}% used — usage curve ×0 (mix.yaml usage_curve)` }); curveOff.add(id); continue; }
+    if (curveOff.has(id)) { skipped.push({ route: id, reason: `${u.usedPct}% used — usage curve ×0 (mix.yaml usage_curve)` }); continue; }
     const rule = up.rules?.[id];
     if (rule?.maxUsedPct !== undefined && u.usedPct !== null && u.usedPct >= rule.maxUsedPct) { skipped.push({ route: id, reason: `${u.usedPct}% used ≥ rule max ${rule.maxUsedPct}%` }); continue; }
     // REVIEW-ROUTE-HONORS-MIX (대표 12-17 02:4x «grok 도 리뷰에 참여 가능» · OP 승인): the «fallback only after N× overload» rule is for a

@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-STORYBOARD-SHELL-P6": { "expect": "green", "reason": "Storyboard shot details and stop-resume against a Higgsfield HTTP fixture.", "greenSince": "2026-12-24" }
+  }
+}

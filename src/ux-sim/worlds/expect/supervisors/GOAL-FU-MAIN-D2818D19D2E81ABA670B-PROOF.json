@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-D2818D19D2E81ABA670B-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-D2818D19D2E81ABA670B",
+      "reason": "The real test passes and the main version fails; the conductor re-places an aborted capsule and harvests a simulated open PR."
+    }
+  }
+}

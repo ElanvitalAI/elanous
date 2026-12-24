@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: WORK-FOLDER-ENDS-WITH-ITS-WORK
+    module: src/ux-sim/sim-world/fleet/work-folder-ends-with-its-work.ts

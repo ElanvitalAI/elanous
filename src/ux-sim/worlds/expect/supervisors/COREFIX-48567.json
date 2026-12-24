@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48567": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Keep the automatic model when the preferred payer is unmeasured, and return on recovery."
+    }
+  }
+}

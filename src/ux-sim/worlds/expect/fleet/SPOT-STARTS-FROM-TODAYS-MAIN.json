@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPOT-STARTS-FROM-TODAYS-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-24 SPOT-STARTS-FROM-TODAYS-MAIN",
+      "reason": "A body on a spot starts from the main that HQ has now, and a repair of main never starts on a host without the commit it is about."
+    }
+  }
+}

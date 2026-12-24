@@ -1,6 +1,6 @@
 // GATE-POD-STALL-FAILFAST (0.2.24) — a shard Pod with no test output after its source checkout is stopped within the
 // stall window, recorded unmeasured (no split descent), and the gate fails promptly as an executed failure.
-import { afterEach, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,7 +21,8 @@ import './resume-test-traffic.js';
 const CUT = 'c'.repeat(40);
 const CHECKOUT = `Cloning into 'repo'...\nELANOUS_POD_SOURCE_VIA mirror\nELANOUS_POD_SOURCE commit ${CUT}\n`;
 const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+beforeEach(() => { setElanousConfigDir(temp('gate-stall-config-')); });
+afterEach(() => { resetElanousConfigDir(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 const temp = (prefix: string) => { const dir = mkdtempSync(join(tmpdir(), prefix)); dirs.push(dir); return dir; };
 const summary = (files: readonly string[], fixtureHeaders = false) => `${files.map((file) => `${fixtureHeaders ? 'fixture:' : ''}${file}:\n(pass) case [1.00ms]`).join('\n')}\n${files.length} pass\n0 fail\nRan ${files.length} tests across ${files.length} files.\n`;
 

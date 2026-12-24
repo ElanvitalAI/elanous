@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-BINDER-LOOP-OBSERVE": {
+      "expect": "green",
+      "reason": "The train manager control tick evaluates six landings with no conflicts.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

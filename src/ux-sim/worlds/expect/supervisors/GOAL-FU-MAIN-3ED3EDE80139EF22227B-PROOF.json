@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-3ED3EDE80139EF22227B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The focused Korean confirmation test passes and the conductor retries a simulated failed capsule and harvests a simulated open PR. External publication is not measured."
+    }
+  }
+}

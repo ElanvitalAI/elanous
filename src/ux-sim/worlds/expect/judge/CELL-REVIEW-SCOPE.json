@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"judge/CELL-REVIEW-SCOPE":{"expect":"green","greenSince":"SC-1532","reason":"Shipped command records two unknown cells, asks terra once each, and the judge signs only fresh quoted none answers with a person read; customer limits and all refusals traverse the real command and tick."}}}

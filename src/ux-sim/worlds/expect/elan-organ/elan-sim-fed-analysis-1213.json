@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-FED-ANALYSIS-1213": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "The hourly scene patrol emits one low blind finding per Elan with unsupported scenes, without counting those scenes as failures or errors."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52115-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-52115",
+      "reason": "The real REPL and host-room scenes pass together; the landing tick refuses stale and red fixtures and lands only with a green receipt for the candidate head."
+    }
+  }
+}

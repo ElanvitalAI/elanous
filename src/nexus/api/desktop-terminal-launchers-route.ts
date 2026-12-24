@@ -51,6 +51,8 @@ export interface DesktopTerminalLaunchersDeps {
   readonly policy: () => DesktopTerminalLaunchers;
   /** The full path of `command` on the pane shell's PATH, or null. */
   readonly which: (command: string) => string | null;
+  /** The system the pane's shell runs on (default: this daemon's own). */
+  readonly platform?: NodeJS.Platform;
   readonly agyOptions?: ResolveAcpBinPathOpts;
   /** DESKTOP-SPLIT-AGENT-PICK — launcher id → signed in (launcherSignIn). Absent or failing = not known (null). */
   readonly signIn?: () => Promise<Readonly<Record<string, boolean | null>>>;
@@ -75,7 +77,7 @@ export async function handleDesktopTerminalLaunchers(req: Request, deps: Desktop
   } catch (error) {
     debug.log('desktop.launcher.agy', 'resolution-failed', { reason: String(error) });
   }
-  const launchers = launcherStatuses(policy, (command) => command === 'agy' ? !!agy?.resolvedPath : deps.which(command) !== null, signIn)
+  const launchers = launcherStatuses(policy, (command) => command === 'agy' ? !!agy?.resolvedPath : deps.which(command) !== null, signIn, (deps.platform ?? process.platform) === 'win32')
     .map((launcher) => launcher.id === 'agy' ? {
       ...launcher,
       resolvedPath: agy?.resolvedPath ?? null,

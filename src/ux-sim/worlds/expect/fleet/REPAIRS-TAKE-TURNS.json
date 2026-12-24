@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REPAIRS-TAKE-TURNS": {
+      "expect": "green",
+      "greenSince": "2026-12-24 REPAIRS-TAKE-TURNS",
+      "reason": "Waiting repairs start in the order of the release, one that lost twice comes last, and each says what it waits for."
+    }
+  }
+}

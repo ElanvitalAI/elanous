@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GREEN-ONE-MOMENT-ONE-FAILURE-COUNT, module: src/ux-sim/sim-world/supervisors/GREEN-ONE-MOMENT-ONE-FAILURE-COUNT.ts }

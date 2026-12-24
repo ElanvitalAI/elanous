@@ -331,7 +331,7 @@ export function meshyAdapter(deps: MeshyDeps = {}): GrantProviderAdapter {
         const bytes = Math.floor((b64.length * 3) / 4) - (b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0);
         if (job.maxImageBytes && bytes > job.maxImageBytes) return done(false, {}, false, `photo too large — at most ${Math.floor(job.maxImageBytes / 1048576)} MB (this one is ${(bytes / 1048576).toFixed(1)} MB)`);
         createPath = '/openapi/v1/image-to-3d';
-        createBody = JSON.stringify({ image_url: `data:${mime};base64,${b64}`, ai_model: job.image, should_texture: true, target_formats: ['glb'] });
+        createBody = JSON.stringify({ image_url: `data:${mime};base64,${b64}`, ai_model: job.image, should_texture: true, ...(job.meshyPbr ? { enable_pbr: true } : {}), ...(job.meshyTextureResolution ? { texture_resolution: job.meshyTextureResolution } : {}), target_formats: ['glb'], ...(job.meshyMaxFaces ? { should_remesh: true, topology: 'triangle', target_polycount: job.meshyMaxFaces } : {}) });
       } else {
         const prompt = typeof ctx.input?.prompt === 'string' ? ctx.input.prompt.replace(/[\u0000-\u001f\u007f]/g, ' ').trim() : '';
         if (!prompt || prompt.length > 600) return done(false, {}, false, 'give a prompt of 1–600 characters (input.prompt)');
@@ -380,7 +380,7 @@ export function meshyAdapter(deps: MeshyDeps = {}): GrantProviderAdapter {
         try { const r = await call(pollPath(taskId)); if (r.status === 200) t = r.body as MeshyTask; } catch { /* poll again */ }
         if (t?.status === 'SUCCEEDED') {
           const glb = typeof t.model_urls?.glb === 'string' ? t.model_urls.glb : null;
-          return glb ? done(true, { taskId, modelUrl: glb, thumbnailUrl: typeof t.thumbnail_url === 'string' ? t.thumbnail_url : null, format: 'glb' }, true)
+          return glb ? done(true, { taskId, requestId: taskId, modelUrl: glb, thumbnailUrl: typeof t.thumbnail_url === 'string' ? t.thumbnail_url : null, format: 'glb' }, true)
             : done(false, { taskId }, true, 'meshy finished without a model link');
         }
         if (t?.status === 'FAILED' || t?.status === 'CANCELED' || t?.status === 'EXPIRED') return done(false, { taskId }, true, 'The 3D task did not finish.');

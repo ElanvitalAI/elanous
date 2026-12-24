@@ -1,11 +1,14 @@
 import { strict as assert } from 'node:assert';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { greenAlready } from '../../../worker/already-green.js';
 import { join } from 'node:path';
 import {
   loadFleetConductorPolicy, nodeAutopsy, nodeHarvest, nodePlace, nodeVerify, nodeWrite, readLedger,
   type BatchGoalRow, type ConductorPorts, type GoalRow,
 } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { simCellContract } from '../fleet/cell-contract.js';
+import { simCli } from '../../in-process-cli.js';
 import { simWorldScenarios as opsScenarios } from '../ops/fu-main-fb1217013e65e4b47c61.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
@@ -57,6 +60,82 @@ async function verifyC1(ctx: SimWorldScenarioContext) {
       else process.env[k] = v;
     }
   }
+}
+
+// Partial C1 evidence: the worker runs the named test at a pinned commit before asking a brain.
+// The original incident identity remains unknown; this synthetic test does not prove inbox closure.
+async function verifyWorkerTestFirst(root: string) {
+  const repo = join(root, 'test-first-repo');
+  mkdirSync(repo, { recursive: true });
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'green.test.ts'), "import { test, expect } from 'bun:test';\ntest('already fixed', () => expect(1).toBe(1));\n");
+  writeFileSync(join(repo, 'red.test.ts'), "import { test, expect } from 'bun:test';\ntest('still broken', () => expect(1).toBe(2));\n");
+  git('add', '.');
+  git('commit', '-q', '-m', 'test fixtures');
+  const sha = git('rev-parse', 'HEAD');
+  const green = await greenAlready({ repo, file: 'green.test.ts', goal: id, base: sha, most: 30 });
+  const expected = `CHILD_RESULT ${id} pr=none test-green ${sha} 1 pass 0 fail`;
+  assert.equal(green?.split('\n').at(-1), expected,
+    `Green test receipt missing: expected ${expected}, observed ${JSON.stringify(green)}`);
+  const red = await greenAlready({ repo, file: 'red.test.ts', goal: id, base: sha, most: 30 });
+  assert.equal(red, null, `Failing test incorrectly produced a green receipt: expected null, observed ${JSON.stringify(red)}`);
+}
+
+// Exercise the launcher and harvest together: neither the test receipt nor its trust marker is fabricated.
+async function verifyClosure(root: string) {
+  const dir = join(root, 'closure', 'loop-agents', 'fleet-conductor');
+  const home = join(root, 'closure');
+  const repo = join(home, 'repo');
+  mkdirSync(repo, { recursive: true });
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'green.test.ts'), "import { test, expect } from 'bun:test';\ntest('fixed', () => expect(1).toBe(1));\n");
+  writeFileSync(join(repo, 'red.test.ts'), "import { test, expect } from 'bun:test';\ntest('broken', () => expect(1).toBe(2));\n");
+  git('add', '.'); git('commit', '-qm', 'test fixtures');
+  const sha = git('rev-parse', 'HEAD');
+  const redId = `${id}-RED`;
+  const ids = [id, redId];
+  const at = '2026-12-23T00:00:00.000Z';
+  const rows = Object.fromEntries(ids.map((key, i) => [key, {
+    id: key, version: 'sim', priority: 'P0', title: key, kind: 'main-red', external: true, world: 'supervisors',
+    done: 'Reproduce first. If already green, close with test evidence without opening a PR. Otherwise fix or justify deleting an obsolete test.',
+    route: 'goal', why: 'failure-inbox sim', at, status: 'placed', batch: 'b', attempts: 0, triedHosts: [],
+    goal: `Repair ${i ? 'red' : 'green'} test`,
+  } satisfies GoalRow]));
+  const goals = join(home, 'goals.json');
+  writeFileSync(goals, JSON.stringify(ids.map((key, i) => ({ id: key, goal: rows[key]!.goal, redTest: i ? 'red.test.ts' : 'green.test.ts', base: sha, contract: simCellContract(key) }))));
+  const preload = join(home, 'host.ts'), tree = join(import.meta.dir, '../../../..');
+  writeFileSync(preload, `import { spyOn } from 'bun:test';
+    import * as batch from ${JSON.stringify(join(tree, 'src/worker/fleet-batch.ts'))};
+    import * as hq from ${JSON.stringify(join(tree, 'src/worker/fleet-hq.ts'))};
+    import * as brain from ${JSON.stringify(join(tree, 'src/kit/brain-supply/index.ts'))};
+    spyOn(hq, 'liveFleetIdentity').mockReturnValue({ hqIdentity: 'other', hqHost: 'hq', remote: () => false });
+    spyOn(batch, 'liveBatchHost').mockReturnValue({ hostname: 'pad-1', cpus: 16, load1: 0, totalRamMb: 65536, freeRamMb: 60000 });
+    spyOn(brain, 'brainReceiptFor').mockImplementation(async q => { console.error('BRAIN ASKED ' + q.what); return { ok: false, refused: 'no brain here', attempts: [] }; });`);
+  const cli = await simCli(['fleet', 'batch', '--goals-file', goals, '--json', '--kind', 'child-harness', '--repo', repo], {
+    mode: 'spawn', allowPaths: [['fleet', 'batch']], stateRoot: home, configRoot: join(home, 'config'),
+    env: { BUN_OPTIONS: `--preload ${preload}`, SIM_ROLE: 'other' },
+  });
+  assert.ok(cli.stdout.trim().startsWith('{'), `Launcher returned no JSON: expected an envelope, observed ${JSON.stringify(cli.stdout)} ${JSON.stringify(cli.stderr)}`);
+  const envelopes = (JSON.parse(cli.stdout) as { envelopes: Array<{ id: string; state: string; summary: string }> }).envelopes;
+  const green = envelopes.find(e => e.id === id);
+  assert.equal(green?.state, 'done', `Green test did not finish at launch: expected done, observed ${JSON.stringify(green)}`);
+  const red = envelopes.find(e => e.id === redId);
+  assert.equal(red?.state, 'refused', `Red test did not reach the unavailable brain: expected refused, observed ${JSON.stringify(red)}`);
+  const asked = [...cli.stderr.matchAll(/BRAIN ASKED (.*)/g)].flatMap(m => m[1]!.split(',')).sort();
+  assert.deepEqual(asked, [redId], `Wrong tests reached the brain: expected ${JSON.stringify([redId])}, observed ${JSON.stringify(asked)}`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: rows, pregates: {}, batches: { b: { id: 'b', host: 'synthetic', goals: ids, at, state: 'placed', account: null, executionPath: 'capsule', hostClass: 'local', goalKinds: {} } } }));
+  const ports = { hosts: () => ['synthetic'], readBatch: () => JSON.stringify({ envelopes }), prView: () => null, crossStatus: () => new Map(), mainSubjectsRead: () => [], boardList: () => [] } as unknown as ConductorPorts;
+  const d = { dir, now: new Date('2026-12-23T00:10:00.000Z'), ports, policy: loadFleetConductorPolicy(), runId: 'sim' };
+  const harvested = nodeHarvest(d);
+  const after = readLedger(d);
+  const actual = [after.goals[id]?.status, after.goals[id]?.greenReceipt, after.goals[id]?.pr ?? null, harvested.queued];
+  const expected = ['done', `test green ${sha} 1 pass 0 fail`, null, []];
+  assert.deepEqual(actual, expected, `Green test was not closed with evidence and no PR: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(actual)}`);
+  const redStatus = after.goals[redId]?.status;
+  assert.notEqual(redStatus, 'done', `Red test was falsely closed: expected a non-done status, observed ${JSON.stringify(redStatus)}`);
 }
 
 // E1 + U1: FU-MAIN-FB1217013E65E4B47C61 is placed again after its first capsule failed,
@@ -152,6 +231,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'ops/FU-MAIN-FB1217013E65E4B47C61 probes runner discovery and pinned main, re-places after abort, and harvests with PR #51915 open',
   async run(ctx) {
     const c1 = await verifyC1(ctx);
+    await verifyWorkerTestFirst(ctx.universeRoot);
+    await verifyClosure(ctx.universeRoot);
     const conductor = await verifyConductorRecovery(ctx.universeRoot);
     ctx.recorder.event('recovery.test-failure', { ...c1, ...conductor });
     return { ok: true };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INCIDENT-CLOSES-ONLY-FOR-ITS-CELL": {
+      "expect": "green",
+      "reason": "A landed repair closes only its linked incident and recovery cell.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

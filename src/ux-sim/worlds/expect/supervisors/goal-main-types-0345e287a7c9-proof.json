@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-0345E287A7C9-PROOF": {
+      "expect": "green",
+      "reason": "The grid reader test callback must not have an implicit any parameter.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -195,6 +195,71 @@ describe('GRAPH-WIZARD chat ↔ real canvas', () => {
     act(() => root.unmount());
   });
 
+  for (const word of ['undo', '되돌려 줘']) test(`«${word}» puts the card's old name back on the canvas, not only its content`, async () => {
+    const { root } = setup([
+      { status: 200, body: { ok: true, yaml: T1, issues: [], summary: '노드 2개 추가', labels: { fetch: '뉴스 수집', send: '텔레그램 발송' } } },
+      { status: 200, body: { ok: true, yaml: T1.replace('cmd:fetch', 'cmd:reply'), issues: [], summary: '바꿈', labels: { fetch: '영어 답장 초안' } } },
+    ]);
+    const cards = () => root.root.findByType(ReactFlow).props.nodes.map((node: { data: unknown }) => JSON.stringify(node.data)).join();
+    await say(root.root, '매일 아침 AI 뉴스 요약해서 텔레그램으로');
+    expect(cards()).toContain('뉴스 수집');
+    await say(root.root, '영어 답장 초안으로 바꿔 줘');
+    expect(cards()).toContain('영어 답장 초안');
+    await say(root.root, word);
+    expect(cards()).toContain('뉴스 수집');
+    expect(cards()).toContain('텔레그램 발송');
+    expect(cards()).not.toContain('영어 답장 초안');
+    act(() => root.unmount());
+  });
+
+  test('undo after a refused request leaves the canvas alone; two undos take back two changes, one each; then nothing is left to undo', async () => {
+    const T3 = T1.replace('cmd:fetch', 'cmd:second');
+    const refused = { ok: true, yaml: T1, issues: [] };
+    const { root, seen, calls } = setup([{ status: 200, body: { ok: true, yaml: T1, issues: [] } }, { status: 200, body: { ok: true, yaml: T3, issues: [] } }, { status: 200, body: refused }]);
+    const chat = () => text(root.root.findByProps({ 'data-testid': 'graph-wizard-chat' }));
+    const recipe = () => seen.context!.graph.nodes.find((node) => node.id === 'fetch')?.recipe;
+    await say(root.root, 'undo');
+    expect(chat()).toContain('Nothing to undo.');
+    await say(root.root, 'create');
+    await say(root.root, 'second');
+    refused.yaml = seen.context!.yaml.replace('cmd:send', 'cmd:other');
+    await act(async () => { root.root.findByType(ReactFlow).props.onNodeClick({}, { id: 'fetch', type: 'canvas' }); });
+    await say(root.root, 'touch send');
+    expect(chat()).toContain('적용하지 않았습니다');
+    await say(root.root, '되돌려 줘');
+    expect(recipe()).toBe('cmd:second');
+    expect(chat()).toContain('Your last request did not change the canvas');
+    await say(root.root, '되돌려 줘');
+    expect(recipe()).toBe('cmd:fetch');
+    await say(root.root, '되돌려 줘');
+    expect(seen.context!.graph.nodes).toHaveLength(0);
+    await say(root.root, '되돌려 줘');
+    expect(chat().split('Nothing to undo.')).toHaveLength(3);
+    expect(calls).toHaveLength(3);
+    act(() => root.unmount());
+  });
+
+  test('an undo that emptied the canvas can be put back, step by step, with the card names', async () => {
+    const { root, seen } = setup([
+      { status: 200, body: { ok: true, yaml: T1, issues: [], labels: { fetch: '뉴스 수집' } } },
+      { status: 200, body: { ok: true, yaml: T1.replace('cmd:fetch', 'cmd:second'), issues: [], labels: { fetch: '두 번째' } } },
+    ]);
+    const cards = () => root.root.findByType(ReactFlow).props.nodes.map((node: { data: unknown }) => JSON.stringify(node.data)).join();
+    const press = async () => { await act(async () => { buttons(root.root, 'Put it back')[0]!.props.onClick(); await Bun.sleep(20); }); };
+    await say(root.root, 'create');
+    await say(root.root, 'second');
+    await say(root.root, 'undo');
+    await say(root.root, 'undo');
+    expect(seen.context!.graph.nodes).toHaveLength(0);
+    await press();
+    expect(cards()).toContain('뉴스 수집');
+    await press();
+    expect(cards()).toContain('두 번째');
+    expect(seen.context!.graph.nodes.find((node) => node.id === 'fetch')!.recipe).toBe('cmd:second');
+    expect(buttons(root.root, 'Put it back')).toHaveLength(0);
+    act(() => root.unmount());
+  });
+
   test('an older daemon without labels/baseReason: ids stay the titles and no base line is shown', async () => {
     const { root } = setup([{ status: 200, body: { ok: true, yaml: T1, base: 'daily-digest', issues: [], attempts: 1, summary: '노드 2개 추가' } }]);
     await say(root.root, '매일 아침 AI 뉴스 요약해서 텔레그램으로');
@@ -252,6 +317,147 @@ describe('GRAPH-WIZARD chat ↔ real canvas', () => {
     act(() => root.unmount());
   });
 
+  test('a pointed card takes precedence over a previously selected card', async () => {
+    const { root, seen } = setup([{ status: 200, body: { ok: true, yaml: T1, issues: [] } }]);
+    await say(root.root, 'create');
+    await act(async () => { root.root.findByType(ReactFlow).props.onNodeClick({}, { id: 'fetch', type: 'canvas' }); });
+    expect(seen.context!.selectedNodeIds).toEqual(['fetch']);
+    await act(async () => { root.root.findByType(ReactFlow).props.onNodeMouseEnter({}, { id: 'send', type: 'canvas' }); });
+    expect(seen.context!.selectedNodeIds).toEqual(['send']);
+    await act(async () => { root.root.findByType(ReactFlow).props.onNodeMouseLeave(); });
+    expect(seen.context!.selectedNodeIds).toEqual(['fetch']);
+    act(() => root.unmount());
+  });
+
+  test('undo after dragging a card of the first draft keeps the canvas and says why', async () => {
+    const { root, seen } = setup([{ status: 200, body: { ok: true, yaml: T1, issues: [] } }]);
+    await say(root.root, 'create');
+    await act(async () => { root.root.findByType(ReactFlow).props.onNodesChange([{ type: 'position', id: 'send', position: { x: 713, y: 519 }, dragging: true }]); });
+    const kept = seen.context!.graph;
+    await say(root.root, '되돌려 줘');
+    expect(seen.context!.graph).toEqual(kept);
+    const chat = text(root.root.findByProps({ 'data-testid': 'graph-wizard-chat' }));
+    expect(chat).toContain('You changed this by hand after I made it');
+    expect(chat).not.toContain('Undone.');
+    act(() => root.unmount());
+  });
+
+  test('a card rested on stays the target while the pointer moves to the chat; passing over it does not', async () => {
+    const edit = { ok: true, yaml: T1, issues: [] };
+    const { root, seen, calls } = setup([{ status: 200, body: { ok: true, yaml: T1, issues: [] } }, { status: 200, body: edit }]);
+    await say(root.root, 'create');
+    edit.yaml = seen.context!.yaml.replace('cmd:fetch', 'cmd:updated');
+    const canvas = () => root.root.findByType(ReactFlow).props;
+    await act(async () => { canvas().onNodeMouseEnter({}, { id: 'send', type: 'canvas' }); });
+    await act(async () => { canvas().onNodeMouseLeave(); });
+    expect(seen.context!.selectedNodeIds).toEqual([]);
+    const rest = async (id: string, drag = false) => {
+      await act(async () => { canvas().onNodeMouseEnter({}, { id, type: 'canvas' }); if (drag) canvas().onNodeDragStart(); await Bun.sleep(450); });
+      await act(async () => { canvas().onNodeMouseLeave(); });
+    };
+    await rest('send', true);
+    expect(seen.context!.selectedNodeIds).toEqual([]);
+    await rest('send');
+    expect(seen.context!.selectedNodeIds).toEqual(['send']);
+    await act(async () => { canvas().onPaneClick(); });
+    expect(seen.context!.selectedNodeIds).toEqual([]);
+    await rest('fetch');
+    await say(root.root, 'change this one');
+    expect(calls[1]!.prompt).toContain('선택 범위 노드: fetch');
+    expect(seen.context!.graph.nodes.find(node => node.id === 'fetch')!.recipe).toBe('cmd:updated');
+    expect(seen.context!.graph.nodes.find(node => node.id === 'send')!.recipe).toBe('cmd:send');
+    expect(seen.context!.selectedNodeIds).toEqual([]);
+    act(() => root.unmount());
+  });
+
+  test('an answer that leaves the graph as it was is not an undoable change', async () => {
+    const { root, seen } = setup([
+      { status: 200, body: { ok: true, yaml: T1, issues: [] } },
+      { status: 200, body: { ok: true, yaml: T1, issues: [], summary: 'That card is outside the selection, so nothing changed.' } },
+    ]);
+    await say(root.root, 'create');
+    const before = seen.context!.yaml;
+    await say(root.root, 'delete the other card');
+    expect(buttons(root.root, '되돌리기')).toHaveLength(1);
+    await say(root.root, '되돌려 줘');
+    expect(seen.context!.yaml).toBe(before);
+    expect(text(root.root.findByProps({ 'data-testid': 'graph-wizard-chat' }))).not.toContain('되돌렸습니다');
+    act(() => root.unmount());
+  });
+
+  test('hovering a card hands its measured size back, so the card is not hidden and the pointer stays on it', async () => {
+    const { root } = setup([{ status: 200, body: { ok: true, yaml: T1, issues: [] } }]);
+    await say(root.root, 'create');
+    const flow = () => root.root.findByType(ReactFlow);
+    const card = () => flow().props.nodes!.find(node => node.id === 'fetch')!;
+    await act(async () => { flow().props.onNodesChange!([{ type: 'dimensions', id: 'fetch', dimensions: { width: 180, height: 88 } }]); });
+    await act(async () => { flow().props.onNodeMouseEnter!({} as never, card()); });
+    expect(card().measured).toEqual({ width: 180, height: 88 });
+    act(() => root.unmount());
+  });
+
+  test('a card placed by hand stays there through every later request', async () => {
+    const { root, seen } = setup(['cmd:send', 'cmd:one', 'cmd:two'].map((recipe) => ({ status: 200, body: { ok: true, yaml: T1.replace('cmd:send', recipe), issues: [] } })));
+    await say(root.root, 'create');
+    await act(async () => { root.root.findByType(ReactFlow).props.onNodesChange!([{ type: 'position', id: 'send', position: { x: 713, y: 519 }, dragging: true }]); });
+    for (const words of ['first change', 'second change']) {
+      await say(root.root, words);
+      expect(seen.context!.graph.nodes.find(node => node.id === 'send')).toMatchObject({ x: 713, y: 519 });
+    }
+    act(() => root.unmount());
+  });
+
+  test('selected card voice edit changes only that card and spoken undo restores it', async () => {
+    let recognizer: FakeRecognition;
+    class FakeRecognition {
+      processLocally = false;
+      onresult: ((event: unknown) => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() { recognizer = this; }
+      start() {}
+      stop() { this.onend?.(); }
+      abort() { this.onend?.(); }
+      hear(value: string) {
+        this.onresult?.({ results: [{ 0: { transcript: value }, isFinal: true, length: 1 }] });
+        this.onend?.();
+      }
+    }
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'SpeechRecognition');
+    Object.defineProperty(globalThis, 'SpeechRecognition', { value: FakeRecognition, configurable: true });
+    try {
+      const edit = { ok: true, yaml: T1, issues: [] };
+      const { root, seen, calls } = setup([
+        { status: 200, body: { ok: true, yaml: T1, issues: [] } },
+        { status: 200, body: edit },
+        { status: 200, body: edit },
+      ]);
+      await say(root.root, 'create');
+      edit.yaml = seen.context!.yaml.replace('cmd:fetch', 'cmd:updated');
+      await act(async () => { root.root.findByType(ReactFlow).props.onNodeMouseEnter({}, { id: 'fetch', type: 'canvas' }); });
+      await act(async () => { root.root.findByProps({ 'aria-label': 'Edit card by voice' }).props.onClick(); });
+      await act(async () => { root.root.findByType(ReactFlow).props.onNodeMouseLeave(); });
+      await act(async () => { recognizer!.hear('fetch 바꿔'); await Bun.sleep(30); });
+      expect(calls[1]!.prompt).toContain('선택 범위 노드: fetch');
+      expect(seen.context!.graph.nodes.find(node => node.id === 'fetch')!.recipe).toBe('cmd:updated');
+      expect(seen.context!.graph.nodes.find(node => node.id === 'send')!.recipe).toBe('cmd:send');
+      await act(async () => { root.root.findByProps({ 'aria-label': 'Edit card by voice' }).props.onClick(); recognizer!.hear('되돌려'); await Bun.sleep(30); });
+      expect(calls).toHaveLength(2);
+      expect(seen.context!.graph.nodes.find(node => node.id === 'fetch')!.recipe).toBe('cmd:fetch');
+      expect(seen.context!.graph.nodes.find(node => node.id === 'send')!.recipe).toBe('cmd:send');
+      await act(async () => { root.root.findByType(ReactFlow).props.onNodeClick({}, { id: 'fetch', type: 'canvas' }); });
+      await say(root.root, 'fetch 바꿔');
+      expect(calls).toHaveLength(3);
+      expect(calls[2]!.prompt).toContain('선택 범위 노드: fetch');
+      expect(seen.context!.graph.nodes.find(node => node.id === 'fetch')!.recipe).toBe('cmd:updated');
+      expect(seen.context!.graph.nodes.find(node => node.id === 'send')!.recipe).toBe('cmd:send');
+      act(() => root.unmount());
+    } finally {
+      if (previous) Object.defineProperty(globalThis, 'SpeechRecognition', previous);
+      else delete (globalThis as Record<string, unknown>).SpeechRecognition;
+    }
+  });
+
   test('a delayed scoped reply preserves an outside node dragged while waiting and undo preserves it too', async () => {
     let finish!: (value: unknown) => void;
     const delayed = new Promise<unknown>(resolve => { finish = resolve; });
@@ -294,7 +500,7 @@ describe('GRAPH-WIZARD chat ↔ real canvas', () => {
     const canvas = root.root.findByType(GraphCanvasEditor);
     await act(async () => { canvas.findAll((item) => typeof item.props.onNodeClick === 'function')[0]!.props.onNodeClick({}, { id: 'fetch' }); });
     await say(root.root, 'scoped change touching send');
-    expect(text(root.root.findByProps({ 'data-testid': 'graph-wizard-chat' }))).toContain('범위 밖 변경 1건: 적용 거부');
+    expect(text(root.root.findByProps({ 'data-testid': 'graph-wizard-chat' }))).toContain('고른 카드 말고 «send»도 바꾸려 해서 적용하지 않았습니다');
     const save = () => root.root.findAllByType('button').find((button) => text(button) === '저장')!;
     await act(async () => { save().props.onClick(); await Bun.sleep(20); });
     expect(saves.at(-1)!.steps).toEqual(steps);
@@ -356,7 +562,7 @@ describe('GRAPH-WIZARD chat ↔ real canvas', () => {
     for (let i = 0; i < 50 && seen.context!.graph.nodes.find(node => node.id === 'fetch')!.recipe !== 'cmd:remade'; i++) await act(async () => { await Bun.sleep(20); });
     const chatText = text(root.root.findByProps({ 'data-testid': 'graph-wizard-chat' }));
     expect(chatText).not.toContain('캔버스가 바뀌어');
-    expect(chatText).not.toContain('적용 거부');
+    expect(chatText).not.toContain('적용하지 않았습니다');
     expect(seen.context!.graph.nodes.find(node => node.id === 'fetch')!.recipe).toBe('cmd:remade');
     act(() => root.unmount());
   });

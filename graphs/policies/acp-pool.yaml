@@ -5,3 +5,6 @@
 version: 1
 # Milliseconds a pooled ACP child gets after SIGTERM before SIGKILL on its own pid (never a pattern kill).
 stop_grace_ms: 3000
+# CHAT-ONE-ANSWER-AT-A-TIME — read by src/acp/server.ts: after Stop the next message of that chat waits this many milliseconds for
+# the stopped answer to end; a tool that ignores Stop does not hold the chat longer.
+stopped_turn_grace_ms: 5000

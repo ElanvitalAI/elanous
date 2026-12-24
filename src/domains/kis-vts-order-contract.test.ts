@@ -103,3 +103,15 @@ describe('MKT-VTS-ORDER-CONTRACT — cred:kis-vts.* isolation & fixture roundtri
     expect(transport.submitted).toEqual([]);
   });
 });
+
+test('invalid paper order identity and side never reach transport', async () => {
+  const policy = { ...loadKisVtsOrderPolicy(), openDecisionId: 'DEC-KIS-VTS-Q4-OPEN' };
+  const transport = createKisVtsFixtureTransport();
+  const order = { clientOrderId: 'event-1', symbol: '005930', side: 'buy' as const, quantity: 1, price: 100, credentialRefs: VTS_CREDS };
+  for (const bad of [{ ...order, clientOrderId: '  ' }, { ...order, side: 'unknown' as 'buy' }]) {
+    const result = await executeKisVtsOrder(bad, policy, transport);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe('invalid-order-input');
+  }
+  expect(transport.submitted).toEqual([]);
+});

@@ -5,6 +5,21 @@
       "expect": "green",
       "greenSince": "BODY-WRAP-EVIDENCE",
       "reason": "An empty work item gets one evidence node in front, attaches files and records, and goes to implementation."
+    },
+    "fleet/BODY-WRAP-EVIDENCE-RECOVERY-NONE": {
+      "expect": "green",
+      "greenSince": "BODY-WRAP-EVIDENCE",
+      "reason": "A goal without evidence where search finds nothing is returned before using any seat."
+    },
+    "fleet/BODY-WRAP-EVIDENCE-RECOVERY-SKIP": {
+      "expect": "green",
+      "greenSince": "BODY-WRAP-EVIDENCE",
+      "reason": "A goal that already has evidence does not run the evidence node."
+    },
+    "fleet/BODY-WRAP-EVIDENCE-RECOVERED": {
+      "expect": "green",
+      "greenSince": "BODY-WRAP-EVIDENCE",
+      "reason": "A goal without evidence gets an evidence node in front, attaches found files and records, and proceeds to placement."
     }
   }
 }

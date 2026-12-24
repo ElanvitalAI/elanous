@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-NODE-PART-FROM-THE-MIRROR
+    module: src/ux-sim/sim-world/desktop/WIN-NODE-PART-FROM-THE-MIRROR.ts
+    packages: [apps/desktop]

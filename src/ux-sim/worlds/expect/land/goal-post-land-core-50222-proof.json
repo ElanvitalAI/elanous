@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-50222-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 POST-LAND-CORE-50222",
+      "reason": "Matched real child-harness runs distinguish dry-run exclusion from live counting and preserve the rest of the M1 matrix."
+    }
+  }
+}

@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { runCaptain, type ChunkLease, type GridAnswer } from '../../../kit/grid/captain.js';
 import { envelopeId, type GridReceipt, type WorkEnvelope } from '../../../kit/grid/envelope.js';
 import type { SimWorldScenario } from '../types.js';
-import { envelope } from './grid-work-envelope.js';
+import { plainWork } from './grid-work-envelope.js';
 
 const T0 = Date.parse('2026-12-23T13:00:00Z'), MIN = 60_000;
-const work = (n: number, over: (i: number) => Partial<WorkEnvelope> = () => ({})): WorkEnvelope[] => Array.from({ length: n }, (_, i) => envelope({ do: `Repair src/f${i}.ts.`, write: [`src/f${i}.ts`], ...over(i) }));
+const work = (n: number, over: (i: number) => Partial<WorkEnvelope> = () => ({})): WorkEnvelope[] => Array.from({ length: n }, (_, i) => plainWork({ do: `Repair src/f${i}.ts.`, write: [`src/f${i}.ts`], ...over(i) }));
 const good = (e: WorkEnvelope): string => [`GRID_RECEIPT ${envelopeId(e)}`, ...e.done.map(d => `${d.id} proven tsc`), 'GRID_END'].join('\n');
 /** HQ as the captain sees it: a lease with an end, and an answer for every result. `dead` = the time is over or another one holds the chunk. */
 function hq(envelopes: WorkEnvelope[]) {
@@ -24,7 +24,7 @@ const scene = (id: string, title: string, body: () => Promise<unknown>): SimWorl
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   scene('GRID-CAPTAIN-PLACES-BY-ITSELF', 'A captain places its chunk on its own server: one body for work on the same file, no work twice, and one that dies half way is taken up where it was', async () => {
-    const all = [...work(4), envelope({ do: 'Also src/f0.ts.', write: ['src/f0.ts'] }), envelope({ do: 'Never works.', write: ['src/never.ts'] })], q = hq(all);
+    const all = [...work(4), plainWork({ do: 'Also src/f0.ts.', write: ['src/f0.ts'] }), plainWork({ do: 'Never works.', write: ['src/never.ts'] })], q = hq(all);
     const ran: string[][] = [], on = new Set<string>(); let now = 0, most = 0;
     const batch = async (group: readonly WorkEnvelope[]): Promise<GridAnswer[]> => {
       most = Math.max(most, ++now);

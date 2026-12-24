@@ -98,7 +98,10 @@ export function compareFailures(head: TestRun, base?: TestRun | null, ratchet = 
       seen++;
       const until = lines.indexOf('-------------------------------', at + 2);
       const said = lines.slice(at + 2, until < 0 ? at + 2 : until).filter(l => !/^\s*(?:\d+ \||at |\^)/u.test(l)).map(plain).filter(Boolean);
-      loose.set(file + ' > unhandled error between tests: ' + (said[0] ?? ''), { items: null, text: said.join('\n') });
+      const label = file + ' > unhandled error between tests: ' + (said[0] ?? '');
+      let name = label, occurrence = 1;
+      while (loose.has(name)) name = `${label} (${++occurrence})`;
+      loose.set(name, { items: null, text: said.join('\n') });
     }
     // A run inside a test prints them too; then they cannot be told apart.
     if (errors && errors === seen && loose.size === seen && file) for (const [name, said] of loose) { rows.set(name, said); ran.add(name.split(' > ')[0]!); }

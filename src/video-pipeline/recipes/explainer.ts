@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { graphDocument } from '../../graph-v2/graph-document.js';
 import type { RunResult } from './ffmpeg.js';
 import { UNOBSERVED, type Recipe, type RecipeCtx, type RecipeResult } from './types.js';
 import { parseGraphTemplateYaml, type GraphParseIssue, type GraphTemplateSpec } from '../../self-implement/graph-yaml.js';
@@ -477,10 +477,10 @@ export function loadExplainerLine(declarationPath = LINE_DECLARATION): Explainer
       errors: [{ path: declarationPath, message: `선언 읽기 실패: ${error instanceof Error ? error.message : String(error)}` }],
     };
   }
-  const compiled = parseGraphTemplateYaml(source, 'explainer-line.yaml');
+  const compiled = parseGraphTemplateYaml(source, 'explainer-line.yaml', declarationPath);
   let targetSeconds: number | null = null;
   try {
-    const raw: unknown = parseYaml(source);
+    const raw: unknown = graphDocument(source, declarationPath);
     const declared = raw !== null && typeof raw === 'object' && !Array.isArray(raw)
       ? (raw as Record<string, unknown>).target_seconds
       : undefined;

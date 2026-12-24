@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PAVILION-PANEL-WEARS-THE-CONCEPT
+    module: src/ux-sim/sim-world/desktop/pavilion-panel-wears-the-concept.ts

@@ -90,3 +90,17 @@ describe('PR-STEWARD tick plan', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
+
+test('review FAIL without a must is routed for repair and never readied', () => {
+  const failed = pr({ pr: 87, idleH: 5, reviewFail: true, cell: { id: 'CELL-FAIL', status: 'todo' } });
+  expect(planStewardTick([failed], pol, triage, NOW)[0]!.act).toBe('repair');
+  expect(planStewardTick([{ ...failed, draft: true, green: triage.greenStatuses[0]! }], pol, triage, NOW)[0]!.act).not.toBe('ready');
+});
+
+test('review FAIL is handed to DSP despite a previous triage incident; new and unknown heads do not become repairs', () => {
+  const fail = pr({ pr: 88, idleH: 4, reviewFail: true, cell: { id: 'CELL-FAIL', status: 'todo' } });
+  expect(planStewardTick([fail], pol, triage, NOW, new Set([88]))[0]!.act).toBe('repair');
+  expect(act([{ ...fail, headAt: { at: NOW - 3 * H, source: 'commit' } }], 88)).toBe('keep');
+  expect(act([{ ...fail, headAt: null }], 88)).toBe('keep');
+  expect(act([{ ...fail, reviewFail: null }], 88)).toBe('keep');
+});

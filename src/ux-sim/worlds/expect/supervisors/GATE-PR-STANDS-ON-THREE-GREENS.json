@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GATE-PR-STANDS-ON-THREE-GREENS": {
+      "expect": "green",
+      "reason": "A gate PR lands on its last GREEN only when its full review, DIRECTOR's ruling, three whole checks and its own tests all stand.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

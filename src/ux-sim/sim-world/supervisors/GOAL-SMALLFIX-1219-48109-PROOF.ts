@@ -119,7 +119,7 @@ export async function verifyLiaisonMerge48109(
     const lead = map.actors.get('RUN-DOCTOR');
     if (!lead?.area.includes('PR inventory and stale PR triage')) failures.push('missing-48237:RUN-DOCTOR-pr-inventory-area');
     for (const kpi of PR_INVENTORY_KPIS) {
-      if (!(kpi in (lead?.kpis ?? {}))) failures.push(`missing-48237:RUN-DOCTOR-kpi-${kpi}`);
+      if (!(kpi in tc.kpis)) failures.push(`missing-48237:TC-kpi-${kpi}`);
     }
   }
   if (cos && !cos.area.includes('카운슬 서기')) {
@@ -134,7 +134,7 @@ export async function verifyLiaisonMerge48109(
 
   for (const kpi of PR_INVENTORY_KPIS) {
     const stage = map.kpiTree.stages.find((row) => row.kpi === kpi);
-    if (!stage || stage.owner !== 'RUN-DOCTOR') {
+    if (!stage || stage.owner !== 'TC') {
       failures.push(`missing-48237:kpi-tree-${kpi}`);
     }
   }

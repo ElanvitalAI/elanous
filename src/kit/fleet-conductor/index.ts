@@ -1,3 +1,4 @@
+import { lendPolicyOf, type LendPolicy } from './lend-policy.js';
 import { walkLine } from '../run-table/walks.js';
 import { implementAbortClass } from '../../self-implement/implement-budget.js';
 import { atLeast } from '../../worker/work-limits.js';
@@ -29,6 +30,7 @@ import { parse as parseYaml } from 'yaml';
 import { resolveBoardTokensLive } from '../../release-loop/release-line.js';
 import { contractDocumentBlock, contractFromDocument, parseGoalContract, type GoalContract } from '../goal-contract/index.js';
 import { repairCellContract } from '../../land-graph/repair-cell.js';
+import type { AgainPolicy } from './start-limit.js';
 import type { PrereqPolicy } from './goal-prereq.js';
 import { parseForeignPrPolicy, type ForeignPrPolicy } from './foreign-pr.js';
 
@@ -119,7 +121,9 @@ export interface FleetConductorPolicy {
     readonly statuses: readonly string[];
     /** id prefixes of follow-up work, placed after the release line's own cells */ readonly followUpPrefixes: readonly string[];
     /** ids of goals that repair main as a whole: before every other goal, outside the limits for single red tests */ readonly mainBrokenIds: readonly RegExp[];
-    /** BOARD-FIRST: cells that stand first among new work, and how much of it they may hold */ readonly first?: BoardFirst;
+    /** BOARD-FIRST: cells that stand first among new work, and how much of it they may hold */ readonly first?: BoardFirst; /** ASKED-GOAL-TERMS */ readonly askMinutesMax?: number;
+    /** ASKS-KEEP-TO-SHARE: how much of the running new work asked goals may hold while other new work waits */ readonly askShare?: number;
+    /** MEASURE-COUNTS-AS-ROSTER: how much of it goals that measure roster cells may hold while other new work waits */ readonly measureShare?: number; /** the least that goals to build hold while one of them waits */ readonly buildShareMin?: number;
     /** id prefixes held until their cause is known · empty while the switch is off */ readonly causeFirst: readonly string[];
     readonly evidenceMarker: string;
     readonly skip: readonly string[];
@@ -170,6 +174,10 @@ export interface FleetConductorPolicy {
     readonly lastReadMaxMin: number;
     /** one goal per failure cause: how long an open PR of the first one holds the others */
     readonly sameFailureWaitHours: number;
+    /** CLASH-IS-ITS-OWN-CAUSE: how many conflicts with main are repaired at once */
+    readonly clashRepairsMax: number;
+    /** AGAIN-NEEDS-A-CAUSE (start-limit.ts) */
+    readonly again: AgainPolicy;
     /** SPOT-HAND-FLEET-BODY: on a spot, batch room may follow RAM (÷ spotGibPerBatch) when that exceeds the CPU room. */
     readonly spotGibPerBatch: number;
     /** FLEET-HOST-MULTI-BATCH: placed batches one host runs at once — min(hostBatchesMax, ⌊ncpu ÷ hostCoresPerBatch⌋), ≥ 1 */
@@ -277,9 +285,9 @@ export interface FleetConductorPolicy {
   readonly breaker: { readonly window: number; readonly failRatio: number };
   /** FLEET-PLACE-IN-TWO-MINUTES (refill.ts) */
   readonly move: import('./spot-move.js').MovePolicy;
-  readonly refill: { readonly loopSec: number; readonly everySec: number; readonly roomSec: number; readonly placeBudgetSec: number; readonly turnWaitSec: number; readonly launchWaitSec: number; readonly leavingSec: number; readonly probeTimeoutSec: number; readonly probeMaxWaitSec: number; readonly jobsSec: number; readonly aheadWaitSec: number; readonly aheadSide: number };
+  readonly refill: { readonly loopSec: number; readonly everySec: number; readonly roomSec: number; readonly placeBudgetSec: number; readonly turnWaitSec: number; readonly launchWaitSec: number; readonly leavingSec: number; readonly probeTimeoutSec: number; readonly probeMaxWaitSec: number; readonly jobsSec: number; readonly aheadWaitSec: number; readonly aheadSide: number; readonly openPrsMaxAgeSec: number };
   /** GRID-CAPTAIN-BORROWS-RESIDENCES: how long a seat is lent at a time, and how many */
-  readonly grid: { readonly seatMin: number; readonly captainShare: number; readonly allShare: number; readonly residencePlaces: number };
+  readonly grid: { readonly seatMin: number; readonly captainShare: number; readonly allShare: number; readonly residencePlaces: number; readonly lend: LendPolicy };
   /** FLEET-YIELD-KPI: the implement funnel the report node writes for the owner's KPI (agent home `home` · file `file`) */
   readonly missionDoor: { readonly probeTimeoutSec: number; readonly launchWaitSec: number; readonly depsTimeoutSec: number; readonly historyDays: number; readonly leaseArgv: readonly string[] };
   readonly yield: { readonly windowMin: number; readonly prWindowMin: number; readonly shortWindowMin: number; readonly explorationShare: number; readonly subagentShare: number; readonly subagentHardEvery: number; readonly subagentHardMax: number; readonly subagentCodeMax: number; readonly subagentBatchMax: number; readonly spotSubagentFirst: boolean; readonly spotBatchMax: number; readonly subagentHostMax: number; readonly subagentBrainMax: number; readonly subagentKinds: readonly string[]; readonly flipMargin: number; readonly noReplyMin: number; readonly maxSilentMissions: number; readonly missionDeadlineMin: number; readonly missionRelay: boolean; readonly relayMissionsMax: number; readonly forcedCapsule: boolean; readonly home: string; readonly file: string };
@@ -481,6 +489,10 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
       kinds, defaultKind, worlds, defaultWorld: str(b, 'default_world', 'board'),
       roster: rosterOf(b.roster),
       first: boardFirst(String(rec(b.first ?? {}, 'board.first').cells ?? ''), Number(rec(b.first ?? {}, 'board.first').share ?? 0)),
+      askMinutesMax: num(b, 'ask_minutes_max', 'board', false),
+      askShare: num(b, 'ask_share', 'board', false),
+      measureShare: num(b, 'measure_share', 'board', false),
+      buildShareMin: num(b, 'build_share_min', 'board', false),
     },
     route: { rules, default: routeDefault },
     cards: { from: str(c, 'from', 'cards'), to: str(c, 'to', 'cards') },
@@ -494,7 +506,9 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
           modelEnv: str(pe, 'model_env', 'placement.account.preemptible'),
           ...(pe.fallback_provider !== undefined ? { fallbackProvider: str(pe, 'fallback_provider', 'placement.account.preemptible') } : {}) }))(rec(acc.preemptible, 'placement.account.preemptible')), },
       remoteRepo: resolveHostRef(p.remote_repo, 'fleet-conductor policy: placement.remote_repo', layout), repoUrl: str(p, 'repo_url', 'placement'),
-      placeBudgetSec: num(p, 'place_budget_sec', 'placement'), prepMaxSec: num(p, 'prep_max_sec', 'placement'), loadMaxAgeMin: num(p, 'load_max_age_min', 'placement'), lastReadMaxMin: num(p, 'last_read_max_min', 'placement'), sameFailureWaitHours: num(p, 'same_failure_wait_hours', 'placement'),
+      placeBudgetSec: num(p, 'place_budget_sec', 'placement'), prepMaxSec: num(p, 'prep_max_sec', 'placement'), loadMaxAgeMin: num(p, 'load_max_age_min', 'placement'), lastReadMaxMin: num(p, 'last_read_max_min', 'placement'), sameFailureWaitHours: num(p, 'same_failure_wait_hours', 'placement'), clashRepairsMax: num(p, 'clash_repairs_max', 'placement'),
+      again: (a => ({ max: num(a, 'max', 'placement.again'), windowHours: num(a, 'window_hours', 'placement.again'), timeMax: num(a, 'time_max', 'placement.again'),
+        freeClasses: strs(a, 'free_classes', 'placement.again'), freeCauses: strs(a, 'free_causes', 'placement.again'), timeCauses: strs(a, 'time_causes', 'placement.again') }))(rec(p.again, 'placement.again')),
       hostBatchesMax: fleet.batches_max, spotGibPerBatch: fleet.spot_gib_per_batch, hostCoresPerBatch: fleet.cores_per_batch, remoteWork: resolveHostRef(p.remote_work, 'fleet-conductor policy: placement.remote_work', layout),
       sshArgv: strs(p, 'ssh_argv', 'placement'), scpArgv: strs(p, 'scp_argv', 'placement'),
       launchTimeoutSec: num(p, 'launch_timeout_sec', 'placement'), launchConcurrency: num(p, 'launch_concurrency', 'placement'), readTimeoutSec: num(p, 'read_timeout_sec', 'placement'),
@@ -528,9 +542,9 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
     pass: { evidenceLine: str(ps, 'evidence_line', 'pass') },
     notify: { from: str(n, 'from', 'notify'), to: str(n, 'to', 'notify') },
     lock: { staleMin: num(l, 'stale_min', 'lock'), turnWaitSec: num(l, 'turn_wait_sec', 'lock') },
-    grid: (g => ({ seatMin: num(g, 'seat_min', 'grid'), captainShare: num(g, 'captain_share', 'grid'), allShare: num(g, 'all_share', 'grid'), residencePlaces: num(g, 'residence_places', 'grid') }))(rec(d.grid, 'grid')),
-    refill: (r => ({ loopSec: num(r, 'loop_sec', 'refill'), everySec: num(r, 'every_sec', 'refill'), roomSec: num(r, 'room_sec', 'refill'), placeBudgetSec: num(r, 'place_budget_sec', 'refill'), turnWaitSec: num(r, 'turn_wait_sec', 'refill'), launchWaitSec: num(r, 'launch_wait_sec', 'refill'), leavingSec: num(r, 'leaving_sec', 'refill'), probeTimeoutSec: num(r, 'probe_timeout_sec', 'refill'), probeMaxWaitSec: num(r, 'probe_max_wait_sec', 'refill'), jobsSec: num(r, 'jobs_sec', 'refill'), aheadWaitSec: num(r, 'ahead_wait_sec', 'refill'), aheadSide: num(r, 'ahead_side', 'refill') }))(rec(d.refill, 'refill')),
-    move: (m => ({ loopSec: num(m, 'loop_sec', 'move'), handoverSec: num(m, 'handover_sec', 'move'), saveSec: num(m, 'save_sec', 'move'), retrySec: num(m, 'retry_sec', 'move'), afterSec: num(m, 'after_sec', 'move'), turnSec: num(m, 'turn_sec', 'move'), silentSec: num(m, 'silent_sec', 'move'),
+    grid: (g => ({ seatMin: num(g, 'seat_min', 'grid'), captainShare: num(g, 'captain_share', 'grid'), allShare: num(g, 'all_share', 'grid'), residencePlaces: num(g, 'residence_places', 'grid'), lend: lendPolicyOf(rec(g.lend, 'grid.lend')) }))(rec(d.grid, 'grid')),
+    refill: (r => ({ loopSec: num(r, 'loop_sec', 'refill'), everySec: num(r, 'every_sec', 'refill'), roomSec: num(r, 'room_sec', 'refill'), placeBudgetSec: num(r, 'place_budget_sec', 'refill'), turnWaitSec: num(r, 'turn_wait_sec', 'refill'), launchWaitSec: num(r, 'launch_wait_sec', 'refill'), leavingSec: num(r, 'leaving_sec', 'refill'), probeTimeoutSec: num(r, 'probe_timeout_sec', 'refill'), probeMaxWaitSec: num(r, 'probe_max_wait_sec', 'refill'), jobsSec: num(r, 'jobs_sec', 'refill'), aheadWaitSec: num(r, 'ahead_wait_sec', 'refill'), aheadSide: num(r, 'ahead_side', 'refill'), openPrsMaxAgeSec: num(r, 'open_prs_max_age_sec', 'refill') }))(rec(d.refill, 'refill')),
+    move: (m => ({ loopSec: num(m, 'loop_sec', 'move'), handoverSec: num(m, 'handover_sec', 'move'), saveSec: num(m, 'save_sec', 'move'), retrySec: num(m, 'retry_sec', 'move'), afterSec: num(m, 'after_sec', 'move'), turnSec: num(m, 'turn_sec', 'move'), lineSec: num(m, 'line_sec', 'move'), silentSec: num(m, 'silent_sec', 'move'),
       restart: num(m, 'restart', 'move'), perHour: (Array.isArray(m.per_hour) && m.per_hour.length ? m.per_hour : [Number.NaN]).map(Number), goodToWiden: num(m, 'good_to_widen', 'move'),
       ...(m.aws ? { aws: (a => ({ region: str(a, 'region', 'move.aws'), queue: str(a, 'queue', 'move.aws'), waitSec: num(a, 'wait_sec', 'move.aws'), retrySec: num(a, 'retry_sec', 'move.aws'), lostSec: num(a, 'lost_sec', 'move.aws'),
         staleSec: num(a, 'stale_sec', 'move.aws'), noticeSec: num(a, 'notice_sec', 'move.aws'), adviceMin: num(a, 'advice_min', 'move.aws') }))(rec(m.aws, 'move.aws')) } : {}) }))(rec(d.move, 'move')),
@@ -862,24 +876,22 @@ export function mergeBoards(perBoard: ReadonlyArray<readonly Candidate[]>, p: Fl
     .slice(0, Math.max(0, limit)).map(({ c }) => c);
 }
 
-/** How many new goals one tick writes. Room = the sum of free host batch slots − goals already waiting to be placed. Under the
- *  hourly land target → the deficit (up to the room); at or over target → the largest available batch, unmeasured → the room (never idle
- *  while there are cells) · never past goals_per_tick_max. */
+/** How many new goals one tick writes. Room = the sum of free host batch slots − goals already waiting to be placed. The
+ *  free room is filled at any land rate: the target says how far behind we are (`deficit`), it does not slow the fleet once reached
+ *  (12-24 06:00: 70 lands against 50 wrote 3 goals into 22 free slots) · never past goals_per_tick_max. */
 export function goalsWanted(input: { hostSlots: readonly number[]; queued: number; landsLastHour: number | null; landTarget: number | null }, p: FleetConductorPolicy): { want: number; room: number; deficit: number | null } {
   const room = Math.max(0, input.hostSlots.reduce((sum, n) => sum + n, 0) - input.queued);
   const deficit = input.landsLastHour === null || input.landTarget === null ? null : Math.max(0, input.landTarget - input.landsLastHour);
-  const wanted = deficit === null ? room : deficit > 0 ? deficit : Math.max(0, ...input.hostSlots);
-  return { want: Math.min(room, wanted, p.board.goalsPerTickMax), room, deficit };
+  return { want: Math.min(room, p.board.goalsPerTickMax), room, deficit };
 }
 
 /** A repair goal (its kind rule says `repairs_pr`) — the rest are new board work (implement · sim-scene · main-red). */
 export const isRepairKind = (kind: GoalKind, p: FleetConductorPolicy): boolean => p.board.kinds.some(k => k.kind === kind && k.repairsPr);
 
 /** FLEET-YIELD-MIX (12-04 22:0x: 37 of 44 waiting goals were LAND-REPAIR · every batch since 619 was repairs · 1 fleet PR landed
- *  today). Under the land target the queue keeps `mix.feature_share` × one batch per hand host of new board cells: the new cells
- *  this tick reads on top of the room (0 when the queue is already full of repairs) · 0 at or over target or unmeasured. */
-export function featureWant(input: { deficit: number | null; hostSlots: readonly number[]; queuedFeatures: number }, p: FleetConductorPolicy): number {
-  if (input.deficit === null || input.deficit <= 0) return 0;
+ *  today). The queue keeps `mix.feature_share` × one batch per hand host of new board cells: the new cells
+ *  this tick reads on top of the room (0 when enough new cells already wait) · the same at any land rate. */
+export function featureWant(input: { hostSlots: readonly number[]; queuedFeatures: number }, p: FleetConductorPolicy): number {
   const floor = Math.ceil(p.mix.featureShare * input.hostSlots.reduce((sum, n) => sum + n, 0));
   return Math.min(p.board.goalsPerTickMax, Math.max(0, floor - input.queuedFeatures));
 }
@@ -1000,9 +1012,10 @@ export function verifyGoal(id: string, goal: string, p: FleetConductorPolicy): s
 }
 
 // ── harvest (parse.py · harvest.sh) ─────────────────────────────────────────────────────────────────────────────────
-export interface BatchEnvelopeLite extends Partial<CapsuleCode> { readonly id: string; readonly state: string; readonly summary: string; readonly refusal?: string; readonly body?: string; readonly residence?: ResidenceReceipt; readonly rssPeakMb?: number; readonly measurement?: { driver?: string; rss_mb?: number | null; body_mb?: number; check_mb?: number; minutes?: number };
+export interface BatchEnvelopeLite extends Partial<CapsuleCode> { readonly graphRunId?: string; readonly stageTimings?: readonly import('../../worker/child-harness-graph.js').CapsuleStageTiming[]; readonly id: string; readonly state: string; readonly summary: string; readonly refusal?: string; readonly body?: string; readonly residence?: ResidenceReceipt; readonly rssPeakMb?: number; readonly measurement?: { driver?: string; rss_mb?: number | null; body_mb?: number; check_mb?: number; minutes?: number };
   /** the launcher ran the goal's test on main itself: the envelope came from no brain */ readonly testedGreen?: true;
-  /** the brain-supply receipt's brain name: what the capsule really thought with */ readonly brainRan?: string; /** what it did on its graph */ readonly walk?: string }
+  /** the brain-supply receipt's brain name: what the capsule really thought with */ readonly brainRan?: string;
+  /** a subagent asks for no brain by name: it says who answered it. The brain is then the one of its batch */ readonly answered?: true; /** what it did on its graph */ readonly walk?: string }
 export interface BatchOut { readonly slots: number | null; readonly envelopes: readonly BatchEnvelopeLite[] }
 
 /** `eln fleet batch --json` output (noise before the first `{` allowed) → slots ⊕ envelopes · null = not a batch result. */
@@ -1015,7 +1028,7 @@ export function parseBatchOut(text: string): BatchOut | null {
   const plan = isRec(d.plan) ? d.plan : {};
   const slotsRec = isRec(plan.slots) ? plan.slots : {};
   const slots = typeof slotsRec.slots === 'number' ? slotsRec.slots : null;
-  const envelopes = d.envelopes.filter(isRec).map(e => ({ ...classifyCapsuleStage(e), body: typeof e.body === 'string' ? e.body : undefined, ...(e.testedGreen === true || (e.lane === 'launch' && e.workerId === null) ? { testedGreen: true as const } : {}), ...(isRec(e.selectedBrain) && typeof e.selectedBrain.name === 'string' ? { brainRan: e.selectedBrain.name } : {}), rssPeakMb: typeof e.rssPeakMb === 'number' ? e.rssPeakMb : undefined, measurement: isRec(e.measurement) ? e.measurement : undefined, residence: readResidence(e.residence), ...(typeof e.refusal === 'string' ? { refusal: e.refusal } : {}), ...(walkLine(e.reply) ? { walk: walkLine(e.reply)! } : {}), id: String(e.id ?? ''), state: String(e.state ?? ''), summary: String(e.summary ?? '') }));
+  const envelopes = d.envelopes.filter(isRec).map(e => ({ ...(typeof e.graphRunId === 'string' && /^[A-Za-z0-9._-]+$/.test(e.graphRunId) ? { graphRunId: e.graphRunId } : {}), ...(Array.isArray(e.stageTimings) && e.stageTimings.length <= 200 && e.stageTimings.every((v: unknown) => isRec(v) && typeof v.node === 'string' && ['implement', 'gate', 'review', 'rework', 'main-sync', 'regate', 'open-pr'].includes(v.node) && typeof v.startedAt === 'string' && Number.isFinite(Date.parse(v.startedAt)) && (v.endedAt === null && v.minutes === null || typeof v.endedAt === 'string' && Number.isFinite(Date.parse(v.endedAt)) && typeof v.minutes === 'number' && Number.isFinite(v.minutes) && v.minutes >= 0 && Math.abs(v.minutes * 60000 - (Date.parse(v.endedAt) - Date.parse(v.startedAt))) < 1)) ? { stageTimings: e.stageTimings as unknown as import('../../worker/child-harness-graph.js').CapsuleStageTiming[] } : {}), ...classifyCapsuleStage(e), body: typeof e.body === 'string' ? e.body : undefined, ...(e.testedGreen === true || (e.lane === 'launch' && e.workerId === null) ? { testedGreen: true as const } : {}), ...(Array.isArray(e.answeredBy) && e.answeredBy.length ? { answered: true as const } : {}), ...(isRec(e.selectedBrain) && typeof e.selectedBrain.name === 'string' ? { brainRan: e.selectedBrain.name } : {}), rssPeakMb: typeof e.rssPeakMb === 'number' ? e.rssPeakMb : undefined, measurement: isRec(e.measurement) ? e.measurement : undefined, residence: readResidence(e.residence), ...(typeof e.refusal === 'string' ? { refusal: e.refusal } : {}), ...(walkLine(e.reply) ? { walk: walkLine(e.reply)! } : {}), id: String(e.id ?? ''), state: String(e.state ?? ''), summary: String(e.summary ?? '') }));
   return { slots, envelopes };
 }
 
@@ -1327,9 +1340,28 @@ function pinnedFleetCheckout(p: FleetConductorPolicy, hqRepo: string, sha: strin
     `  else`,
     `    git init -q ${repo} && cd ${repo} && git remote add ${shellQuote(policy.remote)} ${shellQuote(p.placement.repoUrl)} || { fleet_unlock; exit 81; }`,
     `  fi`,
-    `  git cat-file -e ${sha}^{commit} 2>/dev/null || ${fetch} || ${fetch} || { echo 'git worktree base sync failed — pinned bootstrap fetch' >&2; fleet_unlock; exit 82; }`,
+    // Use the same common-repository mkdir/owner protocol as acquireBaseFetchLock.
+    `  fleet_common=$(git rev-parse --git-common-dir) && fleet_common=$(cd "$fleet_common" && pwd -P) || { fleet_unlock; exit 81; }`,
+    '  fleet_base_lock="$fleet_common/elanous-fetch-coalesce/repository-fetch.lock"',
+    '  mkdir -p "$fleet_common/elanous-fetch-coalesce" || { fleet_unlock; exit 81; }',
+    '  fleet_base_unlock() { rm -f "$fleet_base_lock/owner.json"; rmdir "$fleet_base_lock" 2>/dev/null || true; }',
+    '  fleet_base_n=0',
+    '  while :; do',
+    '    if [ ! -e "$fleet_base_lock.recovery" ] && mkdir "$fleet_base_lock" 2>/dev/null; then',
+    '      printf \'{"pid":%s,"token":"%s"}\' "$$" "$$" > "$fleet_base_lock/owner.json"',
+    '      if [ ! -e "$fleet_base_lock.recovery" ]; then break; fi',
+    '      fleet_base_unlock',
+    '    fi',
+    '    fleet_base_n=$((fleet_base_n + 1))',
+    `    [ "$fleet_base_n" -ge ${Math.ceil(policy.lockMs / 1000)} ] && { echo 'git worktree base sync failed — repository lock timed out' >&2; fleet_unlock; exit 82; }`,
+    '    sleep 1',
+    '  done',
+    "  trap 'fleet_base_unlock; fleet_unlock' EXIT",
+    `  git cat-file -e ${sha}^{commit} 2>/dev/null || ${fetch} || ${fetch} || { echo 'git worktree base sync failed — pinned bootstrap fetch' >&2; exit 82; }`,
     `  if [ -d ${mirror} ]; then git worktree add -q --detach ${repo} ${sha}; else git checkout -q --detach ${sha}; fi`,
-    `  [ "$?" = 0 ] || { echo 'git worktree base sync failed — pinned bootstrap worktree' >&2; fleet_unlock; exit 82; }`,
+    `  [ "$?" = 0 ] || { echo 'git worktree base sync failed — pinned bootstrap worktree' >&2; exit 82; }`,
+    '  fleet_base_unlock',
+    '  trap - EXIT',
     `fi`,
     'fleet_unlock',
     `cd ${repo} || exit 81`,
@@ -1413,13 +1445,15 @@ function repairHistoryLines(p: FleetConductorPolicy, repairPr: number): string[]
 }
 
 /** The mission runs in its own worktree and inherits the bootstrap's Git transport. */
-export function fleetMissionCheckoutScript(policy: FleetConductorPolicy, repairPr: number | null, hqRepo?: string, resume?: string): string {
+export function fleetMissionCheckoutScript(policy: FleetConductorPolicy, repairPr: number | null, hqRepo?: string, resume?: string, expectedHead?: string): string {
   if (resume && !/^park\/[A-Za-z0-9._-]+\/[a-f0-9]{12}$/.test(resume)) throw Error('Invalid resume branch');
+  if (expectedHead && (!repairPr || !/^[a-f0-9]{40}$/i.test(expectedHead))) throw Error('Invalid pinned head');
   return [
     ...fleetCheckoutLockLines(policy),
     fleetCheckoutBody(policy, hqRepo),
     ...(repairPr ? [`git fetch -q origin pull/${repairPr}/head || { fleet_unlock; exit 1; }`] : []),
     ...(repairPr ? ['repair_head=$(git rev-parse --verify FETCH_HEAD) || { fleet_unlock; exit 1; }'] : []),
+    ...(expectedHead ? [`test "$repair_head" = '${expectedHead}' || { fleet_unlock; exit 1; }`] : []),
     ...(repairPr ? repairHistoryLines(policy, repairPr) : []),
     `git worktree add -q ${resume && !repairPr ? '' : '--detach '}"$w/tree" ${repairPr ? 'origin/main' : resume ?? 'origin/main'} || { fleet_unlock; exit 1; }`,
     'fleet_unlock',

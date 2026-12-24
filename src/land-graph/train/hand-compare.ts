@@ -14,7 +14,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { HAND_COMPARE_BY, TERMINAL, type DeskStore, type JobKinds } from '../../kit/gate-desk/index.js';
-import { headCompareVerdict, headVerdict, validCheapReceipt } from '../../kit/gate-desk/cheap-check.js';
+import { headCompareVerdict, headVerdict, leaveSlow, validCheapReceipt } from '../../kit/gate-desk/cheap-check.js';
 
 export type HandVerdict = 'green' | 'red';
 export interface HandVerdictRow {
@@ -22,9 +22,11 @@ export interface HandVerdictRow {
   readonly source: string; readonly main: string | null; readonly registered: boolean; readonly sampled: boolean; readonly job?: string; readonly why?: string;
 }
 
-/** Every hand RED is compared; a hand GREEN only when its PR number falls in the sample (fixed by PR number, so a PR is in or out
- *  for every head). The share of GREENs is the ledger value land-train.yaml#hand_compare_sample_pct. */
-export const handSampled = (pr: number, verdict: HandVerdict, samplePct: number): boolean => verdict === 'red' || pr % 100 < samplePct;
+/** A verdict is compared when its PR number falls in the sample (fixed by PR number, so a PR is in or out for every head). The share of GREENs is
+ *  the ledger value land-train.yaml#hand_compare_sample_pct; the hand line's REDs ask with 0 %. RED-COMPARE-SAYS-NOTHING (DIRECTOR 12-24 20:00):
+ *  the check this door asks for is a cheap-check, whose GREEN is no full verdict, so a hand RED could never disagree: 546 of those checks in a day,
+ *  three quarters of the comparison line, and no pair. `eln land train shadow` still picks REDs by hand. */
+export const handSampled = (pr: number, samplePct: number): boolean => pr % 100 < samplePct;
 
 const HEAD = /^[0-9a-f]{40}$/;
 
@@ -37,18 +39,19 @@ export function registerHandVerdict(input: { pr: number; head: string; verdict: 
     event: 'train.hand-verdict' as const, pr: input.pr, head: input.head, verdict: input.verdict,
     source: input.source.slice(0, 80), main: input.main,
   };
-  const sampled = handSampled(input.pr, input.verdict, input.samplePct);
-  if (!sampled) return { ...base, sampled, registered: false, why: `outside the green sample (${input.samplePct}%)` };
+  const sampled = handSampled(input.pr, input.samplePct);
+  if (!sampled) return { ...base, sampled, registered: false, why: input.verdict === 'red' ? 'a hand RED is not compared' : `outside the green sample (${input.samplePct}%)` };
   if (!input.main || !HEAD.test(input.main)) return { ...base, sampled, registered: false, why: 'main unknown on this host' };
   try {
     const d = desk();
     // One system check per PR@head@main is enough for the comparison: reuse a pending job or a done job with a valid receipt.
-    const known = d.store.list('cheap-check-').find(j => j.kind === 'cheap-check'
+    const all = d.store.list('cheap-check-'), known = all.find(j => j.kind === 'cheap-check'
       && j.params.pr === String(input.pr) && j.params.head === input.head && j.params.main === input.main
       && j.status !== 'cancelled' && j.status !== 'failed' && j.status !== 'lost'
       && (j.status !== 'done' || validCheapReceipt(j)));
     if (known) return { ...base, sampled, registered: true, job: known.key };
-    const params: Record<string, string> = { pr: String(input.pr), head: input.head, main: input.main, protocol: 'preland-importers-v1' };
+    const params: Record<string, string> = { pr: String(input.pr), head: input.head, main: input.main, protocol: 'preland-importers-v1',
+      ...leaveSlow(all, all.filter(j => j.params.pr === String(input.pr) && j.params.head === input.head), input.now.getTime()) };
     const { job: first } = d.submit(d.store, d.kinds, { kind: 'cheap-check', by: HAND_COMPARE_BY, params }, input.now.getTime());
     const job = first.status === 'done' && !validCheapReceipt(first)
       ? d.submit(d.store, d.kinds, { kind: 'cheap-check', by: HAND_COMPARE_BY, params: { ...params, regate: `receipt-${first.attempt}` } }, input.now.getTime()).job

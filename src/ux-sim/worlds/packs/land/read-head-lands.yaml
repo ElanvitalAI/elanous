@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: READ-HEAD-LANDS-BY-SYSTEM
+    module: src/ux-sim/sim-world/land/read-head-lands.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-51713": {
+      "expect": "green",
+      "greenSince": "COREFIX-51713",
+      "reason": "COS routes and folds only assign mail with the SEAT-ASSIGN prefix; other overdue asks retain ordinary alerts."
+    }
+  }
+}

@@ -10,7 +10,7 @@ import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir
 import { listActiveGraphVersions } from '../../graph-runner/graph-publish.js';
 import { GRAPH_AUTHOR_DRAFT_ROUTE, handleGraphAuthorChatPost, handleGraphAuthorDraftGet } from '../../nexus/api/graph-author-handler.js';
 import { AUTHOR_WEAVE_TOOL, authorWeaveFromChat, weaveDraftId } from './chat-weave.js';
-import { parse } from 'yaml';
+import { parse, stringify } from 'yaml';
 import { readFixture } from './scenarios.js';
 
 const roots: string[] = [];
@@ -43,6 +43,42 @@ test('one line → a card with the graph shape and five checks; the draft is kep
   expect(got.status).toBe(200);
   expect(await got.json()).toEqual({ draftId: card.draftId, request: card.request, draftYaml: card.draftYaml, applicable: true });
   expect(Object.keys(listActiveGraphVersions(root))).toEqual([]);
+});
+
+test('an edit uses the stored draft and rejects changes outside the chosen card', async () => {
+  const root = fresh();
+  const first = await authorWeaveFromChat({ request: 'Create the flow' }, { root, deps: deps(`\`\`\`yaml\n${telegram}\`\`\``) });
+  if (!('weave' in first)) throw new Error(first.error);
+  const doc = parse(telegram) as { nodes: Array<{ id: string; label?: string }> };
+  const [selected, outside] = doc.nodes;
+  expect(outside).toBeDefined();
+  outside!.label = 'Changed outside';
+  const edit = await authorWeaveFromChat({ request: 'Change this card', draftId: first.weave.draftId, nodeId: selected!.id },
+    { root, deps: deps(`\`\`\`yaml\n${stringify(doc)}\`\`\``) });
+  expect('error' in edit && edit.error).toContain(`node:${outside!.id}`);
+  expect('weave' in edit).toBe(false);
+  expect(existsSync(join(root, 'graph-author', 'chat-drafts', `${weaveDraftId('Change this card', stringify(doc))}.json`))).toBe(false);
+  expect(await authorWeaveFromChat({ request: 'Change it', draftId: first.weave.draftId, nodeId: 'missing' }, { root })).toEqual({ error: 'That card is not in the draft or does not match that name.' });
+  const named = await authorWeaveFromChat({ request: 'Change it', draftId: first.weave.draftId, cardName: selected!.id }, { root, deps: deps(`\`\`\`yaml\n${telegram}\`\`\``) });
+  expect('weave' in named && named.weave.checks.scope.pass).toBe(true);
+  expect(await authorWeaveFromChat({ request: 'Change it', draftId: first.weave.draftId }, { root })).toEqual({ error: 'An edit needs both the draft and the chosen card.' });
+});
+
+test('duplicate card names ask for a choice without calling the author', async () => {
+  const root = fresh();
+  const doc = parse(telegram) as { nodes: Array<{ id: string; label?: string }> };
+  doc.nodes[0]!.label = 'Send';
+  doc.nodes[1]!.label = 'Send';
+  const first = await authorWeaveFromChat({ request: 'Create' }, { root, deps: deps(`\`\`\`yaml\n${stringify(doc)}\`\`\``) });
+  if (!('weave' in first)) throw new Error(first.error);
+  let called = false;
+  const out = await authorWeaveFromChat({ request: 'Change the Send card', draftId: first.weave.draftId, cardName: 'send' },
+    { root, deps: { ...deps(''), callLLM: async () => { called = true; return ''; } } });
+  expect('error' in out && out.error).toContain('Which card?');
+  expect('error' in out && out.error).toContain(doc.nodes[0]!.id);
+  expect('error' in out && out.error).toContain(doc.nodes[1]!.id);
+  expect('error' in out && out.choice?.nodes.map(node => node.id)).toEqual([doc.nodes[0]!.id, doc.nodes[1]!.id]);
+  expect(called).toBe(false);
 });
 
 test('the draft route only takes a 20-hex id; the chat retry door runs the same tool body (200 with weave or error)', async () => {

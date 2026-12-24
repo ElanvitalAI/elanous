@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: COREFIX-49636
+    module: src/ux-sim/sim-world/desktop/COREFIX-49636.ts

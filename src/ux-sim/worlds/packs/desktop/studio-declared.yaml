@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: STUDIO-DECLARED
+    module: src/ux-sim/sim-world/desktop/studio-declared.ts
+  - id: STUDIO-INSTALLS-FROM-MARKET
+    module: src/ux-sim/sim-world/desktop/studio-declared.ts

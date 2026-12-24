@@ -18,6 +18,7 @@
 //   bare URL                              → resource_link (http(s) URI)
 
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import type { ContentBlock } from '@agentclientprotocol/sdk';
 import type { Attachment } from '../context.js';
 import type { ContentBlock as LLMContentBlock } from '../llm.js';
@@ -403,6 +404,10 @@ export function acpPromptToLlmContent(
       out.push({ type: 'text', text: b.text });
     } else if (b.type === 'image' && typeof b.data === 'string' && typeof b.mimeType === 'string') {
       out.push({ type: 'image', mediaType: b.mimeType, base64: b.data });
+      // The attached bytes alone cannot be passed to a path-based studio command. Preserve the daemon's saved path.
+      if (b.uri?.startsWith('file://')) {
+        try { out.push({ type: 'text', text: `[attached image path: ${fileURLToPath(b.uri)}]` }); } catch { /* malformed URI carries no local path */ }
+      }
     } else if (b.type === 'audio') {
       // §3.4 (2026-04-30) — audio → audio. LLM-side ContentBlock now
       // has 'audio' type (src/llm.ts) routed by toOpenAIMessages to

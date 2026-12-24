@@ -77,6 +77,8 @@ export interface SeatAssignInput {
   readonly force?: boolean;
   /** SEAT-ASSIGN-GUARD: who called (resource-steward · next-action · cli:<ppid> …) — logged on every outcome. */
   readonly caller?: string;
+  /** Internal elan-implement continuation: only this named open PR may be continued. */
+  readonly repairPr?: number;
 }
 
 // SEAT-ASSIGN-GUARD (11-27 P0 · after rail 74 still 35 `[SEAT-ASSIGN] … by OP` mails: 16:20Z ×17 · 16:44Z ×16 · 16:47Z ×2,
@@ -192,6 +194,8 @@ export interface SeatAssignDeps {
    * A hold refuses (`single-writer` · a human's --force passes, logged). Absent or a throw = no check.
    */
   readonly writerHold?: (cellId: string, seat: string, version: string) => WriterHold | null | undefined;
+  /** Local PR snapshot and fleet ledger; errors are advisory and never stop an assignment. */
+  readonly cellPrLink?: (item: ChecklistItem, version: string, continuingPr?: number) => { readonly reason?: string; readonly unchecked?: string };
 }
 
 /** The idle-hands pressure that opens HQ's direct assignment past a live scope steward. */
@@ -370,6 +374,17 @@ async function assignToHand(context: {
     log('seat.assign.refused', { seat, cellId, actor, code: 'unknown-cell' });
     return { ok: false, code: 'unknown-cell', reason: `seat assign: no cell ${cellId}${input.version ? ` in ${input.version}` : ''}` };
   }
+  let prLink: { readonly reason?: string; readonly unchecked?: string } = {};
+  const continuingPr = input.caller === 'elan-implement' && Number.isSafeInteger(input.repairPr) && (input.repairPr ?? 0) > 0 ? input.repairPr : undefined;
+  try { prLink = deps.cellPrLink?.(cell.item, cell.version, continuingPr) ?? {}; }
+  catch (error) { prLink = { unchecked: error instanceof Error ? error.message : String(error) }; }
+  const prWarning = prLink.unchecked ? `pull requests not checked: ${prLink.unchecked}` : '';
+  if (prWarning) log('seat.assign.pr-unchecked', { seat, cellId, actor, reason: prWarning });
+  if (prLink.reason && !input.force) {
+    log('seat.assign.refused', { seat, cellId, actor, code: 'single-writer', reason: prLink.reason });
+    return { ok: false, code: 'single-writer', reason: `seat assign: ${cellId} ${prLink.reason}${prWarning ? ` · ${prWarning}` : ''}` };
+  }
+  if (prLink.reason) log('seat.assign.force-past-pr', { seat, cellId, actor, reason: prLink.reason });
   // ASSIGN-IDEMPOTENT: the same seat+cell assigned < 30 min ago, still unanswered → no new mail, no wake, no owner write.
   const nowMs = deps.now().getTime();
   let recent: ReturnType<NonNullable<SeatAssignDeps['recentAssign']>> = null;
@@ -378,7 +393,7 @@ async function assignToHand(context: {
     const line = `already assigned #${recent.id} at ${hhmm(new Date(recent.atMs))} — ${cell.item.id} → ${seat} (unanswered; no new mail, no wake)`;
     log('seat.assign.already', { seat, cellId: cell.item.id, actor, mailId: recent.id });
     return { ok: true, seat, cellId: cell.item.id, version: cell.version, from: cell.item.owner ?? null, mailId: recent.id,
-      dueAt: new Date(recent.atMs + ASSIGN_DUE_MS).toISOString(), wake: 'skipped (already assigned)', writers: [], writerCheck: 'not re-checked', lines: [`↺ ${line}`], already: true };
+      dueAt: new Date(recent.atMs + ASSIGN_DUE_MS).toISOString(), wake: 'skipped (already assigned)', writers: [], writerCheck: 'not re-checked', lines: [`↺ ${line}`, ...(prWarning ? [prWarning] : [])], already: true };
   }
   // SEAT-ASSIGN-GUARD ① — only the current target release, unless a human forces it.
   let target: string | null = null;
@@ -500,7 +515,7 @@ async function assignToHand(context: {
     try { writers = deps.writers(paths).map(row => attributeWriter(row, seats, now)); }
     catch (error) { writerCheck = `writer check unavailable: ${error instanceof Error ? error.message : String(error)}`.slice(0, 160); }
   }
-  const blocking = writers.filter(w => w.live && w.seat !== seat);
+  const blocking = writers.filter(w => w.live && w.seat !== seat && !(continuingPr && w.kind === 'pr' && w.ref === `#${continuingPr}`));
   const forcedPast = blocking.length && input.force ? blocking.map(w => `${w.seat ?? 'unattributed'} ${w.ref}`).join(' · ') : '';
   if (forcedPast) log('seat.assign.force-past-writer', { seat, cellId, actor, writers: blocking.map(w => w.ref) });
   if (blocking.length && !input.force) {
@@ -557,6 +572,7 @@ async function assignToHand(context: {
   const lines = [
     `✅ ${cell.item.id} → ${seat} (owner ${assigned.from ?? 'none'} → ${seat}${assigned.outcome === 'same' ? ', unchanged' : ''}) · mail #${mail.id} · due ${hhmm(due)} · wake ${wake}`,
     ...(directiveConflictLine ? [directiveConflictLine] : []),
+    ...(prWarning ? [prWarning] : []),
     `writers (${writerCheck}):`,
     ...(writers.length ? writers.map(writerLine) : ['- none']),
     ...(lend ? [`🤝 pool.lend ${seat}: ${lend.from} → ${lend.to} (${lend.via}) — returns to the pool when ${cell.item.id} is green/done or its PR lands`] : []),

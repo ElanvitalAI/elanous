@@ -773,8 +773,13 @@ describe('first run', () => {
       let stdout = '';
       let stderr = '';
       let sentQuit = false;
+      let choseSetup = false;
       processChild.stdout.setEncoding('utf8').on('data', (chunk: string) => {
         stdout += chunk;
+        if (!choseSetup && /선택 \[[12]\]:/.test(stdout)) {
+          choseSetup = true;
+          processChild.stdin.write('2');
+        }
         if (!sentQuit && stdout.includes('\x1b[?1049h')) {
           sentQuit = true;
           setTimeout(() => processChild.stdin.write('\x11'), 300);
@@ -836,14 +841,19 @@ describe('first run', () => {
       };
       const command = `${process.execPath} ${resolve(import.meta.dir, '../../bin/elanous.mjs')} --test --config-dir ${configDir}`;
       const child = spawn('sh', ['-c', 'script -q -e -c "$1" /dev/null', 'sh', `stty rows 40 cols 120; exec ${command}`],
-        { cwd: resolve(import.meta.dir, '../..'), env, stdio: ['pipe', 'pipe', 'pipe'] });
+        { cwd: resolve(import.meta.dir, '../..'), env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
       let stdout = '';
       let stderr = '';
       let choseCodex = false;
+      let choseSetup = false;
       let sentQuit = false;
       let timedOut = false;
       child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
         stdout += chunk;
+        if (!choseSetup && /선택 \[[12]\]:/.test(stdout)) {
+          choseSetup = true;
+          child.stdin.write('1');
+        }
         if (!choseCodex && stdout.includes('Type a number, or press Enter to cancel')) {
           choseCodex = true;
           setTimeout(() => child.stdin.write('1\n'), 300);
@@ -854,7 +864,11 @@ describe('first run', () => {
         }
       });
       child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
-      const timeout = setTimeout(() => { timedOut = true; child.kill('SIGTERM'); }, 45000);
+      const timeout = setTimeout(() => {
+        timedOut = true;
+        try { if (child.pid) process.kill(-child.pid, 'SIGTERM'); }
+        catch { child.kill('SIGTERM'); }
+      }, 45000);
       const status = await new Promise<number | null>((resolve, reject) => {
         child.once('error', reject);
         child.once('close', (code) => resolve(code));
@@ -899,16 +913,21 @@ describe('first run', () => {
       spawnSync(process.execPath, [resolve(import.meta.dir, '../../bin/elanous.mjs'), '--test', '--config-dir', configDir, '--version'],
         { cwd: resolve(import.meta.dir, '../..'), env, input: '', encoding: 'utf8', timeout: 30000 });
       const processChild = spawn('sh', ['-c', 'script -q -e -c "$1" /dev/null', 'sh', 'stty rows 40 cols 120; exec ' + cli],
-        { cwd: resolve(import.meta.dir, '../..'), env, stdio: ['pipe', 'pipe', 'pipe'] });
+        { cwd: resolve(import.meta.dir, '../..'), env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
       let stdout = '';
       let stderr = '';
-      const answers = ['4\n', '1e0\n', '１\n']; // 범위 밖 → 수식 표기 → 전각 miss 상한
+      const answers = ['8\n', '1e0\n', '１\n']; // 범위 밖 → 수식 표기 → 전각 miss 상한
       let menus = 0;
       let sent = 0;
       let keyPasteAnswered = false;
+      let choseSetup = false;
       let timedOut = false;
       processChild.stdout.setEncoding('utf8').on('data', (chunk: string) => {
         stdout += chunk;
+        if (!choseSetup && /선택 \[[12]\]:/.test(stdout)) {
+          choseSetup = true;
+          processChild.stdin.write('1');
+        }
         const shown = countFirstRunMenuRenders(stdout);
         if (shown > menus) {
           menus = shown;
@@ -921,7 +940,11 @@ describe('first run', () => {
         }
       });
       processChild.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
-      const timeout = setTimeout(() => { timedOut = true; processChild.kill('SIGTERM'); }, 45000);
+      const timeout = setTimeout(() => {
+        timedOut = true;
+        try { if (processChild.pid) process.kill(-processChild.pid, 'SIGTERM'); }
+        catch { processChild.kill('SIGTERM'); }
+      }, 45000);
       const status = await new Promise<number | null>((resolve, reject) => {
         processChild.once('error', reject);
         processChild.once('close', (code) => resolve(code));
@@ -1000,7 +1023,7 @@ describe('first run', () => {
         { cwd: resolve(import.meta.dir, '../..'), env, input: '', encoding: 'utf8', timeout: 20000 });
       const text = child.stdout + child.stderr;
       expect(child.error).toBeUndefined();
-      expect(child.status).toBe(0);
+      expect(child.status).toBe(2);
       expect(text).toContain('eln setup llm');
       expect(text).toContain(unattendedNextStepLine());
       expect(text).not.toContain('Step 1');
@@ -1035,7 +1058,7 @@ describe('first run', () => {
   }, 65000);
 
   // 완료 경계 실물: src/ux-sim first-run device — 격리 HOME/config 아래 생산 CLI 를 util-linux PTY 로 띄워
-  // 4 → 1e0 → １ 을 넣고, miss 상한에서 종료하는 생산 메뉴·최종 `eln setup llm 으로 고르세요`·
+  // 8 → 1e0 → １ 을 넣고, miss 상한에서 종료하는 생산 메뉴·최종 `eln setup llm 으로 고르세요`·
   // ready 미기록을 잰다. Darwin skip 이유: BSD `script` 는 util-linux `script -q -e -c` 와 플래그가 달라
   // 이 PTY 무대를 못 만든다(firstRunPtySupport().reason 이 같은 뜻을 반환한다).
   test.skipIf(!firstRunPtySupport().available)(
@@ -1055,7 +1078,7 @@ describe('first run', () => {
       }));
       expect(observed.timedOut).toBe(false);
       expect(observed.status).toBe(0);
-      // 입력 순서: 4(범위 밖) → 1e0(수식 표기) → １(전각). 세 번째 miss에서 끝난다.
+      // 입력 순서: 8(범위 밖) → 1e0(수식 표기) → １(전각). 세 번째 miss에서 끝난다.
       expect(observed.answersSent).toEqual([...FIRST_RUN_MENU_ANSWERS]);
       // 동일 메뉴는 입력을 받기 전에 miss cap=3회 렌더된다.
       expect(observed.menuRenderCount).toBe(FIRST_RUN_PROVIDER_SETUP_MENU_MAX_MISSES);

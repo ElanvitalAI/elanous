@@ -69,9 +69,12 @@ export function enterCompiledCli(packageBin: string): void {
   try { process.execve(process.execPath, [process.execPath, `--aot-program-file=${file}`, ...process.argv.slice(2)], process.env); } catch { /* the source runs */ }
 }
 
-/** A module the compiled file cannot load is a fault of the file: put it aside, so the next command runs from source. */
+/** What a node script that was read but did nothing ends with (node-script.ts). */
+export const NOT_STARTED = 'ERR_NODE_SCRIPT_NOT_STARTED';
+
+/** A module the compiled file cannot load, or a script that does not start in it, is a fault of the file: put it aside, so the next command runs from source. */
 export function putCompiledAside(packageBin: string, error: unknown, isCompiled = compiled()): boolean {
-  if (!isCompiled || (error as { code?: string } | null)?.code !== 'ERR_MODULE_NOT_FOUND') return false;
+  if (!isCompiled || !['ERR_MODULE_NOT_FOUND', NOT_STARTED].includes((error as { code?: string } | null)?.code ?? '')) return false;
   const ready = join(resolve(packageBin, '../../..'), COMPILED_READY);
   try { renameSync(ready, `${ready}.aside`); return true; } catch { return false; }
 }

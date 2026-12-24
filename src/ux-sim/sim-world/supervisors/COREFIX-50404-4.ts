@@ -57,6 +57,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const inboxPath = join(root, policy.paths.inbox);
     assert.ok(existsSync(inboxPath), 'expected decide inbox to receive Director escalation card');
     assert.ok(readFileSync(inboxPath, 'utf8').includes(`no-act-door:${owner}:${cause}`), 'expected no-act-door card in decide inbox');
+    // A different failure cannot be converted into a no-act-door handoff or lose the order.
+    const otherRoot = mkdtempSync(join(ctx.universeRoot, 'resend-other-error-'));
+    seedHealthy(otherRoot, mandate);
+    const first = await runCeoTick({ root: otherRoot, nowMs: t0, version: '0.4.24', mandate, ports, decide,
+      door: () => ({ rc: 143, out: 'terminated' }) });
+    assert.equal(first.unsent?.length, 1);
+    const original = first.unsent![0]!;
+    const failed = await runCeoTick({ root: otherRoot, nowMs: t0 + 15 * 60_000, version: '0.4.24', mandate, ports, decide,
+      door: () => ({ rc: 7, out: 'transport failed' }) });
+    assert.ok(failed.resent?.some(r => r.owner === original.owner && r.cause === original.cause && r.rc === 7));
+    assert.deepEqual(failed.unsent?.find(x => x.owner === original.owner && x.cause === original.cause), original, 'non-timeout failure must retain the original order');
+    assert.ok(failed.pendingOrders?.some(p => p.owner === original.owner && p.cause === original.cause && p.reason === 'send-failed' && p.rc === 7 && p.carded));
+    assert.ok(readFileSync(join(otherRoot, policy.paths.inbox), 'utf8').includes(`send-failed:${original.owner}:${original.cause}`));
+    const sent: string[][] = [];
+    const recovered = await runCeoTick({ root: otherRoot, nowMs: t0 + 30 * 60_000, version: '0.4.24', mandate, ports, decide,
+      door: argv => { sent.push([...argv]); return { rc: 0, out: 'posted #33' }; } });
+    assert.deepEqual(sent[0], original.argv);
+    assert.ok(recovered.resent?.some(r => r.owner === original.owner && r.cause === original.cause && r.rc === 0));
     ctx.recorder.event('corefix.50404-4.verified', { owner, cause });
     return { ok: true };
   },

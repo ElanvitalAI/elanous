@@ -300,7 +300,7 @@ export const SCENARIOS: Scenario[] = [
     const w = new LandWorld(s, { incident: incidentPolicy(), landResult: () => ({ rc: 7, text: 'STOP merge rc=1' }) }); w.add({ number: 63, headRef: 'tc/x', body: '요약\n작성: UX\n' }); await w.tick();
     const c = w.cases()[0];
     const r = `owner ${c?.owner ?? '-'} · basis ${/owner by (\S+)/u.exec(c?.history[0]?.why ?? '')?.[1] ?? '-'}`; w.dispose(); return r; } },
-  { id: 'incident-owner-silent-escalates', expected: 'ladder branch-seat,TC,OP · after 0 · state escalated', run: async s => {
+  { id: 'incident-owner-silent-escalates', expected: 'ladder branch-seat,TC,RUN-DOCTOR · after 0 · state escalated', run: async s => {
     const w = new LandWorld(s, { incident: incidentPolicy(), landResult: () => ({ rc: 7, text: 'STOP merge rc=1' }) }); w.add({ number: 64, headRef: 'tc-h-cx-6/y' });
     await w.tick(); w.wait(121); await w.tick(); w.wait(121); await w.tick(); const n = w.requests().length; w.wait(300); await w.tick();
     const r = `ladder ${w.requests().slice(0, 3).map(q => seatName(q.to)).join(',')} · after ${w.requests().length - n} · state ${w.cases()[0]?.state ?? '-'}`; w.dispose(); return r; } },

@@ -16,8 +16,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       '--moduleResolution', 'bundler', '--target', 'es2022', 'test/forbid-external-effects.ts',
       'src/domains/finviz-image.test.ts', 'src/ux-sim/fake-cloud-billing-world.test.ts',
       'src/ux-sim/warm-hq-move-follow-sim.test.ts'], { cwd: repo, encoding: 'utf8' });
-    if (check.status !== 0) return { ok: false, reason: 'Focused typecheck failed',
-      diff: check.stdout || check.stderr || String(check.error) };
+    if (check.status !== 0) {
+      const failure = `whole result: expected typecheck exit 0, observed ${JSON.stringify({ status: check.status, detail: check.stdout || check.stderr || String(check.error) })}`;
+      return { ok: false, reason: failure, diff: failure };
+    }
 
     const sub = { id, title: 'Check boundary callbacks', doneWhen: 'Focused compilation passes',
       files: ['src/control-plane/remote-primary-candidates.ts'], dependsOn: [], sim: 'eln sim new ops/' + id };
@@ -27,7 +29,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       plan: { slots: { slots: 1 } }, envelopes: [{ id, state, summary }],
     });
     let pinned = false;
-    const { worker, d, trace } = await splitFixture(ctx.universeRoot, async () => {
+    const { worker, d } = await splitFixture(ctx.universeRoot, async () => {
       const first = readLedger(d).goals[id]!;
       nodeHarvest({ ...d, ports: { ...d.ports, readBatch: () => envelope('failed', 'mission startup failed before receipt') } });
       nodeAutopsy(d);
@@ -47,7 +49,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const row = ledger.goals[id];
     const observed = { pinned, batches: Object.keys(ledger.batches).length, status: row?.status, pr: row?.pr };
     ctx.recorder.event('typecheck.harvest', observed);
-    return pinned && observed.batches === 2 && row?.status === 'done' && row.pr === 50101 && result.pr === row.pr
-      ? { ok: true } : { ok: false, diff: JSON.stringify({ observed, trace, result }) };
+    if (pinned && observed.batches === 2 && row?.status === 'done' && row.pr === 50101 && result.pr === row.pr) return { ok: true };
+    const expected = { pinned: true, batches: 2, status: 'done', pr: 50101, resultPr: 50101 };
+    const actual = { ...observed, resultPr: result.pr };
+    const failure = `whole result: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(actual)}`;
+    return { ok: false, reason: failure, diff: failure };
   },
 }];

@@ -27,11 +27,19 @@ class RailStepError extends Error {
 const HOSTNAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/u;
 const validHost = (host: string) => HOSTNAME.test(host) && !/[\/\\\r\n]|\.\./u.test(host);
 
+/** INSTALL-REACHES-SHORT-DISK: its last check failed, and only on the disk (12-24: a spot stayed on an old build for hours). It has no hold in its row. */
+const failedOnlyOnDisk = (host: HostFact): boolean => {
+  const failed = host.readiness?.failed ?? [];
+  return /^(?:registry health degraded|not ready: )/u.test(host.note ?? '') && failed.length > 0 && failed.every(check => check === 'disk');
+};
+
 /** A world-facts host the rail may touch: registered (not a default) · healthy (the local host may be unknown) · paid only if approved.
+ *  DISK-HOLD-STILL-INSTALLS: a host reserved only for its disk still takes the install while the install fits (12-24 minih stayed two builds behind).
  *  RAIL-UPDATE-ALL-PARTIAL-HOSTS: els update-all reads the same rule — a host outside it holds «ghost tabs», not update targets. */
 export function worldRailEligible(host: HostFact, localHost: string): boolean {
   return host.source !== 'default'
-    && (host.health === 'healthy' || (host.host === localHost && host.health === 'unknown'))
+    && (host.health === 'healthy' || (host.health === 'reserved' && (host.heldForDisk === true || failedOnlyOnDisk(host)) && typeof host.diskFreeMb === 'number' && host.diskFreeMb >= opsNumber('rail-install.yaml#held_disk_free_gb') * 1024)
+      || (host.host === localHost && host.health === 'unknown'))
     && (!host.paid || host.paidApproved === true);
 }
 
@@ -150,7 +158,7 @@ export async function prepareRailSource(host: string, sha: string, pinRepo: stri
 }): Promise<RailInstallOutcome> {
   if (!validHost(host) || !/^[a-f0-9]{40}$/u.test(sha)) return { ok: false, installedSha: null, detail: 'invalid source target' };
   try {
-    const deadline = Date.now() + (boundary?.timeoutMs ?? 60_000);
+    const deadline = Date.now() + (boundary?.timeoutMs ?? opsNumber('rail-install.yaml#send_source_seconds') * 1000);
     const remaining = () => { const ms = deadline - Date.now(); if (ms <= 0) throw new Error('source preparation timed out'); return ms; };
     const { pushGateRefsAsync, withoutGitRepositoryOverrides } = await import('../../self-implement/gate-remote.js');
     const command = (cmd: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv) => new Promise<{ rc: number | null; stdout: string; stderr: string }>((resolve, reject) => {
@@ -184,7 +192,12 @@ export async function prepareRailSource(host: string, sha: string, pinRepo: stri
     if (!/^(?:\/|~\/|\.?\/?)[A-Za-z0-9._\/-]+$/u.test(mirror) || mirror.split('/').includes('..')) {
       // A forge-backed host has no local mirror. Fill its dedicated checkout, without switching it.
       const checkout = shellArg(RAIL_EDGE_CHECKOUT);
-      const cmd = `git -C ${checkout} rev-parse --git-dir >/dev/null 2>&1 || git clone --no-checkout --filter=blob:none -- ${shellArg(url)} ${checkout}; git -C ${checkout} cat-file -e ${sha}^{commit} 2>/dev/null || git -C ${checkout} fetch -- ${shellArg(url)} ${sha}; git -C ${checkout} cat-file -e ${sha}^{commit}\n`;
+      // Asked for a commit it does not have, a partial clone fetches it by itself WITHOUT saying what it has, and gets every commit and tree
+      // again: 85 MB and 26 s on a large checkout, over the minute when busy (12-24, two installs). A fetch that says so takes 4 s.
+      const has = `GIT_NO_LAZY_FETCH=1 git -C ${checkout} cat-file -e ${sha}^{commit}`;
+      // Only a copy that is partial already is asked for fewer files: that option makes a full copy partial. A server where the short way fails gets the old one.
+      const short = `{ p=$(git -C ${checkout} config --get-regexp '[.]promisor$'); GIT_NO_LAZY_FETCH=1 git -C ${checkout} fetch --no-tags --no-write-fetch-head \${p:+--filter=blob:none} -- ${shellArg(url)} ${sha}; }`;
+      const cmd = `git -C ${checkout} rev-parse --git-dir >/dev/null 2>&1 || git clone --no-checkout --filter=blob:none -- ${shellArg(url)} ${checkout}; ${has} 2>/dev/null || ${short} || git -C ${checkout} fetch -- ${shellArg(url)} ${sha}; ${has}\n`;
       if ((await runner.ssh(host, cmd)).rc !== 0) throw new Error('source copy could not receive the commit');
       return { ok: true, installedSha: sha };
     }
@@ -200,11 +213,16 @@ export async function prepareRailSource(host: string, sha: string, pinRepo: stri
   }
 }
 
+/** Told to the other servers only: they have no canary ledger. Unread = not told, and then they delete nothing. */
+function provenVersions(read?: () => readonly string[]): string[] {
+  try { const good = read?.() ?? []; return good.length ? [`ELANOUS_PROVEN_VERSIONS=${good.slice(0, 200).join(',')}`] : []; } catch { return []; }
+}
+
 /** Device transport for the pinned install binding. SSH carries one argv at a time. */
 export function createRailInstallDevice(localHost: string, pinRepo: string | undefined, boundary?: {
   origin: () => Promise<string>;
   run: (host: string, argv: readonly [string, ...string[]], timeout?: number) => Promise<string>;
-}, transport: { readonly sshCommand?: string; readonly restMs?: number } = {}) {
+}, transport: { readonly sshCommand?: string; readonly restMs?: number; /** versions the fleet finished work on, newest first: a server keeps the newest it has */ readonly proven?: () => readonly string[] } = {}) {
   const checkout = RAIL_EDGE_CHECKOUT;
   let origin: Promise<string> | undefined;
   const readOrigin = async () => {
@@ -232,7 +250,8 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
           ?? (error as { signal?: string }).signal ?? 'unknown error';
         const over = /^RAIL_BOX over (.{1,60})$/mu.exec(String((error as { stderr?: unknown }).stderr ?? ''))?.[1];
         const printed = bin === 'env' ? String((error as { stdout?: unknown }).stdout ?? '') + String((error as { stderr?: unknown }).stderr ?? '') : '';
-        throw new RailStepError(`${bin === 'env' ? 'self-update' : bin} failed (${code})${printed.includes('PWA 빌드 실패') ? ' · the web screen did not build' : ''}${over ? ` · over the install limit: ${over}` : ''}`, code, host !== localHost, over);
+        const short = /not enough disk for a build: [^"\n]{1,160}/u.exec(printed)?.[0];
+        throw new RailStepError(`${bin === 'env' ? 'self-update' : bin} failed (${code})${printed.includes('PWA 빌드 실패') ? ' · the web screen did not build' : ''}${short ? ` · ${short}` : ''}${over ? ` · over the install limit: ${over}` : ''}`, code, host !== localHost, over);
       }
     };
     let patchPath: string | undefined;
@@ -253,7 +272,6 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
           throw new Error('rail dirty checkout preservation failed; save its changes and retry');
         }
       }
-      await run(['git', '-C', checkout, 'fetch', '--', url, 'main'], 180_000);
       // INSTALL-GETS-THE-COMMIT: a spot reads a copy of the source on its own disk. HQ sends commits there for checks, and that copy's `main` does
       // not move. On 12-23 five of twenty servers missed an install whose commit was in their copy. So the commit is asked for by name, and a
       // server whose copy does not have it yet asks again for a while. The other servers do not wait for it.
@@ -261,6 +279,9 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
         if (error instanceof RailStepError && (error.over || error.viaSsh && error.code === 255)) throw error; // the limit or the host
         return false;
       });
+      // INSTALL-FETCHES-ONLY-A-MISSING-COMMIT: the preparation has usually brought the commit. A fetch of `main` then brings nothing, but git
+      // still walks the whole history to check it: on 12-24 msb1 missed two installs in a row over that walk, with the commit in place.
+      if (!await has()) await run(['git', '-C', checkout, 'fetch', '--', url, 'main'], 180_000);
       const rests = Math.ceil(opsNumber('rail-install.yaml#source_wait_seconds') / 15);
       for (let i = 0; !await has(); i++) {
         await run(['git', '-C', checkout, 'fetch', '--', url, sha], 60_000).catch(() => '');
@@ -274,7 +295,7 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
       if (head !== sha) throw new Error(`checkout SHA mismatch: ${head}`);
       await run(['bun', 'install', '--cwd', checkout, '--frozen-lockfile'], 180_000);
       await run(['bun', 'install', '--cwd', `${checkout}/apps/pwa`, '--frozen-lockfile'], 180_000);
-      await run(['env', `ELANOUS_ACTOR=${env.ELANOUS_ACTOR ?? ''}`, `ELANOUS_WHY=${env.ELANOUS_WHY ?? ''}`,
+      await run(['env', `ELANOUS_ACTOR=${env.ELANOUS_ACTOR ?? ''}`, `ELANOUS_WHY=${env.ELANOUS_WHY ?? ''}`, ...(host === localHost ? [] : provenVersions(transport.proven)),
         'ELANOUS_INSTALL_INTERACTIVE=1', 'ELANOUS_INSTALL_ANSWER=y', 'ELANOUS_INSTALL_SETUP_EXEC=/usr/bin/true',
         // Run the pinned updater outside current. It survives a broken package and
         // enforces the health check even when the prior CLI predates this gate.
@@ -283,6 +304,8 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
       // Verify ancestry in the host's checkout; a concurrent self-update may have advanced it.
       let verified = installedSha === sha;
       if (!verified && installedSha && /^[a-f0-9]{40}$/iu.test(installedSha)) {
+        if (!await run(['git', '-C', checkout, 'cat-file', '-e', `${installedSha}^{commit}`]).then(() => true, () => false))
+          await run(['git', '-C', checkout, 'fetch', '--', url, installedSha], 60_000).catch(() => '');
         verified = await run(['git', '-C', checkout, 'merge-base', '--is-ancestor', sha, installedSha]).then(() => true, () => false);
       }
       // The updater installs with the web screen it already had when the new one does not build, and still ends rc 0.
@@ -292,7 +315,12 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const transport = error instanceof RailStepError && error.viaSsh && error.code === 255;
-      return { ok: false, installedSha: null, detail: message, ...(patchPath ? { patchPath } : {}), ...(transport ? { transportRc: 255 } : {}) };
+      // A fetch or a `bun install` on a full disk only says that it failed. The disk is asked, so that the rail's reason names it.
+      const need = opsNumber('rail-install.yaml#short_disk_min_free_gb');
+      const freeGb = transport || message.includes('not enough disk') ? NaN
+        : Number((await run(['df', '-Pk', '.']).catch(() => '')).trim().split('\n').at(-1)?.split(/\s+/u)[3] || NaN) / 1024 ** 2;
+      const detail = freeGb < need ? `${message} · not enough disk for a build: ${freeGb.toFixed(1)} GB free, ${need} GB needed. The version it runs is unchanged` : message;
+      return { ok: false, installedSha: null, detail, ...(patchPath ? { patchPath } : {}), ...(transport ? { transportRc: 255 } : {}) };
     }
   };
 }

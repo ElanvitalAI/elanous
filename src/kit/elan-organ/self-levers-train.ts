@@ -21,7 +21,7 @@ import type { LedgerRow, PrInfo } from '../../land-graph/land-graph.js';
 import type { RuntimePin } from '../lane-pins/index.js';
 import { SMART_MERGE_IDENTITY, type GitRun } from '../../git-fs/smart-run.js';
 import { fromRxLever, type SelfLever } from './self-breach-act.js';
-import { landRepairLaneLever, type LandRepairPorts } from './rx-levers-bodies.js';
+import { landRepairLaneLever, landRepairPlan, type LandRepairPorts } from './rx-levers-bodies.js';
 
 const HOUR_MS = 3_600_000; // not-policy: «the hour» = the breach's own window (lands_per_hour)
 const REPEAT_MIN = 2; // not-policy: «again» = the second time in the hour (one slot take / one budget park is the normal path)
@@ -193,6 +193,8 @@ export function trainSelfLevers(order: OrderPinPorts, repair: LandRepairPorts, a
     return m;
   } };
   const lane: SelfLever = {
+    holdEmptyWhileUnchanged: true,
+    inputKey: (now) => JSON.stringify(landRepairPlan({ churnClasses: ports.churnClasses, ledger: ports.ledger(), train: ports.train?.(), repairs: ports.repairRows(), excluded: ports.excluded(), wake: ports.wake() }, now.getTime())),
     snapshot: () => ({ repairWake: repair.wake() }),
     pull(ctx) {
       if (!ctx.refusalCode) return fromRxLever(landRepairLaneLever(ports, ctx.prIds)).pull(ctx);

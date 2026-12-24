@@ -3,8 +3,11 @@
 # v1 = person to person (대표 12-06 20:0x) — the relay runs on the sharer's own machine. No space, no members server.
 version: 1
 
-# Conservative input byte + output token hold, including interrupted turns.
-spot_brain: { roles: [hand, review, fleet-goal, impl, mission, rail-canary], turns_per_hour: 60, concurrent: 4, max_output: 8192, timeout_ms: 990000, max_bytes: 8388608 }
+# A turn holds an estimate (request bytes / bytes_per_token + max_output) and settles to the usage HQ reports. An interrupted turn keeps
+# the estimate. bytes_per_token 3 is below the ~4 of English and code, so the estimate errs high.
+# Hour caps come from HQ's relay audit 12-07..12-22 (22,869 spot turns): one capsule used 97 turns and 8.1M tokens at p99, and all spots
+# together 24.5M in the p99 hour. A turn's input was 82,626 tokens at p90, so the old cap (100,000, counted in bytes) refused it.
+spot_brain: { roles: [hand, review, fleet-goal, impl, mission, rail-canary], turns_per_hour: 100, tokens_per_hour_all: 24000000, bytes_per_token: 3, concurrent: 4, max_output: 8192, timeout_ms: 990000, max_bytes: 8388608 }
 
 # Local, ephemeral Special code rehearsal. Never inherits the public relay overlay.
 rehearsal:
@@ -129,6 +132,9 @@ jobs:
     meshy_task: image-to-3d
     description: One photo to one 3D model (Meshy · GLB).
     image: meshy-7.5 # Meshy ai_model (= latest)
+    meshy_pbr: true # bump, shine and metal pictures: off unless asked, and then a model looks flat beside Meshy's own page (12-24)
+    meshy_texture_resolution: 4k # the same 30 credits as 2k (docs.meshy.ai/en/api/pricing 12-24) · 8k costs 5 more
+    meshy_max_faces: 300000 # the most Meshy takes; at 100000 the edges of small holes were torn (12-24: 300000 with 4k pictures = 40 MB) · without it Meshy sent 5.6 million triangles, 175 MB (live 12-24): over files.max_mb, so a paid model was thrown away
     max_seconds: 600
     usd_per_run: 0.6
     max_image_bytes: 4194304 # one photo ≤ 4 MiB (decoded) — refused before Meshy is asked, so nothing is created or charged
@@ -270,7 +276,7 @@ spot:
   lease_s: 14400
   heartbeat_s: 30
   misses: 3
-  hourly: { brainTokens: 100000, bundleBytes: 1073741824, resultBytes: 1073741824 }
+  hourly: { brainTokens: 8000000, bundleBytes: 1073741824, resultBytes: 1073741824 }
   # https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/regions-certs.html (DSA)
   certificates:
     ap-northeast-2: |

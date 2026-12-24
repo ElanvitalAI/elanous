@@ -57,8 +57,8 @@ export function folderCommit(git: Git): string {
 }
 
 export const liveCheckRun = (env: Readonly<Record<string, string | undefined>>): CheckRun => (cwd, argv, ms, signal) => new Promise(done => {
-  let out = '';
-  const child = spawn(argv[0]!, argv.slice(1), { cwd, env: { ...env, ELANOUS_RUNTIME_ROOT: cwd }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  const here: Record<string, string | undefined> = { ...env, ELANOUS_RUNTIME_ROOT: cwd }; let out = '';
+  const child = spawn(argv[0]!, argv.slice(1), { cwd, env: here as NodeJS.ProcessEnv, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   const stop = () => { try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* it has ended */ } };
   const timer = setTimeout(stop, ms);
   signal.addEventListener('abort', stop, { once: true });

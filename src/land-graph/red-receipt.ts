@@ -39,6 +39,7 @@ export const SETUP_STEPS: ReadonlySet<string> = new Set(['fetch-main', 'fetch-he
 export const TRANSIENT_PREGATE_FAILURES: ReadonlySet<string> = new Set([
   'launcher-exit-before-dispatch',
   'SOURCE_MUTATED_DURING_GATE',
+  'LAND_BASE_NOT_MAIN_ANCESTOR', // the main of the server is older than the base of the pull request
 ]);
 
 export function isTransientPregateInfraFailure(failure: string | undefined): boolean {
@@ -223,7 +224,11 @@ export function tscUnmeasuredCause(text: string): string {
 
 /** RATCHET-UNMEASURED: land command output → «ratchet preflight unmeasured» (enqueue-ratchet-preflight rc 2 = host not allowed ·
  *  bundle copy · ssh · no result line → op-direct-land-v2 `STOP preflight rc=2`). Not a ratchet failure. */
-export const ratchetUnmeasured = (text: string): boolean => /STOP preflight rc=2\b/.test(text);
+export const ratchetSuiteTimeout = (text: string): boolean =>
+  /STOP preflight rc=[12]\b/u.test(text) &&
+  /(?:terminated by signal SIGTERM \(Polite quit request\)|\bexitCode=124\b|reason=wall-timeout-\d+s\b)/u.test(text) &&
+  !/^\s*(?:RATCHET_TEST\s+)?\(fail\)/mu.test(text);
+export const ratchetUnmeasured = (text: string): boolean => /STOP preflight rc=2\b/.test(text) || ratchetSuiteTimeout(text);
 /** The `RATCHET_PREFLIGHT result=unmeasured …` detail of a land output ('' = none) — the card names why it did not run. */
 export function ratchetUnmeasuredReason(text: string): string {
   const line = text.split('\n').filter(l => /^RATCHET_PREFLIGHT result=unmeasured\b/.test(l.trim())).pop();

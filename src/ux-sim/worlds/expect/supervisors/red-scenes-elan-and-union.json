@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RED-SCENES-ELAN-AND-UNION": {
+      "expect": "green",
+      "greenSince": "RED-SCENES-ELAN-AND-UNION",
+      "reason": "Nine real-path organ, union and coordinator scenes pass with measured member bodies and green expectation rows."
+    }
+  }
+}

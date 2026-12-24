@@ -5,11 +5,15 @@ import { LeaseLockError, withLeaseLock } from '../../../res-graphs/burst.js';
 import { emptyFakeVmState, fakeVmCloud } from '../../../res-graphs/vm-lease-fake.js';
 import { extendVmLease, loadVmLeases, loadVmPolicy, requestVm, requestVmStop, tickVmLeases } from '../../../res-graphs/vm-lease.js';
 import type { SimWorldScenario } from '../types.js';
+import { exerciseVmLeaseContention } from './vm-lease-contention.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'VM-LEASE-EXTEND-SAME-LOCK',
   title: 'VM lease extension and stop share a lock',
   async run(ctx) {
+    await exerciseVmLeaseContention(join(ctx.universeRoot, 'contention-extend-first'), 'extend');
+    await exerciseVmLeaseContention(join(ctx.universeRoot, 'contention-stop-first'), 'stop');
+    ctx.recorder.event('vm-lease-process-contention', { orders: ['extend-stop', 'stop-extend'], result: 'rejected' });
     const root = join(ctx.universeRoot, 'vm');
     const policy = loadVmPolicy();
     const cloud = fakeVmCloud(emptyFakeVmState());

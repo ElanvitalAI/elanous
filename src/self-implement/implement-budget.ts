@@ -57,6 +57,9 @@ export function implementAbortClass(detail: string, source: 'terminal' | 'transc
   return 'other';
 }
 
+const RELAY_AWAY = /\bbrain relay (?:draining|unreachable|relay-down|session-lost|stream-broken)\b/;
+const RELAY_AWAY_TAIL = 4_000;   // not-policy: the last screenful, where the failure that ended the body is
+
 /** Read the complete child transcript before its human summary is truncated. */
 export function childAbortReason(detail: string, facts: { timedOut: boolean; changed: boolean; toolCalls?: number; reached?: boolean; bootReason?: string }) {
   if (facts.timedOut) return 'wallclock';
@@ -64,6 +67,9 @@ export function childAbortReason(detail: string, facts: { timedOut: boolean; cha
   // establish a deadline, a failed test, or a failed push. Only the driver's
   // timeout fact above establishes a wallclock at this boundary.
   const reason = implementAbortClass(detail, 'transcript');
+  // GIVEN-BRAIN-NEVER-PAYS: HQ's relay stayed away and this body had no other brain. Said by the end of the transcript, with nothing changed:
+  // the goal was not tried, so it is placed again and no attempt is counted.
+  if (!facts.changed && RELAY_AWAY.test(detail.slice(-RELAY_AWAY_TAIL))) return 'brain-relay-away';
   if (reason !== 'other' && reason !== 'no-diff') return reason;
   if (facts.changed) return reason;
   // Not one tool call and no end of its own: the brain never answered, which is not «nothing to change».

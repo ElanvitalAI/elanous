@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-RECEIPT-ROOM-FROM-THE-AGENT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The agent asks for landed receipts even when run requests fill the tick"
+    }
+  }
+}

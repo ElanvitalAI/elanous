@@ -1,0 +1,15 @@
+schema: 1
+world: land
+scenarios:
+  - id: ONLY-WHAT-CAN-BOARD-NO-PLACE
+    module: src/ux-sim/sim-world/land/only-what-can-board.ts
+  - id: ONLY-WHAT-CAN-BOARD-NEWER-IS-READ
+    module: src/ux-sim/sim-world/land/only-what-can-board.ts
+  - id: ONLY-WHAT-CAN-BOARD-ITS-OWN-PLACE
+    module: src/ux-sim/sim-world/land/only-what-can-board.ts
+  - id: ONLY-WHAT-CAN-BOARD-CHECK-RUNS
+    module: src/ux-sim/sim-world/land/only-what-can-board.ts
+  - id: ONLY-WHAT-CAN-BOARD-ENDED-LEAVE
+    module: src/ux-sim/sim-world/land/only-what-can-board.ts
+  - id: ONLY-WHAT-CAN-BOARD-READING-FAILED
+    module: src/ux-sim/sim-world/land/only-what-can-board.ts

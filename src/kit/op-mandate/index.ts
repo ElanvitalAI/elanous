@@ -235,7 +235,7 @@ export interface Deviation extends Partial<Flap> { readonly symptom: string; rea
 export interface CeoTickRow {
   /** OP owns these undelivered orders until a matching act is available. Stored with the tick in one append. */
   reviveRows?: import('./revival.js').ReviveRow[];
-  pendingOrders?: { owner: string; body: string; reason: 'no-act-door'; rc: number; cause?: string; carded?: true }[];
+  pendingOrders?: { owner: string; body: string; reason: 'no-act-door' | 'send-failed'; rc: number; cause?: string; carded?: true }[];
   /** Where each order of this tick went: the owner who can act, or the cell that builds the missing act. */
   routed?: import('../../msg/order-routes.js').Routed[];
   /** Orders this tick made but could not post before its deadline. The next tick posts them before it reads any fact. */
@@ -497,7 +497,9 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
   const reviving = new Set(heal?.revive?.map(r => r.address));
   const also = dev.slice(1).filter(d => !(heal?.revive && d.symptom === 'elans-down') && !(d.symptom === 'guardian-diagnosis-missing' && reviving.has('GUARDIAN'))).map((d): Heal => {
     const h = healOf(d, 0, false);
-    return !h.orders && !h.held && h.door !== 'order-update' && sentLately(d.key, h.owner) ? { ...h, held: 'cooldown' } : h;
+    const lastSent = h.door === 'order-update' ? [...i.prev].reverse().find(r => [r.heal, ...(r.also ?? [])].some(p => p?.key === d.key && p.owner === h.owner && !p.held && !p.failed)) : undefined;
+    const changed = h.door === 'order-update' && lastSent?.deviations.find(p => p.key === d.key)?.detail !== d.detail;
+    return !h.orders && !h.held && !changed && sentLately(d.key, h.owner) ? { ...h, held: 'cooldown' } : h;
   }).filter(h => h.door !== 'missing-organ-cell'); // a missing organ is one cell for the top deviation, not a row for each
   return {
     at, accountable: m.accountable,

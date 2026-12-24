@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-C9A0AE43A369D4B5DDB6-1898-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-RECOVERY-C9A0AE43A369D4B5DDB6-1898",
+      "reason": "A repair push after merging a newer main measures changed and allowed files from the merged main rather than counting landed main files as outside target."
+    }
+  }
+}

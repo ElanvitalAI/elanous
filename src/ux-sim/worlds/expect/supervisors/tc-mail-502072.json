@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-502072": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-502072",
+      "reason": "The requested proof test exists and passes, its scenario is registered, and the pinned synthetic request and E4 reopening paths are exercised. Live board registration is not established."
+    }
+  }
+}

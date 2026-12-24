@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/CLASS-CODE-DESIGN": {
+      "expect": "green",
+      "reason": "On a PC whose only AI is a class code one line draws a board, words change the title colour, undo brings it back and a refused relay reads as no AI.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

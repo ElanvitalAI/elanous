@@ -42,6 +42,8 @@ export interface DaemonPromptBody {
   /** DESKTOP-PROJECT-CHAT-BIND — project named by the desktop chat (`/app/chat?project=<id>`). Untrusted: the
    *  prompt handlers keep it only when it names an existing project and the session has none of its own. */
   projectId?: string;
+  /** CHAT-DRAWS-ON-THE-SECOND-ROAD — this page draws a table and a page of an answer (src/acp/chat-shows.ts); only `true` counts. */
+  chatWidgets?: boolean;
 }
 
 export interface DaemonPromptRequest {
@@ -119,7 +121,9 @@ export function parseDaemonPromptBody(
       source: body.source ?? null,
       effectiveSystemPrompt: composeDaemonSystemPrompt(
         systemPrompt,
-        body.source ? writeInputSourceMeta(body.source) : undefined,
+        body.source || body.chatWidgets === true
+          ? { ...(body.source ? writeInputSourceMeta(body.source) : {}), ...(body.chatWidgets === true ? { elanous: { chatWidgets: true } } : {}) }
+          : undefined,
       ),
       tools: body.tools ?? null,
       ...(typeof body.personaId === 'string' && body.personaId.trim() ? { personaId: body.personaId } : {}),

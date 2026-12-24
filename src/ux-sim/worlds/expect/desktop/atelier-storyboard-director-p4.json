@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-STORYBOARD-DIRECTOR-P4": {
+      "expect": "green",
+      "reason": "Measures storyboard director GLM refusal, existing image path, retry, signed-out guidance and cancellation; E1.12 is a separately recorded product gap.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

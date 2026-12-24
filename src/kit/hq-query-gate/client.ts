@@ -15,13 +15,15 @@ function request(args: readonly string[], env: NodeJS.ProcessEnv, timeout?: numb
   const url = new URL(HQ_QUERY_PATH, env.ELANOUS_HQ_GATE_URL || `http://127.0.0.1:${DEFAULT_NEXUS_HTTP_PORT}`);
   url.search = new URLSearchParams({ seat, host, state: env.ELANOUS_STATE_DIR }).toString();
   for (const arg of args) url.searchParams.append('a', arg);
-  return { url: url.href, ms: Math.min(timeout || Infinity, policy.queryTimeoutMs) };
+  const deadline = Number(env.ELANOUS_HQ_DEADLINE_MS);
+  const remaining = Number.isFinite(deadline) && deadline > 0 ? Math.max(1, deadline - Date.now()) : Infinity;
+  return { url: url.href, ms: Math.min(timeout || Infinity, policy.queryTimeoutMs, remaining), deadline: Number.isFinite(remaining) ? deadline : undefined };
 }
 
 export async function queryHub(req: ReturnType<typeof request>): Promise<Hit | undefined> {
   if (!req) return;
   try {
-    const r = await fetch(req.url, { redirect: 'error', signal: AbortSignal.timeout(req.ms) });
+    const r = await fetch(req.url, { redirect: 'error', signal: AbortSignal.timeout(req.ms), ...(req.deadline ? { headers: { 'x-eln-deadline-ms': String(req.deadline) } } : {}) });
     const code = r.headers.get('x-eln-exit');
     if (r.status === 200 && code && /^\d+$/.test(code))
       return { status: Number(code), stdout: await r.text(), stderr: Buffer.from(r.headers.get('x-eln-stderr-b64') ?? '', 'base64').toString() };

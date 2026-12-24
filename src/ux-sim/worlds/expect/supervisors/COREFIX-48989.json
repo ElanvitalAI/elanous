@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48989": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A stalled disk growth no longer blocks the fixed VM replacement."
+    }
+  }
+}

@@ -10,7 +10,9 @@ import { declaredPythonVersion, elanousVenvDir, managedPythonRoot, parseRequirem
 export type WindowsPythonRun = (cmd: string, args: string[], env: NodeJS.ProcessEnv) => { code: number; stdout: string } | null;
 type Host = { home: string; env: NodeJS.ProcessEnv; exists: (path: string) => boolean; run?: WindowsPythonRun; removeVenv?: typeof rmSync;
   /** Removes a `.venv-staging-*` (or a replaced `.venv-backup-*`) folder — injectable so a locked folder can be simulated. */
-  removeStaging?: typeof rmSync };
+  removeStaging?: typeof rmSync;
+  /** Moves a finished environment folder into place — injectable so a folder that is held for a moment can be simulated. */
+  moveDir?: typeof renameSync };
 
 const messages = {
   en: {
@@ -19,6 +21,7 @@ const messages = {
     restored: 'Restored the previous environment',
     recover: 'Close Python, move any new venv aside, then rename this sibling folder to venv',
     stagingLeft: (names: string) => `could not remove this run's ${names} (a scanner or indexer may hold it) — delete it by hand later`,
+    held: (dir: string, code: string) => `could not move ${dir} into place (${code}); another program may be holding it — wait a moment and retry`,
     backupLeft: (name: string) => `could not remove the replaced environment ${name} — delete it by hand when Python is closed`,
     downloadLeft: (name: string) => `could not remove the download folder ${name} — delete it by hand`,
     conflict: 'Move or remove the existing venv, then retry', missing: 'missing or unavailable', needs: 'managed venv required', packages: 'install required packages', clean: 'ready', retry: 'Check your connection and retry', pin: 'Restore .python-version' },
@@ -28,6 +31,7 @@ const messages = {
     restored: '기존 환경을 복원했습니다',
     recover: 'Python을 종료하고 새 venv가 있으면 옮긴 뒤 같은 폴더의 다음 백업 이름을 venv로 변경하세요',
     stagingLeft: (names: string) => `이번 실행의 ${names} 를 지우지 못함(백신·인덱서가 잡고 있을 수 있음) — 나중에 직접 지우세요`,
+    held: (dir: string, code: string) => `${dir} 를 제자리로 옮기지 못함 (${code}) · 다른 프로그램이 잡고 있을 수 있음 — 잠시 뒤 다시 실행`,
     backupLeft: (name: string) => `교체된 이전 환경 ${name} 를 지우지 못함 — Python 을 닫은 뒤 직접 지우세요`,
     downloadLeft: (name: string) => `다운로드 폴더 ${name} 를 지우지 못함 — 직접 지우세요`,
     conflict: '기존 venv를 옮기거나 지운 뒤 다시 실행', missing: '없거나 실행할 수 없음', needs: '관리형 venv 필요', packages: '필수 패키지 설치 필요', clean: '깨끗함', retry: '네트워크 확인 후 다시 실행', pin: '.python-version 복원 필요' },
@@ -67,6 +71,9 @@ function freezePackageName(line: string): { kind: 'pkg'; name: string } | { kind
 const STAGING_PREFIX = '.venv-staging-';
 // Windows Defender / the search indexer hold a fresh folder for a moment (EPERM · EBUSY): a few short retries, then give up and
 // name it in the warning. Node retries only EBUSY/EMFILE/ENFILE/ENOTEMPTY/EPERM; total wait ≤ (1+2+3)·100 ms.
+// Windows on ARM keeps python.exe held for a moment after it ran (x64 emulation), so moving the folder right after the check is
+// refused: measured 24-57 ms after one run (3 of 5 tries, arm64 12-24, public 0.4.26), and the check runs it twice. x64: 0 of 5.
+const MOVE_WAIT = { totalMs: 10_000, everyMs: 50 } as const; // 출처: 12-24 arm64 실기 — `doctor --fix` failed every time at this move
 const CLEANUP_RETRY = { maxRetries: 3, retryDelay: 100 } as const; // 출처: #47716 arm64 실기 12-18 — staging rmSync EPERM 2회 재현
 function policy(read = (file: string) => readFileSync(file, 'utf8')): { uv: Asset; install_timeout_ms: number; venv_freeze: FreezePolicy } {
   return parse(read(join(REPO_ROOT, 'graphs/policies/desktop-win-native-fallback.yaml'))).desktop_win_native_fallback;
@@ -226,6 +233,18 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
   }
 
   const removeStaging = host.removeStaging ?? rmSync;
+  /** Move a folder, waiting for a short hold to end. The last refusal is thrown as it is. */
+  function moveDir(from: string, to: string) {
+    const until = performance.now() + MOVE_WAIT.totalMs;
+    for (;;) {
+      try { (host.moveDir ?? renameSync)(from, to); return; }
+      catch (e) {
+        if (!/^(EPERM|EACCES|EBUSY)$/.test((e as NodeJS.ErrnoException)?.code ?? '') || performance.now() >= until) throw e;
+        // Windows on ARM still holds the python.exe that just ran (24-57 ms measured); look again after a moment.
+        Bun.sleepSync(MOVE_WAIT.everyMs);
+      }
+    }
+  }
   /** Remove one leftover folder; a lock is a warning (its full path and cause), never an exception. */
   function cleanup(dir: string): string | undefined {
     try { removeStaging(dir, { recursive: true, force: true, ...CLEANUP_RETRY }); return undefined; }
@@ -338,15 +357,16 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
       // The old venv's packages are the person's to reinstall; record them before the folder goes away.
       const frozen = replace ? freezeVenvBeforeReplace({ venv, python, env, run, readPolicy, requirements }).line : undefined;
       const note = (state: State): State => frozen ? { ...state, value: `${state.value} · ${frozen}` } : state;
-      if (replace) renameSync(venv, backup);
+      if (replace) moveDir(venv, backup);
       let published = false;
       let result: State;
       try {
-        renameSync(stage, venv);
+        moveDir(stage, venv);
         published = true;
         result = install();
-      } catch {
-        result = { ok: false, value: step };
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException)?.code ?? 'error';
+        result = { ok: false, value: published ? step : `${step} · ${msg.held(stage, code)}` };
       }
       if (result.ok) {
         // The replaced environment is not swept later (a backup may be the person's way back) — say so instead of throwing.
@@ -356,7 +376,7 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
       try {
         if (published && !replace) writeFileSync(marker(venv), incomplete);
         if (published) (host.removeVenv ?? rmSync)(venv, { recursive: true, force: true });
-        if (replace) renameSync(backup, venv);
+        if (replace) moveDir(backup, venv);
       } catch {
         if (!replace) {
           // Recursive removal may have deleted the marker before hitting a locked file.

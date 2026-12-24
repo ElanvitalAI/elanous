@@ -5,7 +5,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { desktopReleasePolicy } from '../../../../scripts/release-loop/desktop-build-node.js';
+import { desktopReleaseManifest, desktopReleasePolicy } from '../../../../scripts/release-loop/desktop-build-node.js';
+import { readGraphContext } from '../../../../scripts/release-loop/node-verdict.js';
 import { simWorldScenarios as desktopGraph } from '../desktop/release-desktop-assets-in-graph.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -14,7 +15,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Mac desktop build prepares Windows native dependencies and preserves both installer paths',
   async run(ctx) {
     const positive = await desktopGraph[0]!.run(ctx);
-    if (!positive.ok) return positive;
+    const failures: string[] = [];
+    let contextPath = '';
+    let expectedCommit = '';
+    let missingStatus: number | null = null;
+    let missingEvents = '';
+    let missingSummary = '';
+    let missingOutcome = '';
+    let missingVerdict = '';
     try {
       const policy = desktopReleasePolicy();
       const root = join(ctx.universeRoot, 'artifact-write-failure');
@@ -31,6 +39,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         version, tag: `v${version}`, sourceCommit: commit, distDir: dist, publicRepo: 'example/elanous',
       }));
       const context = join(root, 'context.json');
+      contextPath = context;
+      expectedCommit = commit;
       const graph = parse(readFileSync(new URL('../../../../graphs/release/release-loop.yaml', import.meta.url), 'utf8')) as {
         graph_id: string; nodes: Array<{ node_id: string; recipe?: string }>;
       };
@@ -50,6 +60,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         ELANOUS_GRAPH_CONTEXT: context, ELANOUS_STATE_DIR: join(root, 'state'), ELANOUS_STATE_DIR_SOURCE: 'explicit',
         ELANOUS_CONFIG_DIR: root, NODE_ENV: 'test',
       } });
+      const missingTrace = join(root, 'missing-sharp-trace');
+      const missing = spawnSync(process.execPath, [cli], { encoding: 'utf8', timeout: 60_000, env: {
+        ...process.env, PATH: `${bin}:${process.env.PATH}`, SCENE_EXTERNAL_TRACE: missingTrace,
+        SCENE_KEEP_WIN_SHARP_MISSING: '1', ELANOUS_GRAPH_CONTEXT: context,
+        ELANOUS_STATE_DIR: join(root, 'missing-state'), ELANOUS_STATE_DIR_SOURCE: 'explicit',
+        ELANOUS_CONFIG_DIR: root, NODE_ENV: 'test',
+      } });
+      missingEvents = existsSync(missingTrace) ? readFileSync(missingTrace, 'utf8') : '';
+      missingStatus = missing.status;
+      try {
+        const result = JSON.parse(missing.stdout.trim().split('\n').at(-1)!);
+        missingSummary = result.summary ?? '';
+        missingOutcome = result.outcome ?? '';
+        missingVerdict = result.verdict ?? '';
+      } catch { missingSummary = missing.stdout + missing.stderr; }
       assert.ok(existsSync(trace), `external build was not reached: ${result.stdout} ${result.stderr}`);
       const events = readFileSync(trace, 'utf8');
       assert.match(events, /before-install win-sharp=false/, 'Mac starts without the Windows sharp package');
@@ -59,9 +84,30 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(output.outcome, 'error');
       assert.equal(output.verdict, 'fail');
       assert.match(output.summary, /EISDIR/, 'CLI log must surface the actual write failure');
-      return { ok: true };
+      assert.ok(missingEvents.includes('mac-artifact-write win-sharp=false'),
+        `E1 expected missing win32 sharp at artifact write, observed ${JSON.stringify(missingEvents)}`);
+      assert.equal(missing.status, 2, `E1 expected exit 2 for artifact write failure, observed ${missing.status}`);
+      const missingOutput = JSON.parse(missing.stdout.trim().split('\n').at(-1)!);
+      assert.equal(missingOutput.outcome, 'error', `E1 expected outcome error, observed ${missingOutput.outcome}`);
+      assert.equal(missingOutput.verdict, 'fail', `E1 expected verdict fail, observed ${missingOutput.verdict}`);
+      assert.ok(/EISDIR/.test(missingOutput.summary), `E1 expected EISDIR in log, observed ${missingOutput.summary}`);
     } catch (error) {
-      return { ok: false, diff: String(error) };
+      failures.push(`existing checks: expected success, observed ${String(error).replace(/[\r\n\u2028\u2029]+/g, ' ')}`);
     }
+    const cases = [
+      { part: 'E1.1', event: () => ({ missingEvents, missingSummary }), expect: (v: { missingEvents: string; missingSummary: string }) => v.missingEvents.includes('mac-artifact-write win-sharp=false') && /EISDIR/.test(v.missingSummary), expected: 'missing win32 sharp at artifact write and EISDIR in the log' },
+      { part: 'E1.2', event: () => ({ missingEvents, missingStatus, missingOutcome, missingVerdict }), expect: (v: { missingEvents: string; missingStatus: number | null; missingOutcome: string; missingVerdict: string }) => v.missingEvents.includes('mac-artifact-write win-sharp=false') && v.missingStatus === 2 && v.missingOutcome === 'error' && v.missingVerdict === 'fail', expected: 'missing win32 sharp at artifact write, exit 2, outcome error and verdict fail' },
+      { part: 'F1', event: () => desktopReleaseManifest(readGraphContext({ NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: contextPath, ELANOUS_CONFIG_DIR: ctx.universeRoot }), desktopReleasePolicy()).sourceCommit, expect: (v: string) => v === expectedCommit, expected: `manifest sourceCommit ${expectedCommit} for a cut-branch-only context` },
+    ];
+    for (const row of cases) {
+      try {
+        const observed = row.event();
+        if (!(row.expect as (value: any) => boolean)(observed)) failures.push(`${row.part}: expected ${row.expected}, observed ${JSON.stringify(observed)}`);
+      } catch (error) {
+        failures.push(`${row.part}: expected ${row.expected}, observed ${String(error).replace(/[\r\n\u2028\u2029]+/g, ' ')}`);
+      }
+    }
+    if (!positive.ok) failures.push(`existing desktop graph: expected success, observed ${positive.diff.replace(/[\r\n\u2028\u2029]+/g, ' ')}`);
+    return failures.length ? { ok: false, diff: failures.join('\u2028') } : { ok: true };
   },
 }];

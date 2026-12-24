@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M5-SUBAGENT-REMOTE-TAB": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Partial coverage: remote placement and lifecycle are separately driven; tick cases use simulated processes and do not prove a real capsule or remote end-to-end recovery."
+    }
+  }
+}

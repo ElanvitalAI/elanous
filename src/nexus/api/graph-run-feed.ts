@@ -22,7 +22,7 @@
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { graphRunEventLedgerPath, readGraphRunEvents } from '../../graph-runner/graph-run-event-ledger.js';
 import type { GraphEvent } from '../../graph-runner/graph-events.js';
-import { listGraphRuns, readGraphRun, type GraphRunState } from '../../graph-runner/runner.js';
+import { findGraphRuns, readGraphRun, type GraphRunState } from '../../graph-runner/runner.js';
 import { lastJsonObject } from '../../graph-runner/runner-primitives.js';
 import type { RunStep } from '../../self-implement/run-step-types.js';
 import { debug } from '../../debug/log.js';
@@ -45,8 +45,10 @@ export interface GraphRunFeedLedger {
   readonly startedAt: string | null;
   readonly steps: RunStep[];
   readonly maps: Record<string, { done: number; total: number }>;
+  readonly roads: Record<string, { road: 'api' | 'browser' | 'screen'; reason: string }>;
   readonly organRefs: Record<string, { organ: string; gen: number }>;
   readonly eventsUnreadable: boolean;
+  readonly graphWarnings?: GraphRunState['graphWarnings'];
 }
 
 export interface GraphRunFeedDeps {
@@ -136,10 +138,15 @@ export function graphRunFeedLedger(state: GraphRunState, events: readonly GraphE
   steps.sort((a, b) => a.seq - b.seq || order.get(a)! - order.get(b)!);
 
   const maps: Record<string, { done: number; total: number }> = {};
+  const roads: GraphRunFeedLedger['roads'] = {};
   const organRefs: Record<string, { organ: string; gen: number }> = {};
   for (const rec of state.nodes) {
     const out = outputOf(rec);
     const ev = out?.evidence && typeof out.evidence === 'object' ? out.evidence as Record<string, unknown> : null;
+    delete roads[rec.nodeId];
+    const road = ev?.road && typeof ev.road === 'object' ? ev.road as Record<string, unknown> : null;
+    if (road && (road.road === 'api' || road.road === 'browser' || road.road === 'screen') && typeof road.reason === 'string')
+      roads[rec.nodeId] = { road: road.road, reason: road.reason };
     if (ev && typeof ev.totalItems === 'number' && typeof ev.doneCount === 'number') maps[rec.nodeId] = { done: ev.doneCount, total: ev.totalItems };
     if (ev && typeof ev.organ === 'string' && typeof ev.generation === 'number') organRefs[rec.nodeId] = { organ: ev.organ, gen: ev.generation };
   }
@@ -149,7 +156,8 @@ export function graphRunFeedLedger(state: GraphRunState, events: readonly GraphE
   }
   return {
     runId: state.runId, graphId: state.graphId, graphVersion: state.graphExtensionLedger?.graphHash ?? null, status: state.status,
-    startedAt: state.startedAt ?? null, steps, maps, organRefs, eventsUnreadable,
+    startedAt: state.startedAt ?? null, steps, maps, roads, organRefs, eventsUnreadable,
+    ...(state.graphWarnings?.length ? { graphWarnings: state.graphWarnings } : {}),
   };
 }
 
@@ -161,7 +169,7 @@ export function handleGraphRunFeed(method: string, pathname: string, deps: Graph
   if (method !== 'GET') return jsonResponse({ error: 'method-not-allowed' }, 405);
   const root = deps.root ?? effectiveInstanceRoot();
   if (list) {
-    const { runs, unreadable } = listGraphRuns(root);
+    const { runs, unreadable } = findGraphRuns({ graphId: list[1]! }, root);
     const asked = Number(new URLSearchParams(search).get('limit'));
     const out = graphRunFeedList(runs, list[1]!, deps.limit ?? (Number.isSafeInteger(asked) && asked > 0 ? asked : undefined));
     debug.log('nexus.run-feed', 'list', { graphId: list[1], runs: out.length, unreadable });

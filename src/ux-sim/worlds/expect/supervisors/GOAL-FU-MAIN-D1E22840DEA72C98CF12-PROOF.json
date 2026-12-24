@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-D1E22840DEA72C98CF12-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-D1E22840DEA72C98CF12",
+      "reason": "The named regression runs and passes; removing a repair is not measured because no repair was made."
+    }
+  }
+}

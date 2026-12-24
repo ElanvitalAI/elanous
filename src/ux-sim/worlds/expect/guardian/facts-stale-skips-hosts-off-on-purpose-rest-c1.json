@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/FACTS-STALE-SKIPS-HOSTS-OFF-ON-PURPOSE-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-24 FACTS-STALE-SKIPS-HOSTS-OFF-ON-PURPOSE-REST-C1",
+      "reason": "Standby hosts are excluded from stale alerts and probes while running stale hosts still alert; sanitize exclusion remains."
+    }
+  }
+}

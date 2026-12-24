@@ -22,8 +22,9 @@ export function readBatchScript(work: string, batchId: string): string {
 if [ -f batch.rc ]; then
   printf 'FLEET_BATCH_EXIT %s\n' "$(cat batch.rc)"
   if [ -s batch.out ]; then cat batch.out; else tail -n 1 batch.err 2>/dev/null | tail -c 400; fi
+  if [ -s batch.out ]; then case "$(tail -n 1 batch.err 2>/dev/null)" in ELN_BODY_RESOURCE_LIMIT_OR_SIGKILL:*) tail -n 1 batch.err;; esac; fi
 elif [ -f batch.pid ]; then
-  kill -0 "$(cat batch.pid)" 2>/dev/null || { echo '${DIED}'; tail -c 400 batch.err 2>/dev/null || true; }
+  kill -0 "$(cat batch.pid)" 2>/dev/null || { echo '${DIED}'; tail -c 400 batch.err 2>/dev/null; [ -f batch.err ] && printf '\\nlast word %s\\n' "$(date -u -r batch.err +%Y-%m-%dT%H:%M:%SZ)"; true; }
 elif [ -s batch.out ]; then cat batch.out
 elif ! pgrep -f '[f]leet batch --goals-file .*/${batchId}/goals.json' >/dev/null 2>&1; then
   echo '${DIED} prelaunch'

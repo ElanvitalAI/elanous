@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-50805-PROOF": {
+      "expect": "green",
+      "reason": "The live no-brain PR door refuses and legacy empty worktrees are not working.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

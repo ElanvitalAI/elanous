@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-STORYBOARD-DIRECTOR-P2": {
+      "expect": "green",
+      "reason": "Director validates, retries, calculates costs, enforces time and refuses unknown providers.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

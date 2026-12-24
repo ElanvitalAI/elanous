@@ -118,21 +118,21 @@ export function rehomeDesk(store: DeskStore, kinds: JobKinds, perTickMax: number
       // RECEIPT-SOURCE-REGATE (12-06 · land refusal #1 «Receipt source could not be verified» 110/h): a receipt the security check
       // refuses gets its own ONE re-gate per head (identity `<pr>:<head>:security` · desk token regate=security) — even when the
       // stranded re-gate of the same head already ran (its pre-#42911 receipt carries no source digest and was refused forever).
-      const id = o?.security ? `${pr}:${head}:security` : `${pr}:${head}`;
+      const id = o?.ratchet ? `${pr}:${head}:ratchet-missing` : o?.security ? `${pr}:${head}:security` : `${pr}:${head}`;
       const marks = store.collected(REHOME_IDENTITY_BY);
       const live = store.read(launchKey(kind, { pr: String(pr), head }));
       // Legacy desk cancellations carry no actor. The job's by field identifies its submitter.
       const skip = live && cancelSkip(live);
       if (live && skip) return { key: live.key, reused: true, terminal: true, status: live.status, skip };
       // The security re-gate already ran (done · or failed): spent for EVERY path (security or stranded) — never a desk retry of it.
-      if (live && TERMINAL.has(live.status) && live.params.regate === REHOME_SECURITY_TOKEN) return { key: live.key, reused: true, terminal: true, status: live.status };
-      if ((!live || o?.security) && marks[id] !== undefined) return { key: `identity:${id}`, reused: true, terminal: true, status: 'identity-spent' };
+      if (!o?.ratchet && live && TERMINAL.has(live.status) && live.params.regate === REHOME_SECURITY_TOKEN) return { key: live.key, reused: true, terminal: true, status: live.status };
+      if ((!live || o?.security || o?.ratchet) && marks[id] !== undefined) return { key: `identity:${id}`, reused: true, terminal: true, status: 'identity-spent' };
       // A head whose security re-gate already ran is re-gated by nothing else either (after the desk gc dropped that job too).
-      if (!o?.security && !live && marks[`${pr}:${head}:security`] !== undefined) return { key: `identity:${pr}:${head}:security`, reused: true, terminal: true, status: 'identity-spent' };
+      if (!o?.security && !o?.ratchet && !live && marks[`${pr}:${head}:security`] !== undefined) return { key: `identity:${pr}:${head}:security`, reused: true, terminal: true, status: 'identity-spent' };
       // The token is also a retry trigger for a terminal desk job. Keep
       // the previous retry behavior when supplying a head with a job record.
       const noJob = o?.supply && (!live || live.params.regate === REHOME_NO_JOB_TOKEN);
-      const regate = o?.security ? REHOME_SECURITY_TOKEN : noJob ? REHOME_NO_JOB_TOKEN : REHOME_HOSTGONE_TOKEN;
+      const regate = o?.ratchet ? 'ratchet-missing' : o?.security ? REHOME_SECURITY_TOKEN : noJob ? REHOME_NO_JOB_TOKEN : REHOME_HOSTGONE_TOKEN;
       const params: Record<string, string> = { pr: String(pr), head, why: why.slice(0, 400), regate };
       if (o?.train) params.train = 'regate';
       const r = submit(store, kinds, { kind: REHOME_KIND, by: REHOME_BY, params }, nowMs(), cancelSkip);

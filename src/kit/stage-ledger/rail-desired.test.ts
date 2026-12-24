@@ -383,6 +383,54 @@ describe('RAIL-INSTALL-FAIL-NO-REASON · one dying remote host is isolated · th
     expect(majority.line).toContain('3/3 remote hosts failed');
   });
 
+  test('restarts HQ after its verification without waiting for a slow remote', async () => {
+    const stateRoot = makeTempDir('rail-fast-hq-');
+    const railDir = join(stateRoot, 'rail');
+    const remote = Promise.withResolvers<void>();
+    const restarted = Promise.withResolvers<string>();
+    try {
+      expect(pinDesiredSha({ railDir, sha: SHA_1, by: 'OP' }).ok).toBe(true);
+      const run = railLedgerRun([], {
+        stateRoot, host: 'hq', env: { ELANOUS_ACTOR: 'graph:rail', ELANOUS_WHY: 'rail:fast-hq' },
+        out: () => {}, err: () => {}, railAllowed: () => true, readWorldFacts: () => facts,
+        installHost: async call => {
+          if (call.host === 'worker-a') await remote.promise;
+          return { ok: true, installedSha: call.sha };
+        },
+        restartHQ: async (_root, sha) => { restarted.resolve(sha); },
+        spawn() { throw new Error('unexpected shell wrapper'); },
+      }, { worldHosts: true, railDir, pin: SHA_2, rollbackOnFail: true });
+      const observed = await Promise.race([restarted.promise, Bun.sleep(1000).then(() => 'timeout')]);
+      remote.resolve();
+      await run;
+      expect(observed).toBe(SHA_2);
+    } finally { remote.resolve(); rmSync(stateRoot, { recursive: true, force: true }); }
+  });
+
+  test('restarts HQ at its verified newer install without waiting for a slow remote', async () => {
+    const stateRoot = makeTempDir('rail-fast-newer-hq-');
+    const railDir = join(stateRoot, 'rail');
+    const remote = Promise.withResolvers<void>();
+    const restarted = Promise.withResolvers<string>();
+    try {
+      expect(pinDesiredSha({ railDir, sha: SHA_1, by: 'OP' }).ok).toBe(true);
+      const run = railLedgerRun([], {
+        stateRoot, host: 'hq', env: { ELANOUS_ACTOR: 'graph:rail', ELANOUS_WHY: 'rail:fast-hq' },
+        out: () => {}, err: () => {}, railAllowed: () => true, readWorldFacts: () => facts,
+        installHost: async call => {
+          if (call.host === 'worker-a') await remote.promise;
+          return { ok: true, installedSha: call.host === 'hq' ? SHA_3 : call.sha };
+        },
+        restartHQ: async (_root, sha) => { restarted.resolve(sha); },
+        spawn() { throw new Error('unexpected shell wrapper'); },
+      }, { worldHosts: true, railDir, pin: SHA_2, rollbackOnFail: true });
+      const observed = await Promise.race([restarted.promise, Bun.sleep(1000).then(() => 'timeout')]);
+      remote.resolve();
+      await run;
+      expect(observed).toBe(SHA_3);
+    } finally { remote.resolve(); rmSync(stateRoot, { recursive: true, force: true }); }
+  });
+
   type Fail = string | { detail: string; transportRc?: number } | { reject: Error };
   const runWith = async (failing: Record<string, Fail>) => {
     const stateRoot = makeTempDir('rail-isolate-');

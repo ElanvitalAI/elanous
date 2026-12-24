@@ -103,7 +103,8 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     return fail('tc-verify-improved', { closed, last: orders().at(-1) });
   }
 
-  // 5. Failure never reads as success: same-minute re-fire is refused by the registry and recorded as failed
+  // 5. Failure never reads as success: retirement refuses re-fire. LEVER-STOPS-AFTER-THREE
+  // (03ae2148d6; graphs/policies/rx-levers.yaml:20-22) holds a first failure with its owner until the next tick.
   const second = await tcTick(5, 5);
   if ('ok' in second) return second;
   if (second.result !== 'ordered' || !second.order) return fail('second-order', second);
@@ -114,10 +115,18 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     dbRetire.close();
   }
   const refused = liveSubRxTickFor(root, 'fleet-lead', at(6));
-  if (refused.why || refused.result?.handedUp.length !== 1 || refused.result.pulled.length !== 0) {
+  if (refused.why || refused.result?.handedUp.length !== 0 || refused.result.pulled.length !== 0 ||
+      refused.result.held.length !== 1 || refused.result.held[0]?.rx !== second.order ||
+      !refused.result.held[0]?.why.includes('fleet-conductor re-fire refused: retired')) {
     return fail('refused-must-not-succeed', refused);
   }
-  if (orders().at(-1)?.status !== 'failed') return fail('refused-row-not-failed', orders().at(-1));
+  if (orders().at(-1)?.status !== 'open' || orders().at(-1)?.actor !== 'FLEET-LEAD') return fail('refused-row-not-held-by-owner', orders().at(-1));
+  const dbRefused = openTriggerRegistry(root);
+  try {
+    if (listFires(dbRefused, 'fleet-conductor').length !== 1) return fail('retired-trigger-fired', listFires(dbRefused, 'fleet-conductor'));
+  } finally {
+    dbRefused.close();
+  }
 
   // 6. Expiry without improvement escalates the order
   const expired = await tcTick(66, 5);
@@ -130,7 +139,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     firstOrder: row1.id,
     door: first.door,
     verifiedStatus: 'verified',
-    refusedStatus: 'failed',
+    refusedStatus: 'open',
     expiredStatus: 'escalated',
   });
   return { ok: true };

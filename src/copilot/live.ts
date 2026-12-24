@@ -5,7 +5,7 @@
 //              over its structured adapter (codex exec --json · claude -p stream-json · agy ACP); its worker-event ledger
 //              (`agent-missions/<id>.worker-events.jsonl` · agy `<id>.hand-events.jsonl`) streams into pane messages as it grows
 //   supply     `eln usage --json` — % left in each provider's subscription window (max over accounts · unknown = null)
-//   card       `eln decisions raise` (category scope · options answer / wait) → `eln decisions show <id> --json` until decided
+//   card       `eln decisions raise` (category scope · options a = answer / b = wait) → `eln decisions show <id> --json` until decided
 //   folder     src/copilot/folder.ts (snapshot diff · checks · previews · no git)
 // The eln argv is THIS process's own entry, so a tree universe never calls the installed eln.
 import { createInterface } from 'node:readline';
@@ -16,6 +16,8 @@ import { accessSync, appendFileSync, constants as fsConstants, existsSync, mkdir
 import { delimiter, dirname, join } from 'node:path';
 import type { AgentCliEventRow } from '../worker/agent-cli-events.js';
 import type { WorkerEvent } from '../worker/contract.js';
+import { debug } from '../debug/log.js';
+import type { CopilotAnswerHere } from './ask-here.js';
 import { COPILOT_BODIES, type CopilotBodyId } from './events.js';
 import { folderPreview, folderReadText, folderRunCommand, folderSnapshot, folderWorld } from './folder.js';
 import { expandHome, type CopilotPolicy, type OutcomeRow } from './goal.js';
@@ -77,6 +79,12 @@ function readJsonl(path: string, from: number): { rows: Record<string, unknown>[
   return { rows, next: lines.length };
 }
 
+/** One line of the note for each question; a single line answers them all. */
+function answersOf(questions: readonly string[], note: string): Readonly<Record<string, string>> {
+  const lines = note.split('\n').map((l) => l.replace(/^\s*\d+\)\s*/, '').trim()).filter(Boolean);
+  return Object.fromEntries(questions.map((q, i) => [q, lines[i] ?? lines.join(' ')]));
+}
+
 export interface LiveCopilotOptions {
   readonly policy: CopilotPolicy;
   /** argv prefix for «eln …» (default: this process's own entry). */
@@ -90,6 +98,8 @@ export interface LiveCopilotOptions {
   readonly llm?: (system: string, user: string) => Promise<string>;
   /** PATH to probe for installed bodies (default process.env.PATH) */
   readonly pathEnv?: string;
+  /** Where a question goes when this computer keeps no decision ledger (no headquarters): the chat that started the run. */
+  readonly askHere?: CopilotAnswerHere;
 }
 
 export function selfEln(): string[] {
@@ -102,12 +112,18 @@ export function selfEln(): string[] {
   return root === prodInstanceRoot() ? base : [...base, `--test=${root}`];
 }
 
-/** Bodies installed here: policy bodies.<id>.bin found executable on PATH (a body without bin counts as present). */
-export function presentBodies(policy: CopilotPolicy, pathEnv: string): CopilotBodyId[] {
-  const dirs = pathEnv.split(delimiter).filter(Boolean);
-  const onPath = (bin: string): boolean => dirs.some((d) => { try { accessSync(join(d, bin), fsConstants.X_OK); return true; } catch { return false; } });
+/** Bodies installed here: policy bodies.<id>.bin found executable on PATH (a body without bin counts as present). On Windows a
+ *  command is a file with an extension (eln.cmd · codex.exe): the bare name alone found no body there, so no goal could start. */
+export function presentBodies(policy: CopilotPolicy, pathEnv: string, win = process.platform === 'win32'): CopilotBodyId[] {
+  const dirs = pathEnv.split(win ? ';' : delimiter).filter(Boolean);
+  const names = (bin: string): string[] => (win ? ['.com', '.exe', '.bat', '.cmd'].map((ext) => bin + ext) : [bin]);
+  const onPath = (bin: string): boolean => dirs.some((d) => names(bin).some((n) => { try { accessSync(join(d, n), fsConstants.X_OK); return true; } catch { return false; } }));
   return COPILOT_BODIES.filter((b) => { const bin = policy.bodies[b].bin; return !bin || onPath(bin); });
 }
+
+/** The ledger's fence on a computer that knows no headquarters (hq/hq.ts · msg/ledger-write-hq-guard.ts). A headquarters computer whose
+ *  ledger failed for another reason is not this case: the failure is said. */
+const NO_HEADQUARTERS = /본부는 unknown gen unknown/u;
 
 export function liveCopilotPorts(o: LiveCopilotOptions): CopilotPorts {
   const { policy, stateRoot } = o;
@@ -187,7 +203,11 @@ export function liveCopilotPorts(o: LiveCopilotOptions): CopilotPorts {
       return (await llm.complete(system, user)).text;
     }),
     world: (w) => folderWorld(w, policy),
-    present: async () => presentBodies(policy, o.pathEnv ?? process.env.PATH ?? ''),
+    // the Elanous body is this process's own entry (selfEln), so it is here even when PATH has no eln yet (the app right after a first install)
+    present: async () => {
+      const found = presentBodies(policy, o.pathEnv ?? process.env.PATH ?? '');
+      return o.eln || found.includes('elanous') ? found : [...found, 'elanous'];
+    },
     supply: async () => {
       const r = await run(['usage', '--json'], process.cwd(), 60_000);
       return supplyFromUsage(lastJson(r.out) ?? (() => { try { return JSON.parse(r.out) as unknown; } catch { return null; } })(), policy);
@@ -208,25 +228,29 @@ export function liveCopilotPorts(o: LiveCopilotOptions): CopilotPorts {
     runPart: (req, onEvent) => (req.body === 'elanous' ? runElanous(req, onEvent) : runMission(req, onEvent)),
     askHuman: async (card: HumanCard, onRaised) => {
       const q = card.questions.map((x, i) => `${i + 1}) ${x}`).join(' ');
-      const r = await run(['decisions', 'raise', '--json', '--title', card.title.slice(0, 200), '--category', 'scope',
+      const r = await run(['decisions', 'raise', '--json', '--agent', 'copilot', '--title', card.title.slice(0, 200), '--category', 'scope',
         '--s', 'a copilot goal is running', '--c', card.why, '--q', q.slice(0, 1500),
         '--a', 'answer every question in the note (one line each) → the copilot continues with it',
-        '--option', 'answer=Answer in the note:the copilot continues with the answers',
-        '--option', 'wait=Not now:the copilot stops and waits (needs-you)',
-        '--recommend', 'answer', '--why', 'the folder does not hold this and no body can decide it',
+        '--option', 'a=Answer in the note:the copilot continues with the answers',
+        '--option', 'b=Not now:the copilot stops and waits (needs-you)',
+        '--recommend', 'a', '--why', 'the folder does not hold this and no body can decide it',
         '--pending-question', `근거: ${card.why}\n무엇이 바뀌나: 답이 들어가면 코파일럿이 그 답으로 이어 간다\n기본값 시 결과: 코파일럿은 멈추고 기다린다(needs-you)`,
         '--no-xcheck', 'copilot-goal graph card'], process.cwd(), 60_000);
       const id = lastJson(r.out)?.id;
-      if (!r.ok || typeof id !== 'string') throw new Error(`decision card not raised: ${r.out.split('\n').at(-1) ?? ''}`);
+      if (!r.ok && NO_HEADQUARTERS.test(r.out) && o.askHere && card.aboutTheWork) {
+        debug.log('copilot.live', 'asks-in-the-chat', { why: (r.out.split('\n').at(-1) ?? '').slice(0, 200) });
+        const got = await o.askHere(onRaised, o.signal, policy.human.waitMs);
+        return got.note === null ? { answered: false, card: got.card, answers: {} } : { answered: true, card: got.card, answers: answersOf(card.questions, got.note) };
+      }
+      if (!r.ok || typeof id !== 'string') throw new Error(`decision card not raised: ${r.out.split('\n').find((l) => l.startsWith('error:')) ?? r.out.split('\n').at(-1) ?? ''}`);
       onRaised(id);
       const until = Date.now() + policy.human.waitMs;
       while (Date.now() < until && !o.signal?.aborted) {
         const s = lastJson((await run(['decisions', 'show', id, '--json'], process.cwd(), 60_000)).out);
         if (s?.status === 'decided') {
-          if (s.choice !== 'answer') return { answered: false, card: id, answers: {} };
+          if (s.choice !== 'a') return { answered: false, card: id, answers: {} };
           const note = typeof s.note === 'string' ? s.note : '';
-          const lines = note.split('\n').map((l) => l.replace(/^\s*\d+\)\s*/, '').trim()).filter(Boolean);
-          return { answered: true, card: id, answers: Object.fromEntries(card.questions.map((qq, i) => [qq, lines[i] ?? lines.join(' ')])) };
+          return { answered: true, card: id, answers: answersOf(card.questions, note) };
         }
         if (s?.status === 'withdrawn') break;
         await sleep(Math.max(pollMs, 10_000)); // not-policy: card poll ≥ 10 s

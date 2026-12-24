@@ -261,7 +261,7 @@ export function subWatchStep(o: { spec: OrganSpec; now: Date; rxFile: string; po
       const l = o.link(f.sub);
       // r1 m1: a reviver silent on this same tick is no owner — the row skips it (deputy → up)
       const reviver = sc.reviveBy && sc.reviveBy.toUpperCase() !== f.sub.toUpperCase() && !stalledNow.has(sc.reviveBy.toUpperCase()) ? sc.reviveBy : null;
-      const to = [reviver, l.deputy, l.up].find((a): a is string => !!a && a.toUpperCase() !== self && a.toUpperCase() !== f.sub.toUpperCase())?.toUpperCase() ?? null;
+      const to = [reviver, l.deputy, l.up, o.link(self).up].find((a): a is string => !!a && a.toUpperCase() !== self && a.toUpperCase() !== f.sub.toUpperCase())?.toUpperCase() ?? null;
       const holder = l.deputy && l.deputy.toUpperCase() !== self ? l.deputy.toUpperCase() : null;
       if (to) rx(key, to, `subcoord_silent:${f.sub}`, `[org] sub-coordinator ${f.sub} silent ${f.ageMin} min (${f.beat === 'event' ? 'an input event unanswered past its trigger promise' : 'loop-liveness silent'}) — ${to} relaunches its loop${holder && holder !== to ? ` · ${holder} holds its stage` : ''}`, `${to === reviver ? 'relaunch' : 'deputy hold ⊕ revive'} ${f.sub}`, `subcoord_silent:${f.sub} <= 0`);
     } else if (f.kind === 'misjudge') {

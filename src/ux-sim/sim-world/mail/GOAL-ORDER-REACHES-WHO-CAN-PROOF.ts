@@ -12,12 +12,12 @@ export type Edge = 'refused' | 'cell-open' | 'cell-door-down' | 'question';
 const REFUSED = [
   { to: 'RUN-DOCTOR', symptom: 'file-watch', cell: 'GUARDIAN-FILE-WATCH-RESTART' },
   { to: 'RUN-DOCTOR', symptom: 'unobserved', cell: 'HQ-OVERLOAD-CAUSE-UNKNOWN' },
-  { to: 'GATE-DESK', symptom: 'tests-gates', cell: 'HQ-LOCAL-CHECKS-MOVE-OFF' },
+  { to: 'GATE-DESK', symptom: 'tests-gates', act: 'tests-gates-offload', owner: 'GATE-DESK' },
   { to: 'GUARDIAN', symptom: 'breach:RUN-DOCTOR', cell: 'NO-DOOR-GUARDIAN-BREACH-RUN-DOCTOR' },
   { to: 'BRD', symptom: 'breach:DSP', cell: 'NO-DOOR-BRD-BREACH-DSP' },
-  { to: 'RUN-DOCTOR', symptom: 'hand-tuis', act: 'stuck-hand-reap' },
+  { to: 'RUN-DOCTOR', symptom: 'hand-tuis', act: 'stuck-hand-reap', owner: 'RUN-DOCTOR' },
   // The owner the ladder climbed to has no part in it: the act decides who gets the order.
-  { to: 'GUARDIAN', symptom: 'hand-tuis', act: 'stuck-hand-reap' },
+  { to: 'GUARDIAN', symptom: 'hand-tuis', act: 'stuck-hand-reap', owner: 'RUN-DOCTOR' },
 ] as const;
 
 /** The real post gate behind the argv door, and a release board that keeps cells. */
@@ -64,8 +64,8 @@ export function orderScene(edge: Edge) {
     const r = sendOrder(door, order(x.to), x.symptom, { version: '9.9.9' });
     assert.equal(r.rc, 0, `${x.symptom}: ${r.out}`);
     if ('act' in x) {
-      assert.deepEqual([r.routed?.to, r.routed?.act], ['RUN-DOCTOR', x.act]);
-      assert.deepEqual(mail.at(-1), { to: 'RUN-DOCTOR', refs: [`act:${x.act}`] });
+      assert.deepEqual([r.routed?.to, r.routed?.act], [x.owner, x.act]);
+      assert.deepEqual(mail.at(-1), { to: x.owner, refs: [`act:${x.act}`] });
     } else {
       assert.equal(r.routed?.cell, x.cell);
       const c = cells.get(x.cell)!;

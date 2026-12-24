@@ -30,7 +30,7 @@ import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome
 const MIN_MS = 60_000; // not-policy: unit conversion
 const T0 = new Date('2026-12-17T11:45:00.000Z'); // 20:45 KST
 const at = (min: number) => new Date(T0.getTime() + min * MIN_MS);
-const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
+const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: `${reason} — ${typeof diff === 'string' ? diff : JSON.stringify(diff)}` });
 
 export interface GuardianActBodyOpts {
   /** E1 mutation: switch the act doors off at the real entry (the shipped `acts:false`) — the scene must then fail. */
@@ -80,6 +80,8 @@ async function unknownRef(ctx: SimWorldScenarioContext, opts: GuardianActBodyOpt
     run: async () => { attempted = true; throw new Error('Rejected orders must never execute'); },
     card: () => null,
   });
+  if (order.replies.length === 1 && !order.replies[0]?.body.includes('No action door'))
+    return fail('UNKNOWN: the answer to an unknown lever does not say «No action door»', order);
   if (attempted || order.voiced.length !== 0 || order.replies.length !== 1 ||
       !order.replies[0]?.body.includes('No action door') || !order.replies[0].body.includes('lever:k3s-crashloop-heal') ||
       !order.replies[0].refs.includes('door:guardian-levers:unmapped') ||
@@ -111,8 +113,8 @@ async function mappedRef(ctx: SimWorldScenarioContext, opts: GuardianActBodyOpts
   let snapshot = '';
   let snapshotPath = '';
   function captureSnapshot() {
-    const file = readdirSync(undoDir).find(f => f.endsWith('-snapshot.json'));
-    if (!file) throw new Error('Missing snapshot before act');
+    const file = existsSync(undoDir) ? readdirSync(undoDir).find(f => f.endsWith('-snapshot.json')) : undefined;
+    if (!file) return;
     snapshotPath = join(undoDir, file);
     snapshot = readFileSync(snapshotPath, 'utf8');
   }
@@ -167,11 +169,22 @@ async function mappedRef(ctx: SimWorldScenarioContext, opts: GuardianActBodyOpts
     },
   });
   const receipt = mail.replies[0];
+  const origin = `msg:${mail.id} OP:`;
+  const path = actsPath(root, 'guardian');
+  const rows = existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').map(line => JSON.parse(line) as ActRow) : [];
+  if (calls.length === 1 && (!existsSync(undoDir) || !readdirSync(undoDir).some(f => f.endsWith('-snapshot.json'))))
+    return fail('MAPPED: no undo snapshot was written before the act', { calls, mail });
+  if (door === 'rail-downgrade-guard' && emitted.length !== 1)
+    return fail(`MAPPED: the rail was not asked again (expected one rail.now call, observed ${emitted.length})`, { emitted, snapshot });
+  if (door === 'harness-pod-pool-gate' && pool !== 'pool-a:2,pool-b@synthetic:0')
+    return fail('MAPPED: the pool that is out is still used', { pool, snapshot });
+  if (door === 'review-bin-supply' && (mix.overload[reviewer]?.lastAt !== T0.toISOString() || Object.keys(mix.overload).length !== 1))
+    return fail('MAPPED: the reviewer that is out is still in the mix', { mix, snapshot });
+  if (!rows.length) return fail('MAPPED: no row in acts.jsonl for this mail', rows);
   if (!mail.receipts.some(x => x.state === 'accepted' && x.reason === `act:${door}`) || calls.length !== 1 || mail.voiced.length || mail.replies.length !== 1 ||
       !receipt?.refs.includes(`door:guardian-levers:${door}`) ||
       !snapshot || !receipt.body.includes(door) || !receipt.body.includes(`undo ${snapshotPath}`))
-    return fail('MAPPED: one guardian lever invocation and its receipt in the same pass, voice 0', { calls, mail });
-  const origin = `msg:${mail.id} OP:`;
+    return fail('MAPPED: no receipt in the same tick, or invocation, voice, refs, or undo do not match', { calls, mail });
   const prior = JSON.parse(snapshot).snapshot;
   if (door === 'rail-downgrade-guard' && (emitted.length !== 1 || !emitted[0]!.includes(origin) ||
       prior?.lastRail?.detail !== refused.detail || !receipt.body.includes('accepted synthetic trigger')))
@@ -181,8 +194,6 @@ async function mappedRef(ctx: SimWorldScenarioContext, opts: GuardianActBodyOpts
   if (door === 'review-bin-supply' && (prior?.reviewer !== reviewer || prior.overload !== null ||
       mix.overload[reviewer]?.lastAt !== T0.toISOString() || Object.keys(mix.overload).length !== 1))
     return fail('MAPPED: only the requested reviewer is excluded', { mix, snapshot });
-  const path = actsPath(root, 'guardian');
-  const rows = existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').map(line => JSON.parse(line) as ActRow) : [];
   const row = rows[0];
   if (rows.length !== 1 || !row?.ok || row.organ !== 'guardian' || row.door !== door || !row.why.startsWith(origin))
     return fail('MAPPED: exactly one successful act linked to the incoming mail', rows);

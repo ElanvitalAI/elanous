@@ -7,6 +7,14 @@ import type { DrIn } from '../../../kit/res-organs/situation-board.js';
 import { listFires, listTriggers, openTriggerRegistry, readTriggerDecl, registerTrigger, setTriggerStage } from '../../../loops/trigger-registry.js';
 import type { SimWorldScenario } from '../scenario.js';
 
+export function createPostRecorder() {
+  const posts: Array<{ key: string; to: string; body: string }> = [];
+  return {
+    post(key: string, to: string, body: string) { posts.push({ key, to, body }); return 1; },
+    assertNoOpMail() { assert.deepEqual(posts.filter(post => post.to === 'OP'), [], 'no mail may be sent to OP'); },
+  };
+}
+
 // Inject observations at the real resident pulse, with isolated registry and memory per door.
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-GUARDIAN-DR-REPAIR-DOORS-PROOF',
@@ -32,7 +40,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           registerTrigger(db, readTriggerDecl(`graphs/triggers/${door.graph}.yaml`, process.cwd()));
           setTriggerStage(db, door.graph, door.stage);
         });
-        const posts: Array<{ key: string; to: string; body: string }> = [];
+        const posts = createPostRecorder();
         const tick = (minutes: number, sample: DrIn) => {
           const now = new Date(start + minutes * 60_000);
           const memory = fileMemory(root, { agent: 'guardian', supervisor: 'OP', demoters: new Set(['OP']) });
@@ -41,7 +49,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             stateRoot: root, now, memory, probes: () => [], fuelSnapshot: () => null, refreshFuel() {},
             credentials: () => [], scanSecrets: () => [], supervisors: () => [], beat() {},
             heavy: () => { throw new Error('no heavy view'); },
-            post(key, to, body) { posts.push({ key, to, body }); return 1; },
+            post: posts.post,
             situation: () => ({ policy, input: { nowMs: now.getTime(), hosts: [], lanes: [], freezes: [], spots: [],
               llm: [], mail: [], dr: [sample], ruleValues: {}, seen: {} } }),
           }).elan?.situation;
@@ -59,7 +67,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const next = tick(door.id === 'golden-image' ? 10 : 3, recovered);
         assert.match(next?.ladder.join(' ') ?? '', /verified ledger/);
         assert.equal(registry(db => listFires(db, door.graph).length), 1);
-        assert.deepEqual(posts.filter(post => post.to === 'OP'), [], 'no mail may be sent to OP');
+        posts.assertNoOpMail();
         ctx.recorder.event('dr-repaired', { door: door.id, graph: door.graph });
       }
       return { ok: true };

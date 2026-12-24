@@ -34,36 +34,36 @@ describe('WORK-STIMULUS-FLOOD-CAP · merge in place', () => {
     expect(inc.meta.count).toBe(1_001);
     expect(inc.meta.lastSeenAt).toBe(new Date(T0 + 1_000_000).toISOString());
     expect(inc.updatedAt).toBe(new Date(T0 + 1_000_000).toISOString());
-    // opened + checkpoints at 4 · 16 · 64 · 256 (growth 4) — never one row per repeat
-    expect(rowCount(io, input.key)).toBe(5);
+    // One opening row; all repeat detections live in one counter.
+    expect(rowCount(io, input.key)).toBe(1);
   });
 
-  test('a new detector · a sharper severity are facts the count cannot carry — each still writes its row', () => {
+  test('a new detector and sharper severity persist in the counter without notes', () => {
     const io = mkIo();
     raise(io, input, new Date(T0));
     for (let i = 1; i <= 3; i++) raise(io, input, new Date(T0 + i * 1_000)); // count 2 · 3 = counted only · 4 = checkpoint row
-    expect(rowCount(io, input.key)).toBe(2);
+    expect(rowCount(io, input.key)).toBe(1);
     raise(io, { ...input, by: 'OTHER-DETECTOR' }, new Date(T0 + 5_000));
-    expect(rowCount(io, input.key)).toBe(3);
+    expect(rowCount(io, input.key)).toBe(1);
     raise(io, { ...input, severity: 'P0' }, new Date(T0 + 6_000));
-    expect(rowCount(io, input.key)).toBe(4);
+    expect(rowCount(io, input.key)).toBe(1);
     const inc = readIncidents(io)[0]!;
     expect(inc.meta.detectors).toEqual(['RUN-DOCTOR', 'OTHER-DETECTOR']);
     expect(inc.meta.severity).toBe('P0');
     expect(inc.meta.count).toBe(6);
   });
 
-  test('a quiet gap past episode_gap_min writes one episode row · repeats inside the episode do not', () => {
+  test('a quiet gap updates the counter episode without notes', () => {
     const io = mkIo();
     raise(io, input, new Date(T0));
     for (let i = 1; i <= 3; i++) raise(io, input, new Date(T0 + i * 1_000));
     const before = rowCount(io, input.key);
     const back = T0 + (io.policy.merge.episodeGapMin + 1) * 60_000;
     raise(io, input, new Date(back));
-    expect(rowCount(io, input.key)).toBe(before + 1);
+    expect(rowCount(io, input.key)).toBe(before);
     expect(readIncidents(io)[0]!.meta.episode).toBe(2);
     raise(io, input, new Date(back + 1_000));
-    expect(rowCount(io, input.key)).toBe(before + 1);
+    expect(rowCount(io, input.key)).toBe(before);
     expect(readIncidents(io)[0]!.meta.count).toBe(6);
   });
 
@@ -126,4 +126,16 @@ describe('WORK-STIMULUS-FLOOD-CAP · merge in place', () => {
     expect(rollUp(io, by).detail).toContain(`${twins[0]} 1`);
     expect(rollUp(io, by).detail).toContain(`${twins[1]} 2`);
   });
+});
+
+test('a counter write failure refuses the merge and a retry preserves the count', () => {
+  const io = mkIo();
+  expect(raise(io, input, new Date(T0)).outcome).toBe('opened');
+  const target = join(io.stateRoot, 'incidents', `${io.policy.domain}.tally.json`);
+  mkdirSync(`${target}.${process.pid}.tmp`);
+  expect(raise(io, input, new Date(T0 + 1000)).outcome).toBe('refused');
+  rmSync(`${target}.${process.pid}.tmp`, { recursive: true });
+  expect(raise(io, input, new Date(T0 + 1000)).outcome).toBe('merged');
+  expect(readIncidents(io)[0]!.meta.count).toBe(2);
+  expect(rowCount(io, input.key)).toBe(1);
 });

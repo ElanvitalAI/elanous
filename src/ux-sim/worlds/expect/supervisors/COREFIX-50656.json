@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50656": {
+      "expect": "green",
+      "greenSince": "COREFIX-50656",
+      "reason": "The review tick distinguishes multiline GitHub limits from provider overloads."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/COREFIX-51081": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Closing an unacknowledged first handoff preserves its actual recipient; a timed-out open handoff still moves to fallback."
+    }
+  }
+}

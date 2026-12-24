@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PAVILION-COMMANDS-IN-ELANOUS": { "expect": "green", "reason": "The booth window of the Elanous app answers the studio commands without a standalone Atelier.", "greenSince": "2026-12-24" }
+  }
+}

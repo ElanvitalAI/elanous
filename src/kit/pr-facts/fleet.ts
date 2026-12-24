@@ -4,6 +4,7 @@ import { readMeta } from './meta-batch.js';
 import type { PrFactsEnvelope } from './envelope.js';
 import { createHash } from 'node:crypto';
 import { collectPrFacts, type CollectorDeps, type PrMeta } from '../../judge-butler/collector.js';
+import { joinSceneCovers } from '../review-loop/proof.js';
 import { BUTLER_SEAT } from '../../judge-butler/memory.js';
 import type { PrFacts } from '../../judge-butler/done-when.js';
 import { submit, type DeskStore, type JobKinds } from '../gate-desk/index.js';
@@ -44,7 +45,7 @@ export function fleetFacts(d: { cache: Cache; sources: CollectorDeps; store: Des
       return out;
     });
     for (const params of jobs) submit(d.store, d.kinds, { kind: 'pr-facts', by: BUTLER_SEAT, params }, Date.now());
-    return result;
+    return joinSceneCovers(result, d.sources);
   });
 }
 
@@ -71,7 +72,7 @@ export async function collectFleetFacts(pr: number, head: string, source: Return
   return { facts, meta };
 }
 export const factsToken = (cache: Cache, pr: number) => createHash('sha256').update(cache.token(pr)).digest('hex');
-export type SigningFacts = { facts: PrFacts; meta: PrMeta };
+export type SigningFacts = { facts: PrFacts; meta: PrMeta; rules?: import('./rule-reads.js').RuleReads };
 
 /** Called under the shared cache lock and the desk's attempt fence. Late bodies cannot overwrite newer generations. */
 export function publishFleetFacts(cache: Cache, d: CollectorDeps, e: PrFactsEnvelope): boolean {
@@ -82,7 +83,7 @@ export function publishFleetFacts(cache: Cache, d: CollectorDeps, e: PrFactsEnve
   mkdirSync(d.cacheDir, { recursive: true });
   writeFileSync(file + '.tmp', JSON.stringify({ ...readMeta(file), [e.pr]: row.meta }));
   renameSync(file + '.tmp', file);
-  cache.begin(e.pr)(row.facts, true);
+  if (cache.publishRules(row.rules, () => { cache.begin(e.pr)(row.facts, true); return true; }) !== true) return false;
   cache.flush(true);
   return true;
 }

@@ -394,7 +394,9 @@ git checkout -q --detach HEAD`;
           payload.isolationTags = [...new Set([...(goal.isolationTags ?? []), ...(goal.verb ? [`verb:${goal.verb}`] : []), 'kind:code'])];
         }
         const base = (goal.verb ? goal.base : undefined) ?? dispatch.implementBase ?? (preemptible && dispatch.shipSpots && !goal.pr && body.ok && body.code
-          ? spotBase(dispatch.repo!, goal.base) : undefined);
+          ? spotBase(dispatch.repo!, goal.base)
+          // Our own servers get the commit too, never the name. A parked branch is read on the server that holds it.
+          : dispatch.repo && !goal.pr && goal.base && !/^(?:[a-f0-9]{40}$|park\/)/.test(goal.base) ? spotBase(dispatch.repo, goal.base) : undefined);
         if (base) {
           // The commit the body starts on brings its base with it.
           const tip = goal.start ?? base;
@@ -407,13 +409,14 @@ git checkout -q --detach HEAD`;
               policy!.placement.launchTimeoutSec * 1000, seams.spotApp);
             debug.log('fleet-batch', 'spot-source', { host, base: tip, source });
           } else if (workerHeads.get(host) !== tip) {
-            const script = `${enterRepo} || exit 43\ngit fetch -q --no-tags --no-write-fetch-head origin ${tip} || exit 84`;
+            const script = `${enterRepo} || exit 43\nfor attempt in 1 2 3; do\n  git fetch -q --no-tags --no-write-fetch-head origin ${tip} && exit 0\n  [ "$attempt" = 3 ] || sleep 1\ndone\nexit 84`;
             const fetch = await collectChild(ssh(host, script, signal), null, {
               timeoutMs: (policy ?? loadFleetConductorPolicy()).placement.launchTimeoutSec * 1000, capBytes: 64 * 1024,
             });
             // Never relay Git diagnostics, which can include credentials.
             if (fetch.code === 43) throw Error('host/workrepo-mismatch');
-            if (fetch.code === 84) throw Error('head-mismatch');
+            if (fetch.code === 84) return { state: 'finished', envelope: { id: goal.id!, goal: goal.goal, lane: '', workerId: null,
+              state: 'refused', refusal: 'head-mismatch', left: [], summary: `head-mismatch: ${host} did not receive commit ${tip}` } };
             if (fetch.code !== 0) throw Error('host/unreachable');
           }
           // The child harness adds its own detached worktree at goal.base. Never move the shared HEAD.

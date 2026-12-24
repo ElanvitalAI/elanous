@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-5614CC9CE4EEC1D73A43-PROOF": {
+      "expect": "green",
+      "reason": "Run the real login-session test with the old expectation in an isolated copy, then with the corrected expectation in the checkout; require the named failure and exact pass/fail counts.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

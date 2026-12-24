@@ -50,12 +50,12 @@ describe('per-conversation PWA persona commands', () => {
       values.set('elanous:chat:persona:one', 'mira');
       await runChatTurnAcp(acp, '안녕', ctx('one'));
       await runChatTurnAcp(acp, '안녕', ctx('two'));
-      expect(sent.map(({ params }) => params._meta)).toEqual([{ elanous: { pwaPersonaId: 'mira' } }, undefined]);
+      expect(sent.map(({ params }) => params._meta)).toEqual([{ elanous: { chatWidgets: true, pwaPersonaId: 'mira' } }, { elanous: { chatWidgets: true } }]);
       await runChatTurnStreaming('안녕', ctx('one'));
       await runChatTurnStreaming('안녕', ctx('two'));
       expect(streamed).toEqual([
-        { sessionId: 'one', userText: '안녕', provider: 'anthropic', personaId: 'mira' },
-        { sessionId: 'two', userText: '안녕', provider: 'anthropic' },
+        { sessionId: 'one', userText: '안녕', provider: 'anthropic', personaId: 'mira', chatWidgets: true },
+        { sessionId: 'two', userText: '안녕', provider: 'anthropic', chatWidgets: true },
       ]);
     } finally {
       if (original) Object.defineProperty(globalThis, 'localStorage', original);

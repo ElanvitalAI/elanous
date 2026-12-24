@@ -65,7 +65,7 @@ test('a withdrawn class key: thrown refusal and error stopReason → the plain n
     const running = await take('Class Running');
     spyOn(coreTurnModule, 'runCoreTurn').mockImplementation(async () => { throw Object.assign(new Error('openrouter HTTP 401 · 공급자 오류'), { status: 401 }); });
     const kept = await turn('s-kept');
-    expect(kept.some((f) => f.event === 'error' && f.data.error === 'turn_failed')).toBe(true);
+    expect(kept.some((f) => f.event === 'error' && f.data.error === 'turn_failed' && f.data.failure === 'sign-in')).toBe(true);
     expect(readSeats(seatsPath).length).toBe(1);
 
     // the instructor withdraws → thrown refusal → plain Korean notice as the answer · the seat record gone

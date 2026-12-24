@@ -111,30 +111,41 @@ function ordered(subs: readonly SubCell[], a: string, b: string): boolean {
   return false;
 }
 
+/** The scene a piece names for itself in its sim line: written by the piece, so its status is new. */
+export function subcellScene(sub: Pick<SubCell, 'sim'>): { kind: 'sim'; ref: string; status: 'new' } | undefined {
+  const m = /^eln sim new ([\w-]+)\/([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*)\b/.exec(sub.sim);
+  return m && SIM_WORLD_IDS.some(id => id === m[1]) ? { kind: 'sim', ref: `${m[1]}/${m[2]}`, status: 'new' } : undefined;
+}
+
 /** A sub-cell's slice of the parent contract. When the parent has edges the sub-cell must name its edge_ids explicitly — an omitted
  *  list is not «no edge applies» (#43790 review) and a code sub-cell carries at least one parent edge (#43818 review r3). */
 export function subcellContract(parent: GoalContract, sub: SubCell): GoalContract | undefined {
+  const proof = subcellScene(sub);
   const core = parent.core.find(row => row.id === sub.coreId);
   // every code sub-cell carries ≥1 parent edge when the parent has edges (the code-cell door refuses an edge-less contract)
   if (parent.edges.length && !sub.edgeIds?.length) return undefined;
   const edgeIds = sub.edgeIds ?? [];
   const edges = parent.edges.filter(row => edgeIds.includes(row.id));
-  if (!core || edges.length !== edgeIds.length) return undefined;
-  return { ...parent, core: [core], edges, ...(!edges.length ? { edges_none_reason: 'The parent contract has no edge rows' } : {}) };
+  if (!proof || !core || edges.length !== edgeIds.length) return undefined;
+  // The cell door refuses a row that three cells share (copied-rows.ts), so a row handed down says which piece it is about.
+  // It claims what it builds and nothing of the rest, and proves it with its own scene: one scene of the parent would turn every piece green.
+  const { universe: _whole, ...rest } = parent;
+  return { ...rest, sim: { device: proof.ref.slice(0, proof.ref.indexOf('/')), status: 'exists' }, core: [{ ...core, claim: sub.doneWhen, proof }],
+    edges: edges.map(row => ({ ...row, case: `${row.case} — in the piece ${sub.id} «${sub.title}»: ${sub.doneWhen}`, proof })),
+    universe: [{ id: 'U1', universe: 'test', event: `Run ${proof.ref} at the entry point of ${sub.id}: ${sub.doneWhen}`, proof }],
+    ...(!edges.length ? { edges_none_reason: 'The parent contract has no edge rows' } : {}) };
 }
 
 /** A sub-cell of a parent with no goal-contract@1 (a legacy cell): the contract is its own done-when ⊕ the planned scene its sim line
  *  names (status new — written by the sub-cell). Every sub-cell is a code cell, and the cell and launch doors require a complete
  *  contract, so a legacy parent's split keeps working instead of failing at register (#43818 review). undefined = no usable sim line. */
 export function legacySubcellContract(sub: SubCell): GoalContract | undefined {
-  const m = /^eln sim new ([\w-]+)\/([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*)\b/.exec(sub.sim);
-  const device = SIM_WORLD_IDS.find((id) => id === m?.[1]);
-  if (!m || !device || !sub.doneWhen) return undefined;
-  const scene = { kind: 'sim' as const, ref: `${device}/${m[2]}`, status: 'new' as const };
+  const scene = subcellScene(sub);
+  if (!scene || !sub.doneWhen) return undefined;
   return {
     contract: 'goal-contract@1',
     core: [{ id: 'C1', claim: sub.doneWhen, security4: 'none', proof: scene }],
-    sim: { device, status: 'exists' },
+    sim: { device: scene.ref.slice(0, scene.ref.indexOf('/')), status: 'exists' },
     edges: [{ id: 'E1', case: `${sub.title}: the input boundary the sub-cell scene pins`, expect: 'pinned', proof: scene }],
     universe: [{ id: 'U1', universe: 'test', event: `Run ${scene.ref} at the sub-cell entry point`, proof: scene }],
   };
@@ -180,6 +191,17 @@ export function verifyPlan(plan: DecomposePlan, policy: FleetDecomposePolicy,
     for (const d of s.dependsOn) if (!ids.includes(d)) reasons.push(`${s.id}: depends_on unknown ${d}`);
     if (s.dependsOn.includes(s.id)) reasons.push(`${s.id}: depends on itself`);
   }
+  // One scene, one done-when for two pieces: the first to pass would turn the other green as well.
+  const whole = contract ? [...contract.core, ...contract.edges, ...(contract.universe ?? [])].map(row => row.proof.ref) : [];
+  const words = new Set(contract ? [...contract.core.map(row => row.claim), ...contract.edges.map(row => row.case)] : []);
+  subs.forEach((s, i) => {
+    const scene = subcellScene(s)?.ref, twin = subs.slice(0, i).find(x => scene && subcellScene(x)?.ref === scene), same = subs.slice(0, i).find(x => x.doneWhen && x.doneWhen === s.doneWhen);
+    if (contract && !scene) reasons.push(`${s.id}: its sim line names no scene of a known world`);
+    if (twin) reasons.push(`${twin.id} and ${s.id} name one scene (${scene}): give each piece its own scene and file`);
+    if (scene && whole.includes(scene)) reasons.push(`${s.id}: ${scene} proves the whole parent: name a scene for what this piece builds`);
+    if (contract && same) reasons.push(`${same.id} and ${s.id} have the same done-when: say what each piece builds`);
+    if (words.has(s.doneWhen)) reasons.push(`${s.id}: its done-when is a row of the parent, word for word: say what this piece builds`);
+  });
   if (contract) {
     for (const row of contract.core) if (!subs.some(s => s.coreId === row.id)) reasons.push(`No sub-cell covers core ${row.id}`);
     for (const row of contract.edges) if (!subs.some(s => s.edgeIds?.includes(row.id))) reasons.push(`No sub-cell covers edge ${row.id}`);
@@ -242,7 +264,7 @@ export function subcellGoalText(parent: DecomposeGoal, sub: SubCell, plan: Decom
     `1. \`git fetch origin main${deps.map((d) => ` ${d.replace('origin/', '')}`).join('')} && git checkout -B ${branch} origin/main${deps.map((d) => ` && git merge --no-edit ${d}`).join('')}\`.`,
     `2. Change only the files above (one more test/sim file next to them is fine). Focused tests + the sim scene green.`,
     `3. Commit \`<type>(<area>): <what> (${sub.id})\` + S/C/Q/A body + trailer \`Co-authored-by: fleet-batch <fleet-batch@elanous.local>\` · \`git push -u origin ${branch}\`.`,
-    `4. \`gh pr create --draft --base main --head ${branch} --label elanous:keep\` · body: parent ${parent.cellId ?? parent.id} · depends on ${sub.dependsOn.join(', ') || 'none'} · done-when · raw test lines · \`지도 갱신 메모: none\`.`,
+    `4. \`gh pr create --draft --base main --head ${branch} --label elanous:fleet\` · body: parent ${parent.cellId ?? parent.id} · depends on ${sub.dependsOn.join(', ') || 'none'} · done-when · raw test lines · \`지도 갱신 메모: none\`.`,
     '',
     ...(rules ? [rules] : [`Last line of your final reply, exactly: \`CHILD_RESULT ${sub.id} pr=<number> head=<12-char sha> tests=<pass>/<fail> <one-line reason>\``]),
   ].join('\n');
@@ -257,7 +279,8 @@ export function decomposePrompt(goal: DecomposeGoal, size: SizeVerdict, policy: 
     'You split one software work cell into sub-cells that a coding agent finishes in one session each.',
     `Rules: ${p.minSubcells}–${p.maxSubcells} sub-cells · each touches 1–${p.maxFilesPerSubcell} repo files (repo-relative paths that EXIST, or a new file in an existing directory) · each has ONE done-when (one observable check, no «;» lists) ·`,
     'explicit depends_on (ids of earlier sub-cells it needs; no cycles) · two sub-cells that write the same file MUST be ordered by depends_on ·',
-    'each has one SimKit line `eln sim new <world>/<SCENE-ID> --cell <SUB-ID> --title "<what the scene proves>"` ·',
+    'each has one SimKit line `eln sim new <world>/<SCENE-ID> --cell <SUB-ID> --title "<what the scene proves>"`, a NEW scene of its own (never a name used by another sub-cell or by the parent) ·',
+    'its done_when says only what this sub-cell builds, in its own words ·',
     `ids = <PARENT-ID>-<N> upper-kebab. Answer ONLY a JSON object: {"subcells":[{"id","title","files":[],"done_when","depends_on":[],"sim"}]}.`,
   ].join('\n');
   const contract = contractFromGoal(goal);

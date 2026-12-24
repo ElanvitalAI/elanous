@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: STUDIO-FROM-THE-MARKET-REST-C2
+    module: src/ux-sim/sim-world/desktop/studio-from-the-market-rest-c2.ts

@@ -1,7 +1,7 @@
 import { confirmSchedule, proposeSchedule } from '../../domains/chat-schedule.js';
 import { jsonResponse } from './json-response.js';
 
-export async function handleChatScheduleConfirm(req: Request, confirm = confirmSchedule): Promise<Response> {
+export async function handleChatScheduleConfirm(req: Request, confirm: (args: Record<string, unknown>) => ReturnType<typeof confirmSchedule> = confirmSchedule): Promise<Response> {
   let body: unknown;
   try { body = await req.json(); } catch { return jsonResponse({ error: 'Invalid JSON body.' }, 400); }
   if (!body || typeof body !== 'object' || Array.isArray(body)) return jsonResponse({ error: 'Invalid proposal.' }, 400);

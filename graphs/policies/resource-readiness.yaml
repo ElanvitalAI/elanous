@@ -70,7 +70,7 @@ checks:
   bwrap: { probe: probeBwrap, pass: 'A command runs in the sandbox (bubblewrap · sandbox-exec on macOS)', fail: 'no sandbox: the sweep installs it, and until then no subagent is placed here', owner: HEAL, fix: 'Install the bubblewrap package' }
   build_smoke: { probe: probeBuildSmoke, pass: 'build_smoke succeeds', fail: 'build_smoke unavailable', owner: HEAL, fix: 'Inspect worker runtime and capacity' }
   tsc_slot: { probe: probeTscSlot, pass: 'tsc_slot succeeds', fail: 'tsc_slot unavailable', owner: HEAL, fix: 'Inspect worker runtime and capacity' }
-  root_disk: { probe: probeRootDisk, pass: 'Free /, home, work and temp volumes each ≥ checks.disk.min_free_gb', fail: 'root_disk failed', owner: GUARDIAN, fix: 'Grow root or reclaim space' }
+  root_disk: { probe: probeRootDisk, pass: 'Free /, home, work and temp volumes each ≥ the stop line of its class in host-room.yaml', fail: 'root_disk failed', owner: GUARDIAN, fix: 'Grow root or reclaim space' }
   root_scratch: { probe: probeRootScratch, pass: 'Work and temp share the root filesystem', fail: 'root_scratch failed', owner: GUARDIAN, fix: 'Check the work and temp mounts' }
   data_disk: { probe: probeDataDisk, pass: 'Work and temp share a non-root device', fail: 'data_disk failed', owner: GUARDIAN, fix: 'Move fleet-work and TMPDIR to the data volume' }
   gate_mirror: { probe: probeGateMirror, pass: 'Writable bare ~/mirror/elanous-agent.git accepts push', fail: 'gate_mirror failed', owner: HEAL, fix: 'Seed the mirror and restore receive permissions (push-failed rc=128)' }
@@ -87,7 +87,7 @@ checks:
 # Hosts without a paid data volume (spots and owned local hosts — kind `host` never requires data_disk) may use a sufficiently
 # roomy root filesystem for scratch. A paid fixed VM must have its data volume (AF51DEEB597345AA743C: aws10 lost test-shard x42).
 spot_substitutions:
-  data_disk: [root_disk, root_scratch]
+  data_disk: [root_disk]
 # The data_disk rule keeps the root disk from filling up. These bodies may also work from a root disk: `body_disk_gib` below bounds every body
 # by the free space of its host.
 body_substitutions:

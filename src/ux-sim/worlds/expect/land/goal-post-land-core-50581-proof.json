@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-50581-PROOF": {
+      "expect": "green",
+      "reason": "A later head survives an unread HQ lookup after an older report was settled.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

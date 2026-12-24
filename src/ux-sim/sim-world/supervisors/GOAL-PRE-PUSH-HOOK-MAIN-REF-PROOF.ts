@@ -11,6 +11,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { devNull } from 'node:os';
 import { loadRemoteUniversePolicy } from '../../../worker/remote-universe.js';
 import type { SimWorldScenario } from '../types.js';
 import { repairWorld } from './FLEET-BATCH-PR-REPAIR-NO-COMMIT.js';
@@ -19,13 +20,14 @@ import { bootProof } from './GOAL-FLEET-REPAIR-NO-COMMIT-PROOF.js';
 const AGY = { ELANOUS_LLM_MODEL: 'agy:fixture', ELANOUS_HAND_BRAIN: 'agy' };
 const FIXED = 'origin/main';
 const CALL = 'resolveMainBase(head)';
-const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const gitEnv = { GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1' };
+const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...gitEnv } }).trim();
 const tryGit = (cwd: string, ...args: string[]) => { try { return git(cwd, ...args); } catch { return ''; } };
 
 export type Layout = 'no-origin-main' | 'non-origin-remote';
 
 export async function layoutProof(root: string, layout: Layout, disable: boolean) {
-  const world = repairWorld(root, [1, 2], AGY);
+  const world = repairWorld(root, [1, 2], AGY, gitEnv);
   const repo = join(root, 'repo');
   const remote = join(root, 'remote.git');
   // The configured repo URL resolves to this world's bare remote (no network). Linked worktrees share this config.

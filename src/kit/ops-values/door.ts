@@ -164,6 +164,9 @@ async function writeDoor(op: 'set' | 'unset', w: WriteIn, deps: DoorDeps): Promi
           return { ...refuse((money ? 'Money' : w.key) + ' requires CROWN or DIRECTOR and a CEO quote in --why (CEO «…»)', w.value), forbidden: true };
       } else if (!reg.writers.includes(by)
         && !(by === 'RECOVERY' && w.key === 'land-train.yaml#train.max_cars' && (op === 'unset' || w.value === 1))
+        // READS-AFTER-LANDING · GREEN-KEEPS: it may only make these rules stricter.
+        && !(by === 'TRAIN-MANAGER' && ['land-train.yaml#freshness.reads_after_landing', 'land-train.yaml#freshness.receipt_keep_h'].includes(w.key) && op === 'set' && String(w.value).trim() === '0')
+        && !(by === 'TRAIN-MANAGER' && w.key === 'land-train.yaml#urgent_first.on' && op === 'set' && String(w.value).trim() === '0')
         && !(by === 'TRAIN-MANAGER' && w.key === SHARE_OPS_KEY && op === 'set' && stopOrPutBack(store, w, now))) return refuse(`--by ${by || '(none)'} may not write operating values (writers: ${reg.writers.join(' · ')})`, w.value);
       if (!why) return refuse('--why is required (the CEO line or the reason)', w.value);
       if (docError) return refuse(docError, w.value);

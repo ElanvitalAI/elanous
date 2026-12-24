@@ -35,6 +35,21 @@
       "expect": "green",
       "greenSince": "2026-12-22",
       "reason": "Silent hosts in front of the list do not starve the last one."
+    },
+    "fleet/BODY-VANISHED-IS-SAID": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A body ended from outside is said within a minute, and a cause nobody knows is asked of an owner."
+    },
+    "fleet/ANSWERED-BODY-FREES-ITS-BRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "An answered body frees its account and body-kind count."
+    },
+    "fleet/VANISHED-BODY-NAMES-WHO-WAS-THERE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The letter about a silent end carries the last record and the cleaner of that minute."
     }
   }
 }

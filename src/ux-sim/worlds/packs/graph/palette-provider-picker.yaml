@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: PALETTE-PROVIDER-PICKER
+    module: src/ux-sim/sim-world/graph/palette-provider-picker.ts

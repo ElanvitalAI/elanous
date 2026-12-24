@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/BASE-ONLY-WHEN-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-24 BASE-ONLY-WHEN-RED",
+      "reason": "A small change is judged by its own files, and the whole base is checked only for an error that is left."
+    }
+  }
+}

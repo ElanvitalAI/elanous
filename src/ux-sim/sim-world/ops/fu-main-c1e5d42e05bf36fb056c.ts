@@ -4,6 +4,7 @@ import { resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-con
 import { listChecklist, type Checklist } from '../../../release-loop/checklist.js';
 import * as features from '../../../release-loop/feature-store.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
+import { measureConductor } from './fu-main-c1e5d42e05bf36fb056c-conductor.js';
 
 function writeFixture(configDir: string, version: string): void {
   const data: Checklist = {
@@ -25,6 +26,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id: 'FU-MAIN-C1E5D42E05BF36FB056C',
     title: 'Verify feature-store move preserves state, title, evidence, and carried writer history',
     async run(ctx) {
+      const conductor = await measureConductor(ctx);
+      if (!conductor.ok) return conductor;
       const configDir = join(ctx.universeRoot, 'config');
       setElanousConfigDir(configDir);
       try {

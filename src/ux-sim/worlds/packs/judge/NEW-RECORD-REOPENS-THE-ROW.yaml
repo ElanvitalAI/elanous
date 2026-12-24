@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: NEW-RECORD-REOPENS-THE-ROW
+    module: src/ux-sim/sim-world/judge/NEW-RECORD-REOPENS-THE-ROW.ts

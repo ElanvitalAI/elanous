@@ -4,7 +4,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { massHold, runSpotNode } from './spot-workers.js';
+import { massHold, nodeRetire, runSpotNode } from './spot-workers.js';
 import { spotWorld } from '../ux-sim/sim-world/fleet/guardian-spot-workers.js';
 
 const cleanup: Array<() => void> = [];
@@ -39,4 +39,23 @@ test('the watch of every minute starts the packs of a new version, once; the end
   await runSpotNode('report', d); expect(made).toEqual([]);
   await runSpotNode('watch', d); await runSpotNode('watch', d);
   expect(made).toEqual([['fixed-1']]);
+});
+
+test('a machine we ended whose network name could not be removed keeps its own ending', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'own-name-left-')), w = spotWorld(root), dir = join(w.root, 'spot-workers'), host = 'spot-aws-end-0';
+  cleanup.push(() => { w.restoreEnv(); rmSync(root, { recursive: true, force: true }); });
+  let stuck = true;
+  const d = { ...w.deps(), removeTailnet: async () => { if (stuck) throw new Error('timed out'); } };
+  const offer = d.policy.offers.find(o => o.provider === 'aws' && o.market === 'spot')!, at = d.now.toISOString();
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'fleet.json'), JSON.stringify({ workers: [{ ...offer, offerId: offer.id, host, state: 'joining', stateAt: at, launchedAt: at, instanceId: 'i-0', publicIp: null, tailnetIp: null, hourlyUsd: 0.1 }], preemptions: [] }));
+  w.cloud[host] = { state: 'running' };
+  await nodeRetire(d, host);
+  w.cloud[host] = { state: 'terminated', reason: 'Client.UserInitiatedShutdown' };
+  await runSpotNode('watch', d);
+  const row = () => w.fleet().workers[0]!;
+  expect([row().state, row().failureAt, row().tailnetDeletePending, w.fleet().preemptions]).toEqual(['draining', at, true, []]);
+  stuck = false;
+  await runSpotNode('report', d);
+  expect([row().state, row().tailnetDeletePending]).toEqual(['failed', undefined]);
 });

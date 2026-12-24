@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-490007": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-490007",
+      "reason": "Both split goals are verified and placed and the shared refusal incident resolves."
+    }
+  }
+}

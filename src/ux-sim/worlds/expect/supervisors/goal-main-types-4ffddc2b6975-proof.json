@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-4FFDDC2B6975-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The actual test has no type errors, the original casts reproduce TS2352, and the real ledger reader returns an override."
+    }
+  }
+}

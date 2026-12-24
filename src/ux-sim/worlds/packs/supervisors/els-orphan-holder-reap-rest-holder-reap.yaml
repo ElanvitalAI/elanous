@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ELS-ORPHAN-HOLDER-REAP-REST-HOLDER-REAP, module: src/ux-sim/sim-world/supervisors/els-orphan-holder-reap-rest-holder-reap.ts }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/COREFIX-52243": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Transfer errors retain their host-specific receipt even when scratch policy lookup also fails."
+    }
+  }
+}

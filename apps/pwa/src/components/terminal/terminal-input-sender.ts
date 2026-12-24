@@ -23,7 +23,8 @@ export function createTerminalInputSender({
   const queue: string[] = [];
   let readySessionId = '';
   let sessionConfirmedAfterReady = false;
-  let draining = false;
+  let lostBytes = 0;
+  let lostReason: unknown;
   let disposed = false;
   let readinessFailed = false;
   let readinessError: unknown;
@@ -35,29 +36,35 @@ export function createTerminalInputSender({
     log('webterm.input.send-error', { reason: String(reason), dropped });
   };
 
-  const drain = async () => {
-    if (!readySessionId || !shellOpen || draining || disposed) return;
-    draining = true;
+  const reportLost = () => {
+    if (lostBytes === 0 || disposed) return;
+    const dropped = lostBytes;
+    lostBytes = 0;
+    log('webterm.input.send-error', { reason: String(lostReason), dropped });
+  };
+
+  /** TERMINAL-KEYS-PIPELINED — every key goes at once; waiting for the answer to the one before made typing as slow as the
+   *  line. The connection keeps the order. A key whose answer never came is reported, never sent again: it may have arrived.
+   *  Keys lost together are one report, and no key still on its way holds it back. */
+  const transmit = async (data: string) => {
     try {
-      while (queue.length && !disposed) {
-        const data = queue.shift()!;
-        try {
-          const currentSessionId = getSessionId();
-          await send('terminal/input', {
-            sessionId: sessionConfirmedAfterReady && currentSessionId ? currentSessionId : readySessionId,
-            terminalId, data, peerId: getPeerId(),
-          });
-        } catch (error) {
-          drop(error, data);
-          break;
-        }
-      }
-    } finally {
-      draining = false;
+      const currentSessionId = getSessionId();
+      await send('terminal/input', {
+        sessionId: sessionConfirmedAfterReady && currentSessionId ? currentSessionId : readySessionId,
+        terminalId, data, peerId: getPeerId(),
+      });
+    } catch (error) {
+      if (lostBytes === 0) { lostReason = error; setTimeout(reportLost, 0); }
+      lostBytes += new TextEncoder().encode(data).length;
     }
   };
 
-  if (shellReady) void shellReady.then(() => { shellOpen = true; void drain(); });
+  const drain = () => {
+    if (!readySessionId || !shellOpen || disposed) return;
+    for (const data of queue.splice(0)) void transmit(data);
+  };
+
+  if (shellReady) void shellReady.then(() => { shellOpen = true; drain(); });
 
   void ready.then(
     (sessionId) => {
@@ -69,7 +76,7 @@ export function createTerminalInputSender({
         return;
       }
       readySessionId = sessionId;
-      void drain();
+      drain();
     },
     (error) => {
       readinessFailed = true;
@@ -82,6 +89,10 @@ export function createTerminalInputSender({
     confirmSession(sessionId: string) {
       if (!disposed && readySessionId && sessionId) sessionConfirmedAfterReady = true;
     },
+    /** Keys typed before the shell was there are for the one before it: they are reported, not sent. */
+    discardWaiting(reason: string) {
+      if (queue.length > 0) drop(reason);
+    },
     push(data: string) {
       if (disposed) return;
       if (readinessFailed) {
@@ -89,9 +100,10 @@ export function createTerminalInputSender({
         return;
       }
       queue.push(data);
-      void drain();
+      drain();
     },
     dispose() {
+      reportLost();
       disposed = true;
       queue.length = 0;
     },

@@ -13,8 +13,8 @@ test('replay uses a rename without rewriting the signed recipe and stops safely'
     const old: ScreenElement = { layer: 'dom', role: 'button', name: 'Send request', box: { x: 0, y: 0, w: 10, h: 10 } };
     const next: ScreenElement = { ...old, name: 'Submit request', box: { x: 100, y: 30, w: 20, h: 20 } };
     let elements = [old], done = false, plans = 0;
-    const clicks: string[] = [];
-    const deps = { project, store, scenario: 'fixture', now: () => 0, driver: {
+    const clicks: string[] = [], asked: string[] = [];
+    const deps = { project, confirm: async (step: { target: { name: string } }) => { asked.push(step.target.name); return true; }, store, scenario: 'fixture', now: () => 0, driver: {
       mode: 'dry-run', observe: async () => ({ app: 'Form', title: done ? 'Done' : 'Start', elements: done ? [] : elements }),
       perform: async (line: string) => { clicks.push(line); done = true; },
     }, planner: async () => { plans++; return { ok: true as const, lines: ['click 5 5'] }; } };
@@ -26,6 +26,7 @@ test('replay uses a rename without rewriting the signed recipe and stops safely'
     done = false; elements = [next]; clicks.length = 0;
     expect(await runWithRecipe(request, deps)).toMatchObject({ outcome: 'done', path: 'recipe', modelCalls: 0 });
     expect(clicks).toEqual(['click 110 40']);
+    expect(asked).toEqual(['Send request', 'Submit request']); // once when it was recorded, once now, by the name on the screen
     expect(readFileSync(file, 'utf8')).toBe(signed);
     expect(store.reactions().at(-1)?.renames).toEqual([{ step: 1, rename }]);
     for (const bad of [[], [next, { ...next }]]) {

@@ -464,6 +464,7 @@ test('RELEASE-RUN-HEAL-IMAGE-MISSING sim: same run builds and pins cut image, th
   const digest = `sha256:${'9'.repeat(64)}`;
   const imageBuildCommits: string[] = [];
   const imageSourceGitCommands: Array<{ args: string[]; cwd: string }> = [];
+  const baseImageProbes: Array<[string, string, string]> = [];
   const commands: string[] = [];
   let gateVisits = 0;
   let imageReady = false;
@@ -510,6 +511,7 @@ test('RELEASE-RUN-HEAL-IMAGE-MISSING sim: same run builds and pins cut image, th
         instanceRoot: root,
         runner: gateRunner,
         imageProbe: (_pool, commit) => commit === cut && imageReady ? digest : null,
+        baseImageProbe: (...args) => { baseImageProbes.push(args); return null; },
         syncImages: async (members, _image, commit, options) => {
           imageBuildCommits.push(commit ?? '');
           expect(commit).toBe(cut);
@@ -534,6 +536,7 @@ test('RELEASE-RUN-HEAL-IMAGE-MISSING sim: same run builds and pins cut image, th
     expect(state.status).toBe('done');
     expect(gateVisits).toBe(2);
     expect(imageBuildCommits).toEqual([cut]);
+    expect(baseImageProbes).toEqual([['pool-msb1@msb1:1', cut, digest]]);
     expect(state.path.filter((nodeId) => nodeId === 'gate')).toHaveLength(2);
     const repairNode = state.path.find((nodeId) => /^gate-image-repair-[a-f0-9]{12}$/.test(nodeId));
     expect(repairNode).toBeTruthy();

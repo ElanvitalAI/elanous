@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-06A63F7C28BA-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The actual optional-kind queue predicate type-checks and real facts count only known check kinds."
+    }
+  }
+}

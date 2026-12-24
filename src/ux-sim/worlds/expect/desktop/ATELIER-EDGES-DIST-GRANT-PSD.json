@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-EDGES-DIST-GRANT-PSD": { "expect": "green", "reason": "Independent desktop bundle, video duration policy and panel PSD weight checks.", "greenSince": "2026-12-23" }
+  }
+}

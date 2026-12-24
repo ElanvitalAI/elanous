@@ -76,7 +76,7 @@ export function shipLocal(input: {
   readonly end: ChildHarnessContinueResult;
   readonly policy: ShipToHqPolicy;
   /** `red`: the repair ended at a stage the repair policy still pushes (push_on_terminal) — it is shipped, and its commit says so. */
-  readonly repair?: { pr: number; mark: { trailer: string; value: string }; red?: boolean };
+  readonly repair?: { pr: number; mark: { trailer: string; value: string }; red?: boolean; notFinished?: boolean };
   readonly beforeShip?: (head: string) => void;
   /** Overlay handoff: an already-written commit in the shared object store. */
   readonly commit?: string;
@@ -108,7 +108,7 @@ export function shipLocal(input: {
     if (ready) input.beforeShip?.(head);
     git(['update-ref', `refs/heads/${branch}`, head]);
     return { branch, head, ...(input.repair?.red ? { red: true } : {}),
-      line: `${ready ? 'CAPSULE_SHIP' : 'CAPSULE_KEPT'} ${input.goalId} branch=${branch} head=${input.repair ? `${head} original=${input.baseSha}${input.repair.red ? ' tests=red' : ''}` : head}` };
+      line: `${ready ? 'CAPSULE_SHIP' : 'CAPSULE_KEPT'} ${input.goalId} branch=${branch} head=${input.repair ? `${head} original=${input.baseSha}${input.repair.red ? ' tests=red' : input.repair.notFinished ? ' tests=not-finished' : ''}` : head}` };
   } catch (error) {
     return { branch: null, head: null, line: `ship-to-hq failed: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 200)}` };
   }

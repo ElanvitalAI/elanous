@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-484643": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-MAIL-484643",
+      "reason": "OP checklist decisions for five specified yellow items preserve the 108 critical items"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FIXED-SERVER-GETS-THE-TIP": {
+      "expect": "green",
+      "reason": "A delayed fixed-server commit is retried, or the next server receives the goal without leaking fetch diagnostics.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

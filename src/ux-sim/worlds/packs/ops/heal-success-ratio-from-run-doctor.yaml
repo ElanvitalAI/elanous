@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HEAL-SUCCESS-RATIO-FROM-RUN-DOCTOR
+    module: src/ux-sim/sim-world/ops/heal-success-ratio-from-run-doctor.ts

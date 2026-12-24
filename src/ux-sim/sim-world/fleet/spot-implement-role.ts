@@ -23,7 +23,7 @@ const ago = (min: number): string => new Date(NOW.getTime() - min * 60_000).toIS
 const goal = (id: string): GoalRow => ({ id, version: '0.4.5', kind: 'implement', world: 'fleet', priority: 'P0', title: `${id} title`, done: `${id} works`,
   route: 'goal', why: 'small cell', status: 'verified', attempts: 0, at: ago(60), triedHosts: [], goal: `${id} goal\n\n${contractDocumentBlock(simCellContract(id))}\n`, contract: simCellContract(id), brain: 'template' });
 const cell = (id: string): BoardItem => ({ id, title: `${id} title`, status: 'yellow', priority: 'P0', doneCriterion: `${id} works`, owner: 'TC', dispatchKind: 'code' });
-const batchOut = (envelopes: Array<{ id: string; state: string; summary: string }>) => `batch summary line\n${JSON.stringify({ plan: { slots: { slots: 2 } }, envelopes })}`;
+export const batchOut = (envelopes: Array<{ id: string; state: string; summary: string }>) => `batch summary line\n${JSON.stringify({ plan: { slots: { slots: 2 } }, envelopes })}`;
 /** the llm-accounts route as the sim sees it: a codex account for a permanent host · an OpenRouter model (credits) when asked for openrouter */
 const pick = (provider: string) => provider === 'openrouter'
   ? { verdict: 'credits', provider: 'openrouter', account: 'sim-or-acct', model: 'vendor/sim-or-model', why: 'sim openrouter' }
@@ -134,7 +134,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { ok: r.first.handHeld === 'no fleet capsule PASS yet on image golden-aws (spot-workers hand-proof)', reason: 'the held hand role did not say why' },
       { ok: eq(r.beforeProof, { outcome: 'none', why: 'no free host for ta-launch' }), reason: 'the conductor placed on a spot worker without the hand role' },
       { ok: eq(r.proof, { outcome: 'ok', roles: ['gate', 'test', 'hand'], family: 'golden-aws', prs: [777], leases: ['spot-aws-sim-1:brain-relay'] }), reason: 'the capsule PASS did not write the proof, lease the key (⊕ the HQ relay token) and add hand' },
-      { ok: r.place.launches.length === 1 && r.place.launches[0]!.host === 'spot-aws-sim-1' && eq(r.place.launches[0]!.env, { ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'vendor/sim-or-model' }), reason: 'the spot capsule was not launched with the OpenRouter brain env (or carried a codex pin)' },
+      { ok: r.place.launches.length === 1 && r.place.launches[0]!.host === 'spot-aws-sim-1' && eq(r.place.launches[0]!.env, { ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'vendor/sim-or-model', ELANOUS_CAPSULE_PROD_DISPATCH: '1' }), reason: 'the spot capsule was not launched with the OpenRouter brain env (or carried a codex pin)' },
       { ok: eq(r.place.permanentPin, { account: 'sim-codex-acct' }), reason: 'a permanent hand host lost its codex pin' },
       { ok: eq(r.harvest, { goal: 'done', pregate: 'queued' }), reason: 'the spot capsule result was not harvested into a pregate' },
       { ok: r.second.host === 'spot-aws-sim-2' && eq(r.second.roles, ['gate', 'test', 'hand']) && eq(r.second.leases, ['spot-aws-sim-2:brain-relay']), reason: 'the next worker of a proven image did not get hand (with its own key lease) at onboarding' },

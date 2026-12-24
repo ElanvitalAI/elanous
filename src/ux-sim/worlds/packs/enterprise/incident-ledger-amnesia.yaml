@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: ENTERPRISE-INCIDENT-LEDGER-AMNESIA
+    module: src/ux-sim/sim-world/enterprise/incident-ledger-amnesia.ts

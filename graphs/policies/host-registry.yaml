@@ -83,6 +83,8 @@ axes:
     values: [keys]
   # HOST-RECOVERED-TRIGGER: the machine's owner allows the guardian to start waiting experiments on it when it comes back
   # (graphs/policies/host-liveness.yaml `recovered:` · a person's own machine without this tag gets the notice only).
+  cleanup:   # what the guardian may remove on a machine we own (git-hygiene.yaml git_lock_remove_tags)
+    values: [git-locks]
   experiment:
     values: [allowed]
   # WIN-TEST-HOST-PARALLELS-REGISTER: a host carrying a Parallels Windows VM for the win-receipt runner — the VM (name or UUID)

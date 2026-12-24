@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-PIECE-WITHOUT-CODE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A non-code piece needs evidence rather than a commit."
+    }
+  }
+}

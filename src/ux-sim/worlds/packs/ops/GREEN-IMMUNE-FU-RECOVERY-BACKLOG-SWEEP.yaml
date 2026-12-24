@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GREEN-IMMUNE-FU-RECOVERY-BACKLOG-SWEEP
+    module: src/ux-sim/sim-world/ops/GREEN-IMMUNE-FU-RECOVERY-BACKLOG-SWEEP.ts

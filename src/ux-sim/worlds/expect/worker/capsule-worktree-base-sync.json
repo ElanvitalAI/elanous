@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "worker/COREFIX-49851": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Bootstrap shares the capsule repository lock for fetch and registration."
+    },
     "worker/GOAL-CAPSULE-WORKTREE-BASE-SYNC-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-21",

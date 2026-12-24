@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DR-REPAIR-DEADLINE-WITHOUT-A-SAMPLE": {
+      "expect": "green",
+      "reason": "Pending DR attempts expire and hand over without treating a lost reading as success.",
+      "greenSince": "SC-2707"
+    }
+  }
+}

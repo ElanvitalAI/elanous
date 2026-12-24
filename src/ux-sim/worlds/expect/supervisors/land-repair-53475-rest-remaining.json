@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-53475-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-53475-REST-REMAINING",
+      "reason": "The real selection CLI preserves state provenance and refuses unverifiable remote credentials."
+    }
+  }
+}

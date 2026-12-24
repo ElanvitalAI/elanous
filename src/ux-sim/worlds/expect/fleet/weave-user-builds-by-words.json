@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-USER-BUILDS-BY-WORDS": {
+      "expect": "green",
+      "greenSince": "2026-12-24 WEAVE-USER-BUILDS-BY-WORDS",
+      "reason": "0.4.27 · P0 · CEO 2026-12-24 — one sentence drafts a two-Elan weave, Play runs it free, one press makes it live, the card shows cost and accounts before the press, and a draft that would send stops at the person"
+    }
+  }
+}

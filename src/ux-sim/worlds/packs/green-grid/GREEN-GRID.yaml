@@ -1,0 +1,15 @@
+schema: 1
+world: green-grid
+scenarios:
+  - id: GREEN-GRID-FIVE
+    module: src/ux-sim/sim-world/green-grid/GREEN-GRID.ts
+  - id: GREEN-GRID-SIXTY
+    module: src/ux-sim/sim-world/green-grid/GREEN-GRID.ts
+  - id: GREEN-GRID-HUNDREDSIXTY
+    module: src/ux-sim/sim-world/green-grid/GREEN-GRID.ts
+  - id: GREEN-GRID-TWENTY
+    module: src/ux-sim/sim-world/green-grid/GREEN-GRID.ts
+  - id: GREEN-GRID-G1
+    module: src/ux-sim/sim-world/green-grid/GREEN-GRID.ts
+  - id: GREEN-GRID-G2
+    module: src/ux-sim/sim-world/green-grid/GREEN-GRID.ts

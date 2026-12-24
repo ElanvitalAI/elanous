@@ -95,7 +95,7 @@ describe('SIM-PRODUCT-TIERS — Elanous Sim tier frame (free / pro / advanced)',
   });
 
   test('host-owned memberTierStore takes precedence over env fallback', () => {
-    const resolver = memberTierResolver(createMemberTierStore({ fixture: 'pro' }), { NODE_ENV: 'test', ELANOUS_ROUTER_TIER: 'advanced' } as NodeJS.ProcessEnv);
+    const resolver = memberTierResolver(createMemberTierStore({ fixture: 'pro' }), { NODE_ENV: 'test', ELANOUS_ROUTER_TIER: 'advanced' } as NodeJS.ProcessEnv, true);
     const gate = createSimTierGate(resolver);
     expect(gate.review({ featureKey: 'sim.ci_pr_check' }).allowed).toBe(true);
     expect(gate.review({ featureKey: 'sim.chaos_fault_library_extended' })).toEqual({

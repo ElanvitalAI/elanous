@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-51100-PROOF": {
+      "expect": "green",
+      "reason": "Nexus startup compacts completed workers without changing history or unrelated events.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

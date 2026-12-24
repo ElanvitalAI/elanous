@@ -41,10 +41,10 @@ export const REGISTRY_FILES: Readonly<Record<Kind, ReadonlySet<string>>> = {
 };
 
 const HOST = /\b(?:msb1|minim5|minih|mbp|mshq|gcp\d|aws\d)\b/;
-const ACCOUNT_LIT = /(['"`])(?:team|third)\1/;
+const ACCOUNT_LIT = /(['"`])(?:team|third|fourth)\1/;
 const ACCOUNT_CTX = /codex|account/i;
-const ACCOUNT_YAML = /^\s*(?:codex[_-]?)?account\s*:\s*(?:team|third)\s*(?:#.*)?$/i;
-const ACCOUNT_JOINED = /\bcodex[-:/_](?:team|third)\b/;
+const ACCOUNT_YAML = /^\s*(?:codex[_-]?)?account\s*:\s*(?:team|third|fourth)\s*(?:#.*)?$/i;
+const ACCOUNT_JOINED = /\bcodex[-:/_](?:team|third|fourth)\b/;
 const MODEL = /\b(?:gpt-\d+(?:\.\d+)?(?:-[a-z]+)?|grok-\d+(?:\.\d+)?(?:-[a-z-]+)?|claude-(?:opus|sonnet|haiku)-[\w.-]+|glm-\d+(?:\.\d+)?)\b/;
 const DATE = /(['"`])20\d\d-[01]\d-[0-3]\d/;
 const EXPIRY_CTX = /expir|until|deadline|sunset|\bEND\b|validTo|notAfter/i;

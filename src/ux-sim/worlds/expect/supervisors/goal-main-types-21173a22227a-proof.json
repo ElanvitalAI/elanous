@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-21173A22227A-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Runs the browser, doctor and fleet scenes through their real entry paths."
+    }
+  }
+}

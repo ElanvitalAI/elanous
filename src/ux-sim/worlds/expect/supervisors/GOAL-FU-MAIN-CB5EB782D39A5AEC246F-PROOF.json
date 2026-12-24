@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-CB5EB782D39A5AEC246F-PROOF": {
+      "expect": "green",
+      "reason": "The named seed runs through Bun and the observed repair delivery rejects the previous OP expectation.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

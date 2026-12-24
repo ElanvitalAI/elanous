@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ATELIER-RUNPOD-BYOK-ENDPOINT": {
+      "expect": "green",
+      "reason": "Blank own keys cannot make an existing manual endpoint ready; remaining endpoint preparation is not implemented.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

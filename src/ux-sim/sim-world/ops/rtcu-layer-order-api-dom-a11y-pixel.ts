@@ -68,13 +68,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         return [{ type: 'computer.commands', id: 'plan', session: 's', ts: 1, data: { cmds } }];
       };
       const replanReq = { goal: 'Submit form', target_app: 'FixtureApp' };
-      const rec = await runWithRecipe(replanReq, { store: replanStore, driver: replanDriver, planner, now: () => 0, scenario: ctx.scenarioId });
+      const rec = await runWithRecipe(replanReq, { store: replanStore, driver: replanDriver, planner, now: () => 0, scenario: ctx.scenarioId, confirm: async step => step.target.name === 'Submit' });
       if (!rec.recipeSaved || rec.outcome !== 'done') {
         return simWorldFailure(JSON.stringify(rec), 'Initial record for replan edge failed');
       }
       screenChanged = true;
       stepIndex = 0;
-      const replanned = await runWithRecipe(replanReq, { store: replanStore, driver: replanDriver, planner, now: () => 0, scenario: ctx.scenarioId });
+      const replanned = await runWithRecipe(replanReq, { store: replanStore, driver: replanDriver, planner, now: () => 0, scenario: ctx.scenarioId, confirm: async step => step.target.name === 'Submit' });
       const replanRow = replanStore.reactions().at(-1);
       if (replanned.outcome !== 'done' || replanned.path !== 'replan' || replanned.modelCalls !== 1
         || replanned.mismatch?.at !== 1

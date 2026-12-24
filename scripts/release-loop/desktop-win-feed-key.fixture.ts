@@ -1,8 +1,22 @@
 // Test fixture: a FeedKey minted through the real readWindowsFeedKey (receipt check + client-trust gate) over a
 // synthetic in-memory vault. The private half stays in this fixture; stage callers only get the signer.
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { readWindowsFeedKey, type FeedKey } from './desktop-win-feed-stage.js';
+import { readFileSync } from 'node:fs';
+import { readWindowsFeedKey, type FeedKey, type Verifier } from './desktop-win-feed-stage.js';
 import type { WinSignCommandRunner } from './desktop-win-sign-node.js';
+
+/** The signature tool, bound: it answers for the file it is given, and only `signed` bytes carry the publisher's signature. */
+export function fixtureVerifier(publisher: string, caBundle: string, signed: (bytes: string) => boolean = () => true): Verifier {
+  return { platform: 'darwin', caBundle, run: (_tool, args) => signed(readFileSync(args[args.indexOf('-in') + 1]!, 'utf8'))
+    ? { status: 0, stderr: '', stdout: `Signature Index: 0
+Signer's certificate:
+    Signer #0:
+    Subject: CN=${publisher}
+Timestamp Server Signature verification: ok
+Signature verification: ok
+Number of verified signatures: 1
+Succeeded` } : { status: 1, stdout: 'No signature found', stderr: '' } };
+}
 
 export function fixtureFeedKey(): { signer: FeedKey; kid: string; publicPem: string; run: WinSignCommandRunner; trusted: Array<{ kid: string; spki: string }> } {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');

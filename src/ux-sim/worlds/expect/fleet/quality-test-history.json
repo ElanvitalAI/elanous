@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/QUALITY-TEST-HISTORY": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Real Bun runs are recorded and three first-parent failing commits are checked; rename continuity remains."
+    }
+  }
+}

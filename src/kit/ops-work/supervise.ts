@@ -14,6 +14,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { parse } from 'yaml';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { opsArgDecision, readOpsHeader, type ArgChange, type ArgChangeKind, type ArgVerdict, type OpsWorkPolicy } from './index.js';
 import { failedNodes } from './step.js';
 import type { GraphRunOptions, GraphRunState } from '../../graph-runner/runner.js';
@@ -92,7 +93,7 @@ export interface SuperviseResult {
 export async function superviseOpsRun(input: SuperviseInput): Promise<SuperviseResult> {
   const { readGraphRun, runGraph } = await import('../../graph-runner/runner.js');
   const now = input.now ?? (() => new Date());
-  const doc = rec(parse(readFileSync(input.graphPath, 'utf8')));
+  const doc = rec(readGraphFile(input.graphPath));
   const graphId = String(doc.graph_id);
   const state = readGraphRun(graphId, input.runId, input.root);
   const write = (row: Omit<ArgLedgerRow, 'at' | 'graphId' | 'runId'>) => {

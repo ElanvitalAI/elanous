@@ -21,7 +21,7 @@ if (tool === 'git') {
   const sharp = join(process.cwd(), 'node_modules/@img/sharp-win32-x64');
   if (args.includes('install')) {
     appendFileSync(trace, `before-install win-sharp=${existsSync(sharp)}\n`);
-    if (args.includes('--os=*') && args.includes('--cpu=*')) mkdirSync(sharp, { recursive: true });
+    if (process.env.SCENE_KEEP_WIN_SHARP_MISSING !== '1' && args.includes('--os=*') && args.includes('--cpu=*')) mkdirSync(sharp, { recursive: true });
   } else if (args.includes('dist:mac')) {
     appendFileSync(trace, `mac-artifact-write win-sharp=${existsSync(sharp)}\n`);
     // Writing to a directory triggers a platform-independent EISDIR write failure on macOS, Linux, and Windows.

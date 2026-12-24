@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-50832-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The existing PR's branch and head select its checkout even when another nested checkout has work."
+    }
+  }
+}

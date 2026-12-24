@@ -6,6 +6,7 @@
 // DESKTOP-NOTE-MARKDOWN-PREVIEW (대표 12-04 17:41) — an opened note shows rendered (the vault renderer · NoteView: headings,
 // tables, mermaid, [[links]] that open the linked note, pictures from the folder); «Edit» shows the text to change.
 import { useCallback, useEffect, useState } from 'react';
+import { useUnsavedEdit } from '@/lib/unsaved-edit';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { NoteView } from '@/components/vault/NoteView';
 
@@ -31,6 +32,7 @@ export function NotesUtility({ folder, onChangeFolder }: { folder: string; onCha
   const [message, setMessage] = useState('');
   const [newName, setNewName] = useState('');
   const [editing, setEditing] = useState(false);
+  useUnsavedEdit(open?.dirty === true);
 
   const load = useCallback(async (search: string) => {
     try {

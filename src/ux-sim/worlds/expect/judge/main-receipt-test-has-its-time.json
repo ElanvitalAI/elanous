@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/MAIN-RECEIPT-TEST-HAS-ITS-TIME": {
+      "expect": "green",
+      "reason": "C1/E1/U1: a real checkout runs slow tests with policy limits and reports timed out work.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

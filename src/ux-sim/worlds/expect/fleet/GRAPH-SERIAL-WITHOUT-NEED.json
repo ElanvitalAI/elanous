@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRAPH-SERIAL-WITHOUT-NEED": {
+      "expect": "green",
+      "greenSince": "2026-12-23 GSWN-01",
+      "reason": "Heal checks overlap after room, and the stage meter skips its writer only while the situation file is fresh."
+    }
+  }
+}

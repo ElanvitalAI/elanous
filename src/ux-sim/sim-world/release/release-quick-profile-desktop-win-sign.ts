@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign as edSign } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { createRun, desktopReleaseWarning, lintDesktopSteps, loadRun, readLedger, resumeFrom, saveRun, stepsFor, tickRelease, type ExecDeps } from '../../../release-loop/release-graph-exec.js';
@@ -8,6 +8,7 @@ import { renderSecretEnvExports } from '../../../nexus/config/secrets/env-import
 import { runDailyDesktop, runDailyDesktopCli } from '../../../../scripts/release-loop/desktop-daily.js';
 import { desktopReleasePolicy, runDesktopBuild } from '../../../../scripts/release-loop/desktop-build-node.js';
 import { decodePowerShellCommand, runDesktopWinSign, windowsSignPolicy, type WinSignCommandRunner } from '../../../../scripts/release-loop/desktop-win-sign-node.js';
+import { fixtureVerifier } from '../../../../scripts/release-loop/desktop-win-feed-key.fixture.js';
 import { fakeScp } from '../../../../scripts/release-loop/desktop-win-sign-scp.fixture.js';
 import { runWindowsFeedNode } from '../../../../scripts/release-loop/desktop-win-feed-stage.js';
 import { loadFeedPolicy, runDesktopFeedGraphNode } from '../../../../scripts/release-loop/desktop-feed-publish.js';
@@ -17,7 +18,7 @@ import { fakeMacSigning } from './mac-sign-fake.js';
 import type { SimWorldScenario } from '../types.js';
 
 // The chain comes from the policy (graphs/policies/release-desktop-steps.yaml) — no node id literal in the scene (PLUGIN-ONLY-RATCHET).
-const chain = (parse(readFileSync(join(import.meta.dir, '../../../../graphs/policies/release-desktop-steps.yaml'), 'utf8')) as { steps: Array<{ id: string }> }).steps.map(s => s.id);
+const chain = (parse(readFileSync(join(import.meta.dir, '../../../../graphs/policies/release-desktop-steps.yaml'), 'utf8')) as { steps_before: Array<{ id: string }> }).steps_before.map(s => s.id); // the version below keeps the order of its cut
 const [, SIGN, , PUBLISH] = chain as [string, string, string, string];
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -81,14 +82,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const objects = new Map<string, Buffer>();
     const caBundle = join(root, 'fixture.pem');
     writeFileSync(caBundle, 'fixture');
-    const verifier = { platform: 'darwin' as const, caBundle, run: () => ok(`Signature Index: 0
-Signer's certificate:
-    Signer #0:
-    Subject: CN=${publisher}
-Timestamp Server Signature verification: ok
-Signature verification: ok
-Number of verified signatures: 1
-Succeeded`) };
+    const verifier = fixtureVerifier(publisher, caBundle, file => file === bytes);
     // The cloud edge only: an in-memory bucket behind a fake `gcloud storage cp` and a CDN that serves it (etag · 304 · generation).
     let generation = 0;
     let rejectWrite = '';
@@ -120,14 +114,14 @@ Succeeded`) };
     // publish · approval · refuse. Its cmd nodes run the real node function (runDesktopFeedGraphNode) in-process through the
     // graph's runBash port; the scene binds only the cloud edge above and the secret store (`run`). No other command is accepted.
     const feedNodes: Array<{ node: string; route?: unknown }> = [];
-    const publishGraph = (policyFor: typeof feed) => ({
+    const publishGraph = (policyFor: typeof feed, check: NonNullable<Parameters<typeof runDesktopFeedGraphNode>[0]>['verifier'] = verifier) => ({
       root: join(root, 'feed-graph'),
       runBash: async (body: string, opts: { env?: NodeJS.ProcessEnv }) => {
         assert.match(body, /\/scripts\/release-loop\/desktop-feed-publish\.ts"$/, 'only the feed graph\'s own recipe runs');
         const graph = JSON.parse(readFileSync(opts.env!.ELANOUS_GRAPH_CONTEXT!, 'utf8')) as { nodeId: string; outputs: Record<string, { choice?: unknown }> };
         feedNodes.push({ node: graph.nodeId, route: graph.outputs.route?.choice });
         let stdout = '';
-        const exitCode = await runDesktopFeedGraphNode({ env: opts.env, fetchFeed: cdn, run: gcloud, runSecret: run, feedPolicy: () => policyFor,
+        const exitCode = await runDesktopFeedGraphNode({ env: opts.env, fetchFeed: cdn, run: gcloud, runSecret: run, verifier: check, feedPolicy: () => policyFor,
           finish: (node, v, result) => { stdout = JSON.stringify(result); return finishNode(node, v, result); } });
         return { stdout, stderr: '', exitCode };
       },
@@ -201,6 +195,12 @@ Succeeded`) };
             assert.equal(blocked.warning, true);
             assert.match(String(blocked.summary), /pending approval|failure/);
             assert.equal(existsSync(sideReceipt), false, 'a blocked publish leaves no receipt');
+            // UNSIGNED-WINDOWS-NEVER-OUT: every receipt says «signed», and the file itself does not. The upload step asks the file, writes nothing and fails.
+            await assert.rejects(runDailyDesktop(args, sideReceipt, { ...deps, feed: (context, options) => runWindowsFeedNode(context, {
+              ...options, run, trustedKeys, verifier, fetchFeed: cdn, publishGraphDeps: publishGraph(feed, { ...verifier, run: () => ({ ...ok('No signature found'), status: 1 }) }) }) }), /Incomplete desktop visit/);
+            assert.equal(generation, beforeGrantCheck, 'nothing of an unsigned installer is public');
+            assert.deepEqual(feedNodes.map(n => n.node), ['plan', 'upload', 'autopsy'], JSON.stringify(feedNodes));
+            feedNodes.length = 0;
           }
           await runDailyDesktop(args, receipt, deps, macFeed);
           writeFileSync(rc, '0');
@@ -251,6 +251,12 @@ Succeeded`) };
     assert.equal(sign.signature, 'valid');
     assert.equal(basename(String(sign.assetsDir)), win.signed_assets_dir);
     assert.equal(readFileSync(join(String(sign.assetsDir), name), 'utf8'), bytes);
+    // Both installers of this version are on the disk. The unsigned one has another name and ending, and only the signed bytes went out.
+    const kept = (readdirSync(prepared, { recursive: true }) as string[]).filter(file => file.includes('.exe')).map(file => [basename(file), readFileSync(join(prepared, file), 'utf8')]);
+    assert.ok(kept.some(([file, body]) => file === name + '.unsigned' && body === 'unsigned'), JSON.stringify(kept));
+    assert.ok(kept.every(([file, body]) => (body === 'unsigned') === file!.endsWith('.unsigned')), JSON.stringify(kept));
+    const out = [...objects].filter(([object]) => object.includes('.exe'));
+    assert.ok(out.length === 2 && out.every(([object, body]) => object.endsWith('/' + name) && body.toString() === bytes), JSON.stringify(out.map(([object]) => object)));
     // (b) the graph's route chose publish (standing approval) and only then did its upload and CDN verify nodes run.
     assert.deepEqual(feedNodes, [{ node: 'plan', route: undefined }, { node: 'upload', route: 'publish' }, { node: 'verify-cdn', route: 'publish' }], JSON.stringify(feedNodes));
     const latest = parse(objects.get(feed.feed_prefix + feed.windows_stable_path + feed.windows_manifest)!.toString());

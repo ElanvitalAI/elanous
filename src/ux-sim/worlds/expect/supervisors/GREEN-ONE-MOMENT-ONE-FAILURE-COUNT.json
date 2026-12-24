@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GREEN-ONE-MOMENT-ONE-FAILURE-COUNT":{"expect":"green","greenSince":"2026-12-24","reason":"Five close transport failures are counted once and the answering host remains ready under the normal policy."}}}

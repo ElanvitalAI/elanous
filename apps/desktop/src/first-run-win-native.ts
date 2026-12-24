@@ -15,6 +15,7 @@
 // repair & handover = the native install + wake; anything else keeps the kit's own failure line (and its IT line).
 import { spawnWindowsPowerShell } from '../../../src/platform/win-powershell-child.cjs';
 import { writePs1File } from '../../../src/platform/win-ps1-write.js';
+import { holdService } from '../../../src/process/service-hold.js';
 import { expandShimBun, healShims } from '../../../src/platform/win-shim-bun.js';
 import { execFile, spawn } from 'node:child_process';
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -319,6 +320,7 @@ export function createNativeHost(deps: NativeHostDeps) {
   });
 
   let version: string | null = null;
+  let recoveryChild: ReturnType<Spawn> | null = null;
   const host = {
     shimPath,
     /** The daemon version its last health answer named. */
@@ -375,8 +377,15 @@ export function createNativeHost(deps: NativeHostDeps) {
       } catch { return false; }
     },
 
+    /** Recovery must not launch another child while its previous start is still running. */
+    recoveryRunning(): boolean { return recoveryChild !== null; },
+    startForRecovery(): boolean {
+      if (recoveryChild) return true;
+      return host.start(true);
+    },
+
     /** The daemon in its own hidden process (no terminal → `nexus run` stays in the foreground of that process). */
-    start(): boolean {
+    start(trackRecovery = false): boolean {
       const s = shim();
       if (!s) return false;
       mkdirSync(stateDir, { recursive: true });
@@ -406,7 +415,10 @@ export function createNativeHost(deps: NativeHostDeps) {
           }
         }
         const child = spawnImpl(s.bun, [s.entry, ...native.startArgs], { cwd: deps.home, env: daemonEnv, windowsHide: true, detached: true, stdio: ['ignore', fd, fd] });
-        child.once('error', () => undefined);
+        if (trackRecovery) recoveryChild = child;
+        const clearRecoveryChild = () => { if (recoveryChild === child) recoveryChild = null; };
+        child.once('error', clearRecoveryChild);
+        child.once('exit', clearRecoveryChild);
         child.unref();
       } finally { closeSync(fd); }
       return true;
@@ -456,6 +468,12 @@ export function createNativeHost(deps: NativeHostDeps) {
 
     /** Install on Windows itself (the app's package or the verified latest release), remember the road, start the daemon. */
     async install(run: KitRun, codes: readonly string[]): Promise<KitResult> {
+      // The app's own look for a dead service waits while this replaces its files.
+      const release = holdService(join(deps.home, '.elanous'), 'install');
+      try { return await host.installNow(run, codes); } finally { release(); }
+    },
+
+    async installNow(run: KitRun, codes: readonly string[]): Promise<KitResult> {
       mkdirSync(stateDir, { recursive: true });
       const scriptPath = join(stateDir, 'install.ps1');
       writePs1File(scriptPath, (deps.installerText ?? (() => nativeInstallerScript(installScript, bunPinText)))());
@@ -649,9 +667,12 @@ export function createNativeHost(deps: NativeHostDeps) {
     /** The restart after a sign-in (policy restart = systemctl inside WSL): stop, then start the Windows daemon. */
     async runDaemonHost(_command: string, _args: readonly string[], opts: { timeoutMs: number; onLine?: (line: string) => void }): Promise<RunResult> {
       opts.onLine?.('[setup] native: restarting the Elanous daemon on Windows');
-      if (!(await host.stop())) { opts.onLine?.('[setup] native: the Elanous daemon on Windows did not stop'); return { code: 1, stdout: '' }; }
-      const h = await host.wake(Math.max(opts.timeoutMs, native.wakeWaitMs));
-      return { code: h.up ? 0 : 1, stdout: '' };
+      const release = holdService(join(deps.home, '.elanous'), 'restart');
+      try {
+        if (!(await host.stop())) { opts.onLine?.('[setup] native: the Elanous daemon on Windows did not stop'); return { code: 1, stdout: '' }; }
+        const h = await host.wake(Math.max(opts.timeoutMs, native.wakeWaitMs));
+        return { code: h.up ? 0 : 1, stdout: '' };
+      } finally { release(); }
     },
 
     spawnSignIn(_bin: string, args: readonly string[], onLine: (line: string) => void, timeoutMs: number): SignInProcess {
@@ -736,6 +757,8 @@ async function canBindNativePort(port: number): Promise<boolean> {
 }
 
 export interface FallbackHostDeps {
+  /** The person's home: where the note «the service is down on purpose» is kept. */
+  home?: string;
   sharedPort?: number;
   warn?: (line: string) => void;
   run?: SetupDeps['run'];
@@ -932,6 +955,12 @@ export function createWindowsFallbackHost(deps: FallbackHostDeps) {
     },
 
     async runKit(run: KitRun & TransferOptions & { switchToWsl?: boolean }): Promise<KitResult & { kitThrew?: boolean }> {
+      // The Windows service may step aside for WSL here: the app must not start it again meanwhile.
+      const release = deps.home ? holdService(join(deps.home, '.elanous'), 'setup') : () => {};
+      try { return await runKitNow(run); } finally { release(); }
+    },
+  };
+  async function runKitNow(run: KitRun & TransferOptions & { switchToWsl?: boolean }): Promise<KitResult & { kitThrew?: boolean }> {
       const m = native.marker();
       if (run.returnNative) return returnNative(run.onLine, run.continueNative);
       const wasNative = !!m;
@@ -998,8 +1027,7 @@ export function createWindowsFallbackHost(deps: FallbackHostDeps) {
       }
       if (!codes.length) return r;
       return native.install(run, codes);
-    },
-  };
+  }
 }
 
 export type WindowsFallbackHost = ReturnType<typeof createWindowsFallbackHost>;
@@ -1010,7 +1038,7 @@ export function createWindowsAppHost(deps: WindowsHostDeps & { home: string }): 
   const native = createNativeHost({ policy: deps.policy, localAppData: deps.localAppData, home: deps.home, ...(deps.env ? { env: deps.env } : {}) });
   const checkPath = join(deps.localAppData, 'Elanous', 'setup-kit', 'check.json');
   return createWindowsFallbackHost({
-    wsl, native, locale: deps.locale, policy: deps.policy, sleep: deps.sleep,
+    wsl, native, home: deps.home, locale: deps.locale, policy: deps.policy, sleep: deps.sleep,
     transferCli: native.runCli, warn: line => console.warn(line),
     readCheck: () => {
       try { return existsSync(checkPath) ? { text: readFileSync(checkPath, 'utf8'), mtimeMs: statSync(checkPath).mtimeMs } : null; }

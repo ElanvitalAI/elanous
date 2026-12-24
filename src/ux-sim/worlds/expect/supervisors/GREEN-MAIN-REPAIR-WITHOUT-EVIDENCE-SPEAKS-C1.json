@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GREEN-MAIN-REPAIR-WITHOUT-EVIDENCE-SPEAKS-C1": {
+      "expect": "green",
+      "greenSince": "GREEN-MAIN-REPAIR-WITHOUT-EVIDENCE-SPEAKS-C1",
+      "reason": "Manual repairs carry the body's test or record and mail a missing-evidence explanation once."
+    }
+  }
+}

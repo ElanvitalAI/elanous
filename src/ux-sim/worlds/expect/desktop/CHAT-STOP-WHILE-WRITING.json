@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-STOP-WHILE-WRITING": {
+      "expect": "green",
+      "greenSince": "CHAT-STOP-WHILE-WRITING",
+      "reason": "Stop pressed while the answer is being written ends the turn within one second, the text does not go on to its end, and the next message is answered, even with a brain that ignores its stop signal."
+    }
+  }
+}

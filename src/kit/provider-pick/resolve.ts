@@ -5,6 +5,64 @@
 import { readSeats } from '../compute-grant/client.js';
 import type { KeyStore } from './key-store.js';
 import type { Locale, ProviderPickPolicy, Resolution } from './model.js';
+import storyboardPolicy from '../../../graphs/policies/atelier-storyboard.yaml';
+
+export type CostCard = 'budget-missing' | 'estimate-missing' | 'ledger' | 'shot-approval' | 'budget';
+export interface CostReceipt {
+  callId: string;
+  episodeId: string;
+  provider: string;
+  model: string;
+  source: string;
+  estimate: number;
+  actual: number | null;
+  version: string;
+  artifactId: string;
+  ledger: CostLedger;
+}
+/** reserve must durably insert a unique row before returning; finish updates that same row. */
+export interface CostLedger {
+  reserve(row: CostReceipt): Promise<void>;
+  finish(callId: string, actual: number | null, artifactId: string): Promise<void>;
+}
+export interface CostRequest extends Omit<CostReceipt, 'estimate' | 'actual' | 'ledger'> {
+  budget: { limit: number; spent: number } | null;
+  estimate: number | null;
+  ledger: CostLedger | null;
+  shotApproved: boolean;
+  card: (reason: CostCard) => Promise<boolean>;
+}
+export type CostDecision = { allowed: true } | { allowed: false; reason: CostCard };
+const cost = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+
+/** Fail closed: neither a missing price nor an unwritable ledger may reach a paid adapter. */
+export async function authorizeEpisodeCall(input: CostRequest): Promise<CostDecision> {
+  const deny = async (reason: CostCard): Promise<CostDecision> => {
+    try { await input.card(reason); } catch { /* a failed card is never approval */ }
+    return { allowed: false, reason };
+  };
+  if (!input.budget || !cost(input.budget.limit) || !cost(input.budget.spent)) return deny('budget-missing');
+  const estimate = input.source === 'subscription' ? 0 : input.estimate;
+  if (!cost(estimate)) return deny('estimate-missing');
+  if (!input.ledger) return deny('ledger');
+  if (estimate > storyboardPolicy.confirm_over_usd && !input.shotApproved) return deny('shot-approval');
+  if (input.budget.spent + estimate > input.budget.limit) {
+    let approved = false;
+    try { approved = await input.card('budget') === true; } catch { /* fail closed */ }
+    if (!approved) return { allowed: false, reason: 'budget' };
+  }
+  try {
+    await input.ledger.reserve({ callId: input.callId, episodeId: input.episodeId, provider: input.provider,
+      model: input.model, source: input.source, estimate, actual: null,
+      version: input.version, artifactId: input.artifactId, ledger: input.ledger });
+  } catch { return deny('ledger'); }
+  return { allowed: true };
+}
+
+export async function recordEpisodeCall(input: CostReceipt): Promise<void> {
+  if (input.actual !== null && !cost(input.actual)) throw Error('Invalid actual cost');
+  await input.ledger.finish(input.callId, input.actual, input.artifactId);
+}
 
 export interface ResolveCtx {
   policy: ProviderPickPolicy;

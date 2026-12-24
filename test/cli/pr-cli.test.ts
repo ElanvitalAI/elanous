@@ -324,6 +324,17 @@ const answerGuardReads = (run: CmdRunner): CmdRunner => (cmd, args, opts) => {
 const landDeps = (deps: PrLandDeps): PrLandDeps => ({ ...deps, prodFreezeRoot, ...(deps.run ? { run: answerGuardReads(deps.run) } : {}) });
 const runPrLand = (opts: PrLandOpts = {}, deps: PrLandDeps = {}) => realRunPrLand(opts, landDeps(deps));
 const runPrLandFileScope = runPrLand;
+
+async function runPrLandWithoutTrack(opts: PrLandOpts, deps: PrLandDeps) {
+  const previousTrack = process.env.ELANOUS_TRACK;
+  delete process.env.ELANOUS_TRACK;
+  try {
+    return await runPrLand(opts, deps);
+  } finally {
+    if (previousTrack === undefined) delete process.env.ELANOUS_TRACK;
+    else process.env.ELANOUS_TRACK = previousTrack;
+  }
+}
 const registerPrCommands = (program: Command, deps: PrLandDeps = {}) => realRegisterPrCommands(program, landDeps(deps));
 
 const baseDeps = {
@@ -1190,12 +1201,14 @@ describe('elanous pr land', () => {
       if (cmd === 'gh' && command.includes('pr view')) viewCalls.push({ cmd, args });
       if (cmd === 'git' && command === 'remote') return { ok: true, out: 'origin\n' };
       if (cmd === 'git' && command === 'config --get remote.origin.url') return { ok: true, out: 'https://github.com/example/repo.git\n' };
+      if (cmd === 'git' && (command === 'diff --name-only --no-renames origin/main...HEAD' || command === 'diff --name-only HEAD' || command === 'diff --name-only --no-renames refs/remotes/origin/main...HEAD')) return { ok: true, out: '' };
       return cmd === 'gh' && command.includes('pr view')
         ? { ok: true, out: 'release/2026' }
-        : { ok: false, out: '' };
+        : baseLookupRun(cmd, args);
     };
 
-    expect(await runPrLand({ base: 'release/2026' }, { ...baseDeps, run, manager, out: sink.out })).toBe(0);
+    const result = await runPrLandWithoutTrack({ base: 'release/2026' }, { ...baseDeps, run, manager, out: sink.out });
+    expect(result, JSON.stringify({ logs: sink.logs, errors: sink.errors, viewCalls })).toBe(0);
     expect(sink.logs).toContain('✓ merge: squash https://github.com/example/repo/pull/42 → release/2026');
     expect(sink.logs.at(-1)).toBe('⚠ local HEAD does not contain the landed result; create a new branch directly from remote origin with: git branch <new-branch> origin/release/2026');
     expect(sink.logs.join('\n')).not.toContain('git fetch');
@@ -1220,12 +1233,18 @@ describe('elanous pr land', () => {
     });
     const sink = output();
 
-    expect(await runPrLand({}, {
+    expect(await runPrLandWithoutTrack({}, {
       ...baseDeps,
-      run: () => ({ ok: false, out: '' }),
+      run: (cmd, args) => {
+        const command = args.join(' ');
+        if (cmd === 'git' && (command === 'diff --name-only --no-renames origin/main...HEAD' || command === 'diff --name-only HEAD' || command === 'diff --name-only --no-renames refs/remotes/origin/main...HEAD')) return { ok: true, out: '' };
+        return cmd === 'gh' && args.includes('baseRefName') && args.includes('--jq')
+          ? { ok: false, out: '' }
+          : baseLookupRun(cmd, args);
+      },
       manager,
       out: sink.out,
-    })).toBe(0);
+    }), JSON.stringify({ logs: sink.logs, errors: sink.errors })).toBe(0);
     expect(sink.logs).toContain('✓ merge: squash https://github.com/example/repo/pull/42 → <base unavailable>');
     expect(sink.logs.at(-1)).toBe('⚠ local HEAD does not contain the landed result; the landed base is unavailable, so no branch command can be provided.');
     expect(sink.logs.join('\n')).not.toContain('git branch');
@@ -2737,6 +2756,8 @@ describe('elanous pr land', () => {
       const logged = spyOn(debug, 'log').mockImplementation((...call: unknown[]) => { loads.push(call); });
       const samples = [[1, 0.4, 0.2], [1.1, 0.45, 0.22], [5, 2.5, 1], [5.4, 2.7, 1.1]] as const;
       let sample = 0;
+      const previousTrack = process.env.ELANOUS_TRACK;
+      delete process.env.ELANOUS_TRACK;
       try {
         expect(await runPrLand({ pr: '51', expectedHead: HEAD, overlapEvidence: evidence, heavyRemote: true }, {
           ...baseDeps, reviewResultsDir: join(dir, 'review-results'), manager, out: sink.out,
@@ -2747,7 +2768,9 @@ describe('elanous pr land', () => {
             ? { ok: true, out: JSON.stringify({ state: 'MERGED', mergeCommit: { oid: squash } }) }
             : cmd === 'git' && args.join(' ') === `fetch --quiet origin ${squash}` ? { ok: true, out: '' }
             : cmd === 'git' && args.join(' ') === `rev-parse --verify ${squash}^1` ? { ok: true, out: `${raced}\n` }
+            : cmd === 'gh' && args[0] === 'api' && args[1]?.endsWith(`/git/commits/${squash}`) ? { ok: true, out: `${raced}\n` }
             : inner(cmd, args),
+          runRemoteGit: ({ head, host }) => ({ ok: true, resultHead: head, host }),
           runHeavyRemote: ({ main }) => main === TIP
             ? { ok: true, host: 'msb1', source: 'remote', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' }
             : { ok: false, source: 'unmeasured', reason: 'ssh-down', elapsedMs: 1, evidencePath: '/tmp/injected-heavy.json' },
@@ -2765,6 +2788,8 @@ describe('elanous pr land', () => {
           expect.objectContaining({ phase: 'post-merge', main: raced, ok: false, mbpLoad1Before: 5, mbpLoad5Before: 2.5, mbpLoad1After: 5.4, mbpLoad5After: 2.7 }),
         ]);
       } finally {
+        if (previousTrack === undefined) delete process.env.ELANOUS_TRACK;
+        else process.env.ELANOUS_TRACK = previousTrack;
         logged.mockRestore();
         rmSync(dir, { recursive: true, force: true });
       }

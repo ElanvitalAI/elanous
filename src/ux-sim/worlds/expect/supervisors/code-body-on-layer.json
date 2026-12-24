@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CODE-BODY-ON-LAYER": {
+      "expect": "green",
+      "reason": "Adapter failure is recorded before falling back to a copy; other cell requirements remain open.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

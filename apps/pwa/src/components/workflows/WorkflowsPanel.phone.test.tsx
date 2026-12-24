@@ -106,3 +106,34 @@ test('phone tabs show one full-width pane, selection opens canvas, and resizing 
   expect(mediaListeners.size).toBe(0);
   queryClient.clear();
 });
+
+test('a narrow window starts with the run panel folded, opens it on request, and a wide window keeps its own choice', async () => {
+  let narrow = true;
+  const mediaListeners = new Set<() => void>();
+  globals.window = {
+    matchMedia: (query: string) => ({
+      matches: narrow && query === '(max-width: 899px)',
+      addEventListener: (_event: string, callback: () => void) => mediaListeners.add(callback),
+      removeEventListener: (_event: string, callback: () => void) => mediaListeners.delete(callback),
+    }),
+    localStorage: { getItem: () => null, setItem: () => {} }, addEventListener: () => {}, removeEventListener: () => {},
+  };
+  const client = {
+    baseUrl: 'http://localhost:9999', workflowsEventsUrl: () => null, getWorkflows: async () => ({ workflows: [] }),
+    getWorkflowRuns: async () => ({ runs: [] }), getPendingApprovals: async () => ({ pending: [] }),
+  } as unknown as NexusClient;
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let renderer!: ReturnType<typeof create>;
+  await act(async () => { renderer = create(<NexusProvider client={client} queryClient={queryClient}><WorkflowsPanel /></NexusProvider>); });
+  const widths = () => renderer.root.findAllByType('aside').map((pane) => pane.props.style.width);
+  expect(widths()).toEqual([240, 40]);
+  await act(async () => renderer.root.findAllByProps({ title: 'Expand run panel' })[0]!.props.onClick());
+  expect(widths()).toEqual([240, 320]);
+  await act(async () => renderer.root.findAllByProps({ title: 'Collapse run panel' })[0]!.props.onClick());
+  expect(widths()).toEqual([240, 40]);
+  await act(async () => { narrow = false; for (const notify of mediaListeners) notify(); });
+  expect(widths()).toEqual([240, 320]);
+  await act(async () => renderer.unmount());
+  expect(mediaListeners.size).toBe(0);
+  queryClient.clear();
+});

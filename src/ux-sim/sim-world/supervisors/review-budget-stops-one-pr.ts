@@ -26,7 +26,7 @@ const core = 'Concurrent requests lose data because the write is not atomic', la
 const diff = 'diff --git a/src/kit/example/store.ts b/src/kit/example/store.ts\n-old\n+new\n';
 
 /** Five rounds on file. The first FAIL's core is closed; the last round found another one, answered on the head `FIXED`. */
-function world(root: string, pr: number) {
+export function world(root: string, pr: number) {
   const dir = join(root, 'review-results'); mkdirSync(dir, { recursive: true });
   const put = (head: string, at: string, row: object) => writeFileSync(join(dir, `pr-${pr}-${head.slice(0, 12)}.json`), JSON.stringify({ pr: String(pr),
     headCommit: head, at, reviewed: true, model: resourceFacts().review.primary, reviewInputChars: 100000, reviewDurationMs: 60000, securityFindings: [], ...row }));
@@ -53,14 +53,14 @@ function world(root: string, pr: number) {
   return { review, last, put, ledger, calls: () => calls, github: (v: 'OPEN' | 'MERGED') => { state = v; }, say: (v: typeof verdict) => { verdict = v; } };
 }
 
-async function inRoot<T>(root: string, run: () => Promise<T>): Promise<T> {
+export async function inRoot<T>(root: string, run: () => Promise<T>): Promise<T> {
   const prev = process.env.ELANOUS_STATE_DIR;
   mkdirSync(join(root, 'land-graph'), { recursive: true });
   process.env.ELANOUS_STATE_DIR = root;
   try { return await run(); } finally { if (prev === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = prev; }
 }
-const repoIn = (root: string) => { const repo = join(root, 'repo'); mkdirSync(repo); execFileSync('git', ['-C', repo, 'init', '-q']); return repo; };
-const ask = (pr: number, files: readonly string[] = PLAIN, head = FIXED) => ({ number: pr, head, title: 'Fix', labels: [], files });
+export const repoIn = (root: string) => { const repo = join(root, 'repo'); mkdirSync(repo); execFileSync('git', ['-C', repo, 'init', '-q']); return repo; };
+export const ask = (pr: number, files: readonly string[] = PLAIN, head = FIXED) => ({ number: pr, head, title: 'Fix', labels: [], files });
 
 export const simWorldScenarios: SimWorldScenario[] = [{
   id: 'REVIEW-BUDGET-STOPS-ONE-PR',
@@ -111,9 +111,9 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       for (const file of ['src/auth/session.ts', 'src/secret/store.ts', 'src/disk-steward/sweep.ts', 'src/land-graph/review-hold.ts', 'src/kit/budget-meter/index.ts',
         'src/nexus/llm-spend-policy/index.ts', 'src/rtcu/skydive-lane.ts', 'apps/desktop/src/main.ts', 'native/win/setup.cs', 'release/feed.yaml', '.\\src\\rtcu\\mouse.ts']) {
         const a = gate.admission(ask(pr, [...PLAIN, file]), null, null);
-        ok(!a.admit && a.cls === 'review-required', file);
-        // The land row with this reason is what opens the door for one round over the cap.
-        deepStrictEqual(landRereviewHead([{ pr, head: FIXED, event: 'decision', cls: a.cls, why: a.why }], String(pr), FIXED, [OLD], false), FIXED, `${file}: ${a.why}`);
+        ok(!a.admit && a.cls === 'review-fail', file);
+        // A closed-r1 cap refusal is handled by delegation, not another review request.
+        deepStrictEqual(landRereviewHead([{ pr, head: FIXED, event: 'decision', cls: a.cls, why: a.why }], String(pr), FIXED, [OLD], false), undefined, `${file}: ${a.why}`);
       }
       ok(!gate.admission(ask(pr, []), null, null).admit, 'files unknown');
       // A security finding in the last FAIL waits whatever the files are.

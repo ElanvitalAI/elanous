@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { loadActDoors, runActDoor, type ActDoor } from '../elan-organ/act-doors.js';
 import type { WorldHostCognitionEvent } from '../../resource-ledger/world-ledger-events.js';
-import type { ProbeFailureClass } from './observations.js';
+import { failureClassOf, type ProbeFailureClass } from './observations.js';
 const DEFAULT_POLICY_PATH = resolve(import.meta.dir, '../../../graphs/policies/host-liveness.yaml');
 const MIN_MS = 60_000; // not-policy: unit conversion
 export const HEAL_ORGAN = 'guardian';
@@ -52,13 +52,17 @@ export interface HealInput {
 }
 export function tcpAfterOf(events: readonly { event: string }[], host: string): (since: Date) => boolean | null {
   return since => {
-    let best: { t: number; ok: boolean } | null = null;
+    let best: { t: number; ok: boolean | null } | null = null;
     for (const e of events) {
       if (e.event !== 'world-host-observation') continue;
       const o = e as unknown as { host: string; signal: string; ok: boolean; at: string; detail?: string };
       const t = Date.parse(o.at);
       if (o.host !== host || o.signal !== 'ssh' || !(t >= since.getTime())) continue;
-      if (!best || t > best.t) best = { t, ok: o.ok };
+      // A failed local probe is not evidence that the remote repair failed. Keep it as the newest
+      // reading so an older success or failure cannot stand in for an unmeasured verification.
+      if (!o.ok && ['probe-command-failed', 'unknown'].includes(failureClassOf(o) ?? '')) {
+        if (!best || t > best.t) best = { t, ok: null };
+      } else if (!best || t > best.t) best = { t, ok: o.ok };
     }
     return best ? best.ok : null;
   };
@@ -87,7 +91,8 @@ export function healEvidence(i: HealInput, p: HostHealPolicy, downHealth: string
   if (!ev) return '판별 불가 — no classified TCP self-probe failure (act 0 · fail closed)';
   const age = (now.getTime() - Date.parse(ev.at)) / MIN_MS;
   if (!Number.isFinite(age) || age < 0 || age > p.evidenceMaxAgeMin) return `판별 불가 — the newest classified probe is ${Number.isFinite(age) ? `${Math.round(age)}m` : 'undated'} old (> ${p.evidenceMaxAgeMin}m · act 0)`;
-  const heal = p.healClasses.includes(ev.class);
+  // A verified LAN SSH path is independent evidence the host is running, even if tailnet reports offline.
+  const heal = p.healClasses.includes(ev.class) || (ev.class === 'tailnet-offline' && /^lan-ok\([^)]+\)$/u.test(ev.alt ?? ''));
   if (!heal && !p.routeAwayClasses.includes(ev.class)) return `판별 불가 — class ${ev.class} is not a class the guardian repairs (act 0)`;
   return { heal };
 }
@@ -116,7 +121,11 @@ export function planHostHeal(i: HealInput, history: readonly HealHistoryRow[], p
     if (last.step === 'reup' && last.darwin && e.heal && lan)
       return { host: i.host, step: 'route', why: 'Darwin TCP still blocked after reconnect · check CGNAT over ' + lan, lan };
   }
-  return { host: i.host, step: 'delegate', why: `${cls}${e.heal && lan ? ' · the reconnect did not bring the alias TCP back' : lan ? '' : ' · no second path'} — ${p.delegateTo} with a due`, lan: null };
+  const physical = cls === 'tailnet-offline' || cls === 'timeout'
+    ? ` · ${/^lan-ok\(/u.test(i.evidence?.alt ?? '') ? 'power on (LAN SSH answered) · LAN reachable' : 'power unknown · LAN reachability unknown'} · Wake unavailable/unmeasured; check power and network, press the power button if needed, then verify tailnet and SSH port 22`
+    : '';
+  const repair = last ? ` · ${last.step} attempt ${last.ok ? 'completed but SSH remains down' : 'failed'}` : '';
+  return { host: i.host, step: 'delegate', why: `${cls}${e.heal && lan ? ' · the reconnect did not bring the alias TCP back' : lan ? '' : ' · no second path'}${physical}${repair} — ${p.delegateTo} with a due`, lan: null };
 }
 export interface HealPorts {
   reup(host: string, lan: string, route: boolean): { readonly ok: boolean; readonly detail: string };

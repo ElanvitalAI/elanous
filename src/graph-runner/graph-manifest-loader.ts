@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { defaultGraphsDir } from '../self-implement/graph-templates.js';
 import { parse as parseYaml } from 'yaml';
 import { loadPluginManifestFromDir, type PluginManifest } from '../plugins/core/manifest.js';
 import { parseGraphTemplateYaml, type GraphTemplateSpec } from '../self-implement/graph-yaml.js';
@@ -259,7 +260,7 @@ function loadPinnedCapabilityVocabulary(
 }
 
 /** Load any declared graph plugin; graph IDs come from YAML, not filenames or a release-only registry. */
-export function loadGraphPluginFromDir(pluginDir: string): LoadedGraphPlugin {
+export function loadGraphPluginFromDir(pluginDir: string, options: { readonly beforePublish?: boolean } = {}): LoadedGraphPlugin {
   const root = realpathSync(pluginDir);
   const manifestPath = graphFile(root, 'plugin.json');
   const raw = record(JSON.parse(readFileSync(manifestPath, 'utf8')), manifestPath);
@@ -292,7 +293,7 @@ export function loadGraphPluginFromDir(pluginDir: string): LoadedGraphPlugin {
     const rawGraph = parseYaml(source) as unknown;
     const v2 = rawGraph && typeof rawGraph === 'object' && !Array.isArray(rawGraph)
       && (rawGraph as Record<string, unknown>).apiVersion === 'elanous.dev/graph/v2';
-    const v2Lowered = v2 ? lowerGraphV2(source, { label: file }) : undefined;
+    const v2Lowered = v2 ? lowerGraphV2(source, { ...savedOrOurs(file), warnUnknownWords: !options.beforePublish }) : undefined;
     const executable = v2Lowered ?? parseGraphTemplateYaml(source, file);
     if (!executable.template || executable.errors.length > 0) {
       throw new Error(`invalid graph ${file}: ${executable.errors.map(issue => `${issue.path}: ${issue.message}`).join('; ')}`);
@@ -405,6 +406,14 @@ export function loadGraphPluginFromDir(pluginDir: string): LoadedGraphPlugin {
   return { plugin, graphs };
 }
 
+/** This loader only reads the limits of a graph; it runs nothing. In our graphs/ recipes are known words. Elsewhere an old saved
+ *  graph with an unknown word keeps its limits and goes on running. Whether a recipe may RUN is decided by the runner alone. */
+function savedOrOurs(file: string): { label: string; trustedRecipes: boolean; warnUnknownWords: boolean } {
+  let ours = false;
+  try { ours = file.startsWith(realpathSync(defaultGraphsDir()) + sep); } catch { /* no graphs/ here: not ours */ }
+  return { label: file, trustedRecipes: ours, warnUnknownWords: !ours };
+}
+
 /** Existing graphs without a graph manifest remain valid during the 0.3.8 transition. */
 export function loadGraphManifestForFile(graphPath: string, graphId: string, missingSnapshotSource?: string): GraphManifestDeclaration | undefined {
   const file = missingSnapshotSource !== undefined && !existsSync(graphPath) ? resolve(graphPath) : realpathSync(graphPath);
@@ -438,7 +447,7 @@ export function loadGraphManifestForFile(graphPath: string, graphId: string, mis
   const v2 = rawGraph && typeof rawGraph === 'object' && !Array.isArray(rawGraph)
     && (rawGraph as Record<string, unknown>).apiVersion === 'elanous.dev/graph/v2';
   if (v2) {
-    const lowered = lowerGraphV2(source, { label: file });
+    const lowered = lowerGraphV2(source, savedOrOurs(file));
     if (lowered.errors.length > 0 || !lowered.template) {
       throw new Error(`invalid graph ${file}: ${lowered.errors.map(issue => `${issue.path}: ${issue.message}`).join('; ')}`);
     }

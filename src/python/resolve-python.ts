@@ -243,7 +243,7 @@ export function evaluatePythonEnv(input: {
   const pin = declared ?? floor;
   const windows = (input.platform ?? process.platform) === 'win32';
   if (!resolution) return windows
-    ? { status: 'manual', evidence: 'no python.exe found (ELANOUS_PYTHON · elanous venv · pyenv-win · PATH · uv)', remedy: 'uv python install 3.12', resolution }
+    ? { status: 'manual', evidence: 'no python.exe found (ELANOUS_PYTHON · elanous venv · pyenv-win · PATH · uv)', remedy: 'elanous doctor --fix --yes', resolution }
     : { status: 'manual', evidence: 'no python3 found (ELANOUS_PYTHON · elanous venv · pyenv · PATH)', remedy: `install Python ${floor}+ (pyenv install ${pin}) — see RFC-doctor-fix-build-toolchain-and-python-by-distro A2`, resolution };
   if (!probe?.version) return { status: 'manual', evidence: `${resolution.path} did not run: ${probe?.error ?? 'not probed'}`, remedy: windows
     ? windowsPythonRemedy(resolution.source)

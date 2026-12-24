@@ -23,7 +23,21 @@ export function outcomeFrom(goals: Readonly<Record<string, LedgerGoal>>): AskFac
   };
 }
 
-export async function answerOnHq(stateRoot: string, raw: Readonly<Record<string, unknown>>, host: string, o: { readonly now?: Date; readonly brain?: AskFacts['brain']; readonly policy?: AskPolicy } = {}): Promise<AskAnswer> {
+/** Every server HQ knows, also one with no goal and one that was given back: the page of runs names only those that work now. */
+function serverNames(): string[] {
+  const read = (f: () => readonly string[]): readonly string[] => { try { return f(); } catch { return []; } }; // the names of the page still go
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  return [...read(() => (require('../resource-facts/index.js') as typeof import('../resource-facts/index.js')).resourceFacts().hosts.map(h => h.host)),
+    ...read(() => {
+      const { seatStateRoot } = require('../../seat/seat-identity.js') as typeof import('../../seat/seat-identity.js');
+      const { resRoot } = require('../../res-graphs/burst.js') as typeof import('../../res-graphs/burst.js');
+      const { loadFleet } = require('../../res-graphs/spot-workers.js') as typeof import('../../res-graphs/spot-workers.js');
+      return loadFleet(resRoot(process.env.ELANOUS_SEAT_STATE ?? seatStateRoot())).workers.map(w => w.host);
+    })];
+  /* eslint-enable @typescript-eslint/no-require-imports */
+}
+
+export async function answerOnHq(stateRoot: string, raw: Readonly<Record<string, unknown>>, host: string, o: { readonly now?: Date; readonly brain?: AskFacts['brain']; readonly policy?: AskPolicy; readonly servers?: () => readonly string[] } = {}): Promise<AskAnswer> {
   const p = o.policy ?? askPolicy(), now = o.now ?? new Date(), q = readQuestion(raw, p);
   if (!q) return { ok: false, code: 'invalid-question', status: 400 };
   const page = readRunTable(stateRoot, now), rows = readAuditTail<AskRow>(asksPath(stateRoot), ROWS);
@@ -33,7 +47,7 @@ export async function answerOnHq(stateRoot: string, raw: Readonly<Record<string,
   try { customers = parseDenylist(readFileSync(join(landHome(stateRoot), 'customer-names.txt'), 'utf8')); } catch { /* no list */ }
   const answer = await answerQuestion(q, {
     host, rows, now, runs: page.runs, outcome: outcomeFrom(goals),
-    hidden: { hosts: [...new Set([host, ...page.hosts.map(h => h.host), ...page.runs.flatMap(r => r.host ?? [])])], accounts: page.brains.flatMap(b => b.account ?? []), customers },
+    hidden: { hosts: [...new Set([host, ...(o.servers ?? serverNames)(), ...page.hosts.map(h => h.host), ...page.runs.flatMap(r => r.host ?? [])])], accounts: page.brains.flatMap(b => b.account ?? []), customers },
     brain: o.brain ?? (async prompt => (await import('../brain-door/prepare-llm.js')).prepareLlm()(prompt)),
   }, p);
   if (answer.ok) appendAuditSafe(asksPath(stateRoot), 'ask-doctor/1', { ...answer.row });

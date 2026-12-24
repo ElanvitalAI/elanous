@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-495247": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-495247",
+      "reason": "The requested proof runs, an isolated hand board resolves it, and E4 resumes after a head change or scene supply."
+    }
+  }
+}

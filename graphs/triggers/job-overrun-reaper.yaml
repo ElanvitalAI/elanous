@@ -18,7 +18,7 @@ loop:
   description: "5분마다: 등록된 잡 × 선언 상한 × factor → 초과 그룹만 TERM→KILL→재측정 · 원장 행 · 같은 종류 반복 = RUN-DOCTOR 판정(칸=BRD·몸=GUARDIAN) · 불통 호스트 = 측정 불가(데스크 방 제외)"
   owner: GATE-DESK
   trigger:
-    cron: '*/5 * * * *'
+    cron: '* * * * *'
     events: [manual]
   goal:
     kind: file-mtime
@@ -30,7 +30,7 @@ loop:
 entry_node: observe
 terminal_nodes: [done, failed]
 nodes:
-  - { node_id: observe, kind: observe, recipe: 'cmd:job-overrun-node', input: { operation: observe }, max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, pass, hosts, hosts_error, overruns, running, no_cap, refused, orphaned, ungrouped, unmeasured] } }
+  - { node_id: observe, kind: observe, recipe: 'cmd:job-overrun-node', input: { operation: observe }, max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, pass, hosts, hosts_error, overruns, search_overruns, search_active, running, no_cap, refused, orphaned, ungrouped, unmeasured] } }
   - node_id: route
     kind: decision
     recipe: none
@@ -40,8 +40,9 @@ nodes:
       choices: [reap, record]
       rules:
         - { when: 'observe_overruns >= 1', choice: reap, rationale: 'a registered job is past its kind cap × factor — end exactly its group' }
+        - { when: 'observe_search_overruns >= 1', choice: reap, rationale: 'an orphaned HQ-wide search with no output receiver is past max_age_sec — end only that PID' }
       default_choice: record
-    contract: { inputs: [observe_overruns], tools: none, outputs: [outcome, choice, rationale] }
+    contract: { inputs: [observe_overruns, observe_search_overruns], tools: none, outputs: [outcome, choice, rationale] }
   - { node_id: reap, kind: agent, recipe: 'cmd:job-overrun-node', input: { operation: reap }, max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, reaped, refused] } }
   - { node_id: verify, kind: judge, recipe: 'cmd:job-overrun-node', input: { operation: verify }, max_visits: 1, contract: { inputs: [], tools: 'judge', outputs: [outcome, verified, kill_failed] } }
   - { node_id: record, kind: agent, recipe: 'cmd:job-overrun-node', input: { operation: record }, max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, reaped, kill_failed, verdicts, no_cap_kinds] } }

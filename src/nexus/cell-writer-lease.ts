@@ -47,6 +47,8 @@ export type AcquireResult =
 
 export interface LeaseStore {
   readonly read: () => readonly CellWriterLease[];
+  /** Fail closed on malformed rows when a caller must prove the ledger is complete. */
+  readonly readStrict?: () => readonly CellWriterLease[];
   readonly append: (row: CellWriterLease) => void;
 }
 
@@ -126,6 +128,14 @@ export function fileLeaseStore(path: string): LeaseStore {
         } catch { /* a torn line never hides the rows before it */ }
       }
       return rows;
+    },
+    readStrict: () => {
+      if (!existsSync(path)) return [];
+      return readFileSync(path, 'utf8').split('\n').filter(line => line.trim()).map(line => {
+        const row: unknown = JSON.parse(line);
+        if (!isLease(row)) throw new Error(`Invalid lease row in ${path}`);
+        return row;
+      });
     },
     append: (row) => {
       mkdirSync(dirname(path), { recursive: true });

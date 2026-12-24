@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50461": {
+      "expect": "green",
+      "greenSince": "2026-12-24 COREFIX-50461",
+      "reason": "The desk applies global and per-host ceilings to measured capacity."
+    }
+  }
+}

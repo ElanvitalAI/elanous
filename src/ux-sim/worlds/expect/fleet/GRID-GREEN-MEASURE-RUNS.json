@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-GREEN-MEASURE-RUNS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The chunk command uses landed board evidence; captain and HQ settlement coverage is not yet present."
+    }
+  }
+}

@@ -174,6 +174,22 @@ describe('the HQ door', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  test('guardian snapshot uses the injected clock at override expiry', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-guardian-expiry-'));
+    const previous = process.env.RESOURCE_FACTS_LEDGER;
+    try {
+      process.env.RESOURCE_FACTS_LEDGER = join(dir, 'events.jsonl');
+      const override = { event: 'llm-override', op: 'set', at: '2026-12-22T00:00:00.000Z', by: 'GUARDIAN', id: 'ovr-clock', scope: 'openai-codex:paid', action: 'skip', why: 'credit burn', until: '2026-12-22T01:00:00.000Z' };
+      writeFileSync(process.env.RESOURCE_FACTS_LEDGER, JSON.stringify(override) + '\n');
+      const call = (now: string) => runHqToolDoor('llm-state', { argsB64: b64({}) }, { env, now: () => Date.parse(now) });
+      expect(await call('2026-12-22T00:59:59.999Z')).toEqual({ answer: { ok: true, result: { state: null, overrides: [override] } }, exit: 0 });
+      expect(await call('2026-12-22T01:00:00.000Z')).toEqual({ answer: { ok: true, result: null }, exit: 0 });
+    } finally {
+      if (previous === undefined) delete process.env.RESOURCE_FACTS_LEDGER;
+      else process.env.RESOURCE_FACTS_LEDGER = previous;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   test('runs the unwrapped runtime · MCP binds the wrapper\'s seat · a tool error is an answer · work-cells', async () => {
     const seen: string[] = [];
     const rt = { id: 'msg_ack', spec: {} as never, async run() { throw new Error('wrapped run must not be used'); },

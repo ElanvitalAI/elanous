@@ -32,8 +32,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // E2 a stash under another stash
     const stashed = clone(join(seat, 'two-stashes'), null);
     for (const text of ['one', 'two']) { writeFileSync(join(stashed, 'work.txt'), text); git(stashed, 'stash', 'push', '-q'); }
-    // E3 a linked tree whose branch stays in its repository needs no answer from origin
+    // E3 two linked trees: their branches stay in the shared repository, which is lost with the host. One is at origin, the other only here.
     const linked = join(seat, 'linked'); git(src, 'worktree', 'add', '-q', '-b', 'd', linked); commit(linked, 'd');
+    const linkedSaved = join(seat, 'linked-saved'); git(src, 'worktree', 'add', '-q', '-b', 'h', linkedSaved, 'HEAD~1'); commit(linkedSaved, 'h'); push(linkedSaved, 'h');
     // C2 a finished batch: no edited file, one commit that was never pushed
     const batch = join(home, 'fleet-work', 'fc-1'); mkdirSync(batch, { recursive: true }); clone(join(batch, 'repo'), 'e');
     writeFileSync(join(batch, 'goals.json'), '{}'); writeFileSync(join(batch, 'batch.rc'), '0\n');
@@ -48,7 +49,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     renameSync(origin, `${origin}.away`);
     const silent = pass();
     ctx.recorder.event('silent', { removed: silent.removed, kept: silent.kept });
-    deepStrictEqual([silent.removed, silent.kept['origin-unasked']], [[linked], 6]);   // not-policy: five clones and the batch
+    deepStrictEqual([silent.removed, silent.kept['origin-unasked']], [[], 8]);   // not-policy: five clones, two linked trees and the batch
     renameSync(`${origin}.away`, origin); asked = 0;
 
     // C4 two repositories whose origin is written «../../o.git»: the same words, another place. One has the commit, the other has not.
@@ -71,10 +72,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     const done = pass();
     ctx.recorder.event('answered', { removed: done.removed, kept: done.kept });
-    deepStrictEqual([...done.removed].sort(), [onBranch, onPr, atMain, twinSaved].sort());
-    deepStrictEqual([gone, stashed, join(batch, 'repo'), twinOnly, rewritten, join(pair, 'source'), hidden].filter(d => !existsSync(d)), []);
-    deepStrictEqual([done.kept['commits-only-here'], done.kept['origin-unasked']], [6, 1]);   // not-policy: the seven above
+    deepStrictEqual([...done.removed].sort(), [onBranch, onPr, atMain, twinSaved, linkedSaved].sort());
+    deepStrictEqual([gone, linked, stashed, join(batch, 'repo'), twinOnly, rewritten, join(pair, 'source'), hidden].filter(d => !existsSync(d)), []);
+    deepStrictEqual([done.kept['commits-only-here'], done.kept['origin-unasked']], [7, 1]);   // not-policy: the eight above
+    deepStrictEqual([...done.onlyHere ?? []].sort(), [gone, linked, stashed, twinOnly, rewritten].sort());   // the two batches are counted, not named
     equal(asked, 3);   // not-policy: one listing per repository serves the whole pass
+    // C8 origin lists its branches but does not hand over main: every folder that needs it stays, and main is asked for once
+    commit(src, 'third'); git(src, 'push', '-q', 'origin', 'HEAD:main');
+    const waits = ['w1', 'w2', 'w3'].map(name => { const dir = join(seat, name); git(src, 'worktree', 'add', '-q', '--detach', dir, 'HEAD~2'); return dir; });
+    git(src, 'push', '-q', 'origin', '--delete', 'h');
+    let fetches = 0;
+    const stuck = runHandWtAge({ root: hands, homeDir: home, apply: true, policy }, { ...deps, git: (args, cwd, timeoutMs) => {
+      if (args[0] === 'fetch') { fetches += 1; return { status: 1, stdout: '' }; }
+      return args[0] === 'cat-file' ? { status: 1, stdout: '' } : deps.git(args, cwd, timeoutMs); } });
+    ctx.recorder.event('main-not-handed-over', { fetches, removed: stuck.removed.length });
+    deepStrictEqual([waits.filter(d => !existsSync(d)), fetches], [[], 2]);   // not-policy: one for each of the two origins asked, however many folders ask
     return { ok: true };
   },
 }];

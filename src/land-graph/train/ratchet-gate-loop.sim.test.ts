@@ -48,6 +48,40 @@ async function replay(gates: string[], sameCars = true) {
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
+test('recorded host disagreement isolates only the red host until the bench window expires', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ratchet-host-dissent-'));
+  const realNow = Date.now;
+  try {
+    const paths = { stateRoot: root, ledgerFile: join(root, 'train.jsonl'), tools: root, repo: root } as LivePaths;
+    const at = Date.parse('2026-12-23T11:09:25.148Z');
+    Date.now = () => at + 1000;
+    const main = '1a3e25a7b51c95b0119e4e5be18ac704e14ece77';
+    const carsKey = '[[49475,"03ac785cd6969992c4574d794fd51ec2dbe2f0c1"]]';
+    writeFileSync(paths.ledgerFile, [
+      { at: '2026-12-23T11:07:37.629Z', event: 'train.shard-attempt', shard: 'ratchet', host: 'aws3', rc: 0, verdict: 'green', carsKey, main },
+      { at: '2026-12-23T11:09:25.148Z', event: 'train.shard-attempt', shard: 'ratchet', host: 'aws11', rc: 1, verdict: 'red', carsKey, main },
+    ].map(x => JSON.stringify(x)).join('\n') + '\n');
+    const hosts = Object.fromEntries(['aaa', 'aws3', 'aws11'].map(host => [host, { roles: ['gate'], health: 'healthy' }]));
+    const facts = resolveFacts({ actors: null, ledger: null, policy: { hosts } as never, tagSchema: loadHostTagSchema() });
+    const config = { ...policy, check: { ...policy.check, hostUnmeasuredBench: { after: 2, windowMin: 45 } } };
+    const pool = () => ratchetPool(paths, config, [], facts.hosts, ['aws11', 'aws3']).map(x => x.host);
+    expect(pool()).toEqual(['aws3']);
+    expect(pool()).toEqual(['aws3']);
+    Date.now = () => at + 45 * 60_000;
+    expect(pool()).toEqual(['aws11', 'aws3']);
+    Date.now = () => at + 45 * 60_000 + 1;
+    expect(pool()).toEqual(['aws11', 'aws3']);
+  } finally { Date.now = realNow; rmSync(root, { recursive: true, force: true }); }
+});
+
+test('ratchet pool reports an unreadable ledger rather than assuming no attempts', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ratchet-unreadable-'));
+  try {
+    const paths = { stateRoot: root, ledgerFile: root, tools: root, repo: root } as LivePaths;
+    expect(() => ratchetPool(paths, policy, [], [], [])).toThrow();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('E1/U1 · two msb1 timeouts and warm spots keep only the unranked gate', async () => {
   const { commands, events, waiver } = await replay(['msb1']);
   expect(commands).toEqual(['msb1']);

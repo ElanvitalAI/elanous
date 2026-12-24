@@ -72,6 +72,9 @@ env:
     - ELANOUS_CAPSULE_PROD_DISPATCH
     - ELANOUS_BRAIN_RELAY_URL
     - ELANOUS_BRAIN_RELAY_FALLBACK_MODEL
+    # The launcher's «0»: this body was given a subscription and never moves to a brain that costs credits. A switch, never a credential.
+    # Dropped here until 12-24, so a child harness on a relay brain could have paid; only a missing key stopped it.
+    - ELANOUS_PAID_FALLBACK
     # The time floors HQ sent with this body (work-limits.yaml): four whole numbers. Without it they stop at the batch process.
     - ELANOUS_WORK_LIMITS
   # Names the contract itself writes (the validator allows these on top of `keep`). PATH is rebuilt (shim dir first).

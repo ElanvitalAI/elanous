@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/LANDED-RECEIPT-FROM-THE-TICK": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The real judge tick queues a landed receipt despite an open review"
+    }
+  }
+}

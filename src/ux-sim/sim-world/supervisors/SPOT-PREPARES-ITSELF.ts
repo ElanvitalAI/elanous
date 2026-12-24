@@ -10,6 +10,45 @@ const until = async (what: () => boolean, limit = 400) => {
   return what();
 };
 
+// Different completion orders exercise the shipped launch dispatch, not a copy of launch logic.
+async function handoffCase(dir: string, held: string) {
+  const w = spotWorld(dir, {
+    gateMinutes: 9, firstTries: 9,
+    stageSlots: () => ({ stages: { land: { blocked: 'host-room', cap: 1, kpi: { waitPerSlot: 42 } } } }),
+  });
+  let release!: () => void;
+  const barrier = new Promise<void>(done => { release = done; });
+  const observed: string[] = [];
+  const hosts = [1, 2, 3, 4].map(n => `spot-aws-sim-${n}`);
+  try {
+    w.setPressure(true);
+    const base = w.deps();
+    const d: SpotDeps = {
+      ...base,
+      startPrepare: () => {
+        const request = JSON.parse(readFileSync(join(w.root, 'spot-workers/prepare-wanted.json'), 'utf8')) as { host?: string };
+        observed.push(request.host ?? '');
+      },
+      spotAsync: async (step, host, offer) => {
+        if (step === 'launch' && host === held) await barrier;
+        return base.spotAsync!(step, host, offer);
+      },
+    };
+    await runSpotNode('facts', d);
+    await runSpotNode('guard', d);
+    const pending = runSpotNode('launch', d);
+    const others = hosts.filter(h => h !== held);
+    const joined = await until(() => others.every(h => w.fleet().workers.find(x => x.host === h)?.state === 'joining'));
+    const beforeRelease = [...observed].sort();
+    release();
+    const result = await pending;
+    return { joined, beforeRelease, afterRelease: [...observed].sort(), last: observed.at(-1), result: result.outcome, hosts, others };
+  } finally {
+    release();
+    w.restoreEnv();
+  }
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'SPOT-PREPARES-ITSELF',
   title: 'Each handed-over spot calls prepare immediately and source checks run concurrently',
@@ -29,11 +68,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const base = w.deps(), plain = base.spotAsync!.bind(base);
       const [first, second, third, late] = [1, 2, 3, 4].map(n => `spot-aws-sim-${n}`) as [string, string, string, string];
       let prepareCalls = 0;
+      const preparedHosts: string[] = [];
       // The launch callback can change this count while nodeLaunch is awaited.
       const countPrepareCalls = () => prepareCalls;
       const d: SpotDeps = {
         ...base,
-        startPrepare: () => { prepareCalls++; },
+        startPrepare: () => {
+          prepareCalls++;
+          const request = JSON.parse(readFileSync(join(w.root, 'spot-workers/prepare-wanted.json'), 'utf8')) as { host?: string };
+          preparedHosts.push(request.host ?? '');
+        },
         spotAsync: async (step, host, offer) => {
           if (step === 'launch' && host === late) await lateLaunch;
           return plain(step, host, offer);
@@ -50,6 +94,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (prepareCalls !== 3) {
         return simWorldFailure(`expected startPrepare called once per handed-over spot (3), got ${prepareCalls}`);
       }
+      if (JSON.stringify([...preparedHosts].sort()) !== JSON.stringify([first, second, third].sort())) {
+        return simWorldFailure('C1: first three handed-over hosts must each trigger preparation before the fourth launch', JSON.stringify(preparedHosts));
+      }
       if (!wanted.host?.startsWith('spot-aws-sim-')) {
         return simWorldFailure('prepare-wanted.json missing handed-over host', JSON.stringify(wanted));
       }
@@ -58,6 +105,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (launchOut.outcome !== 'ok') return simWorldFailure('nodeLaunch failed', JSON.stringify(launchOut));
       if (countPrepareCalls() !== 4) {
         return simWorldFailure(`expected startPrepare called for fourth spot (4), got ${prepareCalls}`);
+      }
+
+      if (preparedHosts[3] !== late) {
+        return simWorldFailure('C1: fourth handed-over host must trigger its own preparation', JSON.stringify(preparedHosts));
+      }
+
+      const e1 = await handoffCase(join(dir, 'held-first'), first);
+      if (!e1.joined || e1.result !== 'ok' || JSON.stringify(e1.beforeRelease) !== JSON.stringify(e1.others.sort()) ||
+          JSON.stringify(e1.afterRelease) !== JSON.stringify(e1.hosts.sort()) || e1.last !== first) {
+        return simWorldFailure('E1: each host must trigger its own preparation even when the first launch finishes last', JSON.stringify(e1));
+      }
+      const u1 = await handoffCase(join(dir, 'held-second'), second);
+      if (!u1.joined || u1.result !== 'ok' || JSON.stringify(u1.beforeRelease) !== JSON.stringify(u1.others.sort()) ||
+          JSON.stringify(u1.afterRelease) !== JSON.stringify(u1.hosts.sort()) || u1.last !== second) {
+        return simWorldFailure('U1: shipped launch dispatch must prepare each handed-over host with the second launch held', JSON.stringify(u1));
       }
 
       // Packs start on watch, not on report.

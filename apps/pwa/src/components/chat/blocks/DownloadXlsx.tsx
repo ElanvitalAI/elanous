@@ -5,9 +5,11 @@
 
 import { useState } from 'react';
 import type { Sheet } from '@/lib/rich-widgets';
+import { useWords } from '@/lib/screen-words';
 import { sheetToXlsx, XLSX_MEDIA } from '@/lib/workbook';
 
 export function DownloadXlsx({ sheet, rows, withTotals }: { sheet: Sheet; rows: string[][]; withTotals: boolean }) {
+  const t = useWords();
   const [busy, setBusy] = useState(false);
   const onClick = async () => {
     setBusy(true);
@@ -21,5 +23,5 @@ export function DownloadXlsx({ sheet, rows, withTotals }: { sheet: Sheet; rows: 
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } finally { setBusy(false); }
   };
-  return <button type="button" data-elanous-sheet-download-xlsx="" disabled={busy} onClick={() => void onClick()} className="underline underline-offset-2">Download xlsx</button>;
+  return <button type="button" data-elanous-sheet-download-xlsx="" disabled={busy} onClick={() => void onClick()} className="underline underline-offset-2">{t('Download xlsx')}</button>;
 }

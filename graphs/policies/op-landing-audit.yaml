@@ -47,6 +47,9 @@ waits:
         - { starts: 'hold: cheap-check-', bare: true }   # the desk's answer carried no state word yet (12-22 20:24: 17 of the 28 «other:hold» rows)
         - { code: receipt-regate, starts: 're-gate in flight (in-flight)' }
         - { code: receipt-regate, starts: 're-gate in flight (requested)' }
+    - id: hand-line            # historical parks of a GREEN hand-line verdict, including old hold-prefixed rows
+      owner: TRAIN-MANAGER
+      match: [{ starts: 'hold: shadow: the hand line lands this PR' }, { starts: 'shadow: the hand line lands this PR' }]
     - id: train-queue          # a GREEN car waiting for a departure
       owner: TRAIN-MANAGER
       target_min: 60

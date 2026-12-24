@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/ROW-READER-SEES-THE-STAMPS": {
+      "expect": "green",
+      "greenSince": "ROW-READER-SEES-THE-STAMPS",
+      "reason": "A trusted reader receives fresh sealed measurements along with the scene."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48468": {
+      "expect": "green",
+      "reason": "Concurrent operations retain their queue environment during a simulated review run.",
+      "greenSince": "COREFIX-48468"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-487226": {
+      "expect": "green",
+      "reason": "Partial evidence only: a refused prescription expires and the next manager round proceeds; throughput and the TC reply remain unmeasured.",
+      "greenSince": "2026-12-24 TC-MAIL-487226 partial"
+    }
+  }
+}

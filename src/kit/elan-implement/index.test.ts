@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { applyActions, decideLease, loadElanImplementPolicy, nextBody, parseElanImplementPolicy, rxTasks, type CellView, type Lease, type RxTaskInput } from './index.js';
-import { subagentBodyFor, subagentRunBody } from './live.js';
+import { subagentRunBody } from './live.js';
 
 const p = loadElanImplementPolicy();
 const NOW = new Date('2026-12-19T13:00:00Z');
@@ -22,9 +22,6 @@ describe('elan-implement policy', () => {
 
 describe('subagent body door', () => {
   test('one run is a PR-branch worktree or a CLI child, never both', () => {
-    expect(subagentBodyFor({ pr: 7, brain: null })).toBe('pr-worktree');
-    expect(subagentBodyFor({ pr: 7, brain: 'codex' })).toBe('cli-child');
-    expect(subagentBodyFor({ pr: null, brain: 'agy' })).toBe('cli-child');
     expect(subagentRunBody('worktree:/tmp/pr-7')).toEqual({ body: 'pr-worktree', id: '', dir: '/tmp/pr-7' });
     expect(subagentRunBody('mission:m1:/tmp/pr-7')).toEqual({ body: 'cli-child', id: 'm1', dir: null });
     expect(subagentRunBody('conductor:cell')).toEqual({ body: 'cli-child', id: 'conductor:cell', dir: null });

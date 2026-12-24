@@ -5,7 +5,7 @@
  *    (내부 문서 `YAML-SYSTEM` §3 row 6). New work kept adding more while the policy packs were being built.
  * C: nothing refused a new one — the YAML-first rule lived only in prose.
  * A: count, per file, the non-comment lines of non-test src/*.ts that declare
- *      threshold — an UPPER_SNAKE const whose name reads as a policy knob (…_MIN · _MS · _SEC · _PCT · _CAP · _LIMIT ·
+ *      threshold — an UPPER_SNAKE or camelCase const whose name reads as a policy knob (…_MIN · _MS · _SEC · _PCT · _CAP · _LIMIT ·
  *                  _THRESHOLD · _TIMEOUT · _MAX · _HOURS · _WINDOW · _COOLDOWN · _BUDGET · _TTL · MAX_… · MIN_… ) and whose
  *                  value is a number expression (or an env read with a numeric fallback) · or a one-line knob table
  *                  (…_DEFAULTS · _POLICY · _LIMITS · _CAPS … = { key: <number>, … })
@@ -29,8 +29,9 @@ export const BASELINE_PATH = join(import.meta.dir, 'policy-constants.baseline.js
 export const KINDS = ['threshold', 'place'] as const;
 export type Kind = typeof KINDS[number];
 export type Counts = Record<Kind, Record<string, number>>;
+export type InventoryEntry = { file: string; line: number; kind: Kind; text: string };
 
-const DECL = /^\s*(?:export\s+)?const\s+([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*)\s*(?::[^=]+)?=\s*(.+?)\s*;?\s*$/u;
+const DECL = /^\s*(?:export\s+)?const\s+([A-Za-z][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*(.+?)\s*;?\s*$/u;
 const POLICY_TOKENS = new Set([
   'MIN', 'MINS', 'MINUTES', 'MS', 'SEC', 'SECS', 'SECONDS', 'H', 'HOUR', 'HOURS', 'DAY', 'DAYS', 'PCT', 'PERCENT', 'RATIO',
   'CAP', 'CAPS', 'LIMIT', 'LIMITS', 'THRESHOLD', 'TIMEOUT', 'MAX', 'FLOOR', 'CEILING', 'WINDOW', 'COOLDOWN', 'BUDGET',
@@ -68,8 +69,10 @@ export function kindOfLine(line: string): Kind | null {
   const m = DECL.exec(code);
   if (!m) return null;
   const [, name, rhs] = m as unknown as [string, string, string];
-  if (UNIT_NAME.test(name) || PROTOCOL_NAME.test(name)) return null;
-  const tokens = name.split('_');
+  if (!/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/u.test(name) && !/^[a-z][A-Za-z0-9]*[A-Z][A-Za-z0-9]*$/u.test(name)) return null;
+  const normalized = name.replace(/([a-z0-9])([A-Z])/gu, '$1_$2').toUpperCase();
+  if (UNIT_NAME.test(normalized) || PROTOCOL_NAME.test(normalized)) return null;
+  const tokens = normalized.split('_');
   if (tokens.some((t) => POLICY_TOKENS.has(t)) && isNumericValue(rhs)) return 'threshold';
   if (tokens.some((t) => TABLE_TOKENS.has(t)) && /^\{.*\b\w+\s*:\s*\d/u.test(rhs)) return 'threshold';
   if (tokens.some((t) => PLACE_TOKENS.has(t)) && (HOST_LIT.test(rhs) || ABS_PATH_LIT.test(rhs))) return 'place';
@@ -106,17 +109,26 @@ export function isPolicySource(rel: string): boolean {
     && !rel.startsWith('src/ux-sim/sim-world/') && !rel.startsWith('src/ux-sim/worlds/');
 }
 
-export function scanRepo(root = ROOT): Counts {
+/** The declarations covered by the policy ratchet, with their source locations. */
+export function scanRepoInventory(root = ROOT): InventoryEntry[] {
   const files: string[] = [];
   walk(join(root, 'src'), files);
-  const c = emptyCounts();
-  for (const f of files) {
-    const rel = relative(root, f);
-    // Simulated worlds name hosts as scenario data, not as a policy place constant.
+  const entries: InventoryEntry[] = [];
+  for (const f of files.sort()) {
+    const rel = relative(root, f).replaceAll('\\', '/');
     if (!isPolicySource(rel)) continue;
-    countSource(rel, readFileSync(f, 'utf8'), c);
+    readFileSync(f, 'utf8').split('\n').forEach((text, index) => {
+      const kind = kindOfLine(text);
+      if (kind) entries.push({ file: rel, line: index + 1, kind, text: text.trim() });
+    });
   }
-  return c;
+  return entries;
+}
+
+export function scanRepo(root = ROOT): Counts {
+  const counts = emptyCounts();
+  for (const entry of scanRepoInventory(root)) counts[entry.kind][entry.file] = (counts[entry.kind][entry.file] ?? 0) + 1;
+  return counts;
 }
 
 export function readBaseline(path = BASELINE_PATH): Counts {
@@ -189,7 +201,7 @@ export function runPolicyConstantsGate(out: { args?: readonly string[]; baseRef?
       const base = out.baseRef === 'HEAD' ? git('rev-parse', '--verify', 'HEAD').trim() : git('merge-base', out.baseRef, 'HEAD').trim();
       const violations: string[] = [];
       for (const file of changed) {
-        if (!/^src\/.*\.tsx?$/.test(file) || /(?:^|\/)(?:fixtures|__fixtures__|node_modules)\//.test(file) || /\.test\.tsx?$|\.d\.ts$/.test(file)) continue;
+        if (!isPolicySource(file)) continue;
         const path = join(out.cwd, file);
         if (!existsSync(path)) continue;
         const tracked = git('ls-tree', '-z', '--name-only', base, '--', file);

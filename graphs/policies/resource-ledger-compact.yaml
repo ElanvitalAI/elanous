@@ -32,5 +32,12 @@ retain_hours:
   world-sweep: 2    # archive quiet and superseded beat rows. Keep effective beats, last result and last success
   world-actor: 26   # retire stale, absent transient actors. Other patches collapse without a time cutoff.
 brain_failure_suffix: 20 # kit/brain-door/ledger.ts KEEP_FAILURES
+# LEDGER-MOVES-OLD-MEASURES (12-24: 187 MB, 151 MB of it host and vm rows from 11-27 on, read at about 200 MB a second at HQ). These four write what a
+# host measures now. Such a row goes to the archive once it is older than measure_hours, changed no health, state or registration, and later
+# rows that stay set every field again. Transitions, declarations and registry writes of a host stay for ever.
+# LEDGER-MEASURES-TWO-HOURS (12-24): at 26 h these rows were 63 of 111 MB, and about 2,400 writes an hour each read the whole file inside the lock.
+# Readers of their history: guardian-host-sanity.yaml max_age_min (90 min), and `eln fed kpi`, which reads the moved rows from the archive too.
+measure_hours: 2
+measure_writers: ['loop:guardian/lease', 'loop:guardian/macrophage', 'loop:guardian/body-room', 'loop:heal/readiness']
 retire_kinds: [process, test-universe, pane, run, hand-workspace]
 proof: { input_bytes: 219000000, max_bytes: 40000000, recent_bytes: 20000000 }

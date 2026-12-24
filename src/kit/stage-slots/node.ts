@@ -10,6 +10,7 @@ import { STAGES } from './policy.js';
 import { expireFast } from './fast.js';
 import { stageWaitP50Map, type StageSlotsPolicy, type StageSlotsSnapshot } from './index.js';
 import { stageSlotsSnapshotPath, stageRunsPath, measureStageSlots, raiseLaneIncidents, raiseSilenceIncidents, recordAllocatorSignals, withTickReads, writeStageSlotsSnapshot } from './live.js';
+import { startedHere } from '../../version/node-script.js';
 
 function graphContext(): { input?: { stage?: string }; runId?: string } {
   try {
@@ -115,4 +116,4 @@ async function main(): Promise<void> {
   catch (e) { console.log(JSON.stringify({ outcome: 'error', error: e instanceof Error ? e.message : String(e) })); process.exitCode = 1; }
 }
 // No top-level await: src/index.ts reaches this file through a require call.
-if (import.meta.main) void main();
+if (startedHere(import.meta)) void main();

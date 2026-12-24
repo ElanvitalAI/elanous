@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REVIEW-LOOP-TICK-ENDS-AFTER-VERDICT
+    module: src/ux-sim/sim-world/supervisors/review-loop-tick-ends-after-verdict.ts

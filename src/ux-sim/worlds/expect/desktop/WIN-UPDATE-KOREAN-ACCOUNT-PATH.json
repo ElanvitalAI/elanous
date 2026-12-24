@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-UPDATE-KOREAN-ACCOUNT-PATH": {
+      "expect": "green",
+      "greenSince": "2026-12-24 WIN-UPDATE-KOREAN-ACCOUNT-PATH",
+      "reason": "Under a Korean account folder the updater knows its own running service, and still leaves another program alone."
+    }
+  }
+}

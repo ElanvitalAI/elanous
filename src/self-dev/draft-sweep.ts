@@ -620,7 +620,7 @@ async function closeSweptDraft(adapters: Pick<DraftSweepAdapters, 'setLabels' | 
 const approvalLabel = PR_LABELS.find((entry) => entry.axis === 'state' && entry.sweep.action === 'none')?.name;
 const keepLabel = PR_LABELS.find((entry) => entry.sweep.action === 'exclude')?.name;
 const benchLabel = PR_LABELS.find((entry) => entry.name === 'elanous:bench')!.name;
-const releaseHoldLabel = PR_LABELS.find((entry) => entry.axis === 'addon' && entry.sweep.action === 'none')?.name;
+const releaseHoldLabel = PR_LABELS.find((entry) => entry.name === 'elanous:release-hold')?.name;
 const harvestableLabel = PR_LABELS.find((entry) => entry.name === 'elanous:harvestable')!.name;
 const PAGE_SIZE = 100;
 /** At most this many closes per tick, so a wrong rule cannot close everything at once. Default for `tools.selfImplement.draftSweepCloseCap`. */

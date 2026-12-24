@@ -1,7 +1,7 @@
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
-import { sanityTick } from '../../../guardian/host-sanity.js';
+import { notToRetire, sanityTick } from '../../../guardian/host-sanity.js';
 import { runGraph } from '../../../graph-runner/runner.js';
 import { elsHostsPath } from '../../../els/hosts.js';
 import { loadElanLedgerPolicy, rxPath } from '../../../kit/elan-ledger/policy.js';
@@ -19,22 +19,39 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Guardian compares the December host ledgers and repairs only confirmed drift',
   async run(ctx) {
     const graph = parse(readFileSync(join(import.meta.dir, '../../../../graphs/triggers/heal-agent.yaml'), 'utf8'));
-    if (!graph.nodes.some((n: { recipe: string }) => n.recipe === 'cmd:guardian-host-sanity')
-      || !graph.edges.some((e: { map: { ok: string } }) => e.map.ok === 'sanity')) return simWorldFailure('Missing sanity node');
+    const real = parse(readFileSync(join(import.meta.dir, '../../../../graphs/triggers/recipes.yaml'), 'utf8')) as Record<string, { command: string }>;
+    const steps = ['host-room', 'guardian-host-sanity', 'host-room-list'];
+    if (!graph.nodes.some((n: { recipe: string }) => n.recipe === 'cmd:heal-servers') || !steps.every(s => real['heal-servers']!.command.includes(s))) return simWorldFailure('Missing server step');
     // 12-23: five runs ended at the room step (180 s) and the hosts were not looked at in any of them. The real graph and runner; only the
-    // three commands are stand-ins. A step that runs out of time leaves the others their turn; the slow list never decides how a run ends.
+    // commands are stand-ins. Each waits until all three have started, so they answer only when they run side by side. A step that runs out
+    // of time leaves the others their result; the slow list never decides how a run ends.
     const runs: unknown[] = [];
-    for (const late of ['host-room', 'host-room-list']) {
+    for (const late of ['none', 'host-room', 'host-room-list']) {
       const dir = join(ctx.universeRoot, 'graph-' + late); mkdirSync(dir, { recursive: true });
       copyFileSync(join(import.meta.dir, '../../../../graphs/triggers/heal-agent.yaml'), join(dir, 'heal-agent.yaml'));
-      writeFileSync(join(dir, 'recipes.yaml'), JSON.stringify(Object.fromEntries(['heal-tick', 'host-room', 'guardian-host-sanity', 'host-room-list'].map(name =>
-        [name, { command: name === late ? 'sleep 20' : `echo '{"outcome":"ok"}'`, timeout_ms: name === late ? 300 : 20_000 }])))); // 출처: #52042 the late step is cut at 300 ms, the others get a loaded host's 20 s
+      const step = join(dir, 'step.sh');
+      // Polling coordinates synthetic processes; recipe timeouts bound the waits.
+      writeFileSync(step, `cd '${dir}' && touch "$1.on"; until [ -e ${steps.map(s => `${s}.on`).join(' ] && [ -e ')} ]; do sleep 0.1; done; [ "$1" = '${late}' ] && { trap '' TERM; (trap '' TERM; sh -c 'echo $PPID' > child.pid; while :; do sleep 1; done) & while :; do sleep 1; done; }; echo '{"outcome":"ok"}'\n`);
+      writeFileSync(join(dir, 'recipes.yaml'), JSON.stringify({ 'heal-tick': { command: `echo '{"outcome":"ok"}'`, timeout_ms: 20_000 }, // 출처: #52042 a loaded host's 20 s
+        'heal-servers': { command: real['heal-servers']!.command.replace('$ELANOUS_GRAPH_DIR/../..', join(import.meta.dir, '../../../..')), timeout_ms: 60_000 }, // 출처: #52042 three times that
+        ...Object.fromEntries(steps.map(name => [name, { command: `sh '${step}' ${name}`, timeout_ms: name === late ? 3_000 : 20_000 }])) })); // 출처: #52042 the late step is cut early, the others get a loaded host's 20 s
       const run = await runGraph(join(dir, 'heal-agent.yaml'), { deps: { root: join(dir, 'state') }, quiet: true });
-      runs.push([late, run.status, run.nodes.map(n => n.nodeId)]);
+      const told = run.nodes.map(n => JSON.parse(String(n.output ?? '{}')) as { why?: string; steps?: Record<string, { outcome: string }> }).find(o => o.steps) ?? {};
+      runs.push([late, run.status, run.nodes.map(n => n.nodeId), steps.map(s => told.steps?.[s]?.outcome), told.why ?? null]);
+      // the late one ignores the polite signal, and so does what it started: both are gone, and neither held the run
+      if (late !== 'none') { let gone = false; try { process.kill(Number(readFileSync(join(dir, 'child.pid'), 'utf8')), 0); } catch (e) { gone = (e as NodeJS.ErrnoException).code === 'ESRCH'; }
+        ctx.recorder.event('heal.late-step-ended', { late, gone }); if (!gone) return simWorldFailure(`What ${late} started still runs`); }
     }
     ctx.recorder.event('heal.steps', { runs });
-    if (JSON.stringify(runs) !== JSON.stringify([['host-room', 'failed', ['restore', 'room', 'sanity-after-room-failed', 'failed']],
-      ['host-room-list', 'done', ['restore', 'room', 'sanity', 'room-list', 'done']]])) return simWorldFailure('One late step decided the others: ' + JSON.stringify(runs));
+    const want = [['none', 'done', ['restore', 'servers', 'done'], ['ok', 'ok', 'ok'], null],
+      ['host-room', 'failed', ['restore', 'servers', 'failed'], ['fail', 'ok', 'ok'], 'host-room: cut at 3000 ms'],
+      ['host-room-list', 'done', ['restore', 'servers', 'done'], ['ok', 'ok', 'fail'], null]];
+    if (JSON.stringify(runs) !== JSON.stringify(want)) return simWorldFailure('One late step decided the others: ' + JSON.stringify(runs));
+    // A server the fleet list still uses, or knows under another id, is not removed (12-23: one working GCP server, named in every run).
+    const fleet = [{ host: 'a', provider: 'gcp', market: 'spot', instanceId: 'elanous-spot-a', state: 'ready' }, { host: 'b', provider: 'gcp', market: 'spot', instanceId: 'elanous-spot-b', state: 'gone' }];
+    const retires = [['a', 'elanous-spot-a'], ['b', 'elanous-spot-b'], ['b', '77'], ['c', 'elanous-spot-c']].map(([h, id]) => notToRetire(fleet, ['ready'], h!, 'gcp', id!));
+    ctx.recorder.event('retire.known', { retires });
+    if (JSON.stringify(retires.map(r => r === null || r.startsWith('unknown: '))) !== '[true,true,true,true]' || retires.filter(r => r === null).length !== 1 || retires[1] !== null) return simWorldFailure('Retired without knowing the server: ' + JSON.stringify(retires));
     const root = join(ctx.universeRoot, 'sanity'), ledger = resourceLedgerPath(root);
     const now = new Date('2026-12-20T22:25:00Z'), at = now.toISOString();
     const io = { stateRoot: root, policy: loadIncidentPolicy().policy! };

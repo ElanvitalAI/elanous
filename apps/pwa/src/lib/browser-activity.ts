@@ -13,6 +13,8 @@
 //          widget «Open browser to continue» (the person's hand) — the browser still never opens by itself.
 
 import type { ChatBlock } from './chat-runtime';
+import { TOOL_FAILURE_WORDS } from '../../../../src/acp/tool-outcome';
+import type { Words } from '@/lib/screen-words';
 
 type ToolBlock = Extract<ChatBlock, { kind: 'tool_use' }>;
 
@@ -32,7 +34,7 @@ export interface BrowserFacts {
   session?: string;
 }
 
-export interface BrowserWidgetStep { id: string; text: string; status: ToolBlock['status']; url?: string; session?: string }
+export interface BrowserWidgetStep { id: string; text: string; status: ToolBlock['status']; url?: string; session?: string; waiting?: true }
 
 export interface BrowserWidgetData {
   shownByRequest?: true;
@@ -72,27 +74,36 @@ function hostOf(url: string): string {
   try { return new URL(url).host || url; } catch { return url; }
 }
 
+/** The words as written here, in English — for a caller that shows nothing to a person. */
+const english: Words = (words, values = {}) => words.replace(/\{(\w+)\}/gu, (whole, key: string) => (Object.hasOwn(values, key) ? String(values[key]) : whole));
+
+/** What the widget says when the page needs the person and gave no words of its own. */
+const PAGE_NEEDS_YOU = 'The page needs you';
+
 /** One browser step in a few plain words («Open example.com» · «Click #buy» · «Read the page»). */
-export function browserStepWords(name: string, args: Record<string, unknown> | undefined): string {
+export function browserStepWords(name: string, args: Record<string, unknown> | undefined, t: Words = english): string {
   const verb = browserVerb(name) ?? name;
   const a = args ?? {};
   const why = text(a.note) ?? text(a.reason) ?? text(a.intent);
   const sel = text(a.selector);
+  const url = text(a.url);
+  const target = why ?? sel;
   switch (verb) {
-    case 'open': return `Open ${text(a.url) ? hostOf(text(a.url)!) : 'a page'}`;
-    case 'snapshot': return 'Read the page';
-    case 'screenshot': return 'Capture the page';
-    case 'click': return `Click ${why ?? sel ?? 'on the page'}`;
-    case 'type': return `Type into ${sel ?? 'a field'}`;
-    case 'scroll': return 'Scroll the page';
-    case 'evaluate': return 'Read the page with a script';
-    case 'pick': return 'Read the element you picked';
-    case 'handoff': return why ? `Hand the page to you · ${why}` : 'Hand the page to you';
-    case 'takeover': return 'Take the page back';
-    case 'state': return 'Check the browser';
-    case 'fill_credential': return 'Sign in with a saved sign-in';
-    case 'import_session': return 'Bring a sign-in over';
-    case 'fill_otp': return 'Fill the verification code';
+    case 'open': return url ? t('Open {page}', { page: hostOf(url) }) : t('Open a page');
+    case 'snapshot': return t('Read the page');
+    case 'screenshot': return t('Capture the page');
+    case 'click': return target ? t('Click {target}', { target }) : t('Click on the page');
+    case 'type': return sel ? t('Type into {field}', { field: sel }) : t('Type into a field');
+    case 'wait': return t('Wait for {target}', { target: why ?? text(a.text) ?? sel ?? t('the page to stop changing') });
+    case 'scroll': return t('Scroll the page');
+    case 'evaluate': return t('Read the page with a script');
+    case 'pick': return t('Read the element you picked');
+    case 'handoff': return `${t('Hand the page to you')}${why ? ` · ${why}` : ''}`;
+    case 'takeover': return t('Take the page back');
+    case 'state': return t('Check the browser');
+    case 'fill_credential': return t('Sign in with a saved sign-in');
+    case 'import_session': return t('Bring a sign-in over');
+    case 'fill_otp': return t('Fill the verification code');
     default: return verb.replace(/_/g, ' ');
   }
 }
@@ -124,13 +135,17 @@ export function browserFactsFromOutput(rawOutput: unknown, maxCaptureChars: numb
   const h = record(body.handoff);
   const mode = h ? text(h.mode) : null;
   // «handed-off» = the person's turn (sign-in · CAPTCHA · 2FA · the agent asked) · «returned» = the person pressed Done.
-  if (mode === 'handed-off') facts.handoff = text(h!.prompt) ?? text(h!.note) ?? 'The page needs you';
+  if (mode === 'handed-off') facts.handoff = text(h!.prompt) ?? text(h!.note) ?? PAGE_NEEDS_YOU;
   else if (mode) facts.handedBack = true;
   return Object.keys(facts).length ? facts : null;
 }
 
+/** A step that did not work never reads as if it had. */
+const stepLine = (step: ToolBlock, t: Words): string => browserStepWords(step.name, step.args, t)
+  + (step.status === 'error' ? ` · ${t(TOOL_FAILURE_WORDS[step.failure ?? 'failed'])}` : '');
+
 /** Pure: the turn's browser widget — null when the turn never used the browser (a simple answer stays a simple answer). */
-export function browserWidget(blocks: readonly ChatBlock[], streaming: boolean, now: number): BrowserWidgetData | null {
+export function browserWidget(blocks: readonly ChatBlock[], streaming: boolean, now: number, words: Words = english): BrowserWidgetData | null {
   const tools = blocks.filter((b): b is ToolBlock => b.kind === 'tool_use' && browserVerb(b.name) !== null);
   if (!tools.length) return null;
   let url: string | null = null;
@@ -140,33 +155,35 @@ export function browserWidget(blocks: readonly ChatBlock[], streaming: boolean, 
   let session: string | null = null;
   const sources: string[] = [];
   let recipeBadge: string | undefined;
+  let shownByRequest = false;
   const steps: BrowserWidgetStep[] = [];
   for (const t of tools) {
     const f = t.browser;
     recipeBadge = t.status === 'done' ? f?.recipeBadge : undefined;
     const stepUrl = text(f?.url) ?? (browserVerb(t.name) === 'open' ? text(t.args?.url) : null);
     // A new page: the old page's title and capture go with it (never one card mixing two pages).
-    if (stepUrl && stepUrl !== url) { title = null; capture = null; }
+    if (stepUrl && stepUrl !== url) { title = null; capture = null; shownByRequest = false; }
     if (stepUrl) url = stepUrl;
+    if (f?.shownByRequest) shownByRequest = true;
     // Sources = pages a step actually reached (a running or failed open is an attempt, not a page read).
     if (stepUrl && t.status === 'done' && !sources.includes(stepUrl)) sources.push(stepUrl);
     if (f?.title) title = f.title;
     if (f?.capture) capture = f.capture;
     if (f?.session) session = f.session;
     // The person's turn lasts until a result says it is over (a step that says nothing about it keeps it).
-    if (f?.handoff) handoff = f.handoff;
+    if (f?.handoff) handoff = f.handoff === PAGE_NEEDS_YOU ? words(PAGE_NEEDS_YOU) : f.handoff;
     else if (f?.handedBack) handoff = null;
-    steps.push({ id: t.id, text: browserStepWords(t.name, t.args), status: t.status, ...(stepUrl ? { url: stepUrl } : {}), ...(f?.session ? { session: f.session } : {}) });
+    steps.push({ ...(browserVerb(t.name) === 'wait' ? { waiting: true as const } : {}), id: t.id, text: stepLine(t, words), status: t.status, ...(stepUrl ? { url: stepUrl } : {}), ...(f?.session ? { session: f.session } : {}) });
   }
   const running = streaming ? tools.filter((t) => t.status === 'running').at(-1) : undefined;
   const starts = tools.map((t) => t.startedAt).filter((v): v is number => typeof v === 'number');
   const ends = tools.map((t) => t.endedAt ?? (streaming && t.status === 'running' ? now : undefined)).filter((v): v is number => typeof v === 'number');
   const elapsedMs = starts.length && ends.length ? Math.max(0, Math.max(...ends) - Math.min(...starts)) : null;
   return {
-    ...(tools.some(t => t.browser?.shownByRequest) ? { shownByRequest: true as const } : {}),
+    ...(shownByRequest ? { shownByRequest: true as const } : {}),
     title, url, capture, crop: null, chips: recipeBadge ? [recipeBadge] : [], sources, steps,
     live: !!running,
-    step: running ? browserStepWords(running.name, running.args) : steps.at(-1)?.text ?? null,
+    step: running ? browserStepWords(running.name, running.args, words) : steps.at(-1)?.text ?? null,
     handoff, elapsedMs, startedAt: starts.length ? Math.min(...starts) : null, session,
   };
 }
@@ -190,8 +207,12 @@ export function workedForMs(blocks: readonly ChatBlock[], turnStartedAt?: number
 }
 
 /** «57s» · «2m 5s» · «1h 3m» — the «Worked for …» words. */
-export function durationWords(ms: number): string {
+export function durationWords(ms: number, korean = false): string {
   const s = Math.max(1, Math.round(ms / 1000));
+  if (korean) {
+    const parts: Array<[number, string]> = [[Math.floor(s / 3600), '시간'], [Math.floor((s % 3600) / 60), '분'], [s < 3600 ? s % 60 : 0, '초']];
+    return parts.filter(([n]) => n > 0).map(([n, unit]) => `${n}${unit}`).join(' ');
+  }
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
   if (m < 60) return s % 60 ? `${m}m ${s % 60}s` : `${m}m`;
@@ -225,4 +246,12 @@ export function requestChatStop(win: { dispatchEvent(e: Event): boolean; CustomE
  *  (DESKTOP-HTML-WIDGET-INLINE-RENDER W3) = a chat card went full screen: the side browser steps aside until it comes back. */
 export function browserWidgetLine(kind: 'expand' | 'cover' | 'uncover'): string {
   return `${BROWSER_WIDGET_LINE}${JSON.stringify({ kind })}`;
+}
+
+/** A new human message ends a visible page wait before the normal chat queue accepts the message. */
+export function stopBrowserWaitForMessage(controller: AbortController | null, doc: Pick<Document, 'querySelector'> | null = typeof document === 'undefined' ? null : document): boolean {
+  if (!doc?.querySelector?.('[data-elanous-browser-wait="running"]')) return false;
+  controller?.abort(new Error('new-message'));
+  requestChatStop();
+  return true;
 }

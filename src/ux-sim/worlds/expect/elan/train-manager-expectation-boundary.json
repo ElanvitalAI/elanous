@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/TRAIN-MANAGER-EXPECTATION-BOUNDARY": {
+      "expect": "green",
+      "reason": "Unknown and incorrect expectations on the real train manager scene do not pass.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

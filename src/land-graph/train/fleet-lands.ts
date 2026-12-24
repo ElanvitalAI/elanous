@@ -14,17 +14,17 @@ const OWN_BRANCH = /^(fleet|capsule)\//;
 let read: { key: string; books: Books } | undefined;
 
 /** The fleet opened this PR from a branch of its own for a goal in its ledger, and this head went through the fleet's gate. */
-export function fleetHead(stateRoot: string, pr: number, head: string): boolean {
+export function fleetHead(stateRoot: string, pr: number, head: string, /** `head` is its first digits, as a queue line has it: enough to look at a PR, not to land it */ short = false): boolean {
   try {
     const file = join(stateRoot, 'loop-agents', 'fleet-conductor', 'ledger.json'), s = statSync(file), key = `${file} ${s.mtimeMs} ${s.size}`;
     if (read?.key !== key) read = { key, books: JSON.parse(readFileSync(file, 'utf8')) as Books };
     const { goals = {}, pregates = {} } = read.books;
-    return Object.values(goals).some(g => Number(g.pr) === pr && OWN_BRANCH.test(g.ship?.branch ?? '')) && Object.values(pregates).some(r => r.pr === pr && r.head === head);
+    return Object.values(goals).some(g => Number(g.pr) === pr && OWN_BRANCH.test(g.ship?.branch ?? '')) && Object.values(pregates).some(r => r.pr === pr && (r.head === head || (short && head.length >= 12 && !!r.head?.startsWith(head))));
   } catch { return false; }
 }
 
 /** A path a person lands: secrets, permissions, money, deletion, a customer's PC, real input, the gate itself. The lists are the review gate's own. */
-export function handPath(files: readonly string[]): string | null {
+export function handPath(files: readonly string[], /** leave the review-first paths out: what no review opens */ hard = false): string | null {
   const policy = loadReviewHoldPolicy();
-  return budgetSpentWait(files, { security: 0 }, policy) ?? reviewFirstNeed(files, policy);
+  return budgetSpentWait(files, { security: 0 }, policy) ?? (hard ? null : reviewFirstNeed(files, policy));
 }

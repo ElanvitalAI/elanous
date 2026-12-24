@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GREEN-CAPSULE-HARVEST-OUTCOME-ROW-E1": {
+      "expect": "green",
+      "reason": "One run measures lost host, output yields and all placement timings.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

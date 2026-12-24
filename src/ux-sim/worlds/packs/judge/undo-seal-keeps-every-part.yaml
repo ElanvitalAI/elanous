@@ -1,0 +1,4 @@
+schema: 1
+world: judge
+scenarios:
+  - { id: UNDO-SEAL-KEEPS-EVERY-PART, module: src/ux-sim/sim-world/judge/UNDO-SEAL-KEEPS-EVERY-PART.ts }

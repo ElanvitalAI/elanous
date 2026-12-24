@@ -1,9 +1,13 @@
 // Registered scenes: independent expectations exercise the real tick door.
 import { describe, expect, test } from 'bun:test';
 import { join, resolve } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { simWorldScenarios } from '../sim-world/supervisors/incident-ledger-amnesia.js';
+import { runSimWorlds } from '../sim-world/kernel.js';
+import { casePath } from '../../kit/case-ledger/index.js';
+import { loadIncidentPolicy, raise, readIncidents } from '../../kit/incident/index.js';
 import { tmpdir } from 'node:os';
-import { registeredScenes, runElanSimFile, runElanSimScene } from './run.js';
+import { elanSimBodyRuns, registeredScenes, runElanSimFile, runElanSimScene } from './run.js';
 import { parseElanSimScene } from './scene.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
@@ -50,7 +54,7 @@ describe('ELAN-SIM-M0 · registered scenes (12-11 night incidents) pass on super
     const x = r.receipt!;
     expect(x.verdict).toBe('pass');
     expect(x.lint!.ok).toBe(false);
-    expect(x.lint!.errors[0]).toBe('kpis[3].at_least: missing policy ref $policies.working_hands_ratio_min_undeclared');
+    expect(x.lint!.errors[0]).toBe('kpis[4].at_least: missing policy ref $policies.working_hands_ratio_min_undeclared');
     expect(x.ticks.map(t => t.events.filter(e => e.kind === 'tick-stop').length)).toEqual([1, 1]);
     expect(x.ticks.map(t => t.events.filter(e => e.kind === 'incident').map(e => e.detail))).toEqual([['agent-yaml-refused:dsp (count 1)'], ['agent-yaml-refused:dsp (count 2)']]);
   });
@@ -78,6 +82,39 @@ describe('ELAN-SIM-M0 · registered scenes (12-11 night incidents) pass on super
     expect(cards[1]!.detail).toContain('거부 목록 cut-time-change');
   });
 
+  test('retired graph-only doctor diagnoses once and retains the ongoing episode', async () => {
+    const before = elanSimBodyRuns.n;
+    const file = join(REPO, 'src/ux-sim/elan-sim/scenes/bottleneck-doctor/DOCTOR-GRAPH-ONLY.yaml');
+    const result = (await runElanSimFile(file, 'bottleneck-doctor')).receipt!;
+    expect(result.verdict).toBe('pass');
+    expect(result.kind).toBe('bottleneck-doctor.diagnose');
+    expect(result.ticks.map(t => t.woke)).toEqual([false, true, true]);
+    expect(result.ticks.map(t => t.events.filter(e => e.row === 'prescribe').length)).toEqual([0, 1, 0]);
+    expect(result.ticks[1]!.events.find(e => e.row === 'prescribe')?.detail).toBe('lands_per_hour lands_per_hour>=50');
+    expect(result.ticks[2]!.judgement).toContain('ongoing');
+    expect(elanSimBodyRuns.n - before).toBe(2);
+  });
+
+  test('guardian graph-only scene sleeps then runs its resident pulse', async () => {
+    const before = elanSimBodyRuns.n;
+    const file = join(REPO, 'src/ux-sim/elan-sim/scenes/guardian/GUARDIAN-HQ-SWAP-94-SELF-MAIL-1213.yaml');
+    const result = (await runElanSimFile(file, 'guardian')).receipt!;
+    expect(result.verdict).toBe('pass');
+    expect(result.kind).toBe('guardian.pulse');
+    expect(result.ticks.map(t => t.woke)).toEqual([false, true, true]);
+    expect(result.ticks[0]!.events).toEqual([]);
+    expect(result.ticks[0]!.kpi.value).toBeNull();
+    expect(result.ticks[1]!.judgement).toContain('guardian pulse:');
+    expect(result.ticks.map(t => t.events.filter(e => e.kind === 'acted' && e.row === 'ack').length)).toEqual([0, 1, 0]);
+    const cards = result.ticks.flatMap(t => t.events.filter(e => e.kind === 'card'));
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.to).toBe('OP');
+    expect(cards[0]!.detail).toContain('memory-low');
+    expect(cards[0]!.detail).toContain('94%');
+    expect(result.ticks.map(t => t.resources.brainCalls)).toEqual([0, 0, 0]);
+    expect(elanSimBodyRuns.n - before).toBe(2);
+  });
+
   test('determinism: the same scene twice = the same receipt bytes (digest)', async () => {
     const f = join(REPO, 'src/ux-sim/elan-sim/scenes/brd/BRD-RATE-VS-STOCK.yaml');
     const a = (await runElanSimFile(f, 'brd')).receipt!;
@@ -88,3 +125,35 @@ describe('ELAN-SIM-M0 · registered scenes (12-11 night incidents) pass on super
     expect(JSON.stringify(a)).not.toContain(tmpdir());   // no temp path in the receipt
   });
 });
+
+test('incident clock survives a current ledger longer than the tail before rotation', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'incident-tail-'));
+  try {
+    const policy = loadIncidentPolicy().policy!;
+    const io = { stateRoot: root, policy };
+    const start = new Date('2026-01-01T00:00:00.000Z');
+    expect(raise(io, { key: 'old', owner: 'TC', by: 'OP', detail: 'old' }, start).outcome).toBe('opened');
+    const path = casePath(root, policy.domain);
+    appendFileSync(path, `${JSON.stringify({ id: 'noise', domain: policy.domain, state: 'detected', at: '2026-01-01T00:00:00.000Z', by: 'OP', why: 'noise' })}\n`.repeat(5001));
+    const again = raise(io, { key: 'old', owner: 'TC', by: 'OP', detail: 'again' }, new Date('2026-01-01T03:00:00.000Z'));
+    expect(again.outcome).toBe('merged');
+    expect(readIncidents(io).find(i => i.key === 'old')?.detectedAt).toBe('2026-01-01T00:00:00.000Z');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('enterprise incident ledger scene is registered under its unique id', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'incident-enterprise-sim-'));
+  try {
+    const result = await runSimWorlds({ worldId: 'enterprise', seed: 1, engine: 'both', only: 'ENTERPRISE-INCIDENT-LEDGER-AMNESIA', stateRoot: root, runId: 'incident-enterprise', expectBaseFile: null, isolate: 'inline' });
+    expect(result.scenarios.map(r => [r.engine, r.verdict, r.observedReason])).toEqual([['legacy', 'pass', null], ['graph', 'pass', null]]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30000);
+
+test('supervisor incident ledger scene retains flood counts and resolved cases after rotation', async () => {
+  expect(simWorldScenarios.map(s => s.id)).toEqual(['INCIDENT-LEDGER-AMNESIA']);
+  const root = mkdtempSync(join(tmpdir(), 'incident-supervisor-sim-'));
+  try {
+    const result = await runSimWorlds({ worldId: 'supervisors', seed: 1, engine: 'both', only: 'INCIDENT-LEDGER-AMNESIA', stateRoot: root, runId: 'incident-amnesia', expectBaseFile: null, isolate: 'inline' });
+    expect(result.scenarios.map(r => [r.engine, r.verdict, r.observedReason])).toEqual([['legacy', 'pass', null], ['graph', 'pass', null]]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30000);

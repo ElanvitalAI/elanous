@@ -28,6 +28,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       LLM_ACCOUNT_POLICY_PACK: process.env.LLM_ACCOUNT_POLICY_PACK,
       ELANOUS_LLM_MODE: process.env.ELANOUS_LLM_MODE,
       ELANOUS_SIM_UNIVERSE: process.env.ELANOUS_SIM_UNIVERSE,
+      ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: process.env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL,
     };
     process.env.ELANOUS_STATE_DIR = stateRoot;
     process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
@@ -94,6 +95,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         }
       }
 
+      // E2: a real-mode environment must be overridden by the explicit flag;
+      // a test-universe default alone cannot make this check pass.
+      {
+        const home = join(stateRoot, 'fake-flag-overrides-real');
+        mkdirSync(home, { recursive: true });
+        const stateDir = join(home, '.elanous');
+        const env = { PATH: process.env.PATH, HOME: home, ELANOUS_STATE_DIR: stateDir,
+          ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_LLM_MODEL: 'hq:agy',
+          ELANOUS_LLM_MODE: 'real', ELANOUS_BRAIN_RELAY_URL: 'http://127.0.0.1:1' };
+        const cli = spawnElanousSync(['--fake-llm', 'llm', '--json', 'test provider'],
+          { stateDir, env, encoding: 'utf8', timeout: 20_000 });
+        let provider: unknown;
+        try { provider = JSON.parse(String(cli.stdout)).provider; } catch { /* include output in failure */ }
+        if (cli.status !== 0 || provider !== 'test-fake-llm') {
+          const reason = `E2 expected --fake-llm to override real mode with test-fake-llm, observed status ${cli.status} provider ${String(provider)}`;
+          return simWorldFailure(reason, `${reason}\n${JSON.stringify({ stdout: cli.stdout, stderr: cli.stderr, error: String(cli.error ?? '') })}`);
+        }
+      }
+
       let time = Date.now();
       const reset = time + 177 * 60_000;
       const now = () => time;
@@ -146,7 +166,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const first = body('first');
       const firstEvents = await turn(first, 'Repair open PR MARK:quota-reply');
       if (!firstEvents.some(e => e.type === 'tool_call' && e.name === 'RunShell')) {
-        return { ok: false, reason: 'C1 first turn did not fall back to tool_call', diff: JSON.stringify(firstEvents) };
+        const reason = `C1 expected fallback RunShell tool call, observed ${JSON.stringify(firstEvents)}`;
+        return simWorldFailure(reason, reason);
       }
       if (auditCount() !== 1 || audit[0]!.backend !== 'agy' || audit[0]!.outcome !== 'error' || audit[0]!.code !== 'quota') {
         return { ok: false, reason: 'C1 relay audit did not record agy quota error', diff: JSON.stringify(audit) };
@@ -185,6 +206,37 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const failure = await turn(body('third', false), 'Repair MARK:quota-reply').catch(String);
       if (typeof failure !== 'string' || !failure.includes('brain-call-failed (quota)') || implementAbortClass(failure) !== 'brain-call-failed') {
         return { ok: false, reason: 'C1 no-fallback quota failure mismatch', diff: JSON.stringify({ failure }) };
+      }
+
+      // C1: do not supply a fallback dependency: the real default must read
+      // the model pinned by the body door, and pass that model to the provider.
+      time = Date.now();
+      resetLivePacing();
+      process.env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL = pin.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL;
+      let selected: { provider: string; model: string } | undefined;
+      const defaultRelay = makeBrainRelayHandler({
+        policy: () => policy,
+        admission: new RelayAdmission(policy, { now, reportQuota: recordRelayQuota }),
+        now, token: () => 'fixture', tailnetPeer: () => '127.0.0.1',
+        refOf: backend => ({ ref: backend, provider: backend }),
+        next: () => ({ id: 'agy', why: 'fixture' }),
+        provider: () => upstream, endSession: () => 0, record: () => {},
+      });
+      const defaultBody = makeHqRelayProvider('agy', {
+        url: () => pin.ELANOUS_BRAIN_RELAY_URL,
+        token: () => 'fixture',
+        capsuleBase: () => 'default-fallback',
+        log: () => {},
+        fetch: (async (url, init) => defaultRelay.handle(new Request(url, init))) as typeof fetch,
+        mayPay: () => true,
+      });
+      const defaultEvents: LLMStreamEvent[] = [];
+      for await (const event of defaultBody.streamChat!([{ role: 'user', content: 'Repair MARK:quota-reply' }], {
+        onResolvedProvider: (provider, model) => { selected = { provider, model }; },
+      })) defaultEvents.push(event);
+      if (selected?.provider !== 'test-fake-llm' || selected.model !== pin.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL) {
+        const reason = `C1 expected default fallback test-fake-llm ${pin.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL}, observed ${JSON.stringify(selected ?? null)}`;
+        return simWorldFailure(reason, `${reason}\n${JSON.stringify(defaultEvents)}`);
       }
 
       ctx.recorder.event('relay-quota-reply-fallback', {

@@ -49,18 +49,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const saved = process.env.TAVILY_API_KEY; process.env.TAVILY_API_KEY = 'sim';
     try {
       const look: Call = ['elanous_skills_list', {}], file: Call = ['Read', { file_path: 'note' }], open: Call = ['PtyShellStart', { cmd: 'true' }], child: Call = ['Agent', { prompt: 'x' }];
-      const { offered, got } = await bodies(ctx.universeRoot, { L0: [look, file], L1: [look, file, ['Bash', { command: 'true' }]], L2a: [look, file, open], L2b: [look, child, ['Bash', { command: 'echo here' }]] });
+      const { offered, got } = await bodies(ctx.universeRoot, { L0: [['logs_query', {}], look, file], L1: [look, file, ['Bash', { command: 'true' }]], L2a: [look, file, open], L2b: [look, child, ['Bash', { command: 'echo here' }]] });
       ctx.recorder.event('subagent.tools', { offered, got });
       const has = (level: string, ...names: string[]) => names.filter(n => !offered[level]?.includes(n));
       const reads = ['WebSearch', 'firecrawl', 'DocsSearch', 'DirectiveSearch', 'memory_recall', 'ops_status', 'logs_query', 'release_status', 'elanous_skills_list'];
       const files = ['Read', 'Grep', 'Glob', 'ListDir'], writes = ['Write', 'Edit', 'Bash'];
-      const missing = [has('L0', ...reads), has('L1', ...reads, ...files), has('L2a', ...reads, ...files, ...writes), has('L2b', ...reads, ...files, ...writes, 'PtyShellStart', 'PtyShellPoll')];
+      const missing = [has('L0', 'logs_query', 'ops_status', 'self_recall', 'memory_recall', 'release_status', 'ops_seats', 'decisions_pending', 'proact_meter', 'context_now'), has('L1', ...reads, ...files), has('L2a', ...reads, ...files, ...writes), has('L2b', ...reads, ...files, ...writes, 'PtyShellStart', 'PtyShellPoll')];
       const never = ['Agent', 'SpawnCodingAgentHeadless', 'DriveCodingAgentHeadless', 'browser', 'RelayShellPrompt', 'creative_generate', 'app_deploy', 'release_change'];
       const given = Object.values(offered).flat().filter(n => never.includes(n));
       const extra = [...writes, 'PtyShellStart'].filter(n => offered.L0!.includes(n) || offered.L1!.includes(n));
+      extra.push(...['WebSearch', 'firecrawl', 'DocsSearch', 'DirectiveSearch', 'elanous_skills_list', ...files].filter(n => offered.L0!.includes(n)));
       const refused = (text?: string) => !!text?.includes('workspace-tool-refused');
       const answers = [got.L0!.map(refused), got.L1!.map(refused), got.L2a!.map(refused), got.L2b!.map(refused)];
-      const want = [[false, true], [false, false, true], [false, false, true], [false, true, false]];
+      const want = [[false, true, true], [false, false, true], [false, false, true], [false, true, false]];
       return !missing.flat().length && !given.length && !extra.length && JSON.stringify(answers) === JSON.stringify(want)
         && got.L1![1]!.includes('base') && got.L2b![2]!.includes('here') ? { ok: true }
         : simWorldFailure('a level holds the wrong tools', JSON.stringify({ missing, given, extra, answers }));

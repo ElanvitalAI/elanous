@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/GOAL-FLOOR-FOLLOWS-THE-CONTRACT": {
+      "expect": "green",
+      "greenSince": "GOAL-FLOOR-FOLLOWS-THE-CONTRACT",
+      "reason": "A merged goal floor accepts a moved scene only when the current contract and evidence answer every row."
+    }
+  }
+}

@@ -2,6 +2,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import tour from '../../../../graphs/policies/booth-studio-tour-video.yaml';
 import policy from '../../../../graphs/policies/studio-mcp.yaml';
+import setup from '../../../../graphs/policies/booth-studio-strings/setup.yaml';
 import { videoSpec, type VideoRefusal } from '../../compute-grant/client.js';
 import type { StudioText } from '../connect.js';
 import type { StudioCommand } from '../registry.js';
@@ -53,7 +54,7 @@ export const video: StudioCommand = {
   async run(ctx, args) {
     const refuse = (reason: string, id?: string) => {
       const code = Object.hasOwn(config.refusals, reason) ? reason : 'engine-unavailable';
-      return { code, message: config.refusals[code][ctx.locale ?? 'en'],
+      return { code, message: code === 'no-credit' ? setup.locales[ctx.locale ?? 'en']['setup.videoMissing'] : config.refusals[code][ctx.locale ?? 'en'],
         ...(typeof id === 'string' && requestIdPattern.test(id) ? { request_id: id } : {}) };
     };
     const { image_path, request_id, prompt = tour.prompt, seconds = defaultSeconds, out_dir = '.' } = args;

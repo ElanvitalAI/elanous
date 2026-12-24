@@ -1,0 +1,10 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: TERMINAL-KEYS-PIPELINED
+    module: src/ux-sim/sim-world/nexus/terminal-keys-pipelined.ts
+proof_seeds: [1, 2, 3, 4, 5]
+proof:
+  keyCount: 60
+  roundTripMs: 100
+  maxElapsedMs: 1000

@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: DR-REPAIR-WAITS-BEFORE-VERIFIED
+    module: src/ux-sim/sim-world/supervisors/DR-REPAIR-WAITS-BEFORE-VERIFIED.ts
+  - id: GREEN-DR-REPAIR-WAITS-BEFORE-VERIFIED
+    module: src/ux-sim/sim-world/supervisors/DR-REPAIR-WAITS-BEFORE-VERIFIED.ts

@@ -49,7 +49,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const chosen = desk.launched.map(job => job.host);
       const placements = events.filter(e => e.ev === 'placement');
       ctx.recorder.event('placement', { chosen, tried, orders, review, placements });
-      if (chosen.join(',') !== 'idle' || tried.join(',') !== 'idle' || orders.join(',') !== 'idle' || review.kind !== 'remote' || review.hosts[0] !== 'idle' || JSON.stringify(placements.map(e => [e.kind, e.chosen])) !== JSON.stringify(['pregate-light', 'heavy-remote', 'tsc', 'review-body'].map(k => [k, 'idle']))) {
+      if (chosen.join(',') !== 'idle' || tried.join(',') !== 'idle' || orders.join(',') !== 'idle' || review.kind !== 'remote' || review.hosts.join(',') !== 'idle,warm,hot' || JSON.stringify(placements.map(e => [e.kind, e.chosen])) !== JSON.stringify(['pregate-light', 'heavy-remote', 'tsc', 'review-body'].map(k => [k, 'idle']))) {
         return simWorldFailure(JSON.stringify({ chosen, tried, orders, review, placements }));
       }
       return { ok: true };

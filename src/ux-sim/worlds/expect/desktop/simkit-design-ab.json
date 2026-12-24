@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SIMKIT-DESIGN-AB-BASE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Measures the baseline design fixture for SimKit A/B comparisons."
+    }
+  }
+}

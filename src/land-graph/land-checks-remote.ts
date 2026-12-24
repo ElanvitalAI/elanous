@@ -43,6 +43,8 @@ export interface RemoteIo {
   ssh(host: string, args: string[], stdinFile: string, timeoutMs: number): { status: number | null; stdout: string; stderr: string };
   removeLocal(path: string): void;
   now(): number;
+  /** LAND-CHECK-KNOWS-TODAYS-MAIN: asks the host which main it has and sends it the commits it lacks, up to the main of the last bundle. */
+  freshMain?(host: string): void;
   /** One read-only ssh round trip: MemTotal kB · MemAvailable kB · running tsc processes · running isolation gates (one per line).
    *  Absent = no slot gate (tests of the bare runner). */
   probe?(host: string, timeoutMs: number): { status: number | null; stdout: string };
@@ -459,10 +461,19 @@ with subprocess.Popen(sys.argv[2:], stdin=subprocess.PIPE, stdout=subprocess.PIP
         signal.setitimer(signal.ITIMER_REAL, 0)
 `;
 
+// LAND-CHECK-KNOWS-TODAYS-MAIN. S: a bundle holds the commits of a pull request and stands on the commit before main. C: a spot reads main from a copy on
+// its own disk that only HQ moves; where that is older the bundle does not open, and the check ended in 0 s «not measured» (12-24 06h: 16 of the 18 checks
+// of the system, no landing). Q: how does every server open it? A: before the bundle goes, HQ asks the server for its main and sends the commits of main it
+// lacks: the door and the limits of SPOT-STARTS-FROM-TODAYS-MAIN. A server that still cannot open it is asked and sent once more.
+/** The server could not open the bundle for want of main: a reason to send main, not a result. */
+const LACKS_MAIN = /\bresult=unmeasured reason=(?:main-missing|bundle-fetch-failed)/;
+
 export function liveRemoteIo(policy: LandChecksPolicy, bundleNamespace = 'land-checks'): RemoteIo {
   const connect = `ConnectTimeout=${policy.sshConnectTimeoutSec}`, box = checkBox(policy.slots);
+  let from: { tree: string; main: string } | undefined;
   return {
     createBundle(tree, pr, head, main) {
+      from = { tree, main };
       const refs = [`refs/${bundleNamespace}/head-${pr}-${process.pid}`, `refs/${bundleNamespace}/main-${pr}-${process.pid}`];
       let dir: string | undefined;
       let success = false;
@@ -484,6 +495,16 @@ export function liveRemoteIo(policy: LandChecksPolicy, bundleNamespace = 'land-c
         for (const ref of refs) git(['update-ref', '-d', ref]);
         if (!success && dir) rmSync(dir, { recursive: true, force: true });
       }
+    },
+    freshMain(host) {
+      if (!from) return;
+      const { tree, main } = from, say = (what: string) => console.error(`LAND_CHECK_MAIN host=${host} main=${main.slice(0, 12)} ${what}`);
+      try {
+        const { liveFreshMain } = require('../kit/fleet-conductor/fresh-main.js') as typeof import('../kit/fleet-conductor/fresh-main.js');
+        const { loadFleetConductorPolicy } = require('../kit/fleet-conductor/graph-nodes.js') as typeof import('../kit/fleet-conductor/graph-nodes.js');
+        const r = liveFreshMain(host, [], loadFleetConductorPolicy(), tree, main);
+        if (r?.moved) say(`moved-from=${r.moved.from.slice(0, 12)} bytes=${r.moved.bytes}`); else if (r?.why) say(`behind=${r.why}`);
+      } catch (error) { say(`behind=${String(error).split('\n')[0]!.slice(0, 200)}`); }
     },
     copy(host, local, remote, timeoutMs) {
       const result = spawnSync('scp', ['-q', '-o', 'BatchMode=yes', '-o', connect, local, `${host}:${remote}`], { timeout: timeoutMs });
@@ -536,7 +557,8 @@ export function runRemoteCheck(kind: LandCheckKind, input: { pr: string; head: s
   //   · a probe that answered but could not be read stays fail-closed (#42713: never merge on an unread probe) but says so —
   //     reason=slots-unmeasured is a probe/runner defect (code), not a busy host (12-06: stale seat checkout · pre-#42914 probe).
   const waitMs = (policy.slots?.waitSec ?? 0) * 1000; const pollMs = (policy.slots?.pollSec ?? 15) * 1000;
-  const run = (host: string): boolean => {
+  const run = (host: string, again = false): boolean => {
+    if (bundle !== null) io.freshMain?.(host);
     const remote = `/tmp/land-check-${kind}-${input.pr}-${input.head.slice(0, 12)}-${process.pid}.bundle`;
     const copyBudget = kind === 'tsc' ? Math.max(0, policy.timeoutSec.tsc * 1000 - (io.now() - started)) : policy.copyTimeoutSec * 1000;
     const copied = bundle !== null && copyBudget > 0 && io.copy(host, bundle, remote, Math.min(policy.copyTimeoutSec * 1000, copyBudget));
@@ -545,6 +567,7 @@ export function runRemoteCheck(kind: LandCheckKind, input: { pr: string; head: s
       ? io.ssh(host, [input.pr, input.head, input.main, copied === true ? remote : '-', (policy.sourceDirs ?? []).join(':'), ...(input.fast ? [input.types === false ? 'gates' : 'fast'] : [])], scriptPath(kind), timeoutMs)
       : { status: 124, stdout: '', stderr: '' };
     const parsed = parseCheckOutput(kind, result.stdout), over = overMemory(result.stderr);
+    if (!again && !over && io.freshMain && LACKS_MAIN.test(parsed.line)) return run(host, true);
     if (over) parsed.status = 'unmeasured';
     if (input.fast && parsed.status === 'passed' && (result.status !== 0 || !parsed.line.includes(' fast=complete ')))
       parsed.status = 'unmeasured';
@@ -683,9 +706,12 @@ export function dispatchRatchet(input: { pr: string; head: string; main: string;
   const deadline = io.now() + (slots.waitSec ?? 0) * 1000;
   try {
     let pending = hosts;
+    let suiteTimeoutAttempts = 0;
+    const triedTimeoutHosts = new Set<string>();
     while (pending.length) {
       const busy: string[] = [];
       for (const host of pending) {
+        if (triedTimeoutHosts.has(host)) continue;
         const probe = io.probe(host, policy.sshConnectTimeoutSec * 3000);
         if (probe.status !== 0) continue;
         const v = slotVerdict('ratchet', probe.stdout, hostSlots(slots, io.knobs?.(host)), io.hostKind?.(host));
@@ -695,14 +721,20 @@ export function dispatchRatchet(input: { pr: string; head: string; main: string;
           continue;
         }
         const remote = `/tmp/op-ratchet-preflight-${pr}-${head.slice(0, 12)}-${process.pid}.bundle`;
+        io.freshMain?.(host);
         if (io.copy(host, bundle, remote, policy.copyTimeoutSec * 1000) !== true) continue;
         const start = io.now();
         const timeoutMs = policy.timeoutSec.isolation * 1000;
         const args = [pr, head, main, remote, '', String(wall), String(slots.ratchetPerHost), String(slots.ratchetInstallSec),
           String(Math.floor(timeoutMs / 1000))];
         console.error(`RATCHET_START host=${host} at=${start}`);
-        const result = io.ssh(host, args, worker, timeoutMs);
-        const line = result.stdout.split(/\r?\n/u).filter(l => l.startsWith('RATCHET_PREFLIGHT ')).at(-1);
+        const last = (out: string) => out.split(/\r?\n/u).filter(l => l.startsWith('RATCHET_PREFLIGHT ')).at(-1);
+        let result = io.ssh(host, args, worker, timeoutMs);
+        if (io.freshMain && LACKS_MAIN.test(last(result.stdout) ?? '')) {
+          io.freshMain(host);
+          if (io.copy(host, bundle, remote, policy.copyTimeoutSec * 1000) === true) result = io.ssh(host, args, worker, timeoutMs);
+        }
+        const line = last(result.stdout);
         if (line === 'RATCHET_PREFLIGHT result=unmeasured reason=ratchet-slot-busy') {
           console.error(`RATCHET_BUSY host=${host}`);
           busy.push(host);
@@ -714,6 +746,10 @@ export function dispatchRatchet(input: { pr: string; head: string; main: string;
         const measured = (result.status === 0 && word === 'passed') || (result.status === 1 && word === 'failed');
         console.error(`RATCHET_HOST host=${host} sec=${Math.round((io.now() - start) / 1000)} result=${measured ? word : 'unmeasured'} rc=${result.status ?? 2}`);
         if (measured) return result.status!;
+        if (/reason=wall-timeout-\d+s\b/u.test(line ?? '')) {
+          triedTimeoutHosts.add(host);
+          if (++suiteTimeoutAttempts >= 2) return refuse('suite-timeout-after-rehost');
+        }
       }
       const delay = Math.min(deadline - io.now(), (slots.pollSec ?? 0) * 1000);
       if (!busy.length || !io.sleep || delay <= 0) break;

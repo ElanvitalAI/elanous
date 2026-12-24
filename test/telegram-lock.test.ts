@@ -69,6 +69,28 @@ describe('telegram-lock', () => {
     expect(() => release1()).not.toThrow();
   });
 
+  // 12-24 Windows: after a hard stop the service's number belonged to cmd.exe, and Elanous never started again.
+  test('a number that was given to another program does not hold the lock', () => {
+    const lock = { pid: process.pid, host: hostname(), startedAt: '2026-12-24T08:00:00.000Z' };
+    const at = Date.parse(lock.startedAt);
+    const alive = (startedMs: number | null, platform: NodeJS.Platform = 'win32') => isAliveLock(lock, { platform, startedMs: () => startedMs });
+    expect(alive(at + 60_000)).toBe(false);
+    expect(alive(at + 60_000, 'darwin')).toBe(false);
+    expect(alive(at - 2_000)).toBe(true); // the owner: it began, then it wrote the lock
+    expect(alive(at + 2_000)).toBe(true); // clocks differ a little
+    expect(alive(null)).toBe(true); // unknown: never take a live owner's lock
+    expect(alive(at + 60_000, 'linux')).toBe(true);
+    expect(isAliveLock({ ...lock, startedAt: 'not a time' }, { platform: 'win32', startedMs: () => at })).toBe(true);
+  });
+
+  test.skipIf(process.platform === 'linux')('on this machine: a lock older than this process is taken over, its own is kept', () => {
+    const path = tmpLock();
+    writeFileSync(path, JSON.stringify({ pid: process.pid, host: hostname(), startedAt: new Date(Date.now() - 86_400_000).toISOString() }));
+    const release = acquireTelegramLock(path);
+    expect(() => acquireTelegramLock(path)).toThrow(TelegramLockError);
+    release();
+  });
+
   test('safeReadLock returns null on missing file', () => {
     expect(safeReadLock('/nonexistent/telegram.lock')).toBeNull();
   });

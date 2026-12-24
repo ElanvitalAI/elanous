@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SIM-PACK-TRAIN-MANAGER": {
+      "expect": "green",
+      "reason": "Three real train-manager default scenes and unresolved and incorrect expectation boundaries pass.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

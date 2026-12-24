@@ -7,4 +7,7 @@ fixtures:
   seat: HAND-1
   coordinator: OP
   other: OTHER
+  previous_hand: HAND-2
+  previous_seat: UX
+  previous_person: ALICE
   cell: WORK-RELEASE-OWNER-RESET

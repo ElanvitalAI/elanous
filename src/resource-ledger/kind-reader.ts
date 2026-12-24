@@ -51,9 +51,18 @@ function isWanted(line: string, wanted: ReadonlySet<string>): boolean {
   catch { return wanted.has(/"event"\s*:\s*"([^"]*)"/.exec(line)?.[1] ?? ''); } // broken JSON that names a wanted kind is that kind's bad row
 }
 
-/** Rows whose `event` is one of `kinds`, in file order. Throws when the file cannot be read or a wanted row is invalid. */
-export function readResourceLedgerKinds<K extends ResourceLedgerEvent['event']>(kinds: readonly K[], path: string): readonly Extract<ResourceLedgerEvent, { event: K }>[] {
-  const key = `${path}\n${[...kinds].sort().join(',')}`;
+/** Only the last row of each key is wanted: the others are let go block by block. `key` answers null for a row nobody needs. */
+export interface KeepLast { readonly name: string; readonly key: (row: ResourceLedgerEvent) => string | null }
+
+function lastOfEach(rows: readonly ResourceLedgerEvent[], keep: KeepLast): ResourceLedgerEvent[] {
+  const last = new Map<string, ResourceLedgerEvent>();
+  for (const row of rows) { const key = keep.key(row); if (key !== null) { last.delete(key); last.set(key, row); } }
+  return [...last.values()];
+}
+
+/** Rows whose `event` is one of `kinds`, in file order; with `keep`, the last one of each key. Throws when the file cannot be read or a wanted row is invalid. */
+export function readResourceLedgerKinds<K extends ResourceLedgerEvent['event']>(kinds: readonly K[], path: string, keep?: KeepLast): readonly Extract<ResourceLedgerEvent, { event: K }>[] {
+  const key = `${path}\n${[...kinds].sort().join(',')}\n${keep?.name ?? ''}`;
   const wanted = new Set<string>(kinds);
   const needles = [...kinds.map(kind => Buffer.from(JSON.stringify(kind))), ESCAPE];
   const fd = openSync(path, 'r');
@@ -63,10 +72,11 @@ export function readResourceLedgerKinds<K extends ResourceLedgerEvent['event']>(
     // an append always grows the file: the same size with another write time is an edit in place
     const appended = prev && (st.size > prev.size || (st.size === prev.size && st.mtimeMs === prev.mtimeMs));
     const grew = prev && appended && prev.dev === st.dev && prev.ino === st.ino && sigOf(fd, prev.end) === prev.sig;
-    const found: ResourceLedgerEvent[] = [];
+    let found: ResourceLedgerEvent[] = [];
     const take = (block: Buffer): void => {
       const lines = linesWith(block, needles).filter(line => isWanted(line, wanted));
       if (lines.length) for (const row of parseResourceLedgerEvents(lines.join('\n'))) found.push(Object.freeze(row));
+      if (keep) found = lastOfEach(found, keep);
     };
     let end = grew ? prev.end : 0;
     // one buffer for the whole pass: a fresh one per block leaves the file's size in uncollected garbage
@@ -84,7 +94,8 @@ export function readResourceLedgerKinds<K extends ResourceLedgerEvent['event']>(
       if (finished) { take(block); end += block.length; } // outside the try: a finished row that is invalid throws like any other
       break;
     }
-    const rows = grew ? (found.length ? [...prev.rows, ...found] : prev.rows) : found;
+    const all = grew ? (found.length ? [...prev.rows, ...found] : prev.rows) : found;
+    const rows = keep && all !== prev?.rows ? lastOfEach(all, keep) : all;
     kept.set(key, { dev: st.dev, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, end, sig: sigOf(fd, end), rows });
     return rows as readonly Extract<ResourceLedgerEvent, { event: K }>[];
   } finally { closeSync(fd); }

@@ -10,7 +10,8 @@ import { join, win32 } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { codexMcpPaths } from '../kit/compute-grant/codex-mcp-setup.js';
 import { detectLocale } from '../expression/locale.js';
-import { findPartSync } from '../../apps/desktop/src/doctor-remedy.js';
+import { findPartSync, type RepairPolicy } from '../../apps/desktop/src/doctor-remedy.js';
+import { packageVersion } from '../version/code-revision.js';
 
 export type WinNodeArch = 'x64' | 'arm64';
 export type WinNodeSource = 'system' | 'nvm-windows' | 'elanous' | 'none';
@@ -87,6 +88,11 @@ export interface WinNodeInstallDeps {
    *  Returns the verified zip (sha256 from the Ed25519-signed manifest) or null → the official road. Default: the shared
    *  door over curl.exe when no fetch is injected. */
   remedyZip?: (arch: WinNodeArch, policy: WinNativeNodePolicy) => { path: string; sha256: string; from: string } | null;
+  /** Isolated-host dependencies; ordinary installations use the shipped policy, store and package version. */
+  repairPolicy?: RepairPolicy;
+  repairStore?: string;
+  appVersion?: () => string;
+  onRepairLine?: (line: string) => void;
 }
 
 export type WinNodeFailureReason =
@@ -295,8 +301,8 @@ function defaultRun(timeoutMs: number) {
       windowsHide: true,
       ...(env ? { env: env as NodeJS.ProcessEnv } : {}),
     });
-    if (r.error) return null;
-    return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    if (r.error || r.status === null) return null;
+    return { code: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
   };
 }
 
@@ -691,6 +697,7 @@ export interface ManagedNodeHealth {
   ok: boolean;
   nodeVersion: string | null;
   npxOk: boolean;
+  npmNotMeasured?: boolean;
   detail: string;
 }
 
@@ -718,7 +725,10 @@ export function diagnoseManagedNode(dir: string, deps: WinNodeInstallDeps, polic
     return { ok: false, nodeVersion, npxOk, detail: `node -v returned ${nodeVersion}, expected ${wantVersion}` };
   }
   if (!npxOk) return { ok: false, nodeVersion, npxOk, detail: `npx -v exited ${npx?.code ?? 'error'} in ${dir}` };
-  return { ok: true, nodeVersion, npxOk, detail: `node ${nodeVersion} and npx verified in ${dir}` };
+  const npm = run('cmd', ['/d', '/c', win32.join(dir, 'npm.cmd'), '-v'], env);
+  if (!npm || (npm.code === 0 && !npm.stdout.trim())) return { ok: false, nodeVersion, npxOk, npmNotMeasured: true, detail: `npm not measured in ${dir}` };
+  if (npm.code !== 0) return { ok: false, nodeVersion, npxOk, detail: `npm -v exited ${npm.code} in ${dir}` };
+  return { ok: true, nodeVersion, npxOk, detail: `node ${nodeVersion}, npx and npm verified in ${dir}` };
 }
 
 export function verifyManagedNode(dir: string, deps: WinNodeInstallDeps, policy: WinNativeNodePolicy): boolean {
@@ -861,7 +871,11 @@ export function installWinNativeNode(
   const managedCandidate = !!managedDir && !!managedExe && ((probe.source === 'elanous' && probe.matchesPolicyVersion) ||
       (managed?.code === 0 && parseNodeVersion(managed.stdout) === policy.version));
   // A broken managed install (e.g. npx -v fails) is not a dead end: fall through to quarantine + re-download below.
-  const managedHealth = managedCandidate ? diagnoseManagedNode(managedDir!, { ...deps, env, run: probeRun }, policy) : null;
+  const existingHealth = managedDir && managedExe && exists(managedExe)
+    ? diagnoseManagedNode(managedDir, { ...deps, env, run: probeRun }, policy, null) : null;
+  if (existingHealth?.npmNotMeasured) return fail('verify-failed', existingHealth.detail, 'verify', { installDir: managedDir! });
+  const managedHealth = managedCandidate ? existingHealth : null;
+  if (managedHealth?.npmNotMeasured) return fail('verify-failed', managedHealth.detail, 'verify', { installDir: managedDir! });
   if (managedDir && managedExe && managedHealth?.ok) {
     const pathRes = ensureWinUserPathDir(managedDir, { ...deps, run: probeRun, env }, policy);
     if (!pathRes.ok) {
@@ -913,18 +927,29 @@ export function installWinNativeNode(
 
   try {
     // 0. The same zip as a signed repair part from the mirrors (fast in Korea, open where nodejs.org is blocked).
+    const repairLine = deps.onRepairLine ?? ((line: string) => { process.stderr.write(`${line}\n`); });
     const remedyZipFn = deps.remedyZip ?? (deps.fetchBytes || deps.fetchText ? undefined : (a: WinNodeArch, pol: WinNativeNodePolicy) => {
-      const store = env.LOCALAPPDATA ? win32.join(env.LOCALAPPDATA, 'Elanous', 'parts') : null;
-      if (!store) return null;
-      const found = findPartSync({ symptom: 'NODE_RUNTIME_MISSING', appVersion: '0.0.0', match: { version: pol.version, arch: a } }, {
-        store, download: (url, out) => defaultFetchToFile(dlRun, env, url, out).ok,
+      const store = deps.repairStore ?? (env.LOCALAPPDATA ? win32.join(env.LOCALAPPDATA, 'Elanous', 'parts') : null);
+      if (!store) { repairLine('[repair] signed Node part unavailable: LOCALAPPDATA is not set'); return null; }
+      const version = (deps.appVersion ?? packageVersion)();
+      const appVersion = /^\d+\.\d+\.\d+(?:[-+].*)?$/.test(version) ? version : '0.0.0';
+      if (appVersion === '0.0.0') repairLine('[repair] app version unreadable or 0.0.0; treating it as 0.0.0');
+      const found = findPartSync({ symptom: 'NODE_RUNTIME_MISSING', appVersion, match: { version: pol.version, arch: a } }, {
+        store, policy: deps.repairPolicy, download: (url, out) => defaultFetchToFile(dlRun, env, url, out).ok,
+        onLine: repairLine,
       });
       return found ? { path: found.path, sha256: found.part.sha256, from: found.from } : null;
     });
     let remedy: { path: string; sha256: string; from: string } | null = null;
-    try { remedy = remedyZipFn?.(arch, policy) ?? null; } catch { remedy = null; }
+    try { remedy = remedyZipFn?.(arch, policy) ?? null; } catch (error) {
+      repairLine(`[repair] signed Node part unavailable: ${String(error)}`);
+      remedy = null;
+    }
     const remedyPinned = policy.sha256[arch];
-    if (remedy && remedyPinned && remedy.sha256 !== remedyPinned) remedy = null;
+    if (remedy && remedyPinned && remedy.sha256 !== remedyPinned) {
+      repairLine('[repair] Node part hash does not match the pinned hash');
+      remedy = null;
+    }
 
     let signatureVerified: boolean | null = null;
     let expectedSha: string;
@@ -1046,6 +1071,7 @@ export function installWinNativeNode(
     let prior: { path: string; healthy: boolean; version: string | null } | null = null;
     if (exists(installDir) || ['node.exe', 'npm.cmd', 'npx.cmd'].some(f => exists(win32.join(installDir, f)))) {
       const health = diagnoseManagedNode(installDir, { ...deps, env, run: probeRun }, policy, null);
+      if (health.npmNotMeasured) return fail('verify-failed', health.detail, 'verify', { downloaded: true, checksumVerified: true, signatureVerified, installDir });
       try {
         prior = { path: quarantineManagedDir(installDir, health.ok ? 'previous' : 'broken', deps), healthy: health.ok, version: health.nodeVersion };
       } catch (error) {
@@ -1109,6 +1135,12 @@ export function installWinNativeNode(
     if (!npxCheck || npxCheck.code !== 0) {
       return verifyFail(`installed npx -v exited ${npxCheck?.code ?? 'error'}`);
     }
+    const npmCheck = probeRun('cmd', ['/d', '/c', npmCmd, '-v'], verifyEnv);
+    if (!npmCheck || (npmCheck.code === 0 && !npmCheck.stdout.trim())) {
+      return fail('verify-failed', `npm not measured; new copy kept at ${installDir}${prior ? `; previous copy kept at ${prior.path}` : ''}`,
+        'verify', { downloaded: true, checksumVerified: true, signatureVerified, installDir });
+    }
+    if (npmCheck.code !== 0) return verifyFail(`installed npm -v exited ${npmCheck.code}`);
     if (prior?.healthy) { try { removeTree(prior.path); } catch { /* previous copy is only disk space */ } }
 
     // 6. Add installDir to User PATH (single deduped entry) + broadcast WM_SETTINGCHANGE.

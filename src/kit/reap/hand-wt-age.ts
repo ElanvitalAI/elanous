@@ -17,8 +17,10 @@
 //          hold and release are values there / 수복과 인계 = the pass removes (a dirty tree's patch first) · the hold takes the
 //          host out of routing and puts it back · a host still held past the guardian's case SLA → the L0 (detector hand-disk).
 import { checkoutsIn, originAsker, startsOf } from './origin-saved.js';
+import { salvageTree } from './salvage-tree.js';
+import { ignoredWork } from './worktree-reclaim.js';
 import type { DeletionList } from './listed-first.js';
-import { missionIndex, missionProtection, reapMissionWorktrees } from './mission-worktrees.js';
+import { checkoutHolds, missionIndex, missionProtection, reapMissionWorktrees } from './mission-worktrees.js';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statfsSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -32,6 +34,8 @@ const MS_PER_HOUR = 60 * 60 * 1000;
 
 export interface HandWtAgePolicy {
   readonly missionIdleHours: number;
+  /** Push the unsaved files of an ended mission to origin. Only a written `true` does: what is pushed cannot be taken back. */
+  readonly saveEndedToOrigin: boolean;
   readonly maxAgeDays: number;
   readonly mtimeScanDepth: number;
   readonly mtimeSkipDirs: readonly string[];
@@ -54,6 +58,8 @@ const fail = (m: string): never => { throw new Error(`macrophage-hygiene policy:
 const pos = (v: unknown, k: string): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fail(`${k} must be a non-negative number`));
 const strs = (v: unknown, k: string): string[] => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? v as string[] : fail(`${k} must be a list of strings`));
 
+const MISSION_IDLE_HOURS = 6; // not-policy: what a missing or broken mission_idle_hours means, so that such a value never deletes sooner
+
 /** Parse the `hand_wt_age:` block of graphs/policies/macrophage-hygiene.yaml (fail-closed — a bad value names itself). */
 export function parseHandWtAgePolicy(yamlText: string): HandWtAgePolicy {
   const raw = (parseYaml(yamlText) as Record<string, unknown> | null)?.hand_wt_age as Record<string, unknown> | undefined;
@@ -67,7 +73,8 @@ export function parseHandWtAgePolicy(yamlText: string): HandWtAgePolicy {
   for (const c of caches) if (!c.startsWith('~/') || c.length <= 2 || c.split('/').includes('..')) fail(`pressure.caches entry ${JSON.stringify(c)} must be a folder under ~/`);
   const salvageDir = typeof raw.salvage_dir === 'string' && /^[A-Za-z0-9_.-]+$/.test(raw.salvage_dir) ? raw.salvage_dir : fail('salvage_dir must be one folder name');
   const policy: HandWtAgePolicy = {
-    missionIdleHours: Math.max(1, pos(raw.mission_idle_hours, 'mission_idle_hours')),
+    missionIdleHours: typeof raw.mission_idle_hours === 'number' && Number.isFinite(raw.mission_idle_hours) && raw.mission_idle_hours >= 1 ? raw.mission_idle_hours : MISSION_IDLE_HOURS,
+    saveEndedToOrigin: raw.save_ended_to_origin === true,
     maxAgeDays: pos(raw.max_age_days, 'max_age_days'),
     mtimeScanDepth: pos(raw.mtime_scan_depth, 'mtime_scan_depth'),
     mtimeSkipDirs: strs(raw.mtime_skip_dirs, 'mtime_skip_dirs'),
@@ -119,6 +126,8 @@ export interface HandTreeObs {
   readonly unsaved?: boolean;
   /** origin gave no answer, so nobody knows whether the commits are saved (kept) */
   readonly unasked?: boolean;
+  /** a mission of this host still works in it · null = the mission store could not be read (kept) */
+  readonly mission?: boolean | null;
 }
 export type HandTreeVerdict = { readonly path: string; readonly verdict: 'remove' | 'salvage-remove' | 'orphan-salvage-remove' } | { readonly path: string; readonly verdict: 'keep'; readonly why: string };
 
@@ -128,6 +137,7 @@ export function planHandTrees(trees: readonly HandTreeObs[], p: HandWtAgePolicy)
   return trees.map((t): HandTreeVerdict => {
     if (p.neverRemove.includes(basename(t.path))) return { path: t.path, verdict: 'keep', why: 'never-remove' };
     if (t.busy) return { path: t.path, verdict: 'keep', why: 'busy' };
+    if (t.mission !== undefined) return { path: t.path, verdict: 'keep', why: t.mission ? 'mission-running' : 'mission-status-unreadable' };
     if (t.recent === null) return { path: t.path, verdict: 'keep', why: 'mtime-unreadable' };
     if (t.recent) return { path: t.path, verdict: 'keep', why: 'recent' };
     if (t.dirty === null) return { path: t.path, verdict: 'keep', why: 'git-unreadable' };
@@ -182,7 +192,9 @@ export interface HandWtAgeReceipt {
   readonly salvaged: readonly string[];
   readonly kept: Readonly<Record<string, number>>;
   readonly caches: readonly string[];
-  /** may go, but no earlier list named them (LISTED-BEFORE-DELETED): the next pass after listed_for_min may delete them */
+  /** hand folders kept because origin does not have their commit: somebody must push or fetch it before the space comes back */
+  readonly onlyHere?: readonly string[];
+  /** may go, but no earlier pass named them (LISTED-BEFORE-DELETED): the next pass after listed_for_min may delete them */
   readonly waiting?: readonly string[];
   /** set when the pass refused to remove anything (busy paths unverified …) */
   readonly refused?: string;
@@ -192,7 +204,7 @@ export interface HandWtAgeDeps {
   readonly now: () => Date;
   readonly freeMb: (path: string) => number | null;
   readonly busyPaths: () => readonly string[];
-  readonly git: (args: readonly string[], cwd: string, timeoutMs?: number) => { status: number; stdout: string };
+  readonly git: (args: readonly string[], cwd: string, timeoutMs?: number, env?: Readonly<Record<string, string>>) => { status: number; stdout: string };
   readonly removeDir: (path: string) => boolean;
 }
 
@@ -200,8 +212,8 @@ export const liveHandWtAgeDeps: HandWtAgeDeps = {
   now: () => new Date(),
   freeMb: (p) => { try { const s = statfsSync(p); return Math.floor((Number(s.bavail) * Number(s.bsize)) / MIB); } catch { return null; } },
   busyPaths: () => defaultResolveBusyPaths(true),
-  git: (args, cwd, timeoutMs) => {
-    try { return { status: 0, stdout: execFileSync('git', [...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1024 * MIB, ...(timeoutMs ? { timeout: timeoutMs } : {}) }) }; }
+  git: (args, cwd, timeoutMs, env) => {
+    try { return { status: 0, stdout: execFileSync('git', [...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1024 * MIB, ...(env ? { env: { ...process.env, ...env } } : {}), ...(timeoutMs ? { timeout: timeoutMs } : {}) }) }; }
     catch (e) { const x = e as { status?: number | null; stdout?: string }; return { status: typeof x.status === 'number' ? x.status : 1, stdout: x.stdout ?? '' }; }
   },
   removeDir: (p) => { try { rmSync(p, { recursive: true, force: true }); return !existsSync(p); } catch { return false; } },
@@ -296,24 +308,6 @@ export function salvageOrphan(tree: string, root: string, dest: string, p: HandW
   return { ok: true, files: picked.length };
 }
 
-/** Save a dirty tree's work under the salvage folder: <name>.patch (tracked ⊕ untracked, binary) · .status · .head. Returns
- *  the patch size, or a refusal (bigger than salvage_max_mb · git failed) — a refused tree is kept. */
-function salvageTree(tree: string, root: string, dest: string, p: HandWtAgePolicy, deps: HandWtAgeDeps): { ok: true } | { ok: false; why: string } {
-  const name = relative(root, tree).split('/').join('__');
-  mkdirSync(dest, { recursive: true });
-  const status = deps.git(['--no-optional-locks', 'status', '--porcelain'], tree);
-  deps.git(['add', '--all', '--intent-to-add'], tree);   // untracked files show in the diff (the tree is going away)
-  const diff = deps.git(['diff', 'HEAD', '--binary'], tree);
-  if (diff.status !== 0) return { ok: false, why: 'salvage-git-failed' };
-  if (Buffer.byteLength(diff.stdout) > p.salvageMaxMb * MIB) return { ok: false, why: 'salvage-too-large' };
-  const branch = deps.git(['rev-parse', '--abbrev-ref', 'HEAD'], tree).stdout.trim();
-  const head = deps.git(['rev-parse', 'HEAD'], tree).stdout.trim();
-  writeFileSync(join(dest, `${name}.patch`), diff.stdout);
-  writeFileSync(join(dest, `${name}.status`), status.stdout);
-  writeFileSync(join(dest, `${name}.head`), `${branch} ${head}\n${tree}\n`);
-  return { ok: true };
-}
-
 /** Remove one hand tree: `git worktree remove --force` from its own repo, else the folder (only under the hand root), then prune. */
 function removeTree(tree: string, root: string, deps: HandWtAgeDeps): boolean {
   const rel = relative(root, tree);
@@ -335,7 +329,7 @@ export interface RunHandWtAgeInput {
   readonly stateRoot?: string;
   /** finished fleet folders go under this much free space too (the caller's own line, host-room.yaml) · absent = only in pressure mode */
   readonly fleetBelowMb?: number;
-  /** Every folder is named here first, in a dry run too. Absent = the caller deletes what it finds (tests). */
+  /** Every folder is named here first; only a pass that deletes keeps the names (the caller saves). Absent = the caller deletes what it finds (tests). */
   readonly list?: DeletionList;
 }
 
@@ -353,7 +347,7 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
   const kept: Record<string, number> = {};
   const bump = (why: string) => { kept[why] = (kept[why] ?? 0) + 1; };
   const removed: string[] = []; const salvaged: string[] = []; const caches: string[] = [];
-  /** A dry run shows it, a pass deletes it only when an earlier list named it. */
+  /** A dry run shows it, a pass deletes it only when an earlier pass named it. */
   const mayGo = (path: string): boolean => {
     if (!input.list || input.list.named(path) || !input.apply) return true;
     bump('not-listed-before'); return false;
@@ -364,22 +358,29 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
   try { busy = deps.busyPaths(); } catch (e) {
     return { ...base, freeMbAfter: freeMbBefore, freedBytes: 0, removed, salvaged, kept: { 'busy-unverified': trees.length }, caches, refused: `busy paths unverified (${e instanceof Error ? e.message.slice(0, 120) : String(e)})` };
   }
+  const records = missionIndex(input.stateRoot ?? prodInstanceRoot(home));
+  const working = [...records ?? []].filter(([, r]) => r.status === 'running').map(([cwd]) => cwd);
   const obs: HandTreeObs[] = trees.map((t) => {
+    if (!records || working.some(cwd => cwd === t || cwd.startsWith(`${t}/`))) return { path: t, recent: false, busy: false, dirty: false, mission: records ? true : null };
     const recent = hasRecentChange(t, cutoffMs, p.mtimeScanDepth, p.mtimeSkipDirs);
     const isBusy = busy.some((b) => matchesBusyEntry(t, b));
     if (isBusy || recent !== false) return { path: t, recent, busy: isBusy, dirty: false };
     const st = deps.git(['--no-optional-locks', 'status', '--porcelain'], t);
     const dirty = st.status === 0 ? st.stdout.trim().length > 0 : null;
-    // A clone takes its branches and stash with it; a linked tree leaves its branches in the shared repo and loses only a detached commit.
-    const clone = isDir(join(t, '.git'));
-    const inRepo = !clone && dirty !== null ? deps.git(['rev-list', '-n', '1', 'HEAD', '--not', '--branches', '--tags'], t) : null;
-    const origin = dirty === null || (inRepo?.status === 0 && !inRepo.stdout.trim()) ? 'saved' : ask(t, startsOf(t, clone, deps));
+    // A clone takes its branches and stash with it. A linked tree leaves its branch in the shared repo, but that repo goes with the host: ask origin too.
+    const origin = dirty === null ? 'saved' : ask(t, startsOf(t, isDir(join(t, '.git')), deps));
     return { path: t, recent, busy: isBusy, dirty, ...(origin === 'only-here' ? { unsaved: true } : origin === 'unasked' ? { unasked: true } : {}),
       ...(dirty === null && isOrphanTree(t) ? { orphan: true } : {}) };
   });
   const salvageDest = join(root, p.salvageDir, at.slice(0, 10).replace(/-/g, ''));
+  const onlyHere: string[] = [];
   for (const v of planHandTrees(obs, p)) {
-    if (v.verdict === 'keep') { bump(v.why); continue; }
+    if (v.verdict === 'keep') { bump(v.why); if (v.why === 'commits-only-here') onlyHere.push(v.path); continue; }
+    // git calls a folder with ignored files clean, and neither the save nor the removal says a word about them. They are not saved: a key or a
+    // login would then exist twice. `matching` names an ignored folder once, and `all` finds one inside a new folder too.
+    const st = deps.git(['--no-optional-locks', 'status', '--porcelain', '-z', '--ignored=matching', '--untracked-files=all'], v.path);
+    const ignored = st.status === 0 ? ignoredWork(v.path, st.stdout) : null;
+    if (!ignored || ignored.length) { bump(ignored ? 'ignored-files' : 'ignored-unreadable'); continue; }
     if (!mayGo(v.path)) continue;
     if (!input.apply) { (v.verdict === 'remove' ? removed : salvaged).push(v.path); continue; }
     if (v.verdict === 'orphan-salvage-remove') {
@@ -388,18 +389,18 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
       salvaged.push(v.path);
     }
     if (v.verdict === 'salvage-remove') {
-      const s = salvageTree(v.path, root, salvageDest, p, deps);
+      const s = salvageTree(v.path, root, salvageDest, p.salvageMaxMb * MIB, deps);
       if (!s.ok) { bump(s.why); continue; }
       salvaged.push(v.path);
     }
     if (removeTree(v.path, root, deps)) removed.push(v.path); else bump('remove-failed');
   }
   const fleet = cachePathUnderHome(p.pressure.fleetBatchRoot, home);
-  const records = fleet && existsSync(fleet) ? missionIndex(input.stateRoot ?? prodInstanceRoot(home)) : null;
   if (fleet && (input.stateRoot || input.homeDir)) reapMissionWorktrees({
     fleet, records, apply: input.apply,
     cutoff: now.getTime() - p.missionIdleHours * MS_PER_HOUR, cap: p.maxRemovePerRun,
     busy, deps, ask, removed, keep: bump, mayGo,
+    saveToOrigin: p.saveEndedToOrigin, saveMaxBytes: p.salvageMaxMb * MIB, originTimeoutMs: p.originAskSec * 1_000,
   });
   if (mode === 'pressure' || (freeMbBefore !== null && freeMbBefore < (input.fleetBelowMb ?? 0))) {
     // Above the pressure line there is time: a finished folder keeps the same quiet hours as a finished mission.
@@ -460,8 +461,8 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
         const checkouts = checkoutsIn(batch, p.mtimeSkipDirs);
         if (!checkouts) { bump('fleet-tree-unreadable'); continue; }
         const why = checkouts.map((checkout) => {
-          const status = deps.git(['--no-optional-locks', 'status', '--porcelain'], checkout);
-          if (status.status !== 0 || status.stdout.trim()) return 'fleet-checkout-dirty';
+          const holds = checkoutHolds(checkout, deps);
+          if (holds) return holds;
           const origin = ask(checkout, startsOf(checkout, isDir(join(checkout, '.git')), deps));
           return origin === 'saved' ? null : origin === 'unasked' ? 'origin-unasked' : 'commits-only-here';
         }).find((w) => w !== null);
@@ -488,7 +489,7 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
   }
   const freeMbAfter = deps.freeMb(disk);
   const freedBytes = input.apply && freeMbBefore !== null && freeMbAfter !== null ? Math.max(0, freeMbAfter - freeMbBefore) * MIB : 0;
-  return { ...base, freeMbAfter, freedBytes, removed, salvaged, kept, caches, ...(input.apply && input.list ? { waiting: [...input.list.waiting] } : {}) };
+  return { ...base, freeMbAfter, freedBytes, removed, salvaged, kept, caches, ...(onlyHere.length ? { onlyHere } : {}), ...(input.apply && input.list ? { waiting: [...input.list.waiting] } : {}) };
 }
 
 // ── the receipt file ⊕ one pass at a time (the guardian starts it detached and harvests it on its next spawn) ────────────

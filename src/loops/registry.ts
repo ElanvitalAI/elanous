@@ -3,7 +3,7 @@ import { closeSync, existsSync, readdirSync, readFileSync, statSync } from 'node
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { hostname } from 'node:os';
-import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import type { Database } from 'bun:sqlite';
 import { debug } from '../debug/log.js';
 import { emitDecision } from '../live/detail-switch.js';
@@ -261,7 +261,7 @@ export function listLoops(opts: LoopRegistryOptions = {}): LoopEntry[] {
   const duplicateIds = new Map<string, string[]>();
   for (const file of graphFiles(join(root, 'graphs'))) {
     let doc: Record<string, unknown> | null;
-    try { doc = parseYaml(readFileSync(file, 'utf8')) as Record<string, unknown> | null; }
+    try { doc = readGraphFile(file) as Record<string, unknown> | null; }
     catch (error) {
       debug.log('loops.registry', 'graph-read-failed', { file, error: String(error) });
       continue;
@@ -704,7 +704,7 @@ export function listAllLoops(opts: LoopRegistryOptions = {}): AllLoopEntry[] {
     // LOOP-STATUS-ROOT-ISOLATION: a graph that cannot be re-read now (removed · unreadable · half-written) loses only its
     // optional header fields; it never stops the aggregate of every other loop.
     let graphDoc: Record<string, unknown> | null = null;
-    try { graphDoc = parseYaml(readFileSync(join(resolve(opts.root ?? defaultLoopRoot()), loop.file), 'utf8')) as Record<string, unknown> | null; }
+    try { graphDoc = readGraphFile(join(resolve(opts.root ?? defaultLoopRoot()), loop.file)) as Record<string, unknown> | null; }
     catch (error) { debug.log('loops.registry', 'graph-reread-failed', { id: loop.id, file: loop.file, error: String(error).slice(0, 200) }); }
     const header = graphDoc?.loop && typeof graphDoc.loop === 'object' && !Array.isArray(graphDoc.loop)
       ? graphDoc.loop as Record<string, unknown> : {};
@@ -864,7 +864,7 @@ export async function setLoopEnabled(id: string, enabled: boolean, yes = false, 
   const action = enabled ? 'start' : 'stop';
   // A trigger-registry graph is fired by the one `loop trigger tick` entry; a second direct graph cron would
   // bypass its dedupe, goal check, and shadow→live cutover.
-  const header = (parseYaml(readFileSync(join(resolve(opts.root ?? defaultLoopRoot()), loop.file), 'utf8')) as { loop?: { managed_by?: unknown } } | null)?.loop;
+  const header = (readGraphFile(join(resolve(opts.root ?? defaultLoopRoot()), loop.file)) as { loop?: { managed_by?: unknown } } | null)?.loop;
   if (header?.managed_by === 'trigger-registry')
     throw new Error(`loop ${id} is managed by the graph trigger registry — use: eln loop trigger register / install`);
   if (enabled) {

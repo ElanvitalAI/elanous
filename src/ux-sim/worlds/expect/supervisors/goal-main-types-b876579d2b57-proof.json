@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-B876579D2B57-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 MAIN-TYPES-B876579D2B57",
+      "reason": "The mail scenario typechecks and runs successfully."
+    }
+  }
+}

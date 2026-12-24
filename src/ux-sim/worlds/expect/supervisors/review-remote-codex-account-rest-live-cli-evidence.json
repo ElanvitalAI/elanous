@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-REMOTE-CODEX-ACCOUNT-REST-LIVE-CLI-EVIDENCE": {
+      "expect": "green",
+      "reason": "The real CLI selects a mirrored remote account and refuses missing mirrors and SSH failures.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

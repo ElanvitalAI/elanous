@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TURN-RETRY-COUNT-SURVIVES": {
+      "expect": "green",
+      "reason": "Partial: a real TUI retry sequence stops at the cap and records the timeout reason; stalled-worker recognition and assignment exclusion remain unproved.",
+      "greenSince": "TURN-RETRY-COUNT-SURVIVES"
+    }
+  }
+}

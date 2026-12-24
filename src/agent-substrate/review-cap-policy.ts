@@ -13,7 +13,7 @@ export const REVIEW_CAP_RELEASE_PATHS = [
 
 export type ReviewCapReleasePath = typeof REVIEW_CAP_RELEASE_PATHS[number];
 /** REVIEW-TRIAGE-AT-HAND-DOOR (대표 12-14 19:0x): past the cap a round is admitted while an r1 core of the PR is still open — no person. */
-export type ReviewCapRelease = ReviewCapReleasePath | 'r1-core-open' | 'late-finding-confirmation' | 'land-rereview';
+export type ReviewCapRelease = ReviewCapReleasePath | 'r1-core-open' | 'late-finding-confirmation' | 'post-pass-delta' | 'land-rereview';
 export type ReviewCapBlocker = 'r5-cap' | 'review-loop-breaker' | 'review-loop-lock-corrupt';
 
 export interface ReviewCapPolicyInput {
@@ -28,6 +28,7 @@ export interface ReviewCapPolicyInput {
   /** REVIEW-TRIAGE-AT-HAND-DOOR: the PR's r1 evaluation still has an open core (kit/review-loop/r1-eval.ts openR1Core). */
   r1CoreOpen?: boolean;
   confirmationHead?: string;
+  confirmationKind?: 'late-finding-confirmation' | 'post-pass-delta';
   landRereviewHead?: string;
   loopBreaker?: { reason: string; head?: string };
 }
@@ -60,7 +61,7 @@ export function decideReviewCapPolicy(input: ReviewCapPolicyInput): ReviewCapPol
     ? 'main-merge-review-inheritance'
     : hasWaiver ? 'op-waiver' : hasOverCapRelease ? 'over-cap-reason'
       : r1CoreOpen && input.previousReviewCount >= REVIEW_CAP_R5_LIMIT ? 'r1-core-open'
-      : confirmation ? 'late-finding-confirmation' : landRereview ? 'land-rereview' : undefined;
+      : confirmation ? input.confirmationKind ?? 'late-finding-confirmation' : landRereview ? 'land-rereview' : undefined;
   const canRelease = hasWaiver || hasOverCapRelease;
   // An open core or confirmation releases the round cap (and its own cap lock) only — never a stale-reopen or corrupt loop lock.
   const capRelease = canRelease || r1CoreOpen || confirmation || landRereview;

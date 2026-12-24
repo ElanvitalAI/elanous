@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HAND-GREEN-IS-A-TICKET": {
+      "expect": "green",
+      "reason": "The hand line's GREEN with its result file lands by the system without a second check, and nothing weaker does",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

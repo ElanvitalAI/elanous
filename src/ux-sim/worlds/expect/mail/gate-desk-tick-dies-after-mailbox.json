@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/GATE-DESK-MAILBOX-KILL-RETRY": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "A killed first tick leaves explicit incomplete reports and a completed v3 retry dispatches without r.acted errors."
+    }
+  }
+}

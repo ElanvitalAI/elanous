@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: MAIN-RECEIPT-TEST-HAS-ITS-TIME
+    module: src/ux-sim/sim-world/judge/main-receipt-test-has-its-time.ts

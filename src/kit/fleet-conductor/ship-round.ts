@@ -75,7 +75,7 @@ const writeRoundState = (d: Pick<ConductorDeps, 'dir' | 'runId'>, extra: Record<
 function pendingShipCount(d: ConductorDeps, retryWaitSec = 0): number {
   const nowMs = d.ports.clock ? d.ports.clock() : d.now.getTime();
   return Object.values(readLedger(d).goals)
-    .filter(g => g.status === 'ship' && g.ship && shipDue(g.ship, nowMs, d.policy.ship.ticketStaleSec, retryWaitSec))
+    .filter(g => (g.status === 'ship' || g.status === 'outer-check' && g.clockLocal) && g.ship && shipDue(g.ship, nowMs, d.policy.ship.ticketStaleSec, retryWaitSec))
     .length;
 }
 

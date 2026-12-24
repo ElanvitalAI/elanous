@@ -13,7 +13,7 @@ import type { SharedOpenPr } from '../../pr-tool/census.js';
  * seat) instead of each caller paging `gh api graphql` with body ⊕ files(first:100) per PR (11-28 20:0x: 56 such queries in
  * 295 s from 23 seat processes → GitHub's secondary limit). Rows keep the old shape: files = [{ path }].
  */
-export function readAllOpenPrs(target: { readonly caller?: string; readonly cwd?: string; readonly args: readonly string[]; readonly complete?: boolean }, timeoutMs?: number): unknown {
+export function readAllOpenPrs(target: { readonly caller?: string; readonly cwd?: string; readonly args: readonly string[]; readonly complete?: boolean; readonly copyMaxAgeSec?: number }, timeoutMs?: number): unknown {
   const repo = target.args[0] === '--repo' ? target.args[1] : undefined;
   const policy = liveGhGovernorPolicy();
   if (!policy) throw new Error('gh-governor policy unreadable (graphs/policies/gh-governor.yaml) — open PR snapshot unavailable');
@@ -25,6 +25,7 @@ export function readAllOpenPrs(target: { readonly caller?: string; readonly cwd?
     const snapshot = readOpenPrSnapshot(t, {
       stateRoot: effectiveInstanceRoot(), now: Date.now, policy, sleep: sleepSync,
       ...(timeoutMs === undefined ? {} : { timeoutMs, totalTimeoutMs: timeoutMs }),
+      ...(target.copyMaxAgeSec === undefined ? {} : { copyMaxAgeSec: target.copyMaxAgeSec }),
       run: (args, opts) => runGhCliWithResult(args, target.caller ? { ...opts, caller: target.caller } : opts),
     });
     // A bounded work-pull must not turn missing or out-of-date PRs into permission to reassign.
@@ -71,12 +72,12 @@ export function readWorkPullOpenPrs(target: { readonly cwd?: string; readonly ar
 
 /** GH-QUOTA-BURN-1204: the PR census's open set (pr-tool/census.ts readOpenPrs `sharedOpenPrs`) = this shared snapshot —
  *  the repo of `cwd`, one GraphQL refresher per host, files cached per head — instead of REST list ⊕ per-PR REST file pages. */
-export const snapshotOpenPrSource = (cwd?: string, timeoutMs?: number, complete = false): readonly SharedOpenPr[] => {
+export const snapshotOpenPrSource = (cwd?: string, timeoutMs?: number, complete = false, copyMaxAgeSec?: number): readonly SharedOpenPr[] => {
   // The slug keys the snapshot file (open-prs-<owner>_<repo>.json — the one the land graph and `eln work next` share); a cwd
   // whose origin is not a GitHub URL keeps gh's own repo resolution (key «cwd»).
   const url = cwd ? readRemoteUrl(cwd) : null;
   const slug = url ? /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(url.trim())?.[1] ?? null : null;
-  return readAllOpenPrs({ ...(cwd ? { cwd } : {}), args: slug ? ['--repo', slug] : [], complete }, timeoutMs) as SharedOpenPr[];
+  return readAllOpenPrs({ ...(cwd ? { cwd } : {}), args: slug ? ['--repo', slug] : [], complete, ...(copyMaxAgeSec === undefined ? {} : { copyMaxAgeSec }) }, timeoutMs) as SharedOpenPr[];
 };
 
 /** The create guard's source: a PR the snapshot skipped makes the inventory unknown, never «nobody else has this cell». */

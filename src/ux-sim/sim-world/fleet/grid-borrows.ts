@@ -2,40 +2,46 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { loadFleetConductorPolicy, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { lendSeats, renewSeats, residenceOf, returnSeats, seatHost } from '../../../kit/fleet-conductor/seat-lease.js';
 import { captainHere, goalOf, joinMain, readChunk, type CaptainPorts, type GridEnd } from '../../../kit/grid/captain-live.js';
-import { carryOnce, goalOfJob, lookScript, lookedAt, MOST, type CarryBook, type CarryPorts } from '../../../kit/grid/carry.js';
+import { carryOnce, goalOfJob, keepCommit, lookScript, lookedAt, MOST, type CarryBook, type CarryPorts } from '../../../kit/grid/carry.js';
 import { envelopeId, type WorkEnvelope } from '../../../kit/grid/envelope.js';
 import { IN_REF, OUT_REF, putJson, type GridJob } from '../../../kit/grid/residences.js';
 import type { SimWorldScenario } from '../types.js';
-import { envelope } from './grid-work-envelope.js';
+import { plainWork } from './grid-work-envelope.js';
 
 const T0 = Date.parse('2026-12-24T00:00:00Z'), MIN = 60_000, CAP = 'cap-server';
 const git = (cwd: string, ...a: string[]): string => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...a], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const green: CaptainPorts['see'] = async (_, e) => new Map(e.done.map(d => [d.id, { state: 'green', by: 'seen' }]));
 interface Body { readonly host: string; readonly goal: string; readonly at: number }
 
-async function chunkOf(root: string, name: string, o: { pieces?: number; hosts?: number; want?: number; work?: (i: number) => WorkEnvelope; noTools?: string; full?: string }) {
+export async function chunkOf(root: string, name: string, o: { /** bytes HQ takes of one piece; absent = this captain asks HQ to keep nothing */ keepMost?: number; pieces?: number; hosts?: number; want?: number; work?: (i: number) => WorkEnvelope; /** more files of the repository */ files?: Readonly<Record<string, string>>; see?: CaptainPorts['see']; retryChanges?: boolean; noTools?: string; full?: string; tries?: number; writes?: (e: WorkEnvelope, n: number) => Readonly<Record<string, string>>; beforeBody?: (goal: ReturnType<typeof goalOf>) => Promise<void>; reader?: CarryPorts['reader']; savePartLists?: CarryPorts['savePartLists']; place?: CarryPorts['place']; begin?: CarryPorts['begin']; /** this server gets the start commit only after twelve rounds */ behind?: string }) {
   const at = join(root, name), dir = join(at, 'chunk'), ledger = join(at, 'loop-agents', 'fleet-conductor'), start = join(at, 'start');
   for (const d of [dir, ledger, join(start, 'src')]) mkdirSync(d, { recursive: true });
-  git(start, 'init', '-q', '-b', 'main'); writeFileSync(join(start, 'src/list.ts'), 'export const n = 0;\n'); git(start, 'add', '-A'); git(start, 'commit', '-qm', 'start');
+  git(start, 'init', '-q', '-b', 'main'); writeFileSync(join(start, 'src/list.ts'), 'export const n = 0;\n');
+  for (const [file, text] of Object.entries(o.files ?? {})) { mkdirSync(join(start, file, '..'), { recursive: true }); writeFileSync(join(start, file), text); }
+  git(start, 'add', '-A'); git(start, 'commit', '-qm', 'start');
   const hosts = Array.from({ length: o.hosts ?? 6 }, (_, i) => `res-${i + 1}`), repo = (h: string) => join(at, h);
   for (const h of ['hq', CAP, ...hosts]) git(at, 'clone', '-q', '--no-hardlinks', start, repo(h));
   writeFileSync(join(ledger, 'ledger.json'), JSON.stringify({ goals: {}, batches: {}, pregates: {} }));
-  const base = git(start, 'rev-parse', 'HEAD'), work = Array.from({ length: o.pieces ?? 12 }, (_, i) => o.work?.(i) ?? envelope({ do: `Make piece ${i}.`, write: [`src/p${i}.ts`] })), batch = `fc-${name}`;
-  writeFileSync(join(dir, 'chunk.json'), JSON.stringify({ batch, captain: 'one', base, places: 1, want: o.want ?? 12, tries: 1, envelopes: work })); writeFileSync(join(dir, 'lease.json'), JSON.stringify({ batch, captain: 'one', until: T0 + 600 * MIN }));
-  const w = { now: T0, gone: new Set<string>(), bodies: [] as Body[], here: [] as string[], ends: new Map<string, string>(), rounds: 0, dir, base, work, repo, hosts, texts: [] as string[], goals: [] as string[], onRound: undefined as ((n: number) => void) | undefined, afterRound: undefined as ((n: number) => void) | undefined };
+  const base = git(start, 'rev-parse', 'HEAD'), work = Array.from({ length: o.pieces ?? 12 }, (_, i) => o.work?.(i) ?? plainWork({ do: `Make piece ${i}.`, write: [`src/p${i}.ts`] })), batch = `fc-${name}`;
+  writeFileSync(join(dir, 'chunk.json'), JSON.stringify({ batch, captain: 'one', base, places: 1, want: o.want ?? 12, tries: o.tries ?? 1, envelopes: work })); writeFileSync(join(dir, 'lease.json'), JSON.stringify({ batch, captain: 'one', until: T0 + 600 * MIN }));
+  const w = { now: T0, gone: new Set<string>(), bodies: [] as Body[], here: [] as string[], bases: new Map<string, string>(), ends: new Map<string, string>(), rounds: 0, working: [] as readonly string[], dir, base, work, repo, hosts, texts: [] as string[], goals: [] as string[], onRound: undefined as ((n: number) => void) | undefined, afterRound: undefined as ((n: number) => void) | undefined };
   let made = 0;
   // A body works in the repository of the server it is on.
   const bodyOf = (host: string, goal: { id: string; goal: string; base: string }) => {
     const mine = work.filter(e => goal.goal.includes(envelopeId(e))), n = made++, branch = `body-${n}`, folder = join(at, `w-${n}`);
     git(repo(host), 'worktree', 'add', '-q', '-b', branch, folder, goal.base);
-    for (const e of mine) writeFileSync(join(folder, `src/${/piece (\d+)/u.exec(e.do)![1]}.txt`), `${host}\n`);
+    if (o.retryChanges) w.goals.push(goal.goal);
+    for (const e of mine) {
+      const files = o.writes?.(e, n) ?? { [`src/${/piece (\d+)/u.exec(e.do)![1]}.txt`]: `${host}\n${o.retryChanges ? `${n}\n` : ''}` };
+      for (const [path, content] of Object.entries(files)) { mkdirSync(join(folder, path, '..'), { recursive: true }); writeFileSync(join(folder, path), content); }
+    }
     git(folder, 'add', '-A'); git(folder, 'commit', '-qm', `work of ${mine.length}`);
     const said = mine.map(e => [`GRID_RECEIPT ${envelopeId(e)}`, ...e.done.map(d => `${d.id} proven seen`), 'GRID_END'].join('\n')).join('\n');
-    return { id: goal.id, state: 'done', summary: `CODE ${branch} ${goal.base}..${git(folder, 'rev-parse', 'HEAD')}`, reply: said };
+    return { id: goal.id, state: 'done', summary: `CODE ${branch} ${goal.base}..${git(folder, 'rev-parse', 'HEAD')}`, reply: said, answeredBy: [{ provider: 'codex', model: 'test-model' }] };
   };
   const policy = loadFleetConductorPolicy(), ports: Partial<ConductorPorts> = {
     clock: () => w.now, hosts: () => hosts.filter(h => !w.gone.has(h)), market: () => 'spot' as never, resourceRoom: (_h, _n, _b, b) => ({ cap: 8, left: Math.max(0, 8 - (b?.length ?? 0)), slots: 8 }),
@@ -45,21 +51,23 @@ async function chunkOf(root: string, name: string, o: { pieces?: number; hosts?:
   const d = (): ConductorDeps => ({ dir: ledger, now: new Date(w.now), liveNow: () => new Date(w.now), runId: 'sim', policy, ports: ports as ConductorPorts });
   const book: CarryBook = { batch, captain: 'one', at: CAP, dir, until: T0 + 600 * MIN, want: o.want ?? 12, chunk: readChunk(dir), seats: [], running: {}, done: [] };
   const quietly = (f: () => void): string | null => { try { f(); return null; } catch (e) { return String(e).slice(0, 200); } };
-  const carry: CarryPorts = {
+  const carry: CarryPorts = { root: join(at, 'runs'), ...(o.reader ? { reader: o.reader } : {}), ...(o.savePartLists ? { savePartLists: o.savePartLists } : {}), ...(o.place ? { place: o.place } : {}), ...(o.begin ? { begin: o.begin } : {}), machineEnded: host => w.gone.has(host),
     now: () => w.now, save: () => {},
-    look: () => lookedAt(spawnSync('sh', ['-c', lookScript('~/chunk')], { encoding: 'utf8', env: { ...process.env, HOME: at } }), w.now),
-    put: (_h, folder, file, value) => { w.texts.push(JSON.stringify(value)); putJson(join(folder, file), value); return true; },
-    renew: () => renewSeats(d(), 'one', batch), lend: async (want, without) => (await lendSeats(d(), 'one', { batch, want, until: book.until, without: [residenceOf(CAP), ...without] })).seats,
+    look: (h, folder, rowsRead) => w.gone.has(h) ? null : lookedAt(spawnSync('sh', ['-c', lookScript(`~/${basename(folder)}`, rowsRead)], { encoding: 'utf8', env: { ...process.env, HOME: at } }), w.now),
+    put: (h, folder, file, value) => { if (w.gone.has(h)) return false; w.texts.push(JSON.stringify(value)); putJson(join(folder, file), value); return true; },
+    renew: () => renewSeats(d(), 'one', batch), lend: async (want, without) => (await lendSeats(d(), 'one', { batch, want, until: book.until, without: [residenceOf(book.at), ...without] })).seats,
     back: seats => returnSeats(d(), 'one', seats), hostOf: (seat, epoch) => seatHost(d(), seat, epoch),
+    ready: h => h === o.behind && w.rounds < 12 ? 'it does not have the start commit of this chunk' : null,
     start: (job, _from, to) => {
+      if (to === o.behind && w.rounds < 12) return { no: 'the host does not have the commit' };
       const ref = `refs/grid-carry/${job.name}`;
       try {
-        const no = quietly(() => { git(repo('hq'), 'fetch', '-q', repo(CAP), `+${OUT_REF}${job.name}:${ref}`); }), goal = no ? { no } : goalOfJob(repo('hq'), book.chunk, job);
+        const no = quietly(() => { git(repo('hq'), 'fetch', '-q', repo(book.at), `+${OUT_REF}${job.name}:${ref}`); }), goal = no ? { no } : goalOfJob(repo('hq'), book.chunk, job);
         if (!('no' in goal)) git(repo('hq'), 'push', '-q', repo(to), `${job.goal.base}:refs/heads/capsule-base/${job.goal.base}`);
         return goal;
       } finally { quietly(() => { git(repo('hq'), 'update-ref', '-d', ref); }); }
     },
-    bring: (branch, head, from, _to, ref) => quietly(() => { const mine = `refs/grid-carry/back-${head}`; git(repo('hq'), 'fetch', '-q', repo(from), `+refs/heads/${branch}:${mine}`); git(repo('hq'), 'push', '-q', repo(CAP), `${head}:${ref}`); git(repo('hq'), 'update-ref', '-d', mine); }),
+    bring: (branch, head, from, _to, ref) => quietly(() => { const mine = `refs/grid-carry/back-${head}`; git(repo('hq'), 'fetch', '-q', repo(from), `+refs/heads/${branch}:${mine}`); git(repo('hq'), 'push', '-q', repo(book.at), `${head}:${ref}`); git(repo('hq'), 'update-ref', '-d', mine); }),
     launch: (host, id, goal) => {
       if (host === o.noTools) return { ok: false, notStarted: true, detail: 'no sandbox here' };
       w.bodies.push({ host, goal: goal.id, at: w.rounds }); w.goals.push(JSON.stringify(goal));
@@ -68,12 +76,14 @@ async function chunkOf(root: string, name: string, o: { pieces?: number; hosts?:
     // A body needs two rounds.
     read: (host, id) => w.gone.has(host) ? { unreachable: 'no answer' } : w.rounds > (w.bodies.find(b => id.includes(b.goal.slice(-10)) && b.host === host)?.at ?? 0) + 1 ? w.ends.get(id) ?? { died: 'prelaunch' } : null,
     alive: () => {},
+    keep: (piece, head) => keepCommit({ git: (...a) => quietly(() => { git(repo('hq'), ...a); }), bytes: h => Number(git(repo(book.at), 'rev-list', '--objects', '--disk-usage', h, '--not', base)) }, { from: repo(book.at), batch, base, piece, head, most: o.keepMost ?? 0 }),
+    working: hosts => { w.working = hosts; },
   };
   let round: Promise<unknown> | undefined;
-  const tick = (): Promise<unknown> => round ??= (async () => { w.now += MIN; putJson(join(dir, 'beat.json'), w.now); w.rounds++; assert.ok(w.rounds < 200, 'the chunk does not end'); w.onRound?.(w.rounds); const said = await carryOnce(book, carry); w.afterRound?.(w.rounds); return said; })().finally(() => { round = undefined; });
-  const run = (wait: () => Promise<unknown> = tick): Promise<GridEnd> => captainHere(dir, repo(CAP), { see: green, now: () => w.now, wait: async () => { await wait(); }, batch: async g => { const end = bodyOf(CAP, g); w.here.push(g.id); await tick(); return [end]; } });
+  const tick = (): Promise<unknown> => round ??= (async () => { w.now += MIN; putJson(join(book.dir, 'beat.json'), w.now); w.rounds++; assert.ok(w.rounds < 200, 'the chunk does not end'); w.onRound?.(w.rounds); const said = await carryOnce(book, carry); w.afterRound?.(w.rounds); return said; })().finally(() => { round = undefined; });
+  const run = (wait: () => Promise<unknown> = tick, folder = dir, on = CAP): Promise<GridEnd> => captainHere(folder, repo(on), { ...(o.keepMost === undefined ? {} : { keep: true as const }), see: o.see ?? green, now: () => w.now, wait: async () => { await wait(); }, batch: async g => { await o.beforeBody?.(g); const end = bodyOf(on, g); w.here.push(g.id); w.bases.set(g.id, g.base); await tick(); return [end]; } });
   const moves = () => existsSync(join(dir, 'moves.jsonl')) ? readFileSync(join(dir, 'moves.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { what: string; goal: string; residence?: string; why?: string }) : [];
-  return { ...w, w, book, carry, run, tick, moves, files: (end: GridEnd) => git(repo(CAP), 'ls-tree', '--name-only', end.head!, 'src/').split('\n').filter(f => f.endsWith('.txt')).length };
+  return { ...w, w, book, carry, run, tick, moves, files: (end: GridEnd, on = CAP) => git(repo(on), 'ls-tree', '--name-only', end.head!, 'src/').split('\n').filter(f => f.endsWith('.txt')).length };
 }
 type World = Awaited<ReturnType<typeof chunkOf>>;
 const whole = (c: World, end: GridEnd, n = 12) => assert.deepEqual([end.done, end.stuck, end.left.length, c.files(end)], [n, 0, 0, n], JSON.stringify([end, c.moves().slice(-6)]));
@@ -95,14 +105,19 @@ async function borrows(root: string): Promise<unknown> {
   assert.deepEqual(two.moves().filter(m => m.what === 'late').map(m => m.goal), [old]);
   assert.ok(!git(two.w.repo(CAP), 'grep', '-h', '', end2.head!, '--', 'src/*.txt').split('\n').includes('res-2'), 'nothing of the residence that went away is in the result');
   // 4: a residence without tools is left after the first piece, and no seat is asked for there again.
-  const bare = await chunkOf(root, 'bare', { noTools: 'res-1' }); whole(bare, await bare.run());
+  const bare = await chunkOf(root, 'bare', { noTools: 'res-1' }), lent: string[][] = []; bare.w.afterRound = () => { lent.push(bare.book.seats.map(s => s.residence)); }; whole(bare, await bare.run());
+  assert.ok(lent[0]!.includes(residenceOf('res-1')) && lent.slice(3).every(s => !s.includes(residenceOf('res-1'))), `a seat nobody uses stays lent: ${JSON.stringify(lent)}`);
+  // 12-24 04:38: a server that has not brought main in yet refused three pieces in a row while its seat stayed lent. Its seat goes back, and later it takes work.
+  const behind = await chunkOf(root, 'behind', { behind: 'res-1', pieces: 40 }), seen: string[][] = []; behind.w.afterRound = () => { seen.push(behind.book.seats.map(s => s.residence)); }; assert.equal((await behind.run()).done, 40);
+  assert.ok(!behind.moves().some(m => m.what === 'moved' && m.residence === residenceOf('res-1')), 'a piece went to a server that could not start it');
+  assert.ok(seen.slice(0, 9).every(s => s.length > 0 && !s.includes(residenceOf('res-1'))), JSON.stringify(seen.slice(0, 9)));
   assert.deepEqual(JSON.parse(readFileSync(join(bare.w.dir, 'without.json'), 'utf8')), [residenceOf('res-1')]);
   assert.ok(!bare.w.bodies.some(b => b.host === 'res-1'));
   // 5: nobody lends a seat. The captain does everything itself.
   const alone = await chunkOf(root, 'alone', { hosts: 0, pieces: 4 }); whole(alone, await alone.run(), 4);
   assert.deepEqual([alone.w.here.length, alone.w.bodies.length], [4, 0]);
   // 6: two pieces write the same file. They have one body, wherever it is.
-  const same = await chunkOf(root, 'same', { pieces: 6, work: i => envelope({ do: `Make piece ${i}.`, write: [i < 4 ? `src/p${i}.ts` : 'src/shared.ts'] }) }); whole(same, await same.run(), 6);
+  const same = await chunkOf(root, 'same', { pieces: 6, work: i => plainWork({ do: `Make piece ${i}.`, write: [i < 4 ? `src/p${i}.ts` : 'src/shared.ts'] }) }); whole(same, await same.run(), 6);
   assert.equal(same.w.here.length + same.w.bodies.length, 5);
   // 7: the captain dies while its bodies run. The next one waits for them and starts none twice.
   const dies = await chunkOf(root, 'dies', {}); let hang!: () => void; const died = new Promise<void>(ok => { hang = ok; });
@@ -136,7 +151,7 @@ async function borrows(root: string): Promise<unknown> {
     for (let i = 0; i < n; i++) rmSync(join(bad.w.dir, 'out', `much-${i}.json`));
   }
   // A pull request starts from its head with today's main in it, which HQ makes again and compares.
-  const hq = one.w.repo('hq'), pr = git(hq, 'commit-tree', `${one.w.base}^{tree}`, '-p', one.w.base, '-m', 'pull request'), mine = joinMain(hq, one.w.base, pr)!, fix = envelope({ do: 'Repair it.', write: ['src/list.ts'], from: { pr: 1, branch: 'x', head: pr } });
+  const hq = one.w.repo('hq'), pr = git(hq, 'commit-tree', `${one.w.base}^{tree}`, '-p', one.w.base, '-m', 'pull request'), mine = joinMain(hq, one.w.base, pr)!, fix = plainWork({ do: 'Repair it.', write: ['src/list.ts'], from: { pr: 1, branch: 'x', head: pr } });
   const chunk = { ...one.book.chunk, envelopes: [fix] }, ask = (base: string, why?: string) => goalOfJob(hq, chunk, { name: 'n', seat: 's', epoch: 1, residence: 'r', goal: { id: goalOf(chunk, [fix]).id, base }, pieces: [envelopeId(fix)], ...(why ? { why } : {}) });
   assert.deepEqual([(ask(mine.start) as { base: string }).base, ask(one.w.base)], [mine.start, { no: 'its start does not come after the start of the chunk', keep: true }]);
   // A captain nobody hears from keeps no seat.

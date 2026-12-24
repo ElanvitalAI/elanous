@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-4F3C2506FA73-PROOF": {
+      "expect": "green",
+      "reason": "The six reported files have no TypeScript diagnostics and unread input is reported.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

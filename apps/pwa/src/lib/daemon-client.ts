@@ -144,6 +144,8 @@ export interface PromptRequest {
   personaId?: string;
   /** DESKTOP-PROJECT-CHAT-BIND — the project this chat belongs to (`/chat?project=<id>`); the daemon validates it. */
   projectId?: string;
+  /** The page draws a table and a page of an answer (src/acp/chat-shows.ts). */
+  chatWidgets?: boolean;
 }
 
 export interface PromptResponse {
@@ -835,6 +837,7 @@ export class DaemonClient {
         ...(req.provider !== undefined ? { provider: req.provider } : {}),
         ...(req.personaId !== undefined ? { personaId: req.personaId } : {}),
         ...(req.projectId !== undefined ? { projectId: req.projectId } : {}),
+        ...(req.chatWidgets === true ? { chatWidgets: true } : {}),
       }),
     };
     if (handlers.signal) init.signal = handlers.signal;
@@ -1809,6 +1812,7 @@ class AcpConnectionImpl implements AcpConnection {
             sessionId,
             reason: String(e),
           });
+          if (String(e).toLowerCase().includes('could not read the half answer')) throw e;
         }
       }
       if (!sid) {
@@ -2124,7 +2128,7 @@ class AcpConnectionImpl implements AcpConnection {
     if (frame.id !== undefined && this.pending.has(frame.id)) {
       const p = this.pending.get(frame.id)!;
       this.pending.delete(frame.id);
-      if (frame.error) p.reject(new Error(frame.error.message));
+      if (frame.error) p.reject(Object.assign(new Error(frame.error.message), { data: frame.error.data }));
       else p.resolve(frame.result);
       // A reply may itself trigger another send in the caller's microtask.
       // Defer retirement until that continuation has had a chance to run.
@@ -2367,7 +2371,7 @@ export async function parsePromptSseStream(
   }
   if (errorPayload) {
     const detail = errorPayload.message ? `: ${errorPayload.message}` : '';
-    throw new Error(`${errorPayload.error}${detail}`);
+    throw Object.assign(new Error(`${errorPayload.error}${detail}`), { data: errorPayload });
   }
   if (!final) throw new Error('prompt/stream closed without turn-end');
   return final;

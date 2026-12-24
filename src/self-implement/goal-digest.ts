@@ -49,8 +49,8 @@ const SUPERVISOR_CONTRACT_TITLES = [
   ...SUPERVISOR_DECISION_TITLES,
   'RULES', '규칙', '⚠️ 전제가 틀리면',
 ] as const;
-/** 계약 절 하나의 본문 몫은 일반 서술 절 하나의 세 배다. */
-const CONTRACT_WEIGHT = 3;
+/** 긴 계약 절의 보존율이 일반 서술에 밀리지 않도록 본문 몫을 우선한다. */
+const CONTRACT_WEIGHT = 30;
 const PROSE_WEIGHT = 1;
 
 /** grounding 이 채우는 나열 줄 — 감독 판단에 값이 낮고 길이만 먹는다. */
@@ -198,7 +198,7 @@ export function supervisorGoalDigest(goal: string, limit = 3000): GoalDigestResu
   const alloc = new Map<Section, number>();   // 절 → 본문에 줄 방
 
   /**
-   * 가중 워터필링은 계약 절 하나에 서술 절 하나의 두 배 몫을 준다. 짧은 절이 남긴 예산은
+   * 가중 워터필링은 계약 절에 서술 절보다 큰 몫을 준다. 짧은 절이 남긴 예산은
    * 아직 잘리지 않은 모든 절에 다시 나눠 계약 절 부재와 잔여 예산을 결정적으로 처리한다.
    */
   function waterfill(group: readonly Section[], pool: number): number {

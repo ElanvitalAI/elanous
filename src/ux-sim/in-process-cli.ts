@@ -9,6 +9,7 @@ import { spawnElanous, spawnElanousBun } from '../instance/spawn-elanous.js';
 import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { getTestStateRoot, setTestStateRoot } from '../nexus/paths.js';
 import { isOperationalEnv } from './operational-env.js';
+import { withIsolatedOperationalEnv } from './isolated-operational-env.js';
 import { recordCliChildEvent } from './in-process-cli-539-file-adoption-sim.js';
 
 export interface InProcessCliResult {
@@ -359,6 +360,7 @@ async function runInProcessCli(args: readonly string[], options: InProcessCliOpt
   let release!: () => void;
   previous = new Promise<void>((resolve) => { release = resolve; });
   await turn;
+  return withIsolatedOperationalEnv(async () => {
   try {
     const ownsStateRoot = options.stateRoot === undefined && roots.stateRoot === undefined;
     const stateRoot = options.stateRoot ?? roots.stateRoot ?? mkdtempSync(join(tmpdir(), 'ux-sim-cli-'));
@@ -470,4 +472,5 @@ async function runInProcessCli(args: readonly string[], options: InProcessCliOpt
   } finally {
     release();
   }
+  });
 }

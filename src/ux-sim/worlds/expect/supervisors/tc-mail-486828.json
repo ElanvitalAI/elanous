@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-486828": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-MAIL-486828",
+      "reason": "CLEAR proof is registered, mail is processed once, and E4 resumes after scene or head changes."
+    }
+  }
+}

@@ -15,6 +15,7 @@
 //
 // 세 얼굴: 관측 = the organ's events.jsonl next to the run's own stream / 판단 근거 = every organ line keeps `copilotSeq` (the run
 //          line it came from) / 수복과 인계 = a failed append is logged and the run goes on (the stage is a view, never the run).
+import { ASK_CARD } from './ask-here.js';
 import type { CopilotArtifact, CopilotBodyId, CopilotCheck, CopilotEvent } from './event-schema.js';
 import { BODY_LABEL, checkLabel } from './copilot-view.js';
 
@@ -92,11 +93,12 @@ export function organLinesOf(e: CopilotEvent, memo: OrganBridgeMemo): Record<str
       return [{ type: 'consistency-check', ...from, round: e.round, pass: e.pass,
         checks: e.results.map((r) => ({ id: r.check, label: memo.checks.get(r.check) ?? r.check, ok: r.ok, detail: r.detail })) }];
     case 'needs-you':
-      return e.card
+      // a question asked in the chat has no decision to open from the board
+      return e.card && !ASK_CARD.test(e.card)
         ? [{ type: 'human.needed', ...from, member: COPILOT_CAPTAIN, decisionId: e.card, ask: e.questions.join(' · ') || e.why, text: e.why }]
         : [{ type: 'signal.sent', ...from, from: COPILOT_CAPTAIN, to: COPILOT_CAPTAIN, kind: 'needs-you', text: e.why }];
     case 'answered':
-      return e.card ? [{ type: 'human.replied', ...from, member: COPILOT_CAPTAIN, decisionId: e.card }] : [];
+      return e.card && !ASK_CARD.test(e.card) ? [{ type: 'human.replied', ...from, member: COPILOT_CAPTAIN, decisionId: e.card }] : [];
     case 'autopsy':
       return [{ type: 'autopsy', ...from, member: COPILOT_CAPTAIN, parts: [...e.parts], text: `${e.route}${e.cls ? ` (${e.cls})` : ''} — next: ${e.next}` }];
     case 'done':

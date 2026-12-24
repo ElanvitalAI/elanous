@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runOverlay } from '../../../apps/pwa/src/components/workflows/run-overlay';
+import { decideGraphApproval } from '../../graph-runner/runner.js';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../../instance/resolve.js';
 import { loadChaosCatalog } from '../../kit/chaos-drill/catalog.js';
 import { drillLedgerPath, readDrillLedger } from '../../kit/chaos-drill/executor.js';
@@ -19,11 +20,27 @@ const fresh = () => { const r = mkdtempSync(join(tmpdir(), 'weave-play-')); root
 afterAll(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
 const hash = (t: string) => createHash('sha256').update(t).digest('hex');
 
+async function approve(root: string, initial: Awaited<ReturnType<typeof playWeave>>, stopBefore?: string) {
+  if (!initial.ok) throw new Error(initial.error);
+  expect(initial.play.status).toBe('needs-human');
+  expect(initial.detail.lastNode).toBe('approve-post');
+  expect(initial.play.outputs).toEqual([]);
+  const dir = join(root, 'weave-play', initial.play.playId);
+  const record = JSON.parse(readFileSync(join(dir, 'play.json'), 'utf8')) as { runGraphId: string };
+  const decision = decideGraphApproval(record.runGraphId, initial.play.runId, 'approved', 'person', join(dir, 'state'),
+    { nodeId: 'approve-post', visit: 1 });
+  expect(decision.pending?.decision).toBe('approved');
+  const continued = await playWeave({ yaml, root, continuePlayId: initial.play.playId, ...(stopBefore ? { stopBefore } : {}) });
+  if (!continued.ok) throw new Error(continued.error);
+  expect(continued.play.playId).toBe(initial.play.playId);
+  return continued;
+}
+
 describe('playWeave', () => {
   test('whole Play: done · one message output · cost 0 · steps feed runOverlay', async () => {
     const root = fresh();
-    const out = await playWeave({ yaml, root, stored });
-    if (!out.ok) throw new Error(out.error);
+    const initial = await playWeave({ yaml, root, stored });
+    const out = await approve(root, initial);
     expect(out.play.status).toBe('done');
     expect(out.play.outputs.map(o => o.kind)).toEqual(['message']);
     expect(out.play.outputs[0]!.body).toContain('summary:');
@@ -32,7 +49,7 @@ describe('playWeave', () => {
     expect(out.play.llmCalls.stubbed).toBe(1);
     const overlay = runOverlay({ runId: out.play.runId, graphVersion: null, steps: out.play.steps });
     expect(overlay).toBeTruthy();
-    expect(out.play.steps.filter(s => s.type === 'node-enter').map(s => (s as { node: string }).node)).toEqual(['fetch', 'summarize', 'worth-posting', 'notify', 'done']);
+    expect(out.play.steps.filter(s => s.type === 'node-enter').map(s => (s as { node: string }).node)).toEqual(['fetch', 'summarize', 'worth-posting', 'approve-post', 'notify', 'done']);
     expect(readPlay(root, out.play.playId)?.status).toBe('done');
     expect(existsSync(join(root, 'weave-play', out.play.playId, 'receipt.json'))).toBe(true);
   });
@@ -42,10 +59,10 @@ describe('playWeave', () => {
     const design = { boardId: 'draft', frameId: 'variant', projectId: 'shop', mediaRef: 'preview.png' };
     const result = { designRef: { ...design, privateField: 'omit', reason: 'x'.repeat(100000) } };
     const base = stored.sets[0]!;
-    const out = await playWeave({ yaml, root, stored: { ...stored, sets: [
+    const initial = await playWeave({ yaml, root, stored: { ...stored, sets: [
       { ...base, stubs: { ...base.stubs, notify: { result } } },
     ] } });
-    if (!out.ok) throw new Error(out.error);
+    const out = await approve(root, initial);
     const outputs = readPlay(root, out.play.playId)?.outputs;
     expect(outputs).toHaveLength(1);
     expect(outputs?.[0]).toMatchObject({ node: 'notify', kind: 'design', body: '' });
@@ -61,17 +78,17 @@ describe('playWeave', () => {
   });
 
   test('partial Play from a middle node: upstream not executed', async () => {
-    const out = await playWeave({ yaml, root: fresh(), stored, from: 'worth-posting' });
-    if (!out.ok) throw new Error(out.error);
+    const root = fresh();
+    const initial = await playWeave({ yaml, root, stored, from: 'worth-posting' });
+    const out = await approve(root, initial);
     expect(out.play.status).toBe('done');
     expect(out.detail.calls.filter(c => c.nodeId === 'fetch' || c.nodeId === 'make')).toEqual([]);
-    expect(out.play.steps.filter(s => s.type === 'node-enter').map(s => (s as { node: string }).node)).toEqual(['worth-posting', 'notify', 'done']);
+    expect(out.play.steps.filter(s => s.type === 'node-enter').map(s => (s as { node: string }).node)).toEqual(['worth-posting', 'approve-post', 'notify', 'done']);
   });
 
   test('partial Play from a recorded Play reuses its upstream outputs', async () => {
     const root = fresh();
-    const first = await playWeave({ yaml, root, stored });
-    if (!first.ok) throw new Error(first.error);
+    const first = await approve(root, await playWeave({ yaml, root, stored }));
     const out = await playWeave({ yaml, root, stored, from: 'notify', recordedPlayId: first.play.playId });
     if (!out.ok) throw new Error(out.error);
     expect(out.play.status).toBe('done');
@@ -92,8 +109,8 @@ describe('playWeave', () => {
   test('breakpoint → paused · live edit → continue · intervention row · canonical untouched', async () => {
     const root = fresh();
     const before = hash(yaml);
-    const paused = await playWeave({ yaml, root, stored, stopBefore: 'notify' });
-    if (!paused.ok) throw new Error(paused.error);
+    const initial = await playWeave({ yaml, root, stored, stopBefore: 'notify' });
+    const paused = await approve(root, initial, 'notify');
     expect(paused.play.status).toBe('paused');
     expect(paused.play.pausedAt).toBe('notify');
     expect(paused.play.outputs).toEqual([]);
@@ -188,9 +205,10 @@ describe('playWeave', () => {
   });
 
   test('assumption set switch → a different exit', async () => {
-    const ok = await playWeave({ yaml, root: fresh(), stored, set: '기본' });
-    const bad = await playWeave({ yaml, root: fresh(), stored, set: '슬랙 실패' });
-    if (!ok.ok || !bad.ok) throw new Error('play failed');
+    const okRoot = fresh();
+    const badRoot = fresh();
+    const ok = await approve(okRoot, await playWeave({ yaml, root: okRoot, stored, set: '기본' }));
+    const bad = await approve(badRoot, await playWeave({ yaml, root: badRoot, stored, set: '슬랙 실패' }));
     expect(ok.detail.lastNode).toBe('done');
     expect(bad.detail.lastNode).toBe('failed');
   });
@@ -332,4 +350,28 @@ test('Play A/B compares same seeds and emits deterministic decisions', async () 
   expect(regressed.verdict).toBe('b-regressed');
   const tie = await comparePlayWeaves({ ...opts, a: { yaml: graph, set: good }, b: { yaml: graph, set: good } });
   expect(tie.verdict).toBe('tie');
+  expect(tie.comparison).toMatchObject({ kind: 'identical', sameGraphHash: true, sameSet: true });
+  expect(better.comparison).toMatchObject({ kind: 'set', sameGraphHash: true, sameSet: false });
+  expect(better.a.graphHash).toBe(better.b.graphHash);
+}, 120_000);
+
+test('Play A/B hash-tie contract: comparison kind follows graph hash and set', async () => {
+  const graph = yaml.replace('ok: approve-post, fail: done', 'ok: done, fail: done');
+  const other = graph + '\n# different bytes, different graph hash\n';
+  const trigger = { url: 'https://example.test/post/1', text: 'example' };
+  const good = { name: 'good', llm: 'stub' as const, trigger };
+  const alias = { name: 'alias', llm: 'stub' as const, trigger };
+  const opts = { root: fresh(), seeds: [7], edgeCount: 0 };
+  const renamed = await comparePlayWeaves({ ...opts, a: { yaml: graph, set: good }, b: { yaml: graph, set: alias } });
+  expect(renamed.comparison).toMatchObject({ kind: 'set', sameGraphHash: true, sameSet: false });
+  expect(renamed.verdict).toBe('tie');
+  expect(renamed.comparison.why).toContain('only the assumption sets differ');
+  const reordered = await comparePlayWeaves({ ...opts, a: { yaml: graph, set: good }, b: { yaml: graph, set: { trigger, llm: 'stub' as const, name: 'good' } } });
+  expect(reordered.comparison.kind).toBe('identical');
+  expect(reordered.comparison.why).toContain('must be tie');
+  const regraph = await comparePlayWeaves({ ...opts, a: { yaml: graph, set: good }, b: { yaml: other, set: good } });
+  expect(regraph.comparison).toMatchObject({ kind: 'graph', sameGraphHash: false, sameSet: true });
+  expect(regraph.a.graphHash).not.toBe(regraph.b.graphHash);
+  const both = await comparePlayWeaves({ ...opts, a: { yaml: graph, set: good }, b: { yaml: other, set: alias } });
+  expect(both.comparison.kind).toBe('graph+set');
 }, 120_000);

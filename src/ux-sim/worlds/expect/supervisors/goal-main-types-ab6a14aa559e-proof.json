@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-AB6A14AA559E-PROOF": {
+      "expect": "green",
+      "reason": "Focused card test type check and recovery behavior with a synthetic universe.",
+      "greenSince": "MAIN-TYPES-AB6A14AA559E"
+    }
+  }
+}

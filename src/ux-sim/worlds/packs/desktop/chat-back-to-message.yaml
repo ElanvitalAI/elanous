@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CHAT-BACK-TO-MESSAGE
+    module: src/ux-sim/sim-world/desktop/chat-back-to-message.ts
+  - id: CHAT-BACK-ASKS-BEFORE-IT-COPIES
+    module: src/ux-sim/sim-world/desktop/chat-back-asks-before-it-copies.ts

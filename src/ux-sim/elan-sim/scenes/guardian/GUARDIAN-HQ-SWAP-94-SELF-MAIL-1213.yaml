@@ -1,0 +1,19 @@
+schema: elan-sim-scene@1
+id: GUARDIAN-HQ-SWAP-94-SELF-MAIL-1213
+title: Guardian acknowledges its own informational event after waking
+agent: guardian
+assumptions: { seed: 1, clock: "2026-12-13T03:00:00Z", llm: stub }
+ticks:
+  - wake: false
+    measures: { swapUsedMb: 9400, swapTotalMb: 10000, memoryAvailablePercent: 87 }
+    mail:
+      - { id: 1, from: GUARDIAN, kind: event, body: 'HQ swap usage is 94 percent' }
+  - { wake: true }
+  - { wake: true }
+expect:
+  - { tick: 1, kind: acted, row: ack, none: true }
+  - { tick: 2, kind: acted, row: ack, count: 1 }
+  - { tick: 2, kind: card, count: 1 }
+  - { tick: 3, kind: card, none: true }
+  - { tick: 3, kind: acted, row: ack, none: true }
+  - { kind: tick-stop, none: true }

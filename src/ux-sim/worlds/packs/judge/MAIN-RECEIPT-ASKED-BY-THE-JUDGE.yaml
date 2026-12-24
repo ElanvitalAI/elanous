@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: MAIN-RECEIPT-ASKED-BY-THE-JUDGE
+    module: src/ux-sim/sim-world/judge/MAIN-RECEIPT-ASKED-BY-THE-JUDGE.ts

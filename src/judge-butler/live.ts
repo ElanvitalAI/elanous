@@ -18,7 +18,11 @@ import { loadRestrictionSnapshot, type RestrictionSnapshot } from '../kit/restri
 import { join } from 'node:path';
 import { gitAt } from '../git-fs/smart-run.js';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
-import { carryProofAt, landedIn } from '../kit/smart-merge/delta.js';
+import { carryProofAt, landedIn, prDelta } from '../kit/smart-merge/delta.js';
+import { readLedger } from '../kit/fleet-conductor/graph-nodes.js';
+import { peekOpenPrHeads } from '../kit/gh-governor/open-pr-snapshot.js';
+import { handleGoalFloorMissRefusal } from '../kit/gate-desk/index.js';
+import { liveRepairConductorFleet } from '../kit/elan-implement/live.js';
 import { resolveRepoRefSha } from '../git-fs/read-head.js';
 import { prFactsPolicyHash } from '../kit/pr-facts/envelope.js';
 import { liveFactsSources } from '../kit/pr-facts/live-sources.js';
@@ -35,8 +39,10 @@ import { installedBuildSha, readLiveBlocks } from '../fed-observe/sources-live.j
 import type { ButlerPorts, ButlerView, HandIn } from './body.js';
 import { inJudgeDomain } from './body.js';
 import { fleetFacts } from '../kit/pr-facts/fleet.js';
-import { orderedFactsRead } from '../kit/pr-facts/read-order.js';
+import { liveOrderedFactsRead } from '../kit/pr-facts/read-order.js';
+import { liveUndoReviewContext } from '../kit/requirement-judge/undo-row-review.js';
 import { handOffFacts } from '../kit/pr-facts/facts-reader.js';
+import { handOffRemeasure } from '../kit/undo-records/remeasure-live.js';
 import { liveFactsBatch } from '../kit/pr-facts/live-reader.js';
 import { livePostLandReviews } from '../kit/review-loop/postland-supply.js';
 import { linkedSimEvidence } from '../kit/requirement-judge/sim-link.js';
@@ -110,7 +116,8 @@ function prepareFacts(now: Date, opts: LiveContextOpts) {
   const pending = new Set<number>(), due = new Set<number>();
   const simJobs = new Map<string, Job[]>();
   let factsLaneIdle = true;
-  for (const job of deskStore.list()) {
+  const deskJobs = deskStore.list();
+  for (const job of deskJobs) {
     if (job.kind === 'pr-facts' && (job.status === 'queued' || job.status === 'running')) factsLaneIdle = false;
     const cell = job.params.cell;
     if (job.kind !== 'sim-scene' || job.by !== BUTLER_SEAT || job.params.version !== version || !cell || !job.result?.simHead || job.result.rc !== 0 || job.status !== 'done') continue;
@@ -127,13 +134,23 @@ function prepareFacts(now: Date, opts: LiveContextOpts) {
   return { finish };
   function finish(): LiveContext {
   enter('collect.prs');
+  const main = resolveRepoRefSha(HQ_REPO_DIR, 'refs/remotes/origin/main');
   const reader = (source: ReturnType<typeof liveFactsSources>) => fleetFacts({ ...source, store: deskStore, kinds: deskKinds(),
-    build, policyHash, main: resolveRepoRefSha(HQ_REPO_DIR, 'refs/remotes/origin/main'),
+    build, policyHash, main,
     version, eventCell: opts.eventCell, pending: (pr, served) => (served ? due : pending).add(pr) });
   const read = reader({ cache, sources: collectorDeps });
   let retryRead: ReturnType<typeof fleetFacts> | undefined;
   // Event wakes may return before runTick, so they still submit immediately.
   const prFacts = read(prs, true, opts.eventCell ? 'submit' : 'cache-only');
+  // Open fleet PR heads come from the shared fresh snapshot, not the merged signing cache.
+  const openHeads = peekOpenPrHeads(stateRoot, { slug: null, cwd: HQ_REPO_DIR }, now.getTime(), 15 * 60_000);
+  const goals = readLedger({ dir: join(stateRoot, 'loop-agents', 'fleet-conductor') }).goals;
+  for (const cell of cells) {
+    const row = goals[cell.id];
+    if (!row?.goal || !row.pr || !evidencePrRefs(cell.evidence ?? '').includes(row.pr)) continue;
+    const head = openHeads?.get(row.pr);
+    if (head && !prFacts.has(row.pr)) prFacts.set(row.pr, { pr: row.pr, merged: false, landedHead: head, receipt: null, files: null, securityFindings: [], binding: null });
+  }
   opts.observe?.('collect', { prs: prs.length, cached: prFacts.size, fresh: 0, deferred: prs.length - prFacts.size });
   enter('collect.msg-open');
   const store = openMsgStore(defaultMsgStorePath());
@@ -166,7 +183,7 @@ function prepareFacts(now: Date, opts: LiveContextOpts) {
     const waiting = evidencePrRefs(cell.evidence ?? '').some(pr => deferred.has(pr));
     (waiting ? factsWaiting : ready).push(cell);
   }
-  const view: ButlerView = { factsWaiting, landingPrs, now, version, actable: target.actable, targetWhy: target.why, build, cells: ready.map(c => withSimE4(c, () => prFacts)), prFacts, restrictionSnapshot, holds: readHolds(stateRoot, now), blocks: readLiveBlocks(stateRoot, version, now.getTime() - 60 * 60_000, now.getTime()), hands };
+  const view: ButlerView = { factsWaiting, landingPrs, now, version, actable: target.actable, targetWhy: target.why, build, main, receiptAskJobs: deskJobs.filter(j => j.kind === 'pregate-light'), mainAskJobs: deskJobs.filter(j => j.kind === 'pregate-light' && !!j.params.on_main), cells: ready.map(c => withSimE4(c, () => prFacts)), prFacts, restrictionSnapshot, holds: readHolds(stateRoot, now), blocks: readLiveBlocks(stateRoot, version, now.getTime() - 60 * 60_000, now.getTime()), hands };
   const memory = fileMemory(stateRoot);
   const post = (key: string, to: string, body: string, kind = 'request'): number | null => {
     const w = appendOnce(store, key, () => ({ from: BUTLER_SEAT, to, body, kind, intent: kind === 'status' || kind === 'info' ? 'info' : 'decision', refs: [key] }));
@@ -184,6 +201,7 @@ function prepareFacts(now: Date, opts: LiveContextOpts) {
     },
     signOrders: signOrders(store, BUTLER_SEAT),
     memory, merged: new Set(triage.merged.keys()),
+    cellReviewContext: liveUndoReviewContext(stateRoot, HQ_REPO_DIR, main),
     sign: checklist.sign,
     recoverCell(id) {
       const item = listChecklist(version).items.find(row => row.id === id);
@@ -191,16 +209,42 @@ function prepareFacts(now: Date, opts: LiveContextOpts) {
     },
     // fresh receipt / focused / security read right before signing (head ⊕ files come from the merged-PR cache — immutable)
     freshFacts,
+    goalFloorInput(cell, fact) {
+      const row = readLedger({ dir: join(stateRoot, 'loop-agents', 'fleet-conductor') }).goals[cell];
+      if (!row?.goal || row.pr !== fact.pr) return null;
+      if (!fact.landedHead) throw new Error(`PR #${fact.pr} head unavailable`);
+      const git = gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 });
+      const delta = prDelta(git, fact.landedHead);
+      if ('error' in delta) throw new Error(delta.error);
+      const added = git(['diff', '--name-only', '--diff-filter=A', '-z', delta.mergeBase, delta.head]);
+      if (added.status !== 0) throw new Error(`PR #${fact.pr} added files unavailable`);
+      return { goal: row.goal, diff: { files: delta.files, addedFiles: added.stdout.split('\0').filter(Boolean), diffText: delta.diff } };
+    },
+    goalFloorRefusal(input) {
+      handleGoalFloorMissRefusal(deskStore, input, now.getTime(), req => {
+        const result = liveRepairConductorFleet(stateRoot).enqueue({ target: 'conductor', owner: 'judge-butler', cellId: req.cellId, goal: req.goalWithFloor, params: { elan: `goal-floor-${req.cellId}-${req.pr}` } });
+        return result.ok ? { ok: true, runId: result.workerId } : { ok: false, error: result.refused };
+      });
+    },
     pendingFacts: pr => pending.has(pr),
     // The initial signing cache is a process snapshot. Open the latest publication once
     // on an idle desk, after signing, without running a local metadata collector.
     retryIdleFacts: factsLaneIdle ? cell => cachedFacts(cell,
       retryRead ??= reader(liveFactsSources(stateRoot, version, items, triage.merged))) : undefined,
-    enqueueFacts: orderedFactsRead({ cells, pending, due, stateRoot, sources: collectorDeps,
+    enqueueFacts: liveOrderedFactsRead({ cells, pending, due, stateRoot, sources: collectorDeps,
       batch: () => liveFactsBatch(stateRoot, version, items, triage.merged),
-      handOff: prs => handOffFacts(butlerHome(stateRoot), { version, prs, at: new Date().toISOString() },
-        () => { spawnElanous(['loop', 'butler', 'facts'], { stateDir: stateRoot, detached: true, stdio: 'ignore' })
-          .on('error', e => debug.log('judge-butler', 'facts-reader-start-failed', { error: String(e) })).unref(); }) }),
+      handOff: prs => {
+        const factsReader = handOffFacts(butlerHome(stateRoot), { version, prs, at: new Date().toISOString() },
+          () => { spawnElanous(['loop', 'butler', 'facts'], { stateDir: stateRoot, detached: true, stdio: 'ignore' })
+            .on('error', e => debug.log('judge-butler', 'facts-reader-start-failed', { error: String(e) })).unref(); });
+        if (!main) return factsReader;
+        const selected = cells.filter(cell => cell.status === 'yellow').flatMap(cell => {
+          const refs = evidencePrRefs(cell.evidence ?? '');
+          const facts = refs.map(pr => prFacts.get(pr));
+          return refs.length && facts.every(f => f?.merged) ? [{ cell, facts: facts as NonNullable<typeof facts[number]>[] }] : [];
+        });
+        return { ...factsReader, undoRemeasure: handOffRemeasure(stateRoot, { main, version, cells: selected }) };
+      } }),
     rowsChangedAt: id => checklistHistory(id).reduce<number | null>((at, h) => h.field === 'contract' ? Math.max(at ?? 0, Date.parse(h.at)) : at, null),
     readCell: checklist.reader(i => {
       refreshLeases();
@@ -298,6 +342,7 @@ function prepareFacts(now: Date, opts: LiveContextOpts) {
     // E4 and named scenes are submitted to the gate desk (kit/gate-desk · kinds graphs/policies/job-kinds.yaml), dispatched to a
     // remote host inside the guardian's room, and collected on a later tick (the E4 line / the scene summary land where the
     // signing reads them). The old in-tick ports (runEvidence · runSimScene) are gone from the live wiring.
+    redTestJobs: () => deskStore.list('cheap-check-'),
     desk: (() => {
       const gd = require('../kit/gate-desk/index.js') as typeof import('../kit/gate-desk/index.js');
       let available: string[] | undefined;

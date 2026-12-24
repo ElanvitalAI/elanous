@@ -32,7 +32,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         ...live,
         hosts: () => live.hosts().filter(h => hosts.includes(h.host)),
         reachable: (host: string) => reachable.has(host),
-        diskPct: () => null,
+        diskSpace: () => null,
         card: () => {},
       };
       const opts = { owner: 'guardian', by: 'GUARDIAN', degraded: false, forbidArgv: [] };

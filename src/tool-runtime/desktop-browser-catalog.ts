@@ -5,6 +5,7 @@
  *  DESKTOP-BROWSER-CHAT-TOOLS: on that chat turn they are deferred (name-only until a `browse` intent warm-preloads them or
  *  ToolSearch hydrates them) and listed only while the desktop app's bridge file exists (the `probe` below). */
 export const DESKTOP_BROWSER_TOOL_NAMES = [
+  'desktop_browser_fill_form',
   'desktop_browser_open',
   'desktop_browser_close_tab',
   'desktop_browser_back', 'desktop_browser_forward', 'desktop_browser_reload', 'desktop_browser_tabs',
@@ -15,7 +16,7 @@ export const DESKTOP_BROWSER_TOOL_NAMES = [
   'desktop_browser_print_pdf',
   'desktop_browser_credential_recipe',
   'desktop_browser_recipe',
-  'desktop_browser_click',
+  'desktop_browser_click', 'desktop_browser_drag',
   'desktop_browser_press_key',
   'desktop_browser_hover',
   'desktop_browser_select_option',

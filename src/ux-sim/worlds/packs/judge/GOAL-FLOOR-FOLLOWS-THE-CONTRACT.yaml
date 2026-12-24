@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: GOAL-FLOOR-FOLLOWS-THE-CONTRACT
+    module: src/ux-sim/sim-world/judge/GOAL-FLOOR-FOLLOWS-THE-CONTRACT.ts

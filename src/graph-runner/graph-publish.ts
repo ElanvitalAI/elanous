@@ -147,7 +147,7 @@ function readAllActive(
   const path = activeStorePath(root, policy);
   if (!existsSync(path)) return {};
   const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown;
-  if (!isRecord(parsed)) return {};
+  if (!isRecord(parsed)) throw new Error(`invalid graph active store: ${path}`);
   return parsed as Record<string, GraphActiveRecord>;
 }
 
@@ -246,13 +246,15 @@ function publishGraphVersionUnlocked(opts: {
     const lockIssues = spaceLockIssuesForSource(source, graphIdRaw, spaceLock);
     if (lockIssues.length) return { ok: false, error: 'lowering_failed', detail: lockIssues.map(e => `${e.path}: ${e.message}`).join('; ') };
   }
-  if ((policy.requireLoweringClean || spaceLock) && doc.apiVersion === 'elanous.dev/graph/v2') {
+  if (doc.apiVersion === 'elanous.dev/graph/v2') {
     const lowered = lowerGraphV2(source, { label: graphIdRaw });
-    if (lowered.errors.length > 0) {
+    const issues = policy.requireLoweringClean || spaceLock ? lowered.errors : lowered.errors.filter((issue) =>
+      issue.path.endsWith('/recipe') || issue.message.includes('unknown word') || issue.message.includes('not carried yet'));
+    if (issues.length > 0) {
       return {
         ok: false,
         error: 'lowering_failed',
-        detail: lowered.errors.map((e) => `${e.path}: ${e.message}`).join('; '),
+        detail: issues.map((e) => `${e.path}: ${e.message}`).join('; '),
       };
     }
   }
@@ -272,7 +274,11 @@ function publishGraphVersionUnlocked(opts: {
   const snapDir = join(storeRoot(opts.root, policy), policy.snapshotsSubdir, graphIdRaw);
   mkdirSync(snapDir, { recursive: true });
   const snapshotPath = join(snapDir, `${versionRaw}.yaml`);
-  if (!existsSync(snapshotPath)) {
+  if (existsSync(snapshotPath)) {
+    if (sha256Text(readFileSync(snapshotPath, 'utf8')) !== digest) {
+      return { ok: false, error: 'snapshot_integrity_mismatch', detail: `snapshot integrity mismatch: ${snapshotPath}` };
+    }
+  } else {
     writeFileSync(snapshotPath, source, 'utf8');
   }
 

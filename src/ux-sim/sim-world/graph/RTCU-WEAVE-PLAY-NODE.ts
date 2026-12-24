@@ -50,6 +50,33 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const play = (extra: Partial<Parameters<typeof playWeave>[0]> = {}): Promise<PlayWeaveOutcome> =>
       playWeave({ yaml, root, screenRecordings: recordings, by: 'sim-scene', ...extra });
 
+    // Give each recording a distinct synthetic command: a fixture echo or a shadow path cannot satisfy both nodes.
+    const injected = recordings.map(r => r.targetApp === first.with.target_app
+      ? { ...r, lines: ['click 11 12 # synthetic settings', 'key x # synthetic settings'] }
+      : r.targetApp === second.with.target_app ? { ...r, lines: ['click 21 22 # synthetic notes'] } : r);
+    const injectedPlay = await play({ screenRecordings: injected });
+    const expectedInjected = ['click 11 12 # synthetic settings\nkey x # synthetic settings', 'click 21 22 # synthetic notes'];
+    const actualInjected = injectedPlay.ok ? injectedPlay.play.outputs.filter(o => screen(o) && o.kind === 'terminal').map(o => o.body) : [];
+    // C1 — every synthetic event is reflected by the real Play entry point, in node order.
+    if (JSON.stringify(actualInjected) !== JSON.stringify(expectedInjected)) {
+      const failure = `C1 synthetic commands expected ${JSON.stringify(expectedInjected)}, observed ${JSON.stringify(actualInjected)}.`;
+      return simWorldFailure(failure, failure);
+    }
+    // U1 — independently require the real adapter's replay answers, rather than a generic echo/stub.
+    const replayAnswers = injectedPlay.ok ? injectedPlay.detail.calls.filter(c => c.key === CAPABILITY).map(c => [c.nodeId, c.answer]) : [];
+    const expectedAnswers = [[first.id, 'replay'], [second.id, 'replay']];
+    if (JSON.stringify(replayAnswers) !== JSON.stringify(expectedAnswers)) {
+      const failure = `U1 Play adapter answers expected ${JSON.stringify(expectedAnswers)}, observed ${JSON.stringify(replayAnswers)}.`;
+      return simWorldFailure(failure, failure);
+    }
+    // E1 — the closest wrong recording has a different target, so the first node must wait for a human.
+    const wrongTarget = await play({ screenRecordings: injected.map(r => r.targetApp === first.with.target_app ? { ...r, targetApp: 'wrong-target' } : r) });
+    const wrongResult = wrongTarget.ok ? [wrongTarget.play.status, ...wrongTarget.play.outputs.filter(screen).map(badge)] : [wrongTarget.error];
+    if (JSON.stringify(wrongResult) !== JSON.stringify(['needs-human', 'pending'])) {
+      const failure = `E1 unmatched target expected ["needs-human","pending"], observed ${JSON.stringify(wrongResult)}.`;
+      return simWorldFailure(failure, failure);
+    }
+
     // C1 — the palette: one «Screen Action» card over the existing capability kind, capability computer-use.
     const card = screenActionCard([{ kind: 'agent' }, { kind: 'capability' }]);
     const noCard = screenActionCard([{ kind: 'agent' }]);

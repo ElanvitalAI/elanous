@@ -97,7 +97,11 @@ export function anchoredResolve(input: string, cwd: string): string {
  *  Behavior-identical to before Phase 4b (anchoredResolve extracted; the
  *  deny-list loop is unchanged and runs on the same `canonical`). */
 export function resolveSafe(input: string, cwd: string): string {
-  const canonical = anchoredResolve(input, cwd);
+  return refuseSensitive(input, anchoredResolve(input, cwd));
+}
+
+/** The credential deny-list alone: for a path another rule already allowed (Read of a file the person attached). */
+export function refuseSensitive(input: string, canonical: string): string {
   // Policies are POSIX-shaped while callers may supply Windows separators.
   const policyPath = canonical.replace(/\\/g, '/');
   for (const re of SENSITIVE_PATTERNS) {

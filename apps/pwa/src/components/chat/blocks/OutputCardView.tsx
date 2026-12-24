@@ -3,6 +3,7 @@
 // COEVO-CHAT-CARD-THREE-DOORS — the chat's computer-use result card: result line, blocked step, three doors and a correction.
 // A door click or a correction posts the card back to the daemon (POST OUTPUT_CARD_ACTION_PATH), which saves a draft only.
 import { outputCardLayerRow } from '../../../../../../src/rtcu/output-card-types';
+import { weaveDraftHref } from './WeaveDraftCard';
 import { OutputCardDoorView, type OutputCardDoor, type OutputCardDoorDestination } from '@/components/views/OutputCardDoorView';
 import { RtcuReplayView } from '@/components/views/RtcuReplayView';
 import { viewTabKey } from '../../../../../../src/domains/view-contract';
@@ -48,8 +49,12 @@ export function OutputCardView({ card }: { card: OutputCard }) {
       if ('door' in event && !dest) throw new Error('Invalid door response');
       setSaved(prev => prev.includes(mark) ? prev : [...prev, mark]);
       if (dest && selection === destinationSelection.current) {
-        setReplayKey(null);
-        setOpenDoor(dest);
+        if (dest.door === 'weave' && typeof dest.payload.draftId === 'string') {
+          window.location.assign(weaveDraftHref(dest.payload.draftId));
+        } else {
+          setReplayKey(null);
+          setOpenDoor(dest);
+        }
       }
       return true;
     } catch (e) { if (selection === null || selection === destinationSelection.current) setError(e instanceof Error ? e.message : String(e)); return false; }

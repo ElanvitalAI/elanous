@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-486018": {
+      "expect": "green",
+      "reason": "The TC clock summary and expiry match the synthetic block.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

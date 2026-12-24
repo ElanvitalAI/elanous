@@ -3,6 +3,8 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { manageGraphRun, readGraphRun, runGraph, validateUnitCalls } from './runner.js';
+import { taExecuteHandler } from './ta-execute-handler.js';
+import type { InProcessHandler } from './in-process-registry.js';
 import { openTriggerRegistry } from '../loops/trigger-registry.js';
 import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
 
@@ -12,6 +14,8 @@ const verbs: readonly Verb[] = ['execute', 'remember'];
 const VERSION = 1;
 // Source: one producer plus one terminal node in each unit.
 const INNER_STEPS = 2;
+// These graphs are copies in a temporary folder that stand in for ours; the door itself is measured in graph/UNTRUSTED-GRAPH-CANNOT-EXECUTE.
+const asOurs: InProcessHandler = context => taExecuteHandler({ ...context, ourRun: true });
 
 function parentSource(verb: Verb, outputs = verb === 'execute' ? '[result, evidence, undo]' : '[result, evidence]'): string {
   return `graph_id: ta-${verb}-caller
@@ -159,7 +163,7 @@ test('an already live trigger returns the failed exit and diagnostic to the pare
     db.run(`INSERT INTO graph_trigger_registry (graph_id, decl_json, decl_sha, stage, registered_at, updated_at)
       VALUES (?, ?, 'synthetic', 'live', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
       [graphId, JSON.stringify({ graphId, file: 'synthetic.yaml' })]);
-    const state = await runGraph(parent, { quiet: true, routeGraphEvents: false, deps: { root },
+    const state = await runGraph(parent, { quiet: true, routeGraphEvents: false, deps: { root, inProcessHandlers: { 'ta-execute': asOurs } },
       input: { ask: 'trigger.revive', context: { params: { graphId }, undo: 'Retire trigger' }, prior: {} } });
     expect(state.path).toEqual(['invoke', 'failed']);
     expect(state.nodes[0]?.error).toBeUndefined();
@@ -185,7 +189,7 @@ for (const mode of ['parent', 'stop', 'pause'] as const) {
         '--yes', '--json', '--state-root', root] };
       await expect(runGraph(graph, { ...common, runId,
         input: { ask: 'trigger.revive', context: { params: { graphId }, undo: 'Retire trigger' }, prior: {} },
-        deps: { root, beforePersist(state) {
+        deps: { root, inProcessHandlers: { 'ta-execute': asOurs }, beforePersist(state) {
           if (state.graphId === 'verb-execute') childId = state.runId;
           // Drop both receipts, including the parent's handling of the child interruption.
           if (state.nodes.length) throw new Error('crash before receipt');

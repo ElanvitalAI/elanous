@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"land/GOAL-REVIEW-INTENT-EXCERPT-PROOF":{"expect":"green","reason":"Reviewer engine bounds an intent excerpt and refuses an oversized diff","greenSince":"2026-12-23"}}}

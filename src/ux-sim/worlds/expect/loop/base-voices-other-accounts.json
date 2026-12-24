@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop/BASE-VOICES-ASK-THE-OTHER-ACCOUNTS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Admin, gate-desk, memory-steward and rail-canary ask luna on the subscription account with the most room, go on past a full or refusing one, and ask nothing when all are full."
+    }
+  }
+}

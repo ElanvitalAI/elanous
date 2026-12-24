@@ -215,6 +215,15 @@ bun run src/index.ts        # dashboard (TUI)
 bun test                    # full suite — see AGENTS.md for the gate discipline
 ```
 
+For durable per-test history, run a tracked Bun test file through the history command and then query its exact test name:
+
+```sh
+bun src/kit/quality/history.ts run path/to/example.test.ts
+bun src/kit/quality/history.ts show path/to/example.test.ts 'test name'
+```
+
+The query shows up to 50 recorded results, durations and commits. History is stored locally in the Git common directory and shared by its worktrees; ordinary `bun test` runs are not recorded. Git-detected file renames on the current branch's first-parent history are followed automatically. When a test title itself changes, explicitly link its previous title in the same query, for example: `bun src/kit/quality/history.ts show path/to/example.test.ts 'new name' --formerly 'old name'`. Only one previous title can be linked per query; do not link unrelated tests. The first failing commit is established only when there are unambiguous recorded results for every first-parent commit since the test file appeared; otherwise it is `unknown`. A run with uncommitted files or a checkout that changes during the run is recorded with an unknown commit. Ignored files and environment changes are not captured, so reproduce in a controlled environment when commit attribution matters.
+
 Link the CLI so `elanous` works anywhere:
 ```bash
 bun link                    # in this repo

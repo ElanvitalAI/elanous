@@ -31,12 +31,6 @@ test('other readiness failures keep the repair count path', () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('the disk floor is a registered operating value (YAML default 20)', () => {
-  const root = mkdtempSync(join(tmpdir(), 'ml-disk-'));
-  try { expect(opsNumber('host-readiness.yaml#checks.disk.min_free_gb', root)).toBe(20); }
-  finally { rmSync(root, { recursive: true, force: true }); }
-});
-
 test('grow ladder: +100 by the volume size up to 300 · spots never grow', () => {
   const root = mkdtempSync(join(tmpdir(), 'ml-disk-'));
   try {

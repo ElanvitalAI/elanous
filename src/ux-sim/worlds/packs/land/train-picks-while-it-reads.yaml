@@ -1,0 +1,7 @@
+schema: 1
+world: land
+scenarios:
+  - { id: TRAIN-PICKS-WHILE-IT-READS-GOES, module: src/ux-sim/sim-world/land/train-picks-while-it-reads.ts }
+  - { id: TRAIN-PICKS-WHILE-IT-READS-SHORT-IS-WAITED-FOR, module: src/ux-sim/sim-world/land/train-picks-while-it-reads.ts }
+  - { id: TRAIN-PICKS-WHILE-IT-READS-STUCK, module: src/ux-sim/sim-world/land/train-picks-while-it-reads.ts }
+  - { id: TRAIN-PICKS-WHILE-IT-READS-SHIPPED, module: src/ux-sim/sim-world/land/train-picks-while-it-reads.ts }

@@ -14,7 +14,7 @@ function view(id: string, state: string, extra?: Partial<BackgroundTaskView>): B
   return { id, background: true, state, ...extra };
 }
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [{
+const backgroundWaitScenario: SimWorldScenario = {
   id: 'CHILD-HARNESS-BG-SUBAGENT-WAIT-1',
   title: 'A capsule child waits for live background subagents at turn end and hands their results to the next turn',
   async run(ctx) {
@@ -71,7 +71,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const { HARNESS_POLICY_ENV } = await import('../../../self-implement/harness-policy.js');
     const { buildUserConfig } = await import('../../../user-config.js');
     const head = runGitCommand(import.meta.dir, ['rev-parse', 'HEAD'], { encoding: 'utf-8' }).stdout.trim();
-    if (!/^[0-9a-f]{40}$/.test(head)) return { ok: false, reason: 'Missing checkout head', diff: head };
+    if (!/^[0-9a-f]{40}$/.test(head)) return { ok: false, reason: 'Missing checkout head', diff: `expected 40-char git head, got ${JSON.stringify(head)}` };
     const policyPath = join(ctx.universeRoot, 'wait.yaml');
     writeFileSync(policyPath, 'drivers:\n  child-harness:\n    background_wait: { poll_ms: 1000, max_wait_min: 0.05, max_rounds: 1, result_chars: 200 }\n');
     const timeout = ctx.seed % 3 === 0;
@@ -115,4 +115,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }
     return { ok: true };
   },
-}];
+};
+
+// The legacy pack still names the unnumbered scene; keep both pack entry points on the real wait proof.
+export const simWorldScenarios: readonly SimWorldScenario[] = [
+  backgroundWaitScenario,
+  { ...backgroundWaitScenario, id: 'CHILD-HARNESS-BG-SUBAGENT-WAIT' },
+];

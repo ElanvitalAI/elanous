@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLOW-COUNCIL-GATHER-FINISHES": {
+      "expect": "green",
+      "greenSince": "2026-12-24 FLOW-COUNCIL-GATHER-FINISHES",
+      "reason": "Council gathers under simulated load and records decisions while reporting unread overlap."
+    }
+  }
+}

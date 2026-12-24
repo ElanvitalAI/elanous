@@ -18,6 +18,7 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { loadRepairPolicy, readRepairRows, readRepairWake, remoteFocused, hostOrderFor, type RepairOutcome, type RepairPolicy, type Target, type TargetClass } from '../../../kit/smart-merge/repair-lane.js';
 import { appendLedger, type PrInfo } from '../../../land-graph/land-graph.js';
+import { nextRuns } from '../../../domains/next-runs.js';
 import { repairRun } from '../../../land-graph/repair-run.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
@@ -63,13 +64,19 @@ async function tick(x: Lane, policy: RepairPolicy, at: number, o: { p0?: Set<num
   return r;
 }
 
-function cronMinutes(cron: string): number | null {
-  const minField = cron.trim().split(/\s+/)[0] ?? '';
-  const step = /^\*\/([1-9]\d*)$/u.exec(minField);
-  if (step) return Number(step[1]);
-  const list = minField.split(',').filter(Boolean);
-  if (list.length >= 2 && list.every((n) => /^\d+$/u.test(n))) return Math.round(60 / list.length);
-  return null;
+/** Only uniform, hourly minute schedules are representable by this interval model. */
+export function cronMinutes(cron: string): number | null {
+  const fields = cron.trim().split(/\s+/);
+  if (fields.length !== 5 || fields.slice(1).some(f => f !== '*')) return null;
+  const minute = fields[0]!;
+  const step = /^\*\/([1-9]\d*)$/u.exec(minute);
+  if (minute === '*') return 1;
+  if (step) { const n = Number(step[1]); return n <= 60 && 60 % n === 0 ? n : null; }
+  if (!/^\d+(?:,\d+)*$/u.test(minute)) return null;
+  const minutes = minute.split(',').map(Number).sort((a, b) => a - b);
+  if (minutes.some(n => n > 59) || new Set(minutes).size !== minutes.length) return null;
+  const gap = 60 / minutes.length;
+  return minutes.every((n, i) => ((minutes[(i + 1) % minutes.length]! - n + 60) % 60 || 60) === gap) ? gap : null;
 }
 
 async function run(_ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
@@ -82,19 +89,22 @@ async function run(_ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutco
   try {
     // Q — the 150 queue
     const q = lane(150); cleanup.push(q.state);
-    let t = 0; const log: string[] = []; let first: Awaited<ReturnType<typeof tick>> | null = null; let repaired = 0;
+    const nextMinute = (after: number) => (Date.parse(nextRuns(cron, new Date(T0 + after * MIN), 1, { timeZone: 'UTC' })[0]!) - T0) / MIN;
+    let t = nextMinute(-1 / MIN); const log: string[] = []; let first: Awaited<ReturnType<typeof tick>> | null = null; let repaired = 0;
     let lastStartMin = 0; let lastMakespanS = 0; let seenNormal = false; let orderOk = true;
     for (let k = 0; k < 60 && q.prs.some(p => p.head === `h${p.number}` && (q.cls.get(p.number) === 'mechanical' || q.cls.get(p.number) === 'normal')); k++) {
       const r = await tick(q, policy, T0 + t * MIN); first ??= r;
       const done = r.outcomes.filter(o => o.result === 'repaired').length; repaired += done;
       const bCount = r.targets.filter(x => x.cls === 'mechanical').length;
       const dCount = r.targets.filter(x => x.cls === 'normal').length;
-      if (seenNormal && bCount > 0) orderOk = false;
-      if (dCount > 0) seenNormal = true;
+      for (const target of r.targets) {
+        if (target.cls === 'mechanical' && seenNormal) orderOk = false;
+        if (target.cls === 'normal') seenNormal = true;
+      }
       const m = makespanS(r.targets, policy.parallel, x => MERGE_S + (x.cls === 'normal' ? FOCUSED_S : 0));
       lastStartMin = t; lastMakespanS = m;
       log.push(`${t}:${bCount}b${dCount}d/${Math.round(m)}s`);
-      t = Math.ceil((t + m / 60) / every) * every; if (t === Math.ceil(t) && m === 0) t += every;
+      t = nextMinute(t + m / 60);
     }
     const rows = readRepairRows(q.state);
     const count = (k: string) => rows.filter(r => r.result === k).length;

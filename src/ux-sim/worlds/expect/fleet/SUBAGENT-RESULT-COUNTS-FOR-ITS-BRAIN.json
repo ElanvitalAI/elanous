@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SUBAGENT-RESULT-COUNTS-FOR-ITS-BRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-24 SUBAGENT-RESULT-COUNTS-FOR-ITS-BRAIN",
+      "reason": "What a subagent did is counted for the brain of its batch, so good work opens the brake on that brain."
+    }
+  }
+}

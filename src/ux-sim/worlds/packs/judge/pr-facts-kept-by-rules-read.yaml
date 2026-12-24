@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: PR-FACTS-KEPT-BY-RULES-READ
+    module: src/ux-sim/sim-world/judge/pr-facts-kept-by-rules-read.ts

@@ -15,6 +15,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { listOpsWork, loadOpsWorkPolicy, type OpsWorkEntry, type OpsWorkPolicy } from './index.js';
+import { startedHere } from '../../version/node-script.js';
 
 export type CensusSource = 'crontab' | 'launchd' | 'process';
 export interface CensusSighting { readonly path: string; readonly source: CensusSource; readonly line: string }
@@ -133,7 +134,7 @@ export function censusTick(input: {
   return { findings, raised, deferred: Math.max(0, findings.length - raised.length), unread: input.unread, resolved };
 }
 
-if (import.meta.main) {
+if (startedHere(import.meta)) {
   const policy = loadOpsWorkPolicy();
   const home = homedir();
   const stateRoot = process.env.ELANOUS_STATE_DIR || (await import('../../instance/resolve.js')).effectiveInstanceRoot();

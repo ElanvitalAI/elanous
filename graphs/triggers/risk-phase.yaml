@@ -16,7 +16,7 @@ loop:
   description: "10분마다 LLM 0: KPI 하락 사건이 열리면 위험 국면 1개 — 연방 스냅샷 1장 · 서브 조율자 일괄 보고 요청 1회(마감 10분 · 무응답 표기) · 현재 설정 observe-only 드라이런 1회(GATE-DESK · 발행 창 생략) · 묶는 병목 1·주인·손잡이·근거 → OP 결정 카드 · 목표 2회 연속 회복이면 자동 종료"
   owner: OP
   trigger:
-    cron: '*/10 * * * *'
+    cron: '2-59/10 * * * *'
   goal:
     kind: file-mtime
     path: '{stateRoot}/risk-phase/tick.json'

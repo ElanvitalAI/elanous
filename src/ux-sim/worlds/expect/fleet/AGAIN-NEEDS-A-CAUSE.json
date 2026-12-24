@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/AGAIN-NEEDS-A-CAUSE": {
+      "expect": "green",
+      "reason": "Three counted starts hold unfinished goals, but the next placement completes goals whose board turns green or whose PR lands; lost servers do not count, and two starts out of time send a goal to be cut.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GREEN-REPLAN-ROW-SAYS-WHY
+    module: src/ux-sim/sim-world/supervisors/GREEN-REPLAN-ROW-SAYS-WHY.ts

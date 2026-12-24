@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: UX-MAIL-503466
+    module: src/ux-sim/sim-world/supervisors/ux-mail-503466.ts

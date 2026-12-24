@@ -52,6 +52,82 @@ test('DEBUG-GATE-INSIDE-LOG: lazy payload evaluation waits for logger gates', ()
   }
 });
 
+test('ordinary ACP prompt broadcasts ordered turn boundaries', async () => {
+  const bridge = createInProcessAcpBridge();
+  const abort = new AbortController();
+  const updates: Array<{ sessionUpdate: string; content?: { text?: string }; _meta?: { elanousTurn?: { phase: string; text?: string; stopReason?: string } } }> = [];
+  const server = runAcpServer({
+    shutdownSignal: abort.signal,
+    transportFactory: async (onConnection: AcpConnectionHandler): Promise<AcpTransportServer> => {
+      void onConnection({ readable: bridge.a.readable, writable: bridge.a.writable,
+        peerId: 'prompt-boundary-test', close: async () => { try { await bridge.a.writable.close(); } catch {} } });
+      return { kind: 'in-process', address: 'test://prompt-boundary',
+        close: async () => { try { await bridge.a.writable.close(); } catch {} } };
+    },
+    runTurn: async ({ push }) => { await push('half'); await push(' answer'); },
+  });
+  const client = acp.client({ name: 'test' })
+    .onNotification(acp.methods.client.session.update, ({ params }) => { updates.push(params.update as unknown as typeof updates[number]); })
+    .onRequest(acp.methods.client.session.requestPermission, async () => ({ outcome: { outcome: 'cancelled' as const } }))
+    .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
+  try {
+    await client.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+    const { sessionId } = await client.agent.request(acp.methods.agent.session.new, { cwd: process.cwd(), mcpServers: [] });
+    await client.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text: 'hello' }] });
+    expect(updates.filter((update) => update.sessionUpdate === 'agent_message_chunk').map((update) => update._meta?.elanousTurn ?? update.content?.text)).toEqual([
+      { phase: 'begin' }, 'half', ' answer', { phase: 'end', text: 'half answer', stopReason: 'end_turn' },
+    ]);
+  } finally {
+    abort.abort();
+    await server;
+  }
+});
+
+test('loading a running session replays its current answer to the attaching peer', async () => {
+  const bridge = createInProcessAcpBridge();
+  const observerBridge = createInProcessAcpBridge();
+  const abort = new AbortController();
+  const updates: any[] = [];
+  let started!: () => void;
+  const streaming = new Promise<void>((resolve) => { started = resolve; });
+  let finish!: () => void;
+  const hold = new Promise<void>((resolve) => { finish = resolve; });
+  const server = runAcpServer({
+    shutdownSignal: abort.signal,
+    transportFactory: async (onConnection: AcpConnectionHandler): Promise<AcpTransportServer> => {
+      void onConnection({ readable: bridge.a.readable, writable: bridge.a.writable,
+        peerId: 'reload-test', close: async () => { try { await bridge.a.writable.close(); } catch {} } });
+      void onConnection({ readable: observerBridge.a.readable, writable: observerBridge.a.writable,
+        peerId: 'reload-observer', close: async () => { try { await observerBridge.a.writable.close(); } catch {} } });
+      return { kind: 'in-process', address: 'test://reload', close: async () => { try { await bridge.a.writable.close(); } catch {} } };
+    },
+    runTurn: async ({ push }) => { await push('half answer'); started(); await hold; },
+  });
+  const client = acp.client({ name: 'test' })
+    .onRequest(acp.methods.client.session.requestPermission, async () => ({ outcome: { outcome: 'cancelled' as const } }))
+    .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
+  const observer = acp.client({ name: 'observer' })
+    .onNotification(acp.methods.client.session.update, ({ params }) => { updates.push(params.update); })
+    .onRequest(acp.methods.client.session.requestPermission, async () => ({ outcome: { outcome: 'cancelled' as const } }))
+    .connect(acp.ndJsonStream(observerBridge.b.writable, observerBridge.b.readable));
+  try {
+    await observer.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+    await client.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+    const { sessionId } = await client.agent.request(acp.methods.agent.session.new, { cwd: process.cwd(), mcpServers: [] });
+    const prompt = client.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text: 'hello' }] });
+    await streaming;
+    updates.length = 0;
+    await observer.agent.request(acp.methods.agent.session.load, { sessionId, cwd: process.cwd(), mcpServers: [] });
+    expect(updates.map((u) => u._meta?.elanousTurn ?? u.content?.text)).toEqual([
+      { phase: 'begin', text: 'half answer' },
+    ]);
+    finish();
+    await prompt;
+  } finally {
+    finish(); abort.abort(); await server;
+  }
+});
+
 test('webterm :agent broadcasts ordered turn boundaries after its stream', async () => {
   const bridge = createInProcessAcpBridge();
   const abort = new AbortController();

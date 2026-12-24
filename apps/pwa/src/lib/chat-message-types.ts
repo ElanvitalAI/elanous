@@ -39,10 +39,13 @@ export type ChatBlock =
   /** DESKTOP-APPS-FIND-RUN PR3 — an app the `app_card` tool showed: a card with Run (AppCardWidget). */
   | { kind: 'app_card'; app: AppCard }
   | { kind: 'schedule'; proposal: ScheduleProposal }
+  | { kind: 'feature'; toolId: string; card: import('./feature-card').FeatureCardData }
   | { kind: 'schedule_error'; reason: string }
   /** CANVAS-CHAT-TO-CANVAS — a Weave draft the chat drew (`author_weave`) · WeaveDraftCard (small canvas · five checks · open in Weave). */
-  | { kind: 'weave_draft'; draft: import('../../../../src/graph-v2/author/chat-weave-types').WeaveDraftCard }
+  /** `edited`: this draft is one card changed from the draft before it, so «undo» right after it goes back to that one. */
+  | { kind: 'weave_draft'; edited?: true; draft: import('../../../../src/graph-v2/author/chat-weave-types').WeaveDraftCard }
   | { kind: 'weave_draft_error'; reason: string }
+  | { kind: 'weave_card_choice'; choice: import('../../../../src/graph-v2/author/chat-weave-types').WeaveCardChoice }
   /** COEVO-CHAT-CARD-THREE-DOORS — a computer-use result card (rtcu.output-card@1) · OutputCardView (three doors · correction). */
   | { kind: 'output_card'; card: import('./output-card').OutputCard }
   | { kind: 'sheet'; name: string; source: 'csv' | 'tsv'; text: string }
@@ -67,6 +70,8 @@ export type ChatBlock =
       id: string;
       name: string;
       status: 'running' | 'done' | 'error';
+      /** Why the tool did not do its work, read from its own answer (only with `error`). */
+      readonly failure?: import('../../../../src/acp/tool-outcome').ToolFailure;
       readonly startedAt?: number;
       readonly endedAt?: number;
       args?: Record<string, unknown>;
@@ -221,6 +226,7 @@ export interface ChatMessage {
   streaming?: boolean;
   /** Partial text from a stopped or failed turn must stay folded. */
   incomplete?: boolean;
+  halfAnswer?: { turnId: string; tools: Array<{ id: string; name: string; state: string }> };
   /** End of interim prose before the last tool call. */
   finalTextStart?: number;
   /** DEMO-WORKED-FOR (예행 3 D13) — when the user's turn started (the final message's `timestamp` is its END, so a 39 s
@@ -238,7 +244,7 @@ export interface ChatMessage {
    *     `self_8f9da868` 과 나눈 것처럼 보였다. 대화 자체가 상대를 말해야 한다. */
   terminalId?: string;
   // optional metadata for assistant turns (provider · model · stopReason · tokens · mirror origin)
-  meta?: { provider?: string; model?: string; stopReason?: string; mirrored?: 'repl'; systemLevel?: 'note' | 'error' };
+  meta?: { provider?: string; model?: string; stopReason?: string; /** why the answer failed (lib/answer-failure.ts) */ failure?: string; mirrored?: 'repl'; systemLevel?: 'note' | 'error' };
   /** Counts from this turn's existing research tool results. */
   sourceUsage?: SourceUsage;
 }

@@ -120,6 +120,9 @@ export function refuseSourceLinks(listing: string): void {
   if (links.length) throw new SourceLinkPreflightError(`The release source holds ${links.length} symbolic link(s) the Windows build cannot copy: ${links.slice(0, 20).join(', ')}. Commit real files instead.`);
 }
 
+/** The Windows installer of this build is not signed. It never carries the name or the ending of the one that goes out: no publish step takes it. */
+export const UNSIGNED_SUFFIX = '.unsigned';
+
 export async function runDesktopBuild(context: GraphContext, run = runCommand, deps: DesktopBuildDeps = {}) {
   if (context.nodeId !== 'desktop-build') throw new Error('Wrong desktop-build graph visit');
   const policy = desktopReleasePolicy();
@@ -164,8 +167,10 @@ export async function runDesktopBuild(context: GraphContext, run = runCommand, d
     desktopCommand(run, 'bun', ['scripts/boot-smoke.ts', 'dist/main.js'], app, policy.command_timeout_ms);
 
     mkdirSync(assetsDir);
-    const installers = ['.dmg', '.exe'].map(ext => singleArtifact(output, ext));
-    for (const name of installers) copyFileSync(join(output, name), join(assetsDir, name));
+    const dmg = singleArtifact(output, '.dmg'), exe = singleArtifact(output, '.exe');
+    const installers = [dmg, exe + UNSIGNED_SUFFIX];
+    copyFileSync(join(output, dmg), join(assetsDir, dmg));
+    copyFileSync(join(output, exe), join(assetsDir, exe + UNSIGNED_SUFFIX));
     // The DR record stays in the release ledger history and this receipt.
     writeFileSync(join(assetsDir, policy.notice_file), withMacHelperNoticeLine(withMacNoticeLine(policy.notice, policy.mac_sign.notice_line), macHelper.noticeLine));
     const assets = await Promise.all([...installers, policy.notice_file].map(async name => ({

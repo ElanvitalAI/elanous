@@ -73,6 +73,16 @@ function world(waits: Array<{ pr: number; head: string }>, o: { throwFor?: numbe
   return { tick, save, results, home, started, triaged, body, card, stateRoot, deps, state: () => readReviewLoopState(home) };
 }
 
+test('an older observation cannot overwrite a newer review KPI', async () => {
+  const w = world([]);
+  const s = emptyReviewLoopState();
+  s.kpi = { review_waiting: 7, running: 0, cap: 4, at: '2027-01-04T01:02:00.000Z', split: { supply: 7, blocked: 0, supplySince: [] } };
+  expect(writeReviewLoopState(w.home, s)).toBe(true);
+  await w.tick();
+  expect(w.state().kpi?.at).toBe('2027-01-04T01:02:00.000Z');
+  expect(w.state().kpi?.split?.supply).toBe(7);
+});
+
 describe('REVIEW-DISPATCH-SINGLE-DOOR', () => {
   const pr = 51420;
   const head = headOf(pr);

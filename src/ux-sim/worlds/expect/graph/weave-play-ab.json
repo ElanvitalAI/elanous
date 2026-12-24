@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "entries": {
-    "graph/WEAVE-PLAY-AB": { "expect": "green", "reason": "Real Play A/B decisions and deterministic receipt", "greenSince": "2026-12-23" }
+    "graph/WEAVE-PLAY-AB": { "expect": "green", "reason": "Real Play A/B decisions and deterministic receipt", "greenSince": "2026-12-23" },
+    "graph/WEAVE-PLAY-AB-CORE-REST-HASH-TIE": { "expect": "green", "reason": "Same graph hash is a set comparison; identical sides must tie", "greenSince": "2026-12-24" }
   }
 }

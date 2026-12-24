@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48279": {
+      "expect": "green",
+      "greenSince": "2026-12-19 CAPACITY-REFUSAL-ESCALATE",
+      "reason": "A malformed land aggregate must not suppress failed supply escalation."
+    }
+  }
+}

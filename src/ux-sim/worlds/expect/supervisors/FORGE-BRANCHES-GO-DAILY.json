@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FORGE-BRANCHES-GO-DAILY": {
+      "expect": "green",
+      "reason": "A branch goes only when every pull request with its exact commit ended five days ago; an open, reopened, moved, checked-out, release or newly worked branch stays, and every branch has one state.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

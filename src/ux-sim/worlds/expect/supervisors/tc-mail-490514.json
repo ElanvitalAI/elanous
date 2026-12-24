@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-490514": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-490514 partial evidence",
+      "reason": "The existing proof test and scene pass and E4 resumes after a head change or scene supply; live board hand-cell registration is not established."
+    }
+  }
+}

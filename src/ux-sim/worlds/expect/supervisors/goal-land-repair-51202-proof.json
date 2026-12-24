@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51202-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The real CLI maturity test passes and landing rejects stale, red, and conflicting heads before accepting a same-head green receipt."
+    }
+  }
+}

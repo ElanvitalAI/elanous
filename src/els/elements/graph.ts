@@ -1,7 +1,8 @@
 // DESKTOP-GRAPH-VIEW (slice 1) — the graph-loop view as a read-only els element (tile · popup · tab). Pure reuse: the server
 // hydrates persisted graph runs through the existing graph-view adapters (no live stream), the client renders the selected
 // loop with `renderGraphView`. Keys only move the cursor (`j`/`k`, arrows) and ask for a re-hydrate (`r`); no write path.
-import { listGraphRuns } from '../../graph-runner/runner.js';
+import { listGraphRunRows, readGraphRun } from '../../graph-runner/runner.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { isAppBuildGraphId, projectAppBuildGraphRun } from '../../graph-view/app-build-adapter.js';
 import { projectGraphLoopViews, type GraphLoopView } from '../../graph-view/model.js';
 import { renderGraphView } from '../../graph-view/render.js';
@@ -66,10 +67,15 @@ function isTemplate(value: unknown): value is GraphTemplateStart {
 
 /** Persisted runs → loop views, running first then newest. Unknown graph kinds are skipped (no adapter = nothing to draw). */
 export function hydrateGraph(props: GraphElementProps, root?: string, nowMs: number = Date.now()): GraphElementProps {
-  const { runs } = listGraphRuns(root);
-  const events = runs.flatMap((state) =>
-    isAppBuildGraphId(state.graphId) ? projectAppBuildGraphRun(state)
-      : isReleaseRunGraphId(state.graphId) ? projectReleaseRunGraph(state) : []);
+  const instance = root ?? effectiveInstanceRoot();
+  const { runs } = listGraphRunRows(instance);
+  const events = runs.flatMap((row) => {
+    if (!isAppBuildGraphId(row.graphId) && !isReleaseRunGraphId(row.graphId)) return [];
+    try {
+      const state = readGraphRun(row.graphId, row.runId, instance);
+      return isAppBuildGraphId(state.graphId) ? projectAppBuildGraphRun(state) : projectReleaseRunGraph(state);
+    } catch { return []; }
+  });
   const loops = [...projectGraphLoopViews(events).values()]
     .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running') || b.startedAt - a.startedAt)
     .slice(0, MAX_LOOPS);

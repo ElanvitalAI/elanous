@@ -52,6 +52,7 @@ import {
 import { knownLongShellRunner, type CapsulePolicy, type CapsuleStatus } from '../../turn-capsule/contract.js';
 import { runShellCapsule, shellCapsulePolicy, type ShellCapsuleDeps } from '../../turn-capsule/shell-capsule.js';
 import { terminateTree } from '../../shell-primitive/terminate-tree.js';
+import { needsShellMessage, runnerShell, treeOptions, type ProcessTreeDeps } from '../../platform/process-tree.js';
 import { gateShellCommand } from '../../shell-primitive/runtime.js';
 import { withGitLimiterForShellLine } from '../../harness/git-limiter.js';
 import {
@@ -67,6 +68,8 @@ export interface BashToolOpts {
   /** CWD for spawned subprocesses. Almost always the skill directory —
    *  that's where scripts/ lives in a typical claude-code skill. */
   cwd: string;
+  /** Platform, shell lookup and spawn; a test gives its own. */
+  processDeps?: ProcessTreeDeps;
   /** Interpreter to exec. Default 'bash'. 'zsh' / 'sh' fallbacks when
    *  the author expects that shell. Rejected values fall back to 'bash'. */
   shell?: string;
@@ -128,6 +131,14 @@ const DEFAULTS = {
  *  safety — otherwise a typo in frontmatter could spawn an unintended
  *  binary. */
 const ALLOWED_SHELLS = new Set(['bash', 'zsh', 'sh']);
+
+/** What to spawn for a `bash -c` line. On Windows a bare `bash` is the WSL entry in System32: without WSL no command ever ran
+ *  (12-24, a PC with no Git for Windows). So take Git Bash or the shell that comes with the app, or null when there is neither. */
+function hostShellArgv(argv: string[], deps: ProcessTreeDeps = {}): string[] | null {
+  if ((deps.platform ?? process.platform) !== 'win32' || !ALLOWED_SHELLS.has(argv[0]!)) return argv;
+  const found = runnerShell('bash', deps);
+  return found.found ? [found.path, ...found.args, ...argv.slice(2)] : null;
+}
 
 /** Public shape of what dispatchBash returns — also used by tests. */
 export interface BashResult {
@@ -307,6 +318,9 @@ export async function dispatchBash(
     // Any other error: leave sandboxedArgv unchanged; direct spawn below.
   }
 
+  const spawnArgv = hostShellArgv(sandboxedArgv, opts.processDeps);
+  if (!spawnArgv) return { ...rejectedResult(needsShellMessage()), exitCode: 127 };
+
   const started = Date.now();
 
   // ── M3 tool.progress envelope emit (#XX · PLAN-ios-rich-dev-feedback-hydrate) ──
@@ -388,14 +402,14 @@ export async function dispatchBash(
     };
 
     void notifyHarnessCommandStart(command, opts.cwd, 'bash');
-    const child = spawn(sandboxedArgv[0]!, sandboxedArgv.slice(1), {
+    const child = (opts.processDeps?.spawn ?? spawn)(spawnArgv[0]!, spawnArgv.slice(1), {
       cwd: opts.cwd,
       // `detached` makes the child a process-GROUP leader so a timeout /
       // `/cancel` abort can kill the WHOLE tree (the shell AND any
       // grandchildren it spawned — e.g. `sleep`, a python loop). Without it,
       // SIGTERM hits only the shell and an orphaned grandchild keeps the
-      // stdout pipe open, so the tool hangs until it finishes on its own.
-      detached: true,
+      // stdout pipe open, so the tool hangs until it finishes on its own. (Windows: no groups, no console window.)
+      ...treeOptions(opts.processDeps),
       env: {
         ...process.env,
         // Same env flag Claude Code sets for its children — some skills check

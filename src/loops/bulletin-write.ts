@@ -67,7 +67,7 @@ const JUDGE_ORDER = '- 다음 지시:';
 const MEASURE_TIMEOUT_MS = 60_000;
 const MEASURE_MAX_LINES = 6;
 
-const fail = (what: string): string => `(측정 실패 · ${what})`;
+const fail = (what: string): string => `(못 잼 · ${what})`;
 const safeWindow = (w: string): string => w.replace(/[^\w.-]/g, '_');
 
 /** The judgement-turn prompt: two lines only, under the facts this window wrote. */
@@ -112,7 +112,12 @@ async function defaultFacts(stateRoot: string): Promise<BulletinFacts> {
     phase,
     landedTotal: await settle(() => p.landedCount()),
     idleSeats: await settle(async () => (await p.idleSeats()).map((s) => s.seat.toUpperCase()).sort()),
-    handsUp: await settle(() => p.handsUpCount()),
+    handsUp: await settle(async () => {
+      const { defaultMsgStorePath, readUnreadCount } = await import('../msg/msg-store.js');
+      const count = readUnreadCount('OP', defaultMsgStorePath(stateRoot));
+      if (count === null) throw new Error('mail ledger missing');
+      return count;
+    }),
   };
 }
 
@@ -188,7 +193,9 @@ export async function bulletinWrite(ctx: BulletinNodeContext, deps: BulletinDeps
     catch { facts = { phase: null, landedTotal: null, idleSeats: null, handsUp: null }; }
     // OP-OBSERVE-LANDED (11-27 22:39): main never has 0 commits — a total ≤ 0 is a broken read, shown as unmeasured. A
     // baseline that is not a real total (the old bug stored 0) or exceeds today's total is no baseline, not «+0».
-    if (facts.landedTotal !== null && !(facts.landedTotal > 0)) facts = { ...facts, landedTotal: null };
+    if (facts.landedTotal !== null && (!Number.isSafeInteger(facts.landedTotal) || facts.landedTotal <= 0)) facts = { ...facts, landedTotal: null };
+    if (facts.handsUp !== null && (!Number.isSafeInteger(facts.handsUp) || facts.handsUp < 0)) facts = { ...facts, handsUp: null };
+    if (facts.phase !== null && !facts.phase.trim()) facts = { ...facts, phase: null };
     const prev = readState(statePath);
     const base = typeof prev.landedTotal === 'number' && prev.landedTotal > 0 && facts.landedTotal !== null && prev.landedTotal <= facts.landedTotal
       ? prev.landedTotal : null;

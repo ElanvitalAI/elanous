@@ -2,6 +2,7 @@ import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, 
 import type { TrainWorkerPolicy } from './train-worker-policy.js';
 import { parseMachinePoolDeclarations, type MachinePoolDeclaration } from './machine-pool-inventory.js';
 import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { refuseProductionLedgerWriteInTest } from '../harness/ledger-write-guard.js';
 import { acquireLockSync } from '../storage/file-lock.js';
@@ -9,6 +10,7 @@ import { evaluateHostLeasePolicy, HOST_LEASE_ALTERNATIVE_HOSTS } from '../kit/gu
 import { debug } from '../debug/log.js';
 import { isRecord } from '../primitives/guards.js';
 import { validWorldLedgerEvent, WORLD_LEDGER_EVENT_TYPES, type WorldLedgerEvent } from './world-ledger-events.js';
+export type { WorldLedgerEvent };
 import { LLM_POLICY_EVENT_TYPES, OVERRIDE_RANK, validLlmPolicyEvent, type LlmPolicyLedgerEvent } from './llm-policy-events.js';
 import { ALLOC_LEDGER_EVENT_TYPES, validAllocLedgerEvent, type AllocLedgerEvent } from '../allocation/alloc-events.js';
 import { HAND_LEDGER_EVENT_TYPES, validHandLedgerEvent, type HandLedgerEvent } from '../kit/hand-ledger/events.js';
@@ -355,7 +357,15 @@ export function recordResDecision(row: ResDecisionRow, now = new Date(), path = 
 export function recordHostReadinessHeartbeat(heartbeat: HostReadinessHeartbeat, path = resourceLedgerPath()): void {
   const event: ResourceLedgerEvent = { event: 'host-readiness-heartbeat', at: heartbeat.at, heartbeat };
   parseResourceLedgerEvents(`${JSON.stringify(event)}\n`);
-  withLedgerLock(path, () => appendEvent(event, path));
+  withLedgerDecision(path, () => {
+    const previous = decisionLedger(path).reduce<HostReadinessHeartbeat | undefined>((latest, row) => {
+      if (row.event !== 'host-readiness-heartbeat' || row.heartbeat.host !== heartbeat.host) return latest;
+      return !latest || Date.parse(row.heartbeat.at) >= Date.parse(latest.at) ? row.heartbeat : latest;
+    }, undefined);
+    // Late delivery cannot supersede a newer observation. Equal-time conflicting checks remain visible.
+    if (previous && (Date.parse(heartbeat.at) < Date.parse(previous.at) || isDeepStrictEqual(previous, heartbeat))) return;
+    appendEvent(event, path);
+  });
 }
 
 /** GUARDIAN-BRAIN-ROUTER — persist one brain supply fact (kit/brain-door receptor ⊕ probe). Validated like every line. */
@@ -1239,12 +1249,68 @@ export function recordAllocEvents(path: string, events: readonly AllocLedgerEven
   withLedgerLock(path, () => appendFileSync(path, text, { encoding: 'utf8', flag: 'a' }));
 }
 
-/** ALLOCATION-BUDGET — read the ledger, build alloc rows from it, validate and append them, all under one ledger lock
- *  (a grant decides against the rows it saw; two callers never decide on the same snapshot). Returns what was appended. */
-export function recordAllocEventsWith(path: string, build: (events: readonly ResourceLedgerEvent[]) => readonly AllocLedgerEvent[]): AllocLedgerEvent[] {
+/* Read the large prefix without holding the writer lock. Under lock, verify the file is still the same prefix and
+ * read ONLY its appended suffix. If compaction replaced or rewrote it, release the lock and rebuild outside it.
+ * The signature covers the head and the end of the observed prefix; the inode/size check catches rotation/truncation.
+ * All ledger writers share the same lock, so the suffix is stable until the callback finishes. */
+function withLedgerTail<T>(path: string, prepare: (prefix: ResourceLedgerEvent[]) => T,
+  decide: (prepared: T, tail: ResourceLedgerEvent[]) => void): void {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    let prefix: ResourceLedgerEvent[] = [];
+    let size = 0;
+    let dev: number | undefined;
+    let ino: number | undefined;
+    let head: Buffer = Buffer.alloc(0);
+    let end: Buffer = Buffer.alloc(0);
+    try {
+      const fd = openSync(path, 'r');
+      try {
+        const stat = fstatSync(fd);
+        dev = stat.dev; ino = stat.ino;
+        const bytes = readSlice(fd, 0, stat.size);
+        if (bytes.length !== stat.size) continue;
+        // A partial final row belongs to the suffix (and is never parsed in isolation).
+        const boundary = bytes.lastIndexOf(0x0a) + 1;
+        size = boundary;
+        prefix = boundary ? parseResourceLedgerEvents(bytes.subarray(0, boundary).toString('utf8')) : [];
+        head = bytes.subarray(0, Math.min(size, TAIL_SIG_BYTES));
+        end = bytes.subarray(Math.max(0, size - TAIL_SIG_BYTES), size);
+      } finally { closeSync(fd); }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    const prepared = prepare(prefix);
+    let committed = false;
+    withLedgerLock(path, () => {
+      const fd = openSync(path, 'a+');
+      try {
+        const stat = fstatSync(fd);
+        if ((dev === undefined ? stat.size !== 0 : stat.dev !== dev || stat.ino !== ino || stat.size < size)
+          || !readSlice(fd, 0, head.length).equals(head)
+          || !readSlice(fd, Math.max(0, size - end.length), end.length).equals(end)) return;
+        const suffix = readSlice(fd, size, stat.size - size);
+        if (suffix.length !== stat.size - size) return;
+        let tail: ResourceLedgerEvent[];
+        try { tail = suffix.length ? parseResourceLedgerEvents(suffix.toString('utf8')) : []; }
+        catch (error) {
+          if (suffix.length && suffix[suffix.length - 1] !== 0x0a) throw new Error(`resource ledger: incomplete last line (${suffix.length} bytes)`, { cause: error });
+          throw error;
+        }
+        if (suffix.length && suffix[suffix.length - 1] !== 0x0a) appendFileSync(path, '\n', { encoding: 'utf8', flag: 'a' });
+        decide(prepared, tail);
+        committed = true;
+      } finally { closeSync(fd); }
+    });
+    if (committed) return;
+  }
+  throw new Error('resource ledger changed while planning write; retry');
+}
+
+/** ALLOCATION-BUDGET — prepare outside the lock, then decide against the appended suffix under it. */
+export function recordAllocEventsWith(path: string, build: (events: ResourceLedgerEvent[]) => readonly AllocLedgerEvent[]): AllocLedgerEvent[] {
   let appended: AllocLedgerEvent[] = [];
-  withLedgerDecision(path, () => {
-    const lines = build(decisionLedger(path));
+  withLedgerTail(path, events => events, (prefix, tail) => {
+    const lines = build(prefix.concat(tail));
     if (lines.length === 0) return;
     const text = lines.map(event => JSON.stringify(event)).join('\n') + '\n';
     parseResourceLedgerEvents(text);
@@ -1254,18 +1320,29 @@ export function recordAllocEventsWith(path: string, build: (events: readonly Res
   return appended;
 }
 
-/** HOSTS-FROM-REGISTRY-TAGS — read · plan · append world events under ONE ledger lock (a registry write planned from a stale
- *  read would drop a concurrent tag change). `build` sees the ledger as it is inside the lock. */
-export function recordWorldEventsWith(path: string, build: (events: readonly ResourceLedgerEvent[]) => readonly WorldLedgerEvent[]): WorldLedgerEvent[] {
+/** HOSTS-FROM-REGISTRY-TAGS — prepare the prefix outside the lock; the planner sees all concurrent tail events inside it. */
+export function recordWorldEventsWith(path: string,
+  build: (events: ResourceLedgerEvent[], tail: ResourceLedgerEvent[]) => readonly WorldLedgerEvent[]): WorldLedgerEvent[];
+export function recordWorldEventsWith<T>(path: string,
+  prepare: (events: ResourceLedgerEvent[]) => T,
+  build: (prepared: T, tail: ResourceLedgerEvent[]) => readonly WorldLedgerEvent[]): WorldLedgerEvent[];
+export function recordWorldEventsWith<T = ResourceLedgerEvent[]>(path: string,
+  buildOrPrepare: ((events: ResourceLedgerEvent[], tail: ResourceLedgerEvent[]) => readonly WorldLedgerEvent[]) | ((events: ResourceLedgerEvent[]) => T),
+  maybeBuild?: (prepared: T, tail: ResourceLedgerEvent[]) => readonly WorldLedgerEvent[]): WorldLedgerEvent[] {
   let appended: WorldLedgerEvent[] = [];
-  withLedgerDecision(path, () => {
-    const lines = build(decisionLedger(path));
+  const append = (lines: readonly WorldLedgerEvent[]): void => {
     if (lines.length === 0) return;
     const text = lines.map(event => JSON.stringify(event)).join('\n') + '\n';
     parseResourceLedgerEvents(text);
     appendFileSync(path, text, { encoding: 'utf8', flag: 'a' });
     appended = [...lines];
-  });
+  };
+  if (maybeBuild) {
+    withLedgerTail(path, buildOrPrepare as (events: ResourceLedgerEvent[]) => T,
+      (prepared, tail) => append(maybeBuild(prepared, tail)));
+  } else {
+    withLedgerDecision(path, () => append((buildOrPrepare as (events: readonly ResourceLedgerEvent[]) => readonly WorldLedgerEvent[])(decisionLedger(path))));
+  }
   return appended;
 }
 

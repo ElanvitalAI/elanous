@@ -1,5 +1,5 @@
 // CLI-READS-ITS-OWN-VERSION: after an install, a child of a graph run of the old version runs the new `eln` and must read the new version's files.
-// The real entry (bin/elanous.mjs) runs from two installed versions; the old one lacks a policy file that the CLI reads at start.
+// The real entry (bin/elanous.mjs) runs from two installed versions; the old one lacks the registry that ops-value show reads.
 import { afterAll, describe, expect, test } from 'bun:test';
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,7 +9,7 @@ import { simCli } from '../ux-sim/in-process-cli.js';
 const repo = resolve(import.meta.dir, '../..');
 const top = realpathSync(mkdtempSync(join(tmpdir(), 'cli-own-version-')));
 afterAll(() => rmSync(top, { recursive: true, force: true }));
-const ADDED = 'graphs/policies/office-recipe.yaml';
+const ADDED = 'graphs/policies/ops-values.yaml';
 
 function tree(root: string, lacks?: string): string {
   mkdirSync(join(root, 'bin'), { recursive: true });
@@ -25,8 +25,9 @@ const run = async (root: string, stamped: string) => {
     mode: 'spawn', allowPaths: [['ops-value', 'show']], entrypoint: join(root, 'bin/elanous.mjs'), stateRoot: join(top, 'state'),
     cwd: top, env: { HOME: top, ELANOUS_RUNTIME_ROOT: stamped }, timeoutMs: 50_000,
   });
+  if (r.stdout.includes('ops-values.yaml missing') || r.stderr.includes('ops-values.yaml missing')) return 'file missing';
   if (r.exitCode === 0) return r.stdout.includes('rail-on-landing.yaml#spacing_min') ? 'reads' : `no values: ${r.stdout.slice(0, 200)}`;
-  return r.stderr.includes('ENOENT') && r.stderr.includes('office-recipe.yaml') ? 'file missing' : r.stderr.slice(-600);
+  return r.stderr.slice(-600);
 };
 
 describe.skipIf(process.platform === 'win32')('CLI-READS-ITS-OWN-VERSION', () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-494407": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The failed refill reroutes to landing repair, which closes independently superseded PRs down to the configured inventory target."
+    }
+  }
+}

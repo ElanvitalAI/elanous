@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/STAGE-RED-CAUSE-JUDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-24 STAGE-RED-CAUSE-JUDGE",
+      "reason": "Missing evidence commands reach DSP, BRD and the owner once across repeated judge ticks. This is partial evidence, not a throughput or CEO-tick measurement."
+    }
+  }
+}

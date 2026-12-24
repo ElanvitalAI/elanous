@@ -63,7 +63,7 @@ export type BunPtySpawn = (argv: string[], options: {
   env?: Record<string, string>;
 }) => {
   pid: number;
-  terminal: { readonly closed: boolean; write(bytes: Uint8Array): number; resize(cols: number, rows: number): void };
+  terminal: { readonly closed: boolean; write(bytes: Uint8Array): number; resize(cols: number, rows: number): void; close?(): void };
   kill(signal?: string): void;
   exited: Promise<number>;
   exitCode?: number | null;
@@ -186,6 +186,15 @@ export function makeSyncPtyWrite(
   };
 }
 
+/** End the child. Windows has no hang-up signal: `kill('SIGHUP')` does nothing there, so a closed terminal kept its shell and the
+ *  command in it running with no way back to it (seen on Windows, 2026-12-24). There the shell is ended and its console closed,
+ *  which also ends what runs in that console, as a hang-up does elsewhere. */
+export function endPtyChild(proc: Pick<ReturnType<BunPtySpawn>, 'kill' | 'terminal'>, signal: string | undefined, platform: NodeJS.Platform = process.platform): void {
+  const ends = signal === undefined || signal === 'SIGHUP' || signal === 'SIGTERM' || signal === 'SIGKILL';
+  try { proc.kill(platform === 'win32' && ends ? 'SIGKILL' : signal); } catch { /* already dead */ }
+  if (platform === 'win32' && ends) { try { proc.terminal.close?.(); } catch { /* already closed */ } }
+}
+
 /** Spawn a process under Bun's native PTY, returning a node-pty-shaped
  *  `MinimalPty`. Callers must gate on `bunNativePtyAvailable()` first. */
 export function bunSpawnPty(file: string, args: string[], opts: BunSpawnPtyOpts = {}): MinimalPty {
@@ -265,13 +274,7 @@ export function bunSpawnPty(file: string, args: string[], opts: BunSpawnPtyOpts 
     },
     write: makeSyncPtyWrite(proc),
     async writeAll(data: string): Promise<void> { await writeTerminalFully(proc.terminal, data); },
-    kill(signal?: string): void {
-      try {
-        proc.kill(signal as never);
-      } catch {
-        /* already dead */
-      }
-    },
+    kill(signal?: string): void { endPtyChild(proc, signal); },
     resize(cols: number, rows: number): void {
       try {
         proc.terminal.resize(cols, rows);

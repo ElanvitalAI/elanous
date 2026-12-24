@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Mic } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { useDaemon } from '@/components/providers/DaemonProvider';
+import { useOptionalDaemon } from '@/components/providers/DaemonProvider';
 import { useWords } from '@/lib/screen-words';
 import { surfaceForwards } from '@/lib/daemon-config';
 import { resolveSpeechRecognition, startVoiceRecognition } from '@/lib/voice-intake';
@@ -19,8 +19,8 @@ interface Recording {
   cancel?: () => void;
 }
 
-export function KoreanDictation({ disabled, onTranscript }: KoreanDictationProps) {
-  const { client, config } = useDaemon();
+export function KoreanDictation({ disabled, onTranscript, onStart, label: customLabel, language = KOREAN }: KoreanDictationProps) {
+  const daemon = useOptionalDaemon();
   const t = useWords();
   const [active, setActive] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -44,14 +44,15 @@ export function KoreanDictation({ disabled, onTranscript }: KoreanDictationProps
   }
 
   function startLocal() {
+    onStart?.();
     const current: Recording = {};
     recording.current = current;
     setActive(true);
     setError('');
     setOfferAlternatives(false);
-    const unavailable = 'On-device Korean recognition is unavailable.';
+    const unavailable = 'On-device speech recognition is unavailable.';
     const session = startVoiceRecognition({
-      lang: KOREAN,
+      lang: language,
       localDictation: true,
       onEnd: (text) => finish(current, text),
       onError: ({ code }) => {
@@ -74,16 +75,19 @@ export function KoreanDictation({ disabled, onTranscript }: KoreanDictationProps
     if (!recognizer?.install) return;
     setBusy(true);
     try {
-      const installed = await recognizer.install({ langs: [KOREAN], processLocally: true });
-      setError(installed ? 'Korean is ready. Start dictation again.' : 'Could not install on-device Korean.');
+      const installed = await recognizer.install({ langs: [language], processLocally: true });
+      setError(installed ? 'Speech recognition is ready. Start dictation again.' : 'Could not install on-device speech recognition.');
     } catch {
-      setError('Could not install on-device Korean.');
+      setError('Could not install on-device speech recognition.');
     } finally {
       setBusy(false);
     }
   }
 
   async function startCloud() {
+    if (!daemon) return;
+    const client = daemon.client;
+    onStart?.();
     const request = new AbortController();
     const current: Recording = { cancel: () => request.abort() };
     recording.current = current;
@@ -118,7 +122,7 @@ export function KoreanDictation({ disabled, onTranscript }: KoreanDictationProps
             }
             const body = new FormData();
             body.set('audio', new Blob(chunks), 'dictation.pcm');
-            body.set('lang', 'ko');
+            body.set('lang', language.split('-')[0] || 'ko');
             const result = await client.fetchJson<{ transcript: string }>(TRANSCRIBE_PATH, {
               method: 'POST', body, signal: request.signal,
             });
@@ -134,7 +138,7 @@ export function KoreanDictation({ disabled, onTranscript }: KoreanDictationProps
     }
   }
 
-  const label = t(active ? 'Stop dictation' : 'Dictate in Korean');
+  const label = active ? t('Stop dictation') : (customLabel ?? t('Dictate in Korean'));
   return (
     <div className="flex flex-wrap items-center gap-1">
       <Button type="button" size="icon" variant="ghost" aria-label={label} title={label}
@@ -147,10 +151,10 @@ export function KoreanDictation({ disabled, onTranscript }: KoreanDictationProps
         <>
           {resolveSpeechRecognition()?.install && (
             <Button type="button" size="sm" variant="outline" disabled={busy || disabled} onClick={() => void installKorean()}>
-              Install Korean
+              Install speech recognition
             </Button>
           )}
-          {config.baseUrl && surfaceForwards(TRANSCRIBE_PATH) && (
+          {daemon?.config.baseUrl && surfaceForwards(TRANSCRIBE_PATH) && (
             <Button type="button" size="sm" variant="outline" disabled={busy || disabled} onClick={() => void startCloud()}
               title="Sends microphone audio to the daemon’s configured transcription provider">
               Use cloud dictation

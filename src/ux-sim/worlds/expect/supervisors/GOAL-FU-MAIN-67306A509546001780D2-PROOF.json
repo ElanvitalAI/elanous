@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-67306A509546001780D2-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 FU-MAIN-67306A509546001780D2",
+      "reason": "The named test runs and a green receipt closes without a PR; a separate simulated failed capsule is retried and its open PR harvested."
+    }
+  }
+}

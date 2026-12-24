@@ -157,3 +157,23 @@ test('(6) the message reports the real run mode: a key unread at start is named 
   expect(out.message).toContain('- 모의 응답으로 도는 능력: translation');
   expect(out.message).toContain('http://127.0.0.1:31520/ (이 기기 전용 · tailnet 공유 안 됨(tailscale-down))');
 });
+
+// MADE-SAYS-WHAT-IS-THERE — 12-24 Windows: «홈페이지 만들어 줘» ran app_build, the chat said «만들었습니다», and the page was a title and a text box.
+test('a request with no ready capability leaves a frame, and says so: not complete, what was found, what to do', async () => {
+  const run = async (open: (url: string) => Promise<string>) => runLocalAppBuild({ ask: '홈페이지 만들어 줘', cwd: cwd() }, { probe: providerProbe, open,
+    start: async () => ({ started: true, port: 31513, localUrl: 'http://127.0.0.1:31513/', stop: 'kill 3' }) });
+  let served = '';
+  const bare = await runLocalAppBuild({ ask: '홈페이지 만들어 줘', cwd: cwd() }, { probe: providerProbe, start: async (workspace) => {
+    served = readFileSync(join(workspace, 'frontend', 'index.html'), 'utf8'); return { started: true, port: 31513, localUrl: 'http://127.0.0.1:31513/', stop: 'kill 3' };
+  }, open: async () => served });
+  expect(bare).toMatchObject({ buildComplete: false, page: { state: 'frame', blocks: 1 } });
+  expect(bare.message.split('\n')[0]).toStartWith('아직 만들지 않았습니다. 빈 틀만 있습니다');
+  expect(bare.message).toContain('틀만 만들었습니다. 내용을 채울까요?');
+  expect(bare.message).not.toContain('로컬로 만들었습니다');
+  // The page that answers is what counts. One that cannot be opened (its health was checked at start) is read from its file.
+  expect(await run(async () => { throw new Error('refused'); })).toMatchObject({ buildComplete: false, page: { state: 'frame' } });
+  // An app with a capability whose page answers nothing is not complete either.
+  expect(await runLocalAppBuild({ ask: '번역 앱 만들어', cwd: cwd() }, { probe: providerProbe, open: async () => '',
+    start: async () => ({ started: true, port: 31513, localUrl: 'http://127.0.0.1:31513/', stop: 'kill 3' }) })).toMatchObject({ buildComplete: false, page: { state: 'empty' } });
+  expect(await run(async () => `<body><h1>빵집</h1>${'<p>매일 아침 굽는 빵을 소개합니다. 매일 아침 굽는 빵을 소개합니다.</p>'.repeat(4)}</body>`)).toMatchObject({ buildComplete: true, page: { state: 'filled' } });
+});

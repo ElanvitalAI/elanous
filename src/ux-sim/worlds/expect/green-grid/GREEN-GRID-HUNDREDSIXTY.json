@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "green-grid/GREEN-GRID-HUNDREDSIXTY": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Captains with 160 cells together keep the five promises through their troubles."
+    }
+  }
+}

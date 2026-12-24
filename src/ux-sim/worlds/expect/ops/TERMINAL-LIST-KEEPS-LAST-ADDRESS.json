@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TERMINAL-LIST-KEEPS-LAST-ADDRESS": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TERMINAL-LIST-KEEPS-LAST-ADDRESS",
+      "reason": "The list finds the last address of each host while the heap kept stays a small share of the ledger."
+    }
+  }
+}

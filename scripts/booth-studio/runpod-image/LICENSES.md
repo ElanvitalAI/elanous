@@ -9,7 +9,7 @@
 | TripoSR | MIT | /licenses/TripoSR-MIT.txt |
 | BiRefNet | MIT | /licenses/BiRefNet-MIT.txt |
 | v3 torchmcubes compatibility module | Attribution pending | LICENSE-AUDIT.md |
-| DINOv3 code and checkpoint | Meta DINOv3 License | /licenses/DINOv3-License.md |
+| DINOv3 checkpoint | Meta DINOv3 License | Downloaded at runtime by the user; contract accompanies the user's snapshot |
 | FlashAttention and remaining wheels | Per distribution | /licenses/FlashAttention-BSD.txt and installed distribution metadata |
 | NVIDIA CUDA runtime and GPU wheel libraries | Per NVIDIA agreement | /licenses/NOTICE and installed upstream notices |
 | Ubuntu packages | Per package | /usr/share/doc/<package>/copyright |

@@ -34,6 +34,8 @@ export interface HostFact {
   readonly priority: number;
   readonly ncpu: number | null;
   readonly diskFreeMb?: number | null;
+  /** DISK-HOLD-STILL-INSTALLS: reserved for nothing but a low disk (homeostasis or the hand tree pass). New work stays away; an install may still fit. */
+  readonly heldForDisk?: true;
   /** HOST-ROOM-HEALS: HEAL sends these kinds of new work elsewhere until `until` (src/guardian/host-room.ts). */
   readonly roomHold?: { readonly stage: string; readonly stops: readonly string[]; readonly until: string; readonly why: string };
   /** The guardian's last 1-min load for the host (world registry meta.load1) and when it measured it (meta.factsAt) · absent = unmeasured. */

@@ -12,6 +12,8 @@ import type { BatchRow, GoalRow } from './graph-nodes.js';
 export interface FleetFailure {
   readonly goal: string; readonly version: string; readonly batch: string; readonly host: string; readonly at: number;
   readonly cause: string; readonly way: Way | null; readonly action: string; readonly reason: string;
+  /** Only an unanswered autopsy question can receive an explicit unknown answer. */ readonly unknown?: true;
+  /** The body answered and HQ cannot take the answer: no ended row, so nothing else here would ever name it. */ readonly notTaken?: true;
   /** how often this goal ended with this cause in the window, the conductor's own tries included */ readonly times: number;
   /** what RUN-DOCTOR did for this goal before */ readonly before: readonly { readonly cause: string; readonly way: string }[];
 }
@@ -47,8 +49,24 @@ export function fleetFailures(goals: Readonly<Record<string, GoalRow>>, batches:
     const row = b?.outcomes?.filter(r => r.goal === g.id && !FINE.includes(r.class)).at(-1);
     const cause = row?.cause ?? UNNAMED;
     open.push({ goal: g.id, version: g.version, batch: g.batch ?? '', host: b?.host ?? g.host ?? '',
-      at: Date.parse(g.wait.since), cause, way: cause === UNNAMED ? null : ways.get(cause) ?? null,
+      at: Date.parse(g.wait.since), cause, way: cause === UNNAMED ? null : ways.get(cause) ?? null, ...(cause === UNNAMED ? { unknown: true as const } : {}),
       action: row?.action ?? '', reason: row?.reason ?? g.summary ?? '', times: 1, before: g.doctored ?? [] });
+  }
+  // A goal that started too often waits for its cause (start-limit.ts). An unnamed one cannot be answered: it counts as repeated, so its repair opens.
+  for (const g of Object.values(goals)) {
+    if (g.status !== 'verified' || g.wait?.code !== 'again-cause' || o.waiting?.has(g.id)) continue;
+    const mine = rows.filter(r => r.row.goal === g.id && !FINE.includes(r.row.class)), x = mine.at(-1);
+    if (!x) continue;
+    const cause = x.row.cause ?? UNNAMED, times = mine.filter(r => (r.row.cause ?? UNNAMED) === cause).length;
+    open.push({ goal: g.id, version: g.version, batch: g.batch ?? '', host: x.b.host, at: x.at, cause, way: ways.get(cause) ?? null, action: x.row.action ?? '', reason: x.row.reason,
+      times: cause === UNNAMED ? Math.max(times, 2) : times, before: g.doctored ?? [] });
+  }
+  // A body that runs has no such mark, however long and quiet it is: only its own answer sets it.
+  for (const b of Object.values(batches)) {
+    const at = b.state === 'placed' && b.splitPending ? Date.parse(b.splitPendingAt ?? '') : NaN;
+    if (!(o.now - at >= o.waitMs)) continue;
+    for (const g of b.goals.map(id => goals[id])) if (g?.status === 'placed' && g.batch === b.id) open.push({ goal: g.id, version: g.version, batch: b.id, host: b.host, at,
+      cause: 'answer-not-taken', way: null, notTaken: true, action: 'HQ takes the answer or ends the goal with its reason', reason: g.summary ?? '', times: 1, before: g.doctored ?? [] });
   }
   return { open, settled: settled.length, recovered: settled.filter(id => back.has(id)).length };
 }

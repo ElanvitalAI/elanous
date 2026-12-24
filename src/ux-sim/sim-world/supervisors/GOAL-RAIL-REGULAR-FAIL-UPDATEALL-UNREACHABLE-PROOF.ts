@@ -1,3 +1,7 @@
+import { loadIncidentPolicy, raise, resolve as resolveIncident } from '../../../kit/incident/index.js';
+import { retiredSeats as federationRetiredSeats } from '../../../nexus/world/guide/adapters/federation.js';
+import { OP_ORGAN } from '../../../seat/director-seat.js';
+import { simWorldFailure } from '../types.js';
 // 칸: RAIL-REGULAR-FAIL-UPDATEALL-UNREACHABLE · SCENE-AUTHOR-8B6A0752EFC4E792C191F3F4
 // Synthetic rail.now enters the live trigger; its simulated install supplies a real update-all report receipt.
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -66,6 +70,7 @@ async function runCase(ctx: SimWorldScenarioContext, state: 'down' | 'retired-ho
   } finally { db.close(); }
 }
 export const simWorldScenarios: readonly SimWorldScenario[] = [{ id, title: 'Unreachable update-all failures do not trip the regular rail', async run(ctx) {
+  let firstFailure: { ok: false; reason: string; diff: string } | undefined;
   for (const state of ['down', 'retired-host', 'retired-seat', 'ready'] as const) {
     const actual = await runCase(ctx, state);
     ctx.recorder.event('update-all-regular-rail', { state, ...actual });
@@ -78,8 +83,59 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id, title: 'Unr
       || (!live && !result.stdout.includes('skipped-unreachable'))
       || actual.fires.length !== 1 || actual.fires[0]?.stage !== 'live'
       || actual.fires[0]?.status !== (live ? 'retry-wait' : 'done')) {
-      return { ok: false, reason: `unexpected regular rail result for ${state}`, diff: JSON.stringify(actual) };
+      firstFailure ??= { ok: false, reason: `unexpected regular rail result for ${state}`, diff: JSON.stringify(actual) };
     }
   }
-  return { ok: true };
+  const additional = await additionalScenario[0]!.run(ctx);
+  return firstFailure ?? additional;
 } }];
+
+const additionalScenario: readonly SimWorldScenario[] = [{
+  id, title: 'Installed waves skip unreachable tabs but fail live migrations',
+  async run(ctx) {
+    let failure: string | undefined;
+    for (const state of ['down', 'retired', 'ready'] as const) {
+      const root = join(ctx.universeRoot, state); mkdirSync(root, { recursive: true });
+      const now = new Date('2026-12-19T00:00:00Z');
+      const wave = newWave(now, 'cli');
+      wave.lock = { runId: state, at: now.toISOString() };
+      wave.actor = OP_ORGAN; wave.railRequestId = state;
+      wave.desired = wave.installed = 'a'.repeat(40); wave.install = 'updated';
+      const rows: UpdateResultRow[] = [
+        { tab: 'remote:*', seat: '', result: 'failed', detail: 'remote migration failed' },
+        { tab: 'remote:w/t/hand', seat: 'HAND-1', result: 'failed', detail: 'migration refused' },
+      ];
+      wave.remote.remote = { attempts: 1, result: 'failed', rows };
+      wave.rows = [
+        { tab: 'local:w/t/panel', seat: OP_ORGAN, result: 'waiting', detail: 'acting-unhealthy' },
+        { tab: 'local:w/t/live', seat: 'HAND-2', result: 'updated', detail: 'verified' }, ...rows,
+      ];
+      fileWaveIo(root).write(wave);
+      const closed: number[] = [];
+      const io = { stateRoot: root, policy: loadIncidentPolicy().policy!, notify: () => {} };
+      await runUpdateAllStep('report', {
+        input: { launch: 'cli' }, wave: fileWaveIo(root), now: () => now, runId: state,
+        liveActor: () => null, deps: () => { throw new Error('unexpected migration'); },
+        rail: { open: () => { throw new Error('already open'); }, close: (_, __, result) => { closed.push(result.rc); } },
+        incidents: { raise: (i, at) => raise(io, i, at), resolve: (key, m, at) => resolveIncident(io, key, m, at) },
+        retiredSeats: () => federationRetiredSeats(`org:\n  seats:\n    ${OP_ORGAN}: null\n`),
+        registry: () => resolveFacts({ actors: null, ledger: null, policy: { hosts: {
+          remote: state === 'retired' ? { state } : { registryHealth: state },
+        } } }),
+      });
+      const saved = fileWaveIo(root).read()!;
+      const cli = renderUpdateAllWave(saved, { outcome: 'ok' }, root);
+      const observed = { rc: cli.rc, closed, rows: saved.rows.map(row => row.result) };
+      ctx.recorder.event('update-all.report', { state, ...observed });
+      const expected = state === 'ready'
+        ? { rc: 1, closed: [1], rows: ['skipped-unreachable', 'updated', 'failed', 'failed'] }
+        : { rc: 0, closed: [0], rows: ['skipped-unreachable', 'updated', 'skipped-unreachable', 'skipped-unreachable'] };
+      if (JSON.stringify(observed) !== JSON.stringify(expected)) {
+        const diff = `${state}: expected ${JSON.stringify(expected)} observed ${JSON.stringify(observed)}`;
+        if (state !== 'down') return simWorldFailure(diff, `${state} behavior regressed`);
+        failure = diff;
+      }
+    }
+    return failure ? simWorldFailure(failure, 'down host failed migrations are not skipped') : { ok: true };
+  },
+}];

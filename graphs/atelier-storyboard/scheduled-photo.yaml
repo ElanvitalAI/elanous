@@ -1,0 +1,10 @@
+graph_id: atelier-storyboard-scheduled-photo
+version: 1
+entry_node: storyboard
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: storyboard, kind: capability, recipe: none, requires: 'atelier.storyboard-scheduled-photo@1', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: storyboard, on: outcome, map: { done: done, failed: failed } }

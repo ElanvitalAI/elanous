@@ -1,8 +1,7 @@
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { parse } from 'yaml';
 import { isRecord } from '../../primitives/guards.js';
 import { principlesLiveMarkers, principlesSyntheticMarkers } from '../principles-lint/index.js';
+import { readPolicy } from '../pr-facts/rule-reads.js';
 
 export interface SimEvidencePolicy {
   readonly roots: readonly string[];
@@ -52,7 +51,7 @@ const strings = (v: unknown, d: readonly string[]): readonly string[] => (Array.
 
 export function loadSimEvidencePolicy(path: string = policyFile): SimEvidencePolicy {
   try {
-    const y: unknown = parse(readFileSync(path, 'utf8'));
+    const y: unknown = readPolicy('judging.yaml', path);
     const s = isRecord(y) && isRecord(y.sim_evidence) ? y.sim_evidence : null;
     if (!s) return DEFAULT_SIM_POLICY;
     const req = isRecord(s.request) ? s.request : {};

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WORLD-DOOR-DELETES-ONLY-THE-LISTED": {
+      "expect": "green",
+      "reason": "Guardian reclaim requires an earlier list without weakening retention checks.",
+      "greenSince": "2026-12-24 WORLD-DOOR-DELETES-ONLY-THE-LISTED"
+    }
+  }
+}

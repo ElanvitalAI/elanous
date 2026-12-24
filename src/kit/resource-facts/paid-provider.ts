@@ -5,6 +5,9 @@
 //    on a subscription stops instead of spending. A paid model somebody picked is not a fallback and never asks.
 import { loadLlmAccountPack, podChild } from './llm-accounts.js';
 import { loadLlmCatalog } from './llm-catalog.js';
+import { PAID_FALLBACK_ENV } from './paid-fallback-env.js';
+
+export { PAID_FALLBACK_ENV };
 
 /** No subscription route in the catalog = each use costs credits. A provider the catalog does not know counts as paid; `local` runs here. */
 export function paysCredits(provider: string): boolean {
@@ -12,9 +15,8 @@ export function paysCredits(provider: string): boolean {
   return !loadLlmCatalog().models.some(m => m.routes.some(r => r.provider === provider && r.billing === 'subscription'));
 }
 
-/** A launcher's word for one body: `0` = it was given a subscription, so it never starts spending, whatever the switch says. It can only
- *  close the door; a body given a paid model is not marked and pays as chosen. */
-export const PAID_FALLBACK_ENV = 'ELANOUS_PAID_FALLBACK';
+/** The words in front of a remote command that starts a body on `payer`: nothing for a brain that costs credits, since that one was chosen. */
+export const neverPaysWord = (payer: string | null | undefined): string => payer && paysCredits(payer) ? '' : `${PAID_FALLBACK_ENV}=0 `;
 
 /** May a run move to a paid brain by itself? On a host only an explicit `fallback_credits: false`, or a launcher's `0`, says no. A Pod child
  *  follows its host's answer in the Job's environment (podJobManifest), whatever config or pack the image has. No answer there is a

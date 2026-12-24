@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/COREFIX-51188": {
+      "expect": "green",
+      "reason": "Remote CODE failure preserves missing prerequisites and a simultaneous body mismatch.",
+      "greenSince": "SC-2014"
+    }
+  }
+}

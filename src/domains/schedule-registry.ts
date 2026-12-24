@@ -438,6 +438,7 @@ export function readOperationalCrontab(): string {
 export function readCrontab(): string {
   const isolated = isolatedCrontabPath();
   if (isolated) return readIsolatedCrontab(isolated);
+  if (process.platform === 'win32') return ''; // Windows has no crontab: nothing is listed there, and writing one still fails.
   return readOperationalCrontab();
 }
 

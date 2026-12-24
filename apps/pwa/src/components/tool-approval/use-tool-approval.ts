@@ -3,18 +3,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AcpConnection } from '@/lib/daemon-client';
 import { debugLog } from '@/lib/debug';
+import { BROWSER_CHAT_APPROVAL_TIMEOUT_MS } from '@/lib/screen-words';
 
 export type ApprovalChoice = 'allow_once' | 'allow_always' | 'reject_once';
 export interface ToolApprovalRequest {
   sessionId: string;
+  timeoutMs?: number;
   toolCall: { toolCallId: string; title: string; rawInput?: unknown };
   options: { optionId: string; kind: ApprovalChoice | 'reject_always' }[];
 }
 export type ToolApprovalResponse =
   | { outcome: { outcome: 'selected'; optionId: string } }
-  | { outcome: { outcome: 'cancelled' } };
+  | { outcome: { outcome: 'cancelled' }; _meta?: { reason: 'timeout' } };
 
 const cancelled: ToolApprovalResponse = { outcome: { outcome: 'cancelled' } };
+/** Silence is not a no: the daemon tells the assistant which one it was. */
+const timedOut: ToolApprovalResponse = { ...cancelled, _meta: { reason: 'timeout' } };
 const choices = ['allow_once', 'allow_always', 'reject_once', 'reject_always'];
 // The ACP payload supplies only a display title, not an authenticated tool identity.
 // Never persist or log that title: it may contain the command or file arguments.
@@ -40,9 +44,13 @@ function parseRequest(value: unknown): ToolApprovalRequest | null {
     });
     if (new Set(options.map((option) => option.optionId)).size !== options.length ||
         new Set(options.map((option) => option.kind)).size !== options.length) return null;
-    if (['allow_once', 'allow_always', 'reject_once'].some((kind) => !options.some((option) => option.kind === kind))) return null;
+    if (['allow_once', 'reject_once'].some((kind) => !options.some((option) => option.kind === kind))) return null;
     return {
       sessionId: request.sessionId,
+      timeoutMs: (() => {
+        const ms = (request._meta as { elanousApprovalTimeoutMs?: unknown } | undefined)?.elanousApprovalTimeoutMs;
+        return typeof ms === 'number' && Number.isSafeInteger(ms) && ms > 0 && ms <= 2_147_483_647 ? ms : BROWSER_CHAT_APPROVAL_TIMEOUT_MS;
+      })(),
       toolCall: {
         toolCallId: tool.toolCallId as string,
         title: tool.title as string,
@@ -91,9 +99,10 @@ export function useToolApproval({ acp, sessionId }: { acp: AcpConnection | null;
       return new Promise<ToolApprovalResponse>((resolve) => {
         const next: Pending = {
           request, receivedAt: Date.now(), resolve,
+          // A card nobody answers must end: the assistant is waiting for it.
           timer: setTimeout(() => {
-            if (pendingRef.current === next) finish(cancelled, 'cancelled');
-          }, 60_000),
+            if (pendingRef.current === next) finish(timedOut, 'cancelled');
+          }, request.timeoutMs ?? BROWSER_CHAT_APPROVAL_TIMEOUT_MS),
         };
         pendingRef.current = next;
         setPending(next);

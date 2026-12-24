@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { useLayoutEffect, useState } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -9,6 +9,10 @@ import { ChatLayout } from './ChatLayout';
 import { assertTuiSeatAskRestartContract } from '../../../../../test/seat-ask-tui-restart-contract';
 import { ChatPanel } from './ChatPanel';
 import { ChatHistory } from './ChatHistory';
+import { ToolApprovalSheet } from '@/components/tool-approval/ToolApprovalSheet';
+import { GoalDraftCard } from '@/components/goal/GoalDraftCard';
+import { ChatGoalRun } from '@/components/goal/GoalRunCard';
+import { goalRunOf, goalStartedIn, markGoalStarted, rememberGoalRun } from '@/lib/goal-entry';
 import { DashboardCardGrid } from './DashboardCardGrid';
 import { formatChatCard, CHAT_CARD_CONTRACT, type ChatCard } from '../../../../../src/domains/chat-card';
 import { DeployConfirmCard } from './DeployConfirmCard';
@@ -24,6 +28,7 @@ import { HideInPublicCapture } from '@/lib/public-capture';
 import { SHARE_PREFILL_KEY, writeSharePrefill } from '@/lib/share-prefill';
 import { MAX_CHAT_FILE_BYTES, MAX_CHAT_FILES } from '@/lib/chat-paste-drop';
 import type { AttachmentMeta } from '@/lib/upload-attachment';
+import { answerFailureWords } from '@/lib/answer-failure';
 import { requestChatStop } from '@/lib/browser-activity';
 import { markChatDone, runningChats } from '@/lib/running-chats';
 
@@ -73,7 +78,7 @@ function sharedCardAttachmentFixture(): AttachmentMeta {
   return { id: 'shared-card', filename: source.name, size: source.size, mediaType: source.type, downloadUrl: '/v1/attachments/shared-card' };
 }
 
-async function mount(opts: { acp: boolean; screenHold?: Promise<void>; prefill?: string; width?: number; capture?: boolean; leading?: boolean; deferred?: boolean; mobileSimple?: boolean; actions?: boolean; search?: string; failStorageKey?: string; sessionStore?: Storage; localDraft?: string; cardOutcome?: 'done' | 'failed'; restoreFailure?: boolean; restorePending?: boolean; bare?: boolean; failScreenPrepare?: boolean; screenClosed?: boolean }) {
+async function mount(opts: { acp: boolean; screenHold?: Promise<void>; prefill?: string; width?: number; capture?: boolean; leading?: boolean; deferred?: boolean; mobileSimple?: boolean; actions?: boolean; search?: string; failStorageKey?: string; sessionStore?: Storage; localDraft?: string; cardOutcome?: 'done' | 'failed'; restoreFailure?: boolean; restorePending?: boolean; restoreValue?: Promise<{ messages: Array<{ role: string; content: string }> }>; bare?: boolean; failScreenPrepare?: boolean; screenClosed?: boolean; live?: { stored: Array<{ role: string; content: string }>; running?: unknown }; draft?: (signal: AbortSignal | undefined) => Promise<unknown>; projects?: () => Promise<unknown> }) {
   const sessionStorage = opts.sessionStore ?? storage(opts.failStorageKey);
   const localStorage = storage();
   if (opts.localDraft !== undefined) localStorage.setItem('elanous.pwa.snapshot.chatInput.singleton', JSON.stringify(opts.localDraft));
@@ -99,10 +104,26 @@ async function mount(opts: { acp: boolean; screenHold?: Promise<void>; prefill?:
   const uploads: Array<{ file: Blob; filename: string }> = [];
   let observerHandlers: PromptStreamHandlers | undefined;
   let inbound: ((payload: unknown) => Promise<unknown>) | undefined;
+  const updateHandlers = new Set<(frame: unknown) => void>();
+  const approvals = new Map<(params: unknown) => unknown, number>();
+  const states = new Set<(state: string, error?: Error) => void>();
+  // The daemon sends the running answer before it answers the attach: `ready` comes a little later.
+  const live = { state: 'OPEN', onState: (cb: (state: string) => void) => { states.add(cb); cb(live.state); return () => { states.delete(cb); }; } };
   const acp = {
-    on: () => () => {},
+    ...(opts.live ? live : {}),
+    get state() { return opts.live ? live.state : undefined; },
+    get ready() { return opts.live ? new Promise<string>((r) => { setTimeout(() => {
+      const { running } = opts.live!; delete opts.live!.running;
+      if (running) for (const handler of updateHandlers) handler({ params: { sessionId: 'session-1', update: running } });
+      r('session-1');
+    }, 5); }) : undefined; },
+    on: (kind: string, handler: (frame: unknown) => void) => {
+      if (kind === 'sessionUpdate') updateHandlers.add(handler);
+      return () => { updateHandlers.delete(handler); };
+    },
     onAny: () => () => {},
     onRequest: (method: string, handler: (payload: unknown) => Promise<unknown>) => {
+      if (method === 'session/request_permission') { const at = acpConnects.length; approvals.set(handler, at); return () => { approvals.delete(handler); }; }
       if (method === 'elanous/ask/request') inbound = handler;
       return () => { inbound = undefined; };
     },
@@ -145,11 +166,16 @@ async function mount(opts: { acp: boolean; screenHold?: Promise<void>; prefill?:
     }) } as Response;
   }) as typeof fetch;
   const client = {
-    connectAcp: () => { acpConnects.push('c'); if (!opts.acp) throw new Error('no ACP'); return acp; },
+    connectAcp: () => { acpConnects.push('c'); if (!opts.acp) throw new Error('no ACP'); live.state = 'OPEN'; return opts.live ? Object.create(acp) as typeof acp : acp; },
     voiceWsUrl: () => '',
     voiceCost: async () => ({}),
-    fetchJson: async (path: string) => {
+    fetchJson: async (path: string, init?: RequestInit) => {
       restoreRequests.push(path);
+      if (path.endsWith('/place')) return { ok: true, place: { folder: '/work/booth', results: 2 } };
+      if (opts.live && path.startsWith('/v1/sessions/store/')) return { messages: [...opts.live.stored] };
+      if (opts.restoreValue && path === '/v1/sessions/store/session-1?ifExists=1') return opts.restoreValue;
+      if (opts.projects && path === '/v1/projects') return opts.projects();
+      if (opts.draft && path === '/v1/copilot/draft') return opts.draft(init?.signal ?? undefined);
       if (opts.restorePending && path === '/v1/sessions/store/session-1?ifExists=1') {
         return new Promise((_, reject) => { rejectRestore = reject; });
       }
@@ -187,7 +213,11 @@ async function mount(opts: { acp: boolean; screenHold?: Promise<void>; prefill?:
   await act(async () => { tree = create(renderChat('session-1')); });
   const input = tree!.root.findByType(ChatInput);
   return { acpConnects, requests, restoreRequests, rejectRestore: (error: Error) => rejectRestore?.(error), switchSession: async (sessionId: string) => { await act(async () => { tree!.update(renderChat(sessionId)); }); }, streams, turns, uploads, input, sessionStorage, historyCalls,
-    observer: () => observerHandlers!, receiveAsk: (payload: unknown) => inbound!(payload) };
+    loseConnection: () => { live.state = 'CLOSED'; for (const cb of [...states]) cb('CLOSED', new Error('socket closed: 1006')); }, approvals: () => [...approvals.keys()], approvalsAt: () => [...approvals.values()],
+    observer: () => observerHandlers!, receiveAsk: (payload: unknown) => inbound!(payload),
+    receiveUpdate: (sessionId: string, update: unknown) => {
+      for (const handler of updateHandlers) handler({ params: { sessionId, update } });
+    } };
 }
 
 test('TUI reconnect recovers CTO seat answers and overdue notices', assertTuiSeatAskRestartContract);
@@ -318,7 +348,7 @@ test('pending composer queues FIFO, holds one turn at a time, and chips remove o
   expect(chips().props.queue.map((entry: { text: string }) => entry.text)).toEqual(['second']);
   await act(async () => { turns[0]!.resolve({ sessionId: 'session-1', text: 'ok', stopReason: 'end_turn' }); });
   expect(streams).toHaveLength(2);
-  expect(streams[1]).toEqual({ sessionId: 'session-1', userText: 'second', provider: 'anthropic' });
+  expect(streams[1]).toEqual({ sessionId: 'session-1', userText: 'second', provider: 'anthropic', chatWidgets: true });
   expect(chips().props.queue).toEqual([]);
   await send('fourth');
   await act(async () => { chips().props.onClear(); });
@@ -433,11 +463,22 @@ test('a provider timeout reaches a visible failure and clears the streaming plac
   try {
     const { turns, input } = await mount({ acp: false, deferred: true, bare: true });
     await act(async () => { input.props.onSubmit('첫 웹채팅'); });
-    await act(async () => { turns[0]!.reject(new Error('turn_failed')); });
-    expect(error).toHaveBeenCalledWith('chat failed: turn_failed');
-    const messages = tree!.root.findByType(ChatHistory).props.messages as Array<{ streaming?: boolean; incomplete?: boolean }>;
-    expect(messages.some(message => message.incomplete && message.streaming === false)).toBe(true);
+    await act(async () => { turns[0]!.reject(Object.assign(new Error('turn_failed'), { data: { failure: 'busy' } })); });
+    expect(error).toHaveBeenCalledWith(answerFailureWords('busy', false));
+    const messages = tree!.root.findByType(ChatHistory).props.messages as Array<{ streaming?: boolean; incomplete?: boolean; meta?: { failure?: string } }>;
+    expect(messages.some(message => message.incomplete && message.streaming === false && message.meta?.failure === 'busy')).toBe(true);
   } finally { error.mockRestore(); }
+});
+
+test('a message sent back to the box leaves the page wait running; a message that is taken ends it', async () => {
+  const { turns, input } = await mount({ acp: false, deferred: true });
+  (globalThis.document as unknown as { querySelector(selector: string): unknown }).querySelector = selector => selector.includes('data-elanous-browser-wait') ? {} : null;
+  await act(async () => { input.props.onSubmit('first'); });
+  await act(async () => { input.props.onSubmit('/help'); });
+  expect(turns[0]!.signal.aborted).toBe(false);
+  await act(async () => { input.props.onSubmit('stop waiting, please'); });
+  expect(turns[0]!.signal.aborted).toBe(true);
+  expect(tree!.root.findByType(ChatQueueChips).props.queue).toHaveLength(1);
 });
 
 test('pending queue caps at five and keeps overflow in composer', async () => {
@@ -510,6 +551,10 @@ test('wide chat has no header row: no id chip, branch, budget, voice, project or
 test('stale session adoption keeps the first question and streamed answer on the mounted chat', async () => {
   const sessionStorage = storage();
   const localStorage = storage();
+  // GOAL-RUN-SAYS — a goal opened this chat under an id the service then replaces (12-24 Mac: its card never showed)
+  const goalRow = { run: 'copilot-1', goal: 'a bakery page', projectId: 'p1', doneWhen: [], deliverable: 'index.html' };
+  rememberGoalRun(localStorage, 'stale', goalRow);
+  markGoalStarted(localStorage, 'stale');
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
     value: Object.assign(new EventTarget(), { sessionStorage, localStorage, location: { search: '' } }),
@@ -606,9 +651,13 @@ test('stale session adoption keeps the first question and streamed answer on the
   expect(sent.map(({ method }) => method)).toContain('session/new');
   await act(async () => { issueSession('issued'); });
   expect(hostSessionId).toBe('issued');
+  expect(goalRunOf(localStorage, 'issued')).toEqual(goalRow);
+  expect(goalRunOf(localStorage, 'stale')).toBeNull();
+  expect(goalStartedIn(localStorage, 'issued')).toBe(true);
+  expect(tree!.root.findAllByType(ChatGoalRun).map((node) => node.props.sessionId)).toEqual(['issued']);
   expect(staleClosed).toBe(false);
   expect(sent).toContainEqual({ method: 'session/prompt', body: {
-    sessionId: 'issued', prompt: [{ type: 'text', text: question }],
+    sessionId: 'issued', prompt: [{ type: 'text', text: question }], _meta: { elanous: { chatWidgets: true } },
   } });
   await act(async () => { deliverChunk('23'); });
   expect(tree!.root.findByType(ChatHistory).props.messages.at(-1).text).toBe('23');
@@ -627,7 +676,7 @@ test('mounted chat sends ACP session/prompt with sessionId and prompt only', asy
   const { input, requests, streams } = await mount({ acp: true });
   await act(async () => { input.findByType('textarea').props.onChange({ target: { value: 'hello' } }); });
   await act(async () => { input.findAllByType('button').at(-1)!.props.onClick(); });
-  expect(requests).toContainEqual({ method: 'session/prompt', body: { sessionId: 'session-1', prompt: [{ type: 'text', text: 'hello' }] } });
+  expect(requests).toContainEqual({ method: 'session/prompt', body: { sessionId: 'session-1', prompt: [{ type: 'text', text: 'hello' }], _meta: { elanous: { chatWidgets: true } } } });
   expect(streams).toHaveLength(0);
 });
 
@@ -644,7 +693,7 @@ test('mounted chat handles /help and unsupported slash locally, and leaves path-
   await act(async () => { input.findByType('textarea').props.onChange({ target: { value: '/tmp/a/b' } }); });
   await act(async () => { input.findAllByType('button').at(-1)!.props.onClick(); });
   expect(requests).toContainEqual({ method: 'session/prompt', body: {
-    sessionId: 'session-1', prompt: [{ type: 'text', text: '/tmp/a/b' }],
+    sessionId: 'session-1', prompt: [{ type: 'text', text: '/tmp/a/b' }], _meta: { elanous: { chatWidgets: true } },
   } });
 });
 
@@ -653,10 +702,10 @@ test('mounted chat falls back to SSE when ACP is unavailable', async () => {
   await act(async () => { input.findByType('textarea').props.onChange({ target: { value: 'fallback' } }); });
   await act(async () => { input.findAllByType('button').at(-1)!.props.onClick(); });
   expect(requests).toHaveLength(0);
-  expect(streams).toEqual([{ sessionId: 'session-1', userText: 'fallback', provider: 'anthropic' }]);
+  expect(streams).toEqual([{ sessionId: 'session-1', userText: 'fallback', provider: 'anthropic', chatWidgets: true }]);
 });
 
-test('mounted minimal chat folds interrupted and abnormal SSE prose', async () => {
+test('mounted minimal chat keeps an answer that was read while it was written, stopped or cut off, on the screen', async () => {
   const { observer } = await mount({ acp: false });
   await act(async () => {
     observer().onTurnBegin?.({ sessionId: 'session-1' });
@@ -669,12 +718,23 @@ test('mounted minimal chat folds interrupted and abnormal SSE prose', async () =
   expect(messages).toHaveLength(2);
   expect(messages[0].incomplete).toBe(true);
   expect(messages[1].incomplete).toBe(true);
-  for (const message of messages) {
+  const aboveDetails = (message: (typeof messages)[number]) => {
     const html = renderToStaticMarkup(<ChatMessageView message={message} minimal />);
-    const partial = message.blocks?.find((block: { kind: string }) => block.kind === 'text')?.text ?? message.text;
-    expect(html.split('<details')[0]).not.toContain(partial);
-    expect(html).toContain('Details');
-  }
+    return html.split('<details')[0];
+  };
+  // This one was never open on the screen: where its answer began was not known, so it stays folded.
+  expect(messages[0].finalTextStart).toBeUndefined();
+  expect(aboveDetails(messages[0])).not.toContain('진행 중');
+  // CHAT-STOP-WHILE-WRITING: stopped by the person, what was written stays where it was.
+  expect(messages[1].meta.stopReason).toBe('aborted');
+  expect(aboveDetails(messages[1])).toContain('부분 답');
+  expect(aboveDetails(messages[1])).not.toContain('The answer was cut off');
+  expect(aboveDetails({ ...messages[1], meta: { ...messages[1].meta, stopReason: 'error' } })).toMatch(/부분 답.*The answer was cut off/);
+  // The nexus says «cancelled» for the same press: the same words, not an error.
+  const cancelled = aboveDetails({ ...messages[1], meta: { ...messages[1].meta, stopReason: 'cancelled' } });
+  expect(cancelled).toContain('부분 답');
+  expect(cancelled).toContain('Answer stopped');
+  expect(cancelled).not.toContain('Answer failed');
 });
 
 test('share text is displayed in the mounted composer and consumed once', async () => {
@@ -895,7 +955,7 @@ test('deployment confirmation uses its own chat card and defaults to N', async (
   const { receiveAsk, input, requests } = await mount({ acp: true });
   await act(async () => { input.props.onSubmit('배포해줘'); });
   expect(requests).toContainEqual({ method: 'session/prompt', body: {
-    sessionId: 'session-1', prompt: [{ type: 'text', text: '배포해줘' }],
+    sessionId: 'session-1', prompt: [{ type: 'text', text: '배포해줘' }], _meta: { elanous: { chatWidgets: true } },
   } });
   const { AskQuestionSheet } = await import('@/components/ask-user-question/AskQuestionSheet');
   const payload = { id: 'deploy-confirm', request: { questions: [{ id: 'confirm', header: '배포', question: '시뮬레이션 PASS. 공개 발행할까요?',
@@ -953,6 +1013,35 @@ test('bare webchat origin (server meta) never opens ACP and runs the turn over S
   expect(acpConnects).toHaveLength(0);
   expect(requests.filter((r) => r.method === 'session/prompt')).toHaveLength(0);
   expect(streams).toHaveLength(1);
+});
+
+test('restored question remains visible when an active answer attaches first', async () => {
+  let resolveRestore!: (value: { messages: Array<{ role: string; content: string }> }) => void;
+  const restoreValue = new Promise<{ messages: Array<{ role: string; content: string }> }>((resolve) => { resolveRestore = resolve; });
+  const { receiveUpdate } = await mount({ acp: true, restoreValue });
+  await act(async () => {
+    receiveUpdate('session-1', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '' }, _meta: { elanousTurn: { phase: 'begin', text: 'Half answer' } } });
+  });
+  await act(async () => { resolveRestore({ messages: [{ role: 'user', content: 'My question' }] }); await restoreValue; });
+  const messages = tree!.root.findByType(ChatHistory).props.messages as Array<{ role: string; text: string }>;
+  expect(messages.map(({ role, text }) => ({ role, text }))).toEqual([
+    { role: 'user', text: 'My question' },
+    { role: 'assistant', text: 'Half answer' },
+  ]);
+  expect(tree!.root.findAllByProps({ 'data-elanous-action': 'chat-stop' })).toHaveLength(1);
+});
+
+test('an observed ACP answer exposes Stop and cancels its session', async () => {
+  const { receiveUpdate, requests } = await mount({ acp: true });
+  expect(tree!.root.findAllByProps({ 'data-elanous-action': 'chat-stop' })).toHaveLength(0);
+  // The page attached after the turn began, so it never saw the begin event.
+  await act(async () => {
+    receiveUpdate('session-1', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Partial answer' } });
+  });
+  await act(async () => { tree!.root.findByProps({ 'data-elanous-action': 'chat-stop' }).props.onClick(); });
+  expect(requests).toContainEqual({ method: 'session/cancel', body: { sessionId: 'session-1' } });
+  await act(async () => { receiveUpdate('session-1', { sessionUpdate: 'elanous_turn_end', stopReason: 'cancelled' }); });
+  expect(tree!.root.findAllByProps({ 'data-elanous-action': 'chat-stop' })).toHaveLength(0);
 });
 
 test('normal origin keeps the ACP path (connectAcp opened, no SSE turn)', async () => {
@@ -1115,6 +1204,25 @@ test('SKYDIVE-EXCEL-BY-WORDS: where screen control is off the same sentence is a
   expect((tree!.root.findByType(ChatHistory).props.messages as Array<{ role: string; text: string }>).filter(m => m.role === 'user').map(m => m.text)).toEqual([say]);
 });
 
+test('CHAT-PLACE-PANEL: a project chat keeps its conversation and input beside the full-width place strip', async () => {
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Mozilla/5.0 Elanous Electron/31.0.0' } });
+  await mount({ acp: true, restoreValue: Promise.resolve({ ...({ meta: { projectId: 'p1' } }), messages: [] }) });
+  const panels = tree!.root.findAll((node) => node.props['data-place-panel'] === '1');
+  expect(panels).toHaveLength(1);
+  const panel = panels[0]!;
+  // react-test-renderer parents walk through composite instances: panel.parent is the ChatPlacePanel instance.
+  const columns = tree!.root.findAll((node) => node.props.className === 'relative flex min-w-0 flex-1 flex-col');
+  expect(columns).toHaveLength(1);
+  const column = columns[0]!;
+  expect(panel.parent!.parent).toBe(column);
+  expect(column.findAllByType(ChatHistory)).toHaveLength(1);
+  const row = column.parent!;
+  expect(row.props.className).toBe('relative flex flex-1 min-h-0');
+  expect(row.children[0]).toBe(column);
+  expect(row.children.includes(panel.parent!)).toBe(false);
+  expect(tree!.root.findByType('textarea')).toBeTruthy();
+});
+
 test('SKYDIVE-APP-ENTRY: connection lost on prepare shows a plain sentence and clears running mark', async () => {
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Mozilla/5.0 Elanous Electron/31.0.0' } });
   const { requests } = await mount({ acp: true, failScreenPrepare: true });
@@ -1127,4 +1235,163 @@ test('SKYDIVE-APP-ENTRY: connection lost on prepare shows a plain sentence and c
   const messages = tree!.root.findByType(ChatHistory).props.messages as Array<{ role: string; text: string }>;
   expect(messages.some(m => m.role === 'assistant' && m.text === 'Could not reach the desktop app. Please try again.')).toBe(true);
   expect(tree!.root.findAll((node) => node.props['data-elanous-screen-running'] === true)).toHaveLength(0);
+});
+
+test('CHAT-RECONNECTS-ITSELF: a page opened while an answer is written shows the earlier conversation too', async () => {
+  let restored!: (value: { messages: Array<{ role: string; content: string }> }) => void;
+  const restoreValue = new Promise<{ messages: Array<{ role: string; content: string }> }>((resolve) => { restored = resolve; });
+  const { receiveUpdate } = await mount({ acp: true, restoreValue });
+  await act(async () => { receiveUpdate('session-1', begin('Half')); });
+  await act(async () => { restored({ messages: [{ role: 'user', content: 'Q1' }] }); await restoreValue; });
+  expect(bubbles()).toEqual(['user:Q1', 'assistant…Half']);
+});
+
+const begin = (text?: string) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '' }, _meta: { elanousTurn: { phase: 'begin', ...(text ? { text } : {}) } } });
+const piece = (text: string) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+const end = (text: string) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '' }, _meta: { elanousTurn: { phase: 'end', text, stopReason: 'end_turn' } } });
+const bubbles = () => tree!.root.findByType(ChatHistory).props.messages.map((m: { role: string; text: string; streaming?: boolean; incomplete?: boolean }) => `${m.role}${m.streaming ? '…' : m.incomplete ? '~' : ':'}${m.text}`);
+const comeBack = async () => { await act(async () => { window.dispatchEvent(new Event('online')); }); await act(async () => { await new Promise((r) => setTimeout(r, 30)); }); };
+
+test('CHAT-RECONNECTS-ITSELF: an answer that ended while the connection was lost is shown whole and once, with what else was said', async () => {
+  const live = { stored: [{ role: 'user', content: 'Q1' }] };
+  const chat = await mount({ acp: true, live });
+  await act(async () => { chat.receiveUpdate('session-1', begin()); chat.receiveUpdate('session-1', piece('Half')); });
+  const opened = chat.acpConnects.length;
+  await act(async () => { chat.loseConnection(); });
+  expect(bubbles()).toEqual(['user:Q1', 'assistant~Half']);
+  live.stored.push({ role: 'assistant', content: 'Half and whole' }, { role: 'user', content: 'Q2' }, { role: 'assistant', content: 'A2' });
+  await comeBack();
+  expect(chat.acpConnects.length > opened).toBe(true);
+  const all = ['user:Q1', 'assistant:Half and whole', 'user:Q2', 'assistant:A2']; expect(bubbles()).toEqual(all);
+  await act(async () => { chat.loseConnection(); }); await comeBack(); expect(bubbles()).toEqual(all);
+});
+
+test('CHAT-RECONNECTS-ITSELF: an answer still being written goes on in one bubble', async () => {
+  const live = { stored: [{ role: 'user', content: 'Q1' }] };
+  const chat = await mount({ acp: true, live });
+  await act(async () => { chat.receiveUpdate('session-1', begin()); chat.receiveUpdate('session-1', piece('Half')); });
+  await act(async () => { chat.loseConnection(); });
+  Object.assign(live, { running: begin('Half and mo') }); await comeBack();
+  expect(bubbles()).toEqual(['user:Q1', 'assistant…Half and mo']);
+  await act(async () => { chat.receiveUpdate('session-1', piece('re')); chat.receiveUpdate('session-1', end('Half and more')); });
+  expect(bubbles()).toEqual(['user:Q1', 'assistant:Half and more']);
+});
+
+test('CHAT-RECONNECTS-ITSELF: after a lost connection a new approval card is shown, an answered one does not come back, and it opens by itself', async () => {
+  const chat = await mount({ acp: true, live: { stored: [] } });
+  const ask = (id: string) => ({ sessionId: 'session-1', toolCall: { toolCallId: id, title: `Run ${id}` }, options: [['allow_once', 'Allow once'], ['allow_always', 'Allow always'], ['reject_once', 'Reject']].map(([kind, name]) => ({ optionId: `${id}-${kind}`, kind, name })) });
+  const sheet = () => tree!.root.findByType(ToolApprovalSheet).props as { request: { toolCall: { toolCallId: string } } | null; onChoose: (r: unknown, c: string) => void };
+  const first = chat.approvals()[0]!(ask('one')) as Promise<unknown>; await act(async () => {});
+  expect(sheet().request?.toolCall.toolCallId).toBe('one');
+  await act(async () => { sheet().onChoose(sheet().request, 'allow_once'); }); expect(await first).toMatchObject({ outcome: { optionId: 'one-allow_once' } });
+  const opened = chat.acpConnects.length; await act(async () => { chat.loseConnection(); });
+  await act(async () => { await new Promise((r) => setTimeout(r, 1_100)); }); // 출처: reconnectDelayMs(0) is 1 s
+  expect(chat.acpConnects.length > opened).toBe(true);
+  expect(chat.approvals()).toHaveLength(1); expect(sheet().request).toBeNull();
+  void chat.approvals()[0]!(ask('two')); await act(async () => {}); expect(sheet().request?.toolCall.toolCallId).toBe('two');
+});
+
+test('CHAT-RECONNECTS-ITSELF: a message sent before the next try takes the approval cards along to its connection', async () => {
+  const chat = await mount({ acp: true, live: { stored: [{ role: 'user', content: 'Q1' }, { role: 'assistant', content: 'A1' }] } });
+  await act(async () => { chat.loseConnection(); });
+  const lostAt = chat.acpConnects.length; expect(chat.approvalsAt().every((at) => at <= lostAt)).toBe(true);
+  await act(async () => { void tree!.root.findByType(ChatInput).props.onSubmit('run it'); });
+  await act(async () => { await new Promise((r) => setTimeout(r, 60)); });
+  expect(chat.requests.some((r) => r.method === 'session/prompt')).toBe(true);
+  expect(chat.approvalsAt()).toHaveLength(1); expect(chat.approvalsAt()[0]! > lostAt).toBe(true);
+  expect(bubbles().filter((b: string) => b.startsWith('user:run it'))).toHaveLength(1);
+  expect(bubbles().slice(0, 2)).toEqual(['user:Q1', 'assistant:A1']);
+});
+
+test('CHAT-RECONNECTS-ITSELF: the server restarted while an answer was written: what the page has of it stays, once, also after the next loss', async () => {
+  const chat = await mount({ acp: true, live: { stored: [{ role: 'user', content: 'Q1' }] } });
+  await act(async () => { chat.receiveUpdate('session-1', begin()); chat.receiveUpdate('session-1', piece('Half')); });
+  await act(async () => { chat.loseConnection(); });
+  const reads = chat.restoreRequests.length;
+  await comeBack(); expect(bubbles()).toEqual(['user:Q1', 'assistant~Half']); expect(chat.restoreRequests.length - reads).toBe(1);
+  await act(async () => { chat.loseConnection(); }); await comeBack(); expect(bubbles()).toEqual(['user:Q1', 'assistant~Half']);
+});
+
+test('CHAT-KEEPS-HALF-ANSWER: the server restarted and kept the half answer: one bubble, also after the next loss', async () => {
+  const live = { stored: [{ role: 'user', content: 'Q1' }] as Array<{ role: string; content: string; halfAnswer?: unknown }> };
+  const chat = await mount({ acp: true, live });
+  await act(async () => { chat.receiveUpdate('session-1', begin()); chat.receiveUpdate('session-1', piece('Half')); });
+  await act(async () => { chat.loseConnection(); });
+  live.stored.push({ role: 'assistant', content: 'Half and a little', halfAnswer: { turnId: 'turn-1', tools: [] } });
+  await comeBack(); expect(bubbles()).toEqual(['user:Q1', 'assistant~Half and a little']);
+  await act(async () => { chat.loseConnection(); }); await comeBack(); expect(bubbles()).toEqual(['user:Q1', 'assistant~Half and a little']);
+});
+
+test('CHAT-RECONNECTS-ITSELF: only the connection was lost: one answer goes on', async () => {
+  const live = { stored: [{ role: 'user', content: 'Q1' }] };
+  const chat = await mount({ acp: true, live });
+  await act(async () => { chat.receiveUpdate('session-1', begin()); chat.receiveUpdate('session-1', piece('Half')); });
+  await act(async () => { chat.loseConnection(); });
+  Object.assign(live, { running: begin('Half and') }); await comeBack();
+  expect(bubbles()).toEqual(['user:Q1', 'assistant…Half and']);
+  await act(async () => { chat.receiveUpdate('session-1', end('Half and whole')); });
+  expect(bubbles()).toEqual(['user:Q1', 'assistant:Half and whole']);
+});
+
+describe('CHAT-FIRST-LINE-SHOWS-AT-ONCE: the first line of an empty desktop conversation', () => {
+  const agent = Object.getOwnPropertyDescriptor(globalThis.navigator, 'userAgent');
+  beforeEach(() => { Object.defineProperty(globalThis.navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 Elanous/0.4.26 Electron/40.0.0' }); });
+  afterEach(() => { if (agent) Object.defineProperty(globalThis.navigator, 'userAgent', agent); else delete (globalThis.navigator as { userAgent?: string }).userAgent; });
+  const shown = () => tree!.root.findByType(ChatHistory).props.messages.map((m: { role: string; text: string; streaming?: boolean }) => `${m.role}${m.streaming ? '…' : ':'}${m.text}`);
+  const stop = () => tree!.root.findAll((n) => n.type === 'button' && n.props['data-elanous-action'] === 'chat-stop');
+  const open = async () => {
+    let answer!: (value: unknown) => void; let signal: AbortSignal | undefined;
+    const chat = await mount({ acp: false, deferred: true, draft: (s) => new Promise((resolve, reject) => { answer = resolve; signal = s; s?.addEventListener('abort', () => reject(new Error('aborted'))); }) });
+    await act(async () => { void tree!.root.findByType(ChatInput).props.onSubmit('make a page'); });
+    return { chat, answer: async (value: unknown) => { await act(async () => { answer(value); }); }, signal: () => signal };
+  };
+
+  test('is on the page with Stop before the conductor has answered, and once afterwards', async () => {
+    const { chat, answer } = await open();
+    expect(chat.streams).toHaveLength(0);
+    expect(shown()).toEqual(['user:make a page', 'assistant…']); expect(stop()).toHaveLength(1);
+    await answer({ kind: 'chat', why: 'a chat line' });
+    expect(chat.streams).toHaveLength(1);
+    expect(shown()).toEqual(['user:make a page', 'assistant…']); expect(stop()).toHaveLength(1);
+    await act(async () => { chat.turns[0]!.resolve({ sessionId: 'session-1', text: 'Done', stopReason: 'end_turn' }); });
+    expect(shown()).toEqual(['user:make a page', 'assistant:Done']); expect(stop()).toHaveLength(0);
+  });
+
+  test('Stop gives the words back to the box and sends nothing', async () => {
+    const { chat, signal } = await open();
+    await act(async () => { stop()[0]!.props.onClick(); });
+    expect(signal()?.aborted).toBe(true); expect(chat.streams).toHaveLength(0);
+    expect(shown()).toEqual([]); expect(stop()).toHaveLength(0);
+    expect(tree!.root.findByType(ChatInput).props.prefill.text).toBe('make a page');
+  });
+
+  test('a line sent meanwhile waits in the queue and is sent after the first, as its own line', async () => {
+    const { chat, answer } = await open(); const say = (stream: unknown) => (stream as { userText: string }).userText;
+    await act(async () => { void tree!.root.findByType(ChatInput).props.onSubmit('and a second one'); });
+    expect(tree!.root.findByType(ChatQueueChips).props.queue.map((q: { text: string }) => q.text)).toEqual(['and a second one']);
+    await answer({ kind: 'chat', why: 'a chat line' }); expect(chat.streams.map(say)).toEqual(['make a page']);
+    for (const turn of [0, 1]) await act(async () => { chat.turns[turn]!.resolve({ sessionId: 'session-1', text: 'Done', stopReason: 'end_turn' }); });
+    expect(chat.streams.map(say)).toEqual(['make a page', 'and a second one']); expect(tree!.root.findByType(ChatQueueChips).props.queue).toEqual([]);
+  });
+
+  for (const gap of ['the draft', 'the projects']) test(`a line sent in the next conversation while ${gap} of the one before is still on its way goes out once`, async () => {
+    let late!: (value: unknown) => void; const wait = () => new Promise<unknown>((resolve) => { late = resolve; });
+    const goal = { kind: 'goal', doneWhen: [], deliverable: 'page.html' };
+    const chat = await mount({ acp: false, deferred: true, draft: gap === 'the draft' ? wait : async () => goal, projects: gap === 'the draft' ? undefined : wait });
+    await act(async () => { void tree!.root.findByType(ChatInput).props.onSubmit('make a page'); });
+    await chat.switchSession('session-2');
+    await act(async () => { void tree!.root.findByType(ChatInput).props.onSubmit('hello there'); });
+    expect(chat.streams).toHaveLength(0);
+    await act(async () => { late(gap === 'the draft' ? goal : { projects: [] }); });
+    expect(chat.streams.map((stream) => { const s = stream as { userText: string; sessionId: string }; return [s.userText, s.sessionId]; })).toEqual([['hello there', 'session-2']]);
+    expect(tree!.root.findByType(ChatQueueChips).props.queue).toEqual([]); expect(tree!.root.findAllByType(GoalDraftCard)).toHaveLength(0);
+  });
+
+  test('a goal opens its card, without a second copy of the line; another conversation never sees it', async () => {
+    const goal = await open();
+    await goal.answer({ kind: 'goal', doneWhen: [], deliverable: 'page.html' });
+    expect(shown()).toEqual([]); expect(stop()).toHaveLength(0); expect(tree!.root.findAllByType(GoalDraftCard)).toHaveLength(1);
+    const left = await open(); await left.chat.switchSession('session-2');
+    expect(left.signal()?.aborted).toBe(true); expect(shown()).toEqual([]); expect(left.chat.streams).toHaveLength(0);
+  });
 });

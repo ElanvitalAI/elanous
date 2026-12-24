@@ -40,6 +40,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         || String(first.body.text).includes('PRIVATE_TOOL_LINE')
         || String(first.body.text).includes('Thinking')) return simWorldFailure('Completion did not send exactly one result-only card');
 
+    // Recipient omission is not E1: the product has no presence input to suppress a configured recipient.
     await make('local', 'done', false);
     if (count() !== 1) return simWorldFailure('A run without a recipient sent a message');
     const blocked = await make('blocked', 'needs-human');

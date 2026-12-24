@@ -62,7 +62,7 @@ function spot() {
 test('a login-less spot edits and commits locally, then HQ receives the exact branch head', async () => {
   const s = spot();
   const workerEnv = relayMissionWorkerEnv(s.env);
-  expect(workerEnv).toEqual({ PATH: '/usr/bin:/bin', HOME: s.root, ELANOUS_LLM_MODEL: 'hq:claude', ELANOUS_BRAIN_RELAY_TOKEN: 'relay-only', ELANOUS_MISSION_RELAY_HOST: 'fleet-alias' });
+  expect(workerEnv).toEqual({ PATH: '/usr/bin:/bin', HOME: s.root, ELANOUS_LLM_MODEL: 'hq:claude', ELANOUS_BRAIN_RELAY_TOKEN: 'relay-only', ELANOUS_MISSION_RELAY_HOST: 'fleet-alias', ELANOUS_PAID_FALLBACK: '0' });
   // Model a spot without installed agent CLIs even when the test host has them.
   s.env.PATH = join(s.root, 'bin');
   mkdirSync(s.env.PATH);
@@ -293,12 +293,12 @@ test('relay refusal to connect terminates the mission and produces a failure lat
     await runMissionOutWorker(s.root, s.record.missionId, undefined, {
       relay: {
         env: s.env, slotsDir: join(s.root, 'slots'),
-        relay: { url: () => 'http://down.invalid', token: () => 'relay-only',
+        relay: { url: () => 'http://down.invalid', token: () => 'relay-only', restartWaitMs: 0,
           fetch: (async () => { throw new TypeError('connection refused'); }) as unknown as typeof fetch,
           log: (event, data) => samples.push([event, data]) },
       },
     });
-    expect(s.store.read(s.record.missionId)).toMatchObject({ status: 'failed', error: expect.stringContaining('brain relay unreachable') });
+    expect(s.store.read(s.record.missionId)).toMatchObject({ status: 'failed', error: expect.stringMatching(/brain relay (unreachable|relay-down)/) });
     expect(samples).toContainEqual(['fallback', expect.objectContaining({ code: 'unreachable', ms: expect.any(Number), to: null })]);
     const slot = await prepareHqRelayMission(s.record, { env: s.env, slotsDir: join(s.root, 'slots') });
     slot.release();

@@ -37,6 +37,8 @@ export interface UpdateAllPolicy {
   /** UPDATE-ALL-REMOTE-NO-TURN-WAIT: a remote `--local-only` child's verify window for idle in-place restarts (policy
    *  remote_local_verify_ms) — busy tabs are never waited for there. Must stay below remoteSeatTimeoutMs. */
   readonly remoteLocalVerifyMs: number;
+  /** WATCHED-TAB-WAITS: how long the person of an open tab must be quiet before the tab moves. */
+  readonly watchedTabQuietMs: number;
 }
 
 const DEFAULT_UPDATE_ALL_POLICY_PATH = join(import.meta.dir, '../../graphs/policies/update-all.yaml');
@@ -55,6 +57,7 @@ export function loadUpdateAllPolicy(policyPath: string = DEFAULT_UPDATE_ALL_POLI
     buildLag: { incidentThresholdMin: 60 },
     remoteUpdateTimeoutMs: 8 * 60 * 1000, // not-policy: fallback mirror of update-all.yaml remote_update_timeout_ms
     remoteSeatTimeoutMs: 150_000, // not-policy: fallback mirror of remote_seat_timeout_ms
+    watchedTabQuietMs: 10 * 60 * 1000, // not-policy: fallback mirror of update-all.yaml watched_tab_quiet_ms
     remoteLocalVerifyMs: 2 * 60 * 1000, // not-policy: fallback mirror of update-all.yaml remote_local_verify_ms
   };
   try {
@@ -66,6 +69,7 @@ export function loadUpdateAllPolicy(policyPath: string = DEFAULT_UPDATE_ALL_POLI
       build_lag?: { incident_threshold_min?: unknown };
       remote_update_timeout_ms?: unknown;
       remote_local_verify_ms?: unknown;
+      watched_tab_quiet_ms?: unknown;
       remote_seat_timeout_ms?: unknown;
     } | null;
     if (!raw || typeof raw !== 'object') return fallback;
@@ -89,6 +93,7 @@ export function loadUpdateAllPolicy(policyPath: string = DEFAULT_UPDATE_ALL_POLI
         ? Math.min(raw.remote_update_timeout_ms, fallback.remoteUpdateTimeoutMs)
         : fallback.remoteUpdateTimeoutMs,
       remoteSeatTimeoutMs: isPositiveInt(raw.remote_seat_timeout_ms) ? Math.min(raw.remote_seat_timeout_ms, fallback.remoteSeatTimeoutMs) : fallback.remoteSeatTimeoutMs,
+      watchedTabQuietMs: isPositiveInt(raw.watched_tab_quiet_ms) ? raw.watched_tab_quiet_ms : fallback.watchedTabQuietMs,
       remoteLocalVerifyMs: isPositiveInt(raw.remote_local_verify_ms) ? raw.remote_local_verify_ms : fallback.remoteLocalVerifyMs,
     };
     cachedUpdateAllPolicy = { path: policyPath, value };
@@ -114,6 +119,35 @@ export interface UpdatePane {
   readonly tab?: string;
   readonly workspace?: string;
   readonly title?: string;
+  /** When a person was last active in a view open on this pane now (wall ms) — absent = nobody has it open. */
+  readonly personAt?: number;
+}
+
+export interface BuildCounts {
+  desired: string | null;
+  hosts: Record<string, { new: number; old: number; unknown: number }>;
+}
+
+/** Count only ELS tabs; missing or incomparable identities are never presented as old. */
+export function countTabBuilds(panes: readonly UpdatePane[], desired: string | null | undefined, hostNames: readonly string[] = []): BuildCounts {
+  const counts = new Map<string, { new: number; old: number; unknown: number }>();
+  for (const host of hostNames) counts.set(host, { new: 0, old: 0, unknown: 0 });
+  const target = desired?.toLowerCase() ?? null;
+  for (const pane of panes) {
+    if (pane.kind !== 'eln' || pane.state === 'exited') continue;
+    const host = counts.get(pane.host) ?? { new: 0, old: 0, unknown: 0 };
+    counts.set(pane.host, host);
+    const sha = pane.build?.sha?.toLowerCase();
+    if (!target || !sha || !/^[a-f0-9]{7,40}$/.test(target) || !/^[a-f0-9]{7,40}$/.test(sha)) host.unknown++;
+    else if (target.startsWith(sha) || sha.startsWith(target)) host.new++;
+    else host.old++;
+  }
+  return { desired: target, hosts: Object.fromEntries(counts) };
+}
+
+export function buildCountsLine(counts: BuildCounts): string {
+  const hosts = Object.entries(counts.hosts).map(([host, n]) => `${host}: new ${n.new} old ${n.old}${n.unknown ? ` unknown ${n.unknown}` : ''}`);
+  return `build ${counts.desired?.slice(0, 12) ?? 'unknown'} · ${hosts.length ? hosts.join(' · ') : 'no hosts'}`;
 }
 
 export interface UpdateSeatRow {
@@ -900,6 +934,10 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
     if (pane.state === 'exited') { rows.push({ tab: pane.address, seat, result: 'skipped', detail: 'exited' }); return; }
     // RAIL-UPDATE-RC-SEMANTICS: identify `loop view <agent>` tabs (e.g. SUP loop views) before seatless/unidentified
     // checks and restart them onto the newly installed build so old loop views do not linger or trigger false failures.
+    // WATCHED-TAB-WAITS: a person who has this tab open (any pane of it) and used it lately keeps it as it is; the next wave asks again.
+    const quietMs = Math.max(0, deps.now() - Math.max(-Infinity, ...listing.panes.filter(p => p.reach === 'local' && (p === pane || (!!pane.tab && p.tab === pane.tab))).map(p => p.personAt ?? -Infinity)));
+    const watched = !!deps.deferBusy && quietMs < loadUpdateAllPolicy().watchedTabQuietMs;
+    const watchedDetail = `A person has this tab open, last used ${Math.floor(quietMs / 60_000)} min ago`;
     const loopAgent = loopViewAgentOf(pane.command) ?? (pane.kind === 'loop' ? (pane.seat || pane.title || undefined) : undefined);
     if (loopAgent) {
       const viewIsCurrent = pane.build?.age === 'current' || pane.build?.sha?.toLowerCase() === pinnedSha;
@@ -913,6 +951,10 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
           executedSha: pinnedSha,
           replaceMode: 'already-current',
         });
+        return;
+      }
+      if (watched) {
+        rows.push({ tab: pane.address, seat: loopAgent, runtime: 'loop', result: 'skipped', detail: watchedDetail, cause: 'turn-boundary-deferred' });
         return;
       }
       if (!deps.restartLoopView) {
@@ -1037,10 +1079,10 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
     const carried = deps.carried?.[seat];
     const alreadyAsked = carried && !carried.unrequested && carried.rowId === expected.id && carried.ownerPid === expected.ownerPid
       && carried.sessionId === expected.sessionId && carried.cwd === expected.workdir;
-    if (deps.deferBusy && (old.busy || old.turnState === 'busy' || pane.state !== 'idle') && !request && !alreadyAsked) {
+    if (deps.deferBusy && (watched || old.busy || old.turnState === 'busy' || pane.state !== 'idle') && !request && !alreadyAsked) {
       deferred[seat] = { unrequested: true, tab: pane.address, rowId: old.id, ownerPid: old.ownerPid,
         oldBuild: old.build?.sha ?? 'unknown', sessionId: old.sessionId, cwd: pane.cwd };
-      rows.push({ tab: pane.address, seat, result: 'waiting', detail: 'Busy turn', cause: 'turn-boundary-deferred' });
+      rows.push({ tab: pane.address, seat, result: 'waiting', detail: watched ? watchedDetail : 'Busy turn', cause: 'turn-boundary-deferred' });
       noteWaits();
       return;
     }

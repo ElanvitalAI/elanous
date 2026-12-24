@@ -49,6 +49,7 @@ export function contractRowsState(cell: Cell, board: readonly Cell[], copies = c
   if ('error' in c || !c.value.edges.length || !c.value.universe?.length) return { state: 'empty', rows: [] };
   const rows = copies.filter(r => r.field !== 'claim' && r.cells.includes(cell.id));
   if (rows.length) return { state: 'copied', rows };
+  if (c.value.red_test) return { state: 'own', rows: [] };
   const texts = [...c.value.edges.map(r => r.case), ...c.value.universe.map(r => r.event)];
   return { state: texts.some(t => LEADS.some(lead => t.startsWith(lead))) ? 'drafted' : 'own', rows: [] };
 }

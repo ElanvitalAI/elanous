@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-438004": {
+      "expect": "green",
+      "reason": "Synthetic landed cells are evaluated by the judge tick",
+      "greenSince": "TC-MAIL-438004"
+    }
+  }
+}

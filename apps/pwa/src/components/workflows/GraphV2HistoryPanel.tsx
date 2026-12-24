@@ -6,8 +6,9 @@
 // the editor then continues from the restored text. Same place and look as WorkflowHistoryPanel (no new screen).
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, History, Loader2, X } from 'lucide-react';
+import { useKorean } from '@/lib/screen-words';
 import type { GraphV2HistoryRow } from '@/nexus/client';
-import { historyV2, rollbackV2, type GraphV2Client, type V2Session } from './graph-v2-session';
+import { rollbackV2, undoRefusal, type GraphV2Client, type V2Session } from './graph-v2-session';
 
 interface GraphV2HistoryPanelProps {
   id: string;
@@ -20,9 +21,10 @@ interface GraphV2HistoryPanelProps {
   onClose: () => void;
 }
 
-type Load = { state: 'loading' } | { state: 'error' } | { state: 'ready'; rows: GraphV2HistoryRow[] };
+type Load = { state: 'loading' } | { state: 'error' } | { state: 'ready'; rows: GraphV2HistoryRow[]; undo: boolean };
 
 export function GraphV2HistoryPanel({ id, client, activeHash, hasUnappliedEdits = false, onRestored, onClose }: GraphV2HistoryPanelProps) {
+  const locale = useKorean() ? 'ko' : 'en';
   const [load, setLoad] = useState<Load>({ state: 'loading' });
   const [busy, setBusy] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -37,8 +39,8 @@ export function GraphV2HistoryPanel({ id, client, activeHash, hasUnappliedEdits 
   const refresh = useCallback(async () => {
     const mine = ++request.current;
     try {
-      const rows = await historyV2(client, id);
-      if (mine === request.current) setLoad({ state: 'ready', rows: [...rows].reverse() });
+      const { rows, undo } = await client.getGraphV2History(id);
+      if (mine === request.current) setLoad({ state: 'ready', rows: [...rows].reverse(), undo: undo !== false });
     } catch {
       if (mine === request.current) setLoad({ state: 'error' });
     }
@@ -59,7 +61,7 @@ export function GraphV2HistoryPanel({ id, client, activeHash, hasUnappliedEdits 
       setRestored(session.hash);
       await refresh();
     } catch (error) {
-      if (alive.current) setFailed(error instanceof Error ? error.message : String(error));
+      if (alive.current) setFailed(undoRefusal(error, locale));
     } finally {
       if (alive.current) setBusy(null);
     }
@@ -84,7 +86,7 @@ export function GraphV2HistoryPanel({ id, client, activeHash, hasUnappliedEdits 
         </div>
       )}
       {restored && <p role="status" className="border-b border-border px-3 py-2 text-xs text-success">{`판 ${restored.slice(0, 12)} 으로 되돌렸습니다 — 초안이 그 판에서 이어집니다.`}</p>}
-      {failed && <p role="alert" className="border-b border-border px-3 py-2 text-xs text-error">{`되돌리지 못했습니다: ${failed}`}</p>}
+      {failed && <p role="alert" className="border-b border-border px-3 py-2 text-xs text-error">{failed}</p>}
       {load.state === 'loading' ? (
         <p role="status" className="flex items-center gap-2 px-3 py-4 text-xs text-text-tertiary"><Loader2 className="h-3 w-3 animate-spin" />이력을 읽는 중…</p>
       ) : load.state === 'error' ? (
@@ -102,11 +104,11 @@ export function GraphV2HistoryPanel({ id, client, activeHash, hasUnappliedEdits 
               </div>
               <div className="mt-1 flex items-center gap-2 text-text-tertiary">
                 <span className="min-w-0 flex-1 truncate" title={`${row.why} · ${row.by} · ${row.at}`}>{`${row.why} · ${row.by} · ${new Date(row.at).toLocaleString()}`}</span>
-                <button type="button" disabled={busy !== null} onClick={() => void restore(`undo-${row.seq}`, { row: row.seq }, `undo #${row.seq}`)}
+                {load.undo && <button type="button" disabled={busy !== null} onClick={() => void restore(`undo-${row.seq}`, { row: row.seq }, `undo #${row.seq}`)}
                   className="shrink-0 rounded-md border border-border px-2 py-1 text-text-primary hover:bg-surface-elevated disabled:opacity-50">
                   {busy === `undo-${row.seq}` ? '되돌리는 중…' : '되돌리기'}
-                </button>
-                {row.toHash !== activeHash && (
+                </button>}
+                {load.undo && row.toHash !== activeHash && (
                   <button type="button" disabled={busy !== null} onClick={() => void restore(`to-${row.seq}`, { toHash: row.toHash }, `back to #${row.seq}`)}
                     className="shrink-0 rounded-md border border-border px-2 py-1 text-text-primary hover:bg-surface-elevated disabled:opacity-50">
                     {busy === `to-${row.seq}` ? '바꾸는 중…' : '이 판으로'}

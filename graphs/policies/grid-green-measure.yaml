@@ -1,0 +1,9 @@
+piece_cells: 20
+# The first chunk starts small; raise it by the minutes a piece really took.
+piece_promises: 60
+sample_cells: 1
+check_bytes: 8388608
+check_timeout_min: 150
+check_tries: 3
+# After the time of a chunk its captain starts nothing; HQ finishes the checks of what was measured by then, so long at most.
+check_grace_min: 30

@@ -120,7 +120,7 @@ export interface OverdueAsk { readonly id: number; readonly from: string; readon
 export interface UnansweredRow { readonly to: string; readonly key: string; readonly refs: string[]; readonly body: string; readonly ids?: readonly number[]; readonly foldedHands?: readonly string[]; readonly suppressedIds?: readonly number[] }
 
 const flat = (s: string, n: number): string => { const f = s.replace(/\s+/gu, ' ').trim(); return f.length <= n ? f : `${f.slice(0, n - 1)}…`; };
-const isSeatAssignAsk = (a: OverdueAsk): boolean => a.kind === 'assign' || a.body.startsWith('[SEAT-ASSIGN]');
+const isSeatAssignAsk = (a: OverdueAsk): boolean => a.kind === 'assign' && a.body.startsWith('[SEAT-ASSIGN]');
 const cellRefOf = (refs?: readonly string[]): string | undefined => refs?.find(r => r.startsWith('cell:'))?.slice(5);
 
 /** Pure: overdue asks → one «미회신» row each (idempotent key per ask) for `overdue.notify`, capped per tick.

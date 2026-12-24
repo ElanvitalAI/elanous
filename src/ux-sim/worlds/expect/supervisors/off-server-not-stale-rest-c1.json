@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OFF-SERVER-NOT-STALE-REST-C1": {
+      "expect": "green",
+      "greenSince": "OFF-SERVER-NOT-STALE-REST-C1",
+      "reason": "Real facts pulse reads standby state from synthetic ledger and excludes only disabled hosts."
+    }
+  }
+}

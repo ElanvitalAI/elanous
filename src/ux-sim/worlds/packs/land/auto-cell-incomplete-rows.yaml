@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: AUTO-CELL-INCOMPLETE-ROWS
+    module: src/ux-sim/sim-world/land/build-sim-device.ts

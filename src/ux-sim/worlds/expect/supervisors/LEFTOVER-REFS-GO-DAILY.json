@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LEFTOVER-REFS-GO-DAILY": {
+      "expect": "green",
+      "reason": "Names nobody changed for five days go once a day when the forge keeps their commit; a commit only HQ has, a checked-out branch, a moved name and an unread forge delete nothing.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

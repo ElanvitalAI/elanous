@@ -113,6 +113,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const shipRemote = liveBatchRemote(origin, 1, {
         policy: conductorPolicy, gh,
         // The worker is synthetic: its brain availability is a fixed scene fact, not this server's logins.
+        namedPin: () => null,
         pin: () => ({ account: null, why: 'scene brain', env: { ELANOUS_LLM_PROVIDER: 'fake', ELANOUS_LLM_MODEL: 'fake' } }),
         exec: (argv) => {
           const command = argv.at(-1)!;

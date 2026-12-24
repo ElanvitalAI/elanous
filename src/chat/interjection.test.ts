@@ -1,5 +1,6 @@
 import { describe, test, expect } from 'bun:test';
 import {
+  queueNoticeHead, withQueueNoticeContext,
   buildInterjectionMessage, capInterjectionText, wrapUserQuery,
   stripQueueModelContext, withHeldMailContext, withInterruptedOnPurposeContext, withPassiveResultContext,
   INTERJECTION_NOTE, INTERRUPT_NOTE, UNFINISHED_TASKS_REMINDER,
@@ -135,6 +136,12 @@ describe('federation seat mail is a work order; unknown senders stay untrusted',
     expect(message.split('</federation_work_order>')).toHaveLength(2);
     expect(message).not.toContain('<user_query>');
   });
+});
+
+test('보류 우편과 결과가 함께 실려도 원래 자리 알림의 출처와 본문을 읽는다', () => {
+  const notice = withQueueNoticeContext('목표 확인', 'seat-mail', { senders: ['OP'] });
+  const turn = withHeldMailContext(withPassiveResultContext(notice, ['처리 완료']), '보류 📬\n\n다음 우편');
+  expect(queueNoticeHead(turn)).toEqual({ source: 'seat-mail', senders: ['OP'], body: '목표 확인' });
 });
 
 test('a quiet seat keeps the next human request separate from held mail and passive results', () => {

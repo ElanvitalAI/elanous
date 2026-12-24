@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: COREFIX-49806
+    module: src/ux-sim/sim-world/supervisors/GOAL-M5-SAME-FAILURE-LESSON-APPLY-V2-PROOF.ts

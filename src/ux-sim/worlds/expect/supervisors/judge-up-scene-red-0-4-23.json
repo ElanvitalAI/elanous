@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-UP-SCENE-RED-0-4-23": {
+      "expect": "green",
+      "greenSince": "2026-12-24 JUDGE-UP-SCENE-RED-0-4-23",
+      "reason": "The RX pack is unlisted without its expectation, passes repeatedly with it, and the pack guard detects omission."
+    }
+  }
+}

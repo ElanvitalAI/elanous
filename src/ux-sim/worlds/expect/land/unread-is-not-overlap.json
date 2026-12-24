@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/UNREAD-IS-NOT-OVERLAP": {
+      "expect": "green",
+      "greenSince": "2026-12-24 UNREAD-IS-NOT-OVERLAP",
+      "reason": "The shipped judgement and pick over a real small repository; the queue and the lane's choice are given."
+    }
+  }
+}

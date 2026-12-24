@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-494166": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-494166",
+      "reason": "The registered hand proof and E4 recovery satisfy the synthetic mail request."
+    }
+  }
+}

@@ -230,7 +230,8 @@ function installationPaths(pathApi: typeof posix | typeof win32, env: ShellEnv, 
 export function bundledGitPolicy(value: unknown = gitPack) {
   const raw = record(value, 'bundled-git');
   const { version, url, source, sha256, dir, git_rel, sh_rel, prefer_system_git, rename_tries, rename_wait_ms } = raw;
-  const root = record(record(policy, 'shell-profiles')['mingit-sh'], 'mingit-sh').root;
+  const place = record(record(policy, 'shell-profiles')['mingit-sh'], 'mingit-sh'), root = place.root;
+  const copy = record(place.user_copy, 'mingit-sh.user_copy'), user_copy = { root: copy.root, path: copy.path };
   const executable = (v: unknown): v is string =>
     token(v) && /^(?:[\w-]+\\)+[\w-]+\.exe$/i.test(v);
   const count = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
@@ -239,10 +240,11 @@ export function bundledGitPolicy(value: unknown = gitPack) {
     || !token(source) || new URL(source).protocol !== 'https:'
     || !token(sha256) || !/^[a-f0-9]{64}$/.test(sha256)
     || !token(dir) || !/^[\w-]+$/.test(dir) || !executable(git_rel) || !executable(sh_rel)
-    || typeof prefer_system_git !== 'boolean' || !token(root) || !/^ELANOUS_[A-Z_]+$/.test(root)) {
+    || typeof prefer_system_git !== 'boolean' || !token(root) || !/^ELANOUS_[A-Z_]+$/.test(root)
+    || !token(user_copy.root) || !token(user_copy.path)) {
     throw new InvalidShellProfilesPolicy('bundled-git');
   }
-  return { version, url: url.replace('{version}', version), source, sha256, dir, git_rel, sh_rel, prefer_system_git, rename_tries, rename_wait_ms, root };
+  return { version, url: url.replace('{version}', version), source, sha256, dir, git_rel, sh_rel, prefer_system_git, rename_tries, rename_wait_ms, root, user_copy: { root: user_copy.root, path: user_copy.path } };
 }
 
 function shellLookup(deps: ShellAdapterDeps) {
@@ -396,8 +398,9 @@ export function scriptShell(deps: ShellAdapterDeps = {}): ScriptShellResult {
   for (const candidate of (windows ? policy.windows : policy.posix).script) {
     if (candidate === 'mingit-sh') {
       const git = bundledGitPolicy();
-      const root = env[git.root];
-      if (root && win32.isAbsolute(root)) {
+      const own = env[git.root], local = env[git.user_copy.root];
+      for (const root of [own, local && win32.join(local, git.user_copy.path)]) {
+        if (!root || !win32.isAbsolute(root)) continue;
         const path = win32.join(root, git.sh_rel);
         if (exists(path)) return { found: true, path, args: [...policy.profiles.sh.command] };
       }

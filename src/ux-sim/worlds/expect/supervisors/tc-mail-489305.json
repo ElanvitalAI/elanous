@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-489305": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-489305 partial evidence",
+      "reason": "The existing proof passes and is discoverable; a synthetic hand board and E4 exercise verify lookup and recovery, not live registration."
+    }
+  }
+}

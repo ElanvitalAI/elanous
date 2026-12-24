@@ -1,4 +1,9 @@
 import { createServer } from 'node:http';
+import type { ChildProcess } from 'node:child_process';
+import type { Readable } from 'node:stream';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { liveRelayPolicy } from '../../../llm/brain-relay/policy.js';
 import { spawnElanous } from '../../../instance/spawn-elanous.js';
 import { _resetRelayClientForTest, makeHqRelayProvider } from '../../../llm/brain-relay/client.js';
 import { residentPolicy } from '../../../llm/brain-relay/resident.js';
@@ -48,8 +53,16 @@ function makeBody(replies: (() => Response)[], mayPay = false, endedKey = false)
   return { run, asked: () => asked, clock: () => clock, paid };
 }
 
+function requireChildStreams(child: ChildProcess): asserts child is ChildProcess & { stdout: Readable; stderr: Readable } {
+  if (!child.stdout || !child.stderr) {
+    const missing = !child.stdout ? 'stdout' : 'stderr';
+    child.kill();
+    throw new Error(`child ${missing} is unavailable`);
+  }
+}
+
 // The peer is outside the product; the child is the shipped CLI, not a constructed provider.
-async function cliRestart(universeRoot: string) {
+export async function cliRestart(universeRoot: string, missing?: 'stdout' | 'stderr') {
   const seen: { kind: string; at: number; backend?: string }[] = [];
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -78,14 +91,15 @@ async function cliRestart(universeRoot: string) {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('no listening address');
     const env = {
-      PATH: process.env.PATH, HOME: universeRoot, ELANOUS_STATE_DIR: universeRoot, ELANOUS_STATE_DIR_SOURCE: 'explicit',
+      NODE_ENV: 'test' as const, PATH: process.env.PATH, HOME: universeRoot, ELANOUS_STATE_DIR: universeRoot, ELANOUS_STATE_DIR_SOURCE: 'explicit',
       ELANOUS_BRAIN_RELAY_URL: `http://127.0.0.1:${address.port}`, ELANOUS_BRAIN_RELAY_TOKEN: 'synthetic-token',
       ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: '',
     };
-    const child = spawnElanous(['brain', 'relay', 'try', 'agy', '--cwd', universeRoot, '--prompt', 'Run pwd and answer with its result.', '--json'], { stateDir: universeRoot, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawnElanous(['brain', 'relay', 'try', 'agy', '--cwd', universeRoot, '--prompt', 'Run pwd and answer with its result.', '--json'], { stateDir: universeRoot, env, stdio: ['ignore', missing === 'stdout' ? 'ignore' : 'pipe', missing === 'stderr' ? 'ignore' : 'pipe'] });
+    requireChildStreams(child);
     let stdout = '', stderr = '';
-    child.stdout!.setEncoding('utf8').on('data', s => { stdout += s; });
-    child.stderr!.setEncoding('utf8').on('data', s => { stderr += s; });
+    child.stdout.setEncoding('utf8').on('data', s => { stdout += s; });
+    child.stderr.setEncoding('utf8').on('data', s => { stderr += s; });
     const timer = setTimeout(() => child.kill(), 30_000);
     const code = await new Promise<number | null>((ok, fail) => { child.once('error', fail); child.once('close', ok); }).finally(() => clearTimeout(timer));
     let result: { ok?: boolean; provider?: string; answer?: string; toolRuns?: { command: string; out: string; exit: number }[] } | undefined;
@@ -96,10 +110,98 @@ async function cliRestart(universeRoot: string) {
   }
 }
 
+type Fault = 'draining' | 'unreachable';
+type Row = { part: string; event: readonly (Fault | 'served')[]; expect: 'answer' | Fault; elapsed?: number; expired?: boolean };
+
+// Only the clock and the HTTP peer are simulated. The process still enters the shipped CLI.
+async function runRow(root: string, row: Row) {
+  const rowRoot = join(root, row.part.replace('.', '-'));
+  mkdirSync(rowRoot, { recursive: true });
+  const home = realpathSync(rowRoot);
+  const clock = join(home, 'clock.mjs');
+  const bin = resolve(import.meta.dir, '../../../../bin/elanous.mjs');
+  const clockRecord = join(home, 'clock.txt');
+  writeFileSync(clock, `import { writeFileSync } from 'node:fs';
+const realNow=Date.now.bind(Date), realTimer=globalThis.setTimeout; let elapsed=0;
+Date.now=()=>realNow()+elapsed;
+globalThis.setTimeout=(fn,ms,...args)=>ms===3000 ? realTimer(()=>{elapsed+=3000; writeFileSync(${JSON.stringify(clockRecord)}, String(elapsed)); fn(...args)},1) : realTimer(fn,ms,...args);
+await import(${JSON.stringify(bin)});`);
+  if (row.expired) {
+    const dir = join(home, 'secrets-lease', 'meta');
+    mkdirSync(dir, { recursive: true });
+    const copies = join(home, 'secrets-lease', 'copies');
+    mkdirSync(copies, { recursive: true });
+    const copyPath = join(copies, 'openrouter_api_key');
+    writeFileSync(copyPath, 'expired-synthetic-key', { mode: 0o600 });
+    writeFileSync(join(dir, 'openrouter_api_key.json'), JSON.stringify({ format: 'elanous-static-lease-copy/v1', leaseId: 'sim-expired', kind: 'static', id: 'openrouter', cacheName: 'openrouter_api_key', target: 'sim', issuedAt: '2020-01-01T00:00:00Z', expiresAt: '2020-01-02T00:00:00Z', copyPath }), { mode: 0o600 });
+  }
+  const requests: { kind: string; body: any }[] = [];
+  const server = createServer(async (req, res) => {
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      const i = requests.length;
+      const kind = i === 0 ? 'tool' : row.event[Math.min(i - 1, row.event.length - 1)] ?? 'served';
+      requests.push({ kind, body });
+      if (kind === 'draining') { res.writeHead(503, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { code: 'draining', status: 503, retryable: false } })); return; }
+      if (kind === 'unreachable') { req.socket.destroy(); return; }
+      const last = body.messages.at(-1);
+      const result = Array.isArray(last?.content) ? last.content.find((v: { type: string }) => v.type === 'tool_result')?.content : undefined;
+      const event = kind === 'tool' ? { type: 'tool_call', id: 'probe', name: 'RunShell', args: { command: 'pwd' } } : { type: 'text', delta: String(result) };
+      res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+      res.end([{ admitted: { backend: 'agy', ref: 'agy:sim' } }, { event }, { done: {} }].map(frame => JSON.stringify(frame)).join('\n'));
+    } catch { res.destroy(); }
+  });
+  await new Promise<void>((ok, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', ok); });
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('no listening address');
+    const env = { NODE_ENV: 'test' as const, PATH: process.env.PATH, HOME: home, ELANOUS_KEY_CACHE_DIR: join(home, 'cache'), ELANOUS_STATE_DIR: home, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_BRAIN_RELAY_URL: `http://127.0.0.1:${address.port}`, ELANOUS_BRAIN_RELAY_TOKEN: 'synthetic-token', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: row.expired ? 'synthetic-unknown-model' : '', ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODE: 'real' };
+    const child = spawnElanous(['brain', 'relay', 'try', 'agy', '--cwd', home, '--prompt', 'Run pwd and answer with its result.', '--json'], { bin: clock, stateDir: home, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    requireChildStreams(child);
+    let stdout = '', stderr = '';
+    child.stdout.setEncoding('utf8').on('data', s => { stdout += s; });
+    child.stderr.setEncoding('utf8').on('data', s => { stderr += s; });
+    const timer = setTimeout(() => child.kill(), 60_000);
+    const code = await new Promise<number | null>((ok, fail) => { child.once('error', fail); child.once('close', ok); }).finally(() => clearTimeout(timer));
+    let result: any;
+    try { result = JSON.parse(stdout.trim().split('\n').at(-1)!); } catch { /* report raw output */ }
+    const retries = requests.slice(1);
+    const sameTurn = retries.length > 0 && retries.every(r => r.body.backend === 'agy' && r.body.capsule === retries[0]!.body.capsule && r.body.conversation === retries[0]!.body.conversation && JSON.stringify(r.body.messages) === JSON.stringify(retries[0]!.body.messages));
+    const policyMs = Math.max(150_000, liveRelayPolicy().policy.bodyFullWaitSec * 1000);
+    let elapsed = 0;
+    try { elapsed = Number(readFileSync(clockRecord, 'utf8')); } catch { /* no sleeps */ }
+    return { code, result, stderr: stderr.slice(-500), kinds: requests.map(r => r.kind), sameTurn, policyMs, elapsed, home };
+  } finally { await new Promise<void>(ok => server.close(() => ok())); }
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'RELAY-RESTART-WAIT',
   title: 'A body with no other brain waits out relay drain/unreachable and continues on the new relay',
   async run(ctx) {
+    const rows: Row[] = [
+      { part: 'C1.1 draining resumes', event: [...Array<Fault>(104).fill('draining'), 'served'], expect: 'answer', elapsed: 156_000 },
+      { part: 'C1.2 unreachable resumes', event: ['unreachable', 'unreachable', 'served'], expect: 'answer', elapsed: 6_000 },
+      { part: 'E1.1 draining until deadline', event: ['draining'], expect: 'draining' },
+      { part: 'E1.2 unreachable until deadline', event: ['unreachable'], expect: 'unreachable' },
+      { part: 'U1.1 single brain replacement', event: ['draining', 'draining', 'unreachable', 'unreachable', 'served'], expect: 'answer', elapsed: 9_000 },
+      { part: 'U1.2 expired spare replacement', event: ['draining', 'draining', 'unreachable', 'unreachable', 'served'], expect: 'answer', elapsed: 9_000, expired: true },
+    ];
+    const failures: string[] = [];
+    for (const row of rows) {
+      try {
+        const o = await runRow(ctx.universeRoot, row);
+        const faults = o.kinds.slice(1).filter(k => k !== 'served').length;
+        const ok = row.expect === 'answer'
+          ? o.code === 0 && o.result?.ok === true && o.result?.provider === 'acp:hq agy:sim' && o.result?.answer === o.home && o.result?.toolRuns?.length === 1 && o.result.toolRuns[0].command === 'pwd' && o.result.toolRuns[0].out.trim() === o.home && o.sameTurn && faults === row.event.filter(k => k !== 'served').length && o.kinds.at(-1) === 'served' && JSON.stringify(o.kinds) === JSON.stringify(['tool', ...row.event]) && o.elapsed === row.elapsed && o.elapsed < o.policyMs
+          : o.code === 1 && o.result?.ok === false && o.result?.error?.includes(`brain relay ${row.expect}`) && o.sameTurn && o.elapsed >= o.policyMs - 3000 && o.elapsed <= o.policyMs + 3000;
+        if (!ok) failures.push(`${row.part}: expected ${row.expect === 'answer' ? 'same turn completes on the relay after every fault' : `failure ${row.expect} after ${o.policyMs}ms`}, observed ${JSON.stringify({ code: o.code, result: o.result, stderr: o.stderr, faults, elapsed: o.elapsed, first: o.kinds.slice(0, 7), sameTurn: o.sameTurn })}`);
+      } catch (error) { failures.push(`${row.part}: expected ${row.expect}, observed ${String(error)}`); }
+    }
+    // The kernel retains the first LF-delimited diff; Unicode line separators preserve each
+    // independent failure as a visible line through that boundary without dropping later rows.
+    if (failures.length) return { ok: false, reason: failures.join('\u2028'), diff: failures.join('\u2028') };
     _resetRelayClientForTest();
 
     // C1: draining -> unreachable -> answer succeeds without paying; resident policy age is 12h (one hour meant a swap after each hourly install)
@@ -191,7 +293,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         cli.seen.map(x => x.kind).join(',') !== 'draining,draining,unreachable,unreachable,served,served' ||
         cli.seen.some(x => x.backend !== 'agy') || cli.seen[4]!.at - cli.seen[0]!.at < 3000 ||
         cli.result.toolRuns?.length !== 1 || tool?.command !== 'pwd' || tool.exit !== 0 ||
-        tool.out.trim() !== ctx.universeRoot || cli.result.answer !== tool.out.trim()) {
+        tool.out.trim() !== realpathSync(ctx.universeRoot) || cli.result.answer !== tool.out.trim()) {
       return { ok: false, reason: 'U1 CLI did not wait and resume on the real relay path', diff: JSON.stringify(cli) };
     }
 

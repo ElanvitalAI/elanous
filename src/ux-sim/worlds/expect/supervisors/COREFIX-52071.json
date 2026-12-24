@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-52071": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-52071",
+      "reason": "A mission refused before starting preserves the prior failure attribution."
+    }
+  }
+}

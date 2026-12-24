@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: ATELIER-STORYBOARD-DIRECTOR-P3
+    module: src/ux-sim/sim-world/desktop/atelier-storyboard-director-p3.ts

@@ -408,17 +408,20 @@ NODE_BOOT
         fi
         bd=(); rg=$(j .rootGb); dg=$(j .dataGb)
         [[ -z $rg || $rg =~ ^[1-9][0-9]{0,4}$ ]] && [[ -z $dg || $dg =~ ^[1-9][0-9]{0,4}$ ]] || die 2 "invalid offer disk size"
-        if [[ -n $rg || -n $dg ]]; then
-          bd=(--block-device-mappings "$(jq -nc --arg r "$rg" --arg d "$dg" '[($r | select(. != "") | {DeviceName:"/dev/sda1",Ebs:{VolumeSize:tonumber,VolumeType:"gp3",DeleteOnTermination:true}}),
-            ($d | select(. != "") | {DeviceName:"/dev/sdf",Ebs:{VolumeSize:tonumber,VolumeType:"gp3",DeleteOnTermination:true}})]')")
-        fi
         mo=(); [[ $market == spot ]] && mo=(--instance-market-options "$(jq -nc --arg p "$(j .maxPriceUsd)" '{MarketType:"spot",SpotOptions:({SpotInstanceType:"one-time",InstanceInterruptionBehavior:"terminate"} + (if $p=="" then {} else {MaxPrice:$p} end))}')")
         tags="ResourceType=instance,Tags=[{Key=Name,Value=elanous-$host},{Key=owner,Value=$OWNER},{Key=elanous-host,Value=$host},{Key=market,Value=$market}]"
         vtags="ResourceType=volume,Tags=[{Key=Name,Value=elanous-$host},{Key=owner,Value=$OWNER},{Key=elanous-host,Value=$host}]"
         # the newest worker golden image of the family (RES golden-daily writes golden-aws-MMDD daily)
         image=$(timeout 40 aws ec2 describe-images --region "$region" --owners self --filters "Name=name,Values=$family-*" Name=state,Values=available \
-                --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text 2>/dev/null)
+                --query 'sort_by(Images,&CreationDate)[-1].[ImageId,BlockDeviceMappings[0].Ebs.VolumeSize]' --output text 2>/dev/null)
+        read -r image imageGb <<<"$image"
         [[ $image == ami-* ]] || die 1 "no available image of family $family"
+        # AWS refuses a root disk smaller than the image's own: a bigger image gets its own size.
+        [[ -n $rg && ${imageGb:-} =~ ^[1-9][0-9]*$ ]] && (( imageGb > rg )) && rg=$imageGb
+        if [[ -n $rg || -n $dg ]]; then
+          bd=(--block-device-mappings "$(jq -nc --arg r "$rg" --arg d "$dg" '[($r | select(. != "") | {DeviceName:"/dev/sda1",Ebs:{VolumeSize:tonumber,VolumeType:"gp3",DeleteOnTermination:true}}),
+            ($d | select(. != "") | {DeviceName:"/dev/sdf",Ebs:{VolumeSize:tonumber,VolumeType:"gp3",DeleteOnTermination:true}})]')")
+        fi
         out=$(timeout 90 aws ec2 run-instances --region "$region" --client-token "$host" --image-id "$image" --instance-type "$type" ${keyArgs[@]+"${keyArgs[@]}"} \
               --subnet-id "$(j .subnet)" --security-group-ids "$group" --associate-public-ip-address \
               --metadata-options "$metadata" ${bd[@]+"${bd[@]}"} ${mo[@]+"${mo[@]}"} --tag-specifications "$tags" "$vtags" \
@@ -586,6 +589,14 @@ NODE_BOOT
         [ "$(systemd-run --user --scope --quiet -p MemoryMax=64M sh -c '"'"'cat "/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)/memory.max"'"'"' 2>/dev/null)" = 67108864 ] && exit 0
         sleep 1
       done; exit 1') || die 1 "${why:-sim network sandbox (unshare -rn) unusable — sim-scene / E4 runs would all read infra-error} on $host"
+    # The disk check measures the work folder. On a new spot nobody has made it yet, so gate and test read «data_disk failed» and the desk
+    # gives the spot no work at all (12-22: ready 7 to 170 min with none).
+    wd=$(j '.workDir // empty')
+    if [[ -n $wd ]]; then
+      [[ $wd =~ ^(~/|/)[A-Za-z0-9._/-]+$ && $wd != *..* ]] || die 2 "bad work folder path: $wd"
+      [[ $wd == "~/"* ]] && wd="\$HOME/${wd#\~/}"
+      ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "mkdir -p \"$wd\"" || die 1 "work folder could not be made on $host"
+    fi
     # SPOT-GATE-MIRROR (12-08 01:1x): every remote pregate pushes its commits to the gate mirror (gate-remote · `gateRemote.mirror`) —
     # a worker without it fails each pregate before any test with «push-failed rc=128 · make sure you have the correct access rights».
     # node-setup creates it on fleet hosts; a disposable worker gets it here (bare · HEAD=main · objects untouched when present).
@@ -594,14 +605,6 @@ NODE_BOOT
       [[ $gm =~ ^(~/|/)[A-Za-z0-9._/-]+$ && $gm != *..* ]] || die 2 "bad gate mirror path: $gm"
       target="$host:${gm#\~/}"
       [[ $gm == "~/"* ]] && gm="\$HOME/${gm#\~/}"
-      # The disk check measures the work folder. On a new spot nobody has made it yet, so gate and test read «data_disk failed» and the desk
-      # gives the spot no work at all (12-22: ready 7 to 170 min with none).
-      wd=$(j '.workDir // empty')
-      if [[ -n $wd ]]; then
-        [[ $wd =~ ^(~/|/)[A-Za-z0-9._/-]+$ && $wd != *..* ]] || die 2 "bad work folder path: $wd"
-        [[ $wd == "~/"* ]] && wd="\$HOME/${wd#\~/}"
-        ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "mkdir -p \"$wd\"" || die 1 "work folder could not be made on $host"
-      fi
       # an existing path must already be a bare repository — checked before anything is written; then HEAD=main (as node-setup
       # linux_mirror) · objects and refs are never touched
       ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "m=$gm; if [ -e \"\$m\" ]; then [ \"\$(git --git-dir=\"\$m\" rev-parse --is-bare-repository 2>/dev/null)\" = true ] && git --git-dir=\"\$m\" symbolic-ref HEAD refs/heads/main; else mkdir -p \"\$(dirname \"\$m\")\" && git init -q --bare -b main \"\$m\"; fi" \

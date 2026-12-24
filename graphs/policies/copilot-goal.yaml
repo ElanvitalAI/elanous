@@ -29,6 +29,40 @@ clarify:
   # defaults in goal.ts (not an empty list).
   lookup_work_verbs: [만들, 만든, 작성, 생성, 정리, 준비, 그려, 그린, 써, 쓴, 써서, '써 ', 분석, 요약, 번역, 편집, 수정, 고쳐, 고친, 구현, 짜, 짠, 짜서]
   lookup_adnominal_exceptions: [후, 후에, 뒤, 뒤에, 다음, 다음에, 이후, 이후에, 직후, 뒤로]
+  # FIRST-LINE-ONE-REPLY-NO-CARD — a line one chat answer finishes never becomes a goal card (12-24: «Say hello in one word.» offered
+  # to make hello.txt). These three plain kinds are chat lines without asking the brain, so they cost nothing: a greeting alone ·
+  # an answer of one word or sentence (a length word beside a `say` word) · a short text to translate. A word of `work` in the line (something to make, keep, send or
+  # repeat) sends it to the brain as before, and the brain itself may answer {"reply": true}.
+  one_reply:
+    max_chars: 160
+    greetings: [안녕, 안녕하세요, 안녕하십니까, 반가워, 반가워요, 반갑습니다, 고마워, 고마워요, 고맙습니다, 감사합니다, 좋은 아침, 좋은 아침이에요, 잘 자, 수고했어, 수고하셨습니다, hi, hello, hey, good morning, good afternoon, good evening, good night, thanks, thank you, nice to meet you]
+    lengths: [한 단어로, 한 단어만, 한 문장으로, 한 문장만, 한 줄로, 한 줄만, 한 마디로, 한마디로, in one word, in a word, in one sentence, in one short sentence, in a sentence, in one line, one word only]
+    say: [인사, 말해, 답해, 대답, 설명, 알려, 소개해, say, tell, answer, explain, describe, greet, define]
+    translate: [번역해, 번역 좀, 영어로 뭐, 영어로 바꿔, 한국어로 바꿔, translate]
+    work: [실행, 돌려, 돌리, 테스트, 검사, 배포, 설치, 지워, 삭제, 만들, 작성, 정리, 생성, 구현, 저장, 보내, 올려, 고쳐, 수정, 파일, 문서, 보고서, 페이지, 폴더, 메일, 매일, 매주, 매달, 아침마다, 마다, run, test, tests, check, deploy, install, delete, remove, make, build, create, write, prepare, implement, save, send, post, fix, edit, file, document, report, page, folder, email, every, daily, weekly]
+  # CHAT-DRAWS-TABLES-AND-PAGES — a line that asks for one of `drawn_nouns` is answered in the chat (it draws them); so is a line that asks
+  # to read something and tell it («사이트를 열어 세 줄로 요약해 줘» · `told_verbs`; a translation is `one_reply.translate`'s business).
+  # `work_words` holds for both: the result has to be kept, sent, changed or repeated, so it is work. The two lists after it name what is
+  # work for the one kind only. An English word is matched whole (also with -s), a Korean one anywhere in the line.
+  work_words: [저장, 파일로, 문서로, 문서에, 폴더, 보내, 전송, 메일로, 올려, 업로드, 게시해, 게시하, 공유해, 공유하, 고쳐, 수정해, 수정하, 지워, 삭제해, 삭제하, 자동으로, 자동화, 매일, 매주, 매월, 매달, 아침마다, save, send, upload, publish, delete, folder, every, daily, weekly, monthly]
+  drawn_nouns: [표, 시트, 그래프, 차트, 도표, 매출표, 시간표, 일정표, 가격표, 비교표, 계획표, 예산표, 성적표, 재고표, table, sheet, chart, graph]
+  drawn_work_nouns: [파일, 문서, 엑셀, 텔레그램, 슬랙, 카톡, 홈페이지, 사이트, 웹페이지, 앱, 프로그램, 게임, 코드, 대시보드, file, document, excel, xlsx, email, mail, post, share, telegram, slack, fix, update, site, website, app, program, code, dashboard]
+  told_verbs: [요약, 설명, 비교, summarize, summarise, explain, compare]
+  told_work_words: [만들, 만든, 작성, create, write, make, build]
+  # FIRST-LINE-OPENS-THE-APP — a line whose whole order is to open, show or close something («아뜰리에 열어 줘» · «open the terminal») is
+  # done at once in the chat. Korean: how the line ends, written without spaces; English: how it begins (one order only).
+  open_endings: [열어줘, 열어줘요, 열어주세요, 열어줄래, 열어봐, 열어, 띄워줘, 띄워줘요, 띄워주세요, 띄워봐, 띄워, 켜줘, 켜줘요, 켜주세요, 닫아줘, 닫아줘요, 닫아주세요, 닫아, 꺼줘, 꺼줘요, 꺼주세요, 숨겨줘, 숨겨주세요]
+  open_starts: [open, close, bring up, hide, switch to]
+  # BROWSER-ASK-IS-A-CHAT-LINE — a line that names a web address, or says that it is done in the browser, is done by the chat: it holds the
+  # browser. The work card has no browser, so «Start» there could only write a file about the page (12-24, a price page on Windows).
+  # `web_work_words`: the page is a program that the person builds, or the order is repeated, so it stays work.
+  web_words: [브라우저에서, 브라우저로, 웹사이트에서, 사이트에서, 사이트에 들어가, 사이트에 가서, in the browser, in a browser, on the website, on the web site]
+  web_work_words: [고쳐, 수정해, 버그, 코드, 구현, 배포, 테스트, 자동으로, 자동화, 매일, 매주, 매월, 매달, 아침마다, 게임, 프로그램, fix, bug, code, implement, deploy, test, localhost, game, program, every, daily, weekly, monthly]
+  # BOOTH-ASK-IS-A-CHAT-LINE: a line about a booth or a 3D thing is done in Pavilion by the chat; these other makings stay work.
+  booth_words: [부스, 파빌리온, 아뜰리에, 3d 소품, 3d 모델, booth, pavilion, atelier]
+  booth_work_words: [홈페이지, 웹사이트, 사이트, 보고서, 문서, 엑셀, 신청서, 계약서, 메일, 일정, 발표, 회의록, 안내문, 기획서, website, homepage, report, document, spreadsheet, email, schedule, presentation]
+  # What is made is a page or an app of the person («https://… 같은 홈페이지 만들어 줘»): the address is only the example, so it stays work.
+  web_made_nouns: [홈페이지, 웹사이트, 웹페이지, 사이트, 페이지, 앱, 웹앱, homepage, home page, website, web site, site, webpage, web page, page, app]
 
 plan:
   max_parts: 6
@@ -111,6 +145,8 @@ loop:
 human:
   # a decision card waits this long for an answer; silent = the run ends `needs-you` with the card open
   wait_ms: 900000
+  # an answer typed in the chat may be this long
+  answer_max_chars: 8000
   category: copilot
 
 # COPILOT-MIXED-PARITY: mixed fails the scene when it is materially worse than all-Elanous on the same goal set.

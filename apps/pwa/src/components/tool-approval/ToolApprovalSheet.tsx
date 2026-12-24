@@ -3,7 +3,16 @@
 import { useEffect, useState } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { LOSS_WORDS, type FeatureLoss } from '../../../../../src/maturity/desktop-features';
 import type { ApprovalChoice, ToolApprovalRequest } from './use-tool-approval';
+import { useWords, BROWSER_CHAT_APPROVAL_TIMEOUT_MS, type Words } from '@/lib/screen-words';
+
+/** CHAT-OPENS-EVERY-SCREEN — closing something with work in it: said as what is lost, not as a tool and its arguments. */
+function closeQuestion(raw: unknown): { label: string; loss: string } | null {
+  const input = raw as { verb?: unknown; label?: unknown; loss?: unknown } | null | undefined;
+  return input?.verb === 'close' && typeof input.label === 'string' && typeof input.loss === 'string' && input.loss in LOSS_WORDS
+    ? { label: input.label, loss: LOSS_WORDS[input.loss as FeatureLoss] } : null;
+}
 
 function argumentText(raw: unknown): string {
   if (raw === undefined) return '';
@@ -21,12 +30,32 @@ function argumentSummary(raw: unknown): string {
   return argumentText(raw).replace(/\s+/g, ' ').slice(0, 80);
 }
 
-export function ToolApprovalSheet({ request, receivedAt, onChoose, onCancel }: {
+export function BrowserCreditPriceDetails({ credit, words }: { credit: { price?: string; remaining?: string; previouslyPressed: boolean }; words: Words }) {
+  return <div data-browser-credit-price>
+    <p>{credit.price ? words('Spend {price}?', { price: credit.price }) : words('The price is not shown')}</p>
+    {credit.remaining && <p>{words('Remaining')}: {credit.remaining}</p>}
+    {credit.previouslyPressed && <p>{words('This was pressed before. Check the page before allowing again.')}</p>}
+  </div>;
+}
+
+export function ToolApprovalSheet({ request, onStop, receivedAt, onChoose, onCancel }: {
   request: ToolApprovalRequest | null;
+  /** The card covers the chat's own Stop button, so it carries one. */
+  onStop?: () => void;
   receivedAt: number;
   onChoose: (request: ToolApprovalRequest, choice: ApprovalChoice) => void;
   onCancel: (request: ToolApprovalRequest) => void;
 }) {
+  const deviceWords = useWords();
+  const raw = request?.toolCall.rawInput as { browserConfirmation?: { credit?: { price?: string; remaining?: string; previouslyPressed: boolean }; kind?: string; site: string; button: string; fields: { name: string; value: string; password: boolean; sent?: boolean }[] } } | undefined;
+  const candidate = raw?.browserConfirmation;
+  const browser = (request?.toolCall.title === 'desktop_browser_upload' || request?.toolCall.title === 'desktop_browser_downloads' || request?.toolCall.title === 'desktop_browser_fill_credential' || request?.toolCall.title === 'desktop_browser_click' || request?.toolCall.title === 'desktop_browser_type')
+    && candidate && typeof candidate.site === 'string' && typeof candidate.button === 'string' && Array.isArray(candidate.fields)
+    && candidate.fields.every(f => f && typeof f.name === 'string' && typeof f.value === 'string' && typeof f.password === 'boolean') ? candidate : undefined;
+  const signIn = browser?.kind === 'saved-sign-in';
+  const closing = request?.toolCall.title.endsWith('feature_control') ? closeQuestion(request.toolCall.rawInput) : null;
+  // All permission cards follow the screen language, including a paid studio call and a close question.
+  const words: Words = deviceWords;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!request) return;
@@ -36,28 +65,36 @@ export function ToolApprovalSheet({ request, receivedAt, onChoose, onCancel }: {
   }, [request]);
   const text = request ? argumentText(request.toolCall.rawInput) : '';
   const summary = request ? argumentSummary(request.toolCall.rawInput) : '';
-  const remaining = Math.max(0, Math.ceil((receivedAt + 60_000 - now) / 1000));
+  const remaining = Math.max(0, Math.ceil((receivedAt + (request?.timeoutMs ?? BROWSER_CHAT_APPROVAL_TIMEOUT_MS) - now) / 1000));
   return (
     <Dialog open={request !== null} onOpenChange={(open: boolean) => { if (!open && request) onCancel(request); }}>
       <DialogContent className="max-w-lg">
         {request && (
           <>
             <DialogHeader>
-              <DialogTitle>이 작업을 실행할까요?</DialogTitle>
-              <DialogDescription>도구: {request.toolCall.title}</DialogDescription>
+              <DialogTitle>{closing ? words('Close {label}?', { label: words(closing.label) }) : signIn ? words('Use saved sign-in?') : words('Run this action?')}</DialogTitle>
+              <DialogDescription>{closing ? `${words(closing.loss)}.` : browser ? `${browser.site} · ${words(browser.button)}` : words('Tool: {tool}', { tool: words(request.toolCall.title ?? '') })}</DialogDescription>
             </DialogHeader>
-            {summary && <p className="truncate font-mono text-sm" title={summary}>{summary}</p>}
-            {text && (
+            {browser && <div className="max-h-64 overflow-auto whitespace-pre-wrap break-all text-sm">
+              <p>{words('Site')}: {browser.site}</p><p>{words('Button')}: {words(browser.button)}</p>
+              {browser.credit && <BrowserCreditPriceDetails credit={browser.credit} words={words} />}
+              <p>{words('Fields')}</p>
+              {browser.fields.map((field, index) => <p key={index}>{signIn || browser.kind?.startsWith('file-') ? words(field.name) : field.name}: {field.password || browser.kind?.startsWith('file-') ? words(field.value) : field.value}{field.sent === false ? ` (${words('Not sent')})` : ''}</p>)}
+            </div>}
+            {!browser && !closing && summary && <p className="truncate font-mono text-sm" title={summary}>{summary}</p>}
+            {!browser && text && (
               <details className="text-sm">
-                <summary className="cursor-pointer">자세히</summary>
+                <summary className="cursor-pointer">{words('Details')}</summary>
                 <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2">{text}</pre>
               </details>
             )}
-            <p className="text-xs text-muted-foreground" aria-live="off">남은 시간: {remaining}초</p>
+            <p className="text-xs text-muted-foreground" aria-live="off">{words('Time left: {seconds}s', { seconds: remaining })}</p>
             <DialogFooter className="flex-wrap gap-2">
-              <Button onClick={() => onChoose(request, 'allow_once')}>이번만 허용</Button>
-              <Button variant="outline" onClick={() => onChoose(request, 'allow_always')}>이 도구는 항상 허용</Button>
-              <Button variant="outline" onClick={() => onChoose(request, 'reject_once')}>거절</Button>
+              <Button onClick={() => onChoose(request, 'allow_once')}>{words('Allow once')}</Button>
+              {/* Every close that would lose something asks again, so «always» is not offered for it. */}
+              {!browser?.credit && !closing && request.options.some(o => o.kind === 'allow_always') && <Button variant="outline" onClick={() => onChoose(request, 'allow_always')}>{words(signIn ? 'Always for this site' : 'Always allow this tool')}</Button>}
+              <Button variant="outline" onClick={() => onChoose(request, 'reject_once')}>{words('Reject')}</Button>
+              {onStop && <Button variant="outline" onClick={() => { onStop(); onCancel(request); }}>{words('Stop answer')}</Button>}
             </DialogFooter>
           </>
         )}

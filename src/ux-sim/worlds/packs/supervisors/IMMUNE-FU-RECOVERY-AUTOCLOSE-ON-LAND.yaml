@@ -1,5 +1,6 @@
 schema: 1
 world: supervisors
 scenarios:
+  # Includes the sealed C1, E1 and U1 recovery observations.
   - id: IMMUNE-FU-RECOVERY-AUTOCLOSE-ON-LAND
     module: src/ux-sim/sim-world/supervisors/IMMUNE-FU-RECOVERY-AUTOCLOSE-ON-LAND.ts

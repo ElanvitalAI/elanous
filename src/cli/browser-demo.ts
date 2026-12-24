@@ -39,6 +39,10 @@ function preflightSheet(fields: Step[], sheet: boolean | undefined, bindings?: (
     check(row && typeof row === 'object' && !Array.isArray(row) && fields.every(s => Object.hasOwn(row, s.target) &&
       typeof (row as Record<string, unknown>)[s.target] === 'string'),
       `Supply all field bindings as strings in row ${index + 1}.`);
+    for (const field of fields) {
+      check(!sheet || (row as Record<string, string>)[field.target] !== '',
+        `Empty required cell "${field.target}" in row ${index + 1}.`);
+    }
   }
   return rows as Record<string, string>[];
 }
@@ -129,9 +133,8 @@ export async function browserDemo(action: string, name: string, options: { insta
     type FleetReceipt = { runId: string; row: number; host: string; revision: number; completed: number; status: string };
     const receipts: (FleetReceipt | undefined)[] = new Array(rows.length);
     let next = 0;
-    let aborted = false;
     await Promise.all(hosts.map(async host => {
-      while (!aborted) {
+      while (true) {
         const index = next++;
         if (index >= rows.length) break;
         const receipt: FleetReceipt = { runId: `${batchId}:${index + 1}`, row: index + 1, host, revision: base.revision, completed: 0, status: 'failed' };
@@ -149,7 +152,7 @@ export async function browserDemo(action: string, name: string, options: { insta
           await executeRecipeRow(base.steps, base.origin, rows[index]!, send, () => { receipt.completed++; }, `row ${index + 1} on ${host}`);
           receipt.status = 'ok';
         } catch {
-          aborted = true;
+          break;
         } finally {
           receipts[index] = receipt;
         }

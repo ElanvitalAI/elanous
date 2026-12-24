@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-494288": {
+      "expect": "green",
+      "reason": "The hand test runs, an isolated working board registers and discovers its proof, and E4 resumes after a new head or supplied scene; live board registration is not established.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

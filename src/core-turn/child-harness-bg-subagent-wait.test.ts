@@ -8,7 +8,7 @@ test('main control: a completed turn without a live child returns done', async (
     goal: 'work', policy,
     run: async () => ({ out: JSON.stringify({ reply: 'Completed.', sessionId: 'control' }), exitCode: 0 }),
   });
-  expect(result).toEqual({ state: 'done', turns: 1, sessionId: 'control', reply: 'Completed.', reason: 'reply is not interim' });
+  expect(result).toEqual({ state: 'done', turns: 1, sessionId: 'control', reply: 'Completed.', reason: 'done' });
   console.log(`CONTROL completed=${result.state}`);
 });
 
@@ -97,7 +97,7 @@ test('RED baseline: harness finishes before child result; a separately driven fo
     expect(task.state).toBe('running');
     expect(queue.size).toBe(0);
     expect(coreStop).toBe('end_turn');
-    expect(result).toEqual({ state: 'done', turns: 1, sessionId: 'child-wait-probe', reply: '병렬로 진행 중입니다', reason: 'reply is not interim' });
+    expect(result).toEqual({ state: 'done', turns: 1, sessionId: 'child-wait-probe', reply: '병렬로 진행 중입니다', reason: 'done' });
     expect(observed.join('\n')).not.toContain('child-result-123');
     release('child-result-123');
     await running;

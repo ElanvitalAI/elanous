@@ -1,0 +1,6 @@
+schema: 1
+world: browser
+scenarios:
+  - id: BROWSER-VOICE-COMMAND-BROWSER
+    module: src/ux-sim/sim-world/browser/browser-voice-command-browser.ts
+    packages: [apps/desktop]

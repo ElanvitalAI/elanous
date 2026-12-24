@@ -4,9 +4,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 import { elnArgv, liveTrafficDeps, runTrafficNode } from '../res-graphs/release-traffic.js';
-import { cleanupWindowsOldUpdateFiles, elanousCliArgv, installedBin } from './cli-bin.js';
+import { cleanupWindowsOldUpdateFiles, elanousCliArgv, installedBin, prependElanousBinToPath } from './cli-bin.js';
 import { effectiveInstanceRoot } from './resolve.js';
 
 const saved = { path: process.env.PATH, cwd: process.cwd(), state: process.env.ELANOUS_STATE_DIR, eln: process.env.ELANOUS_TRAFFIC_ELN, nodeEnv: process.env.NODE_ENV };
@@ -179,5 +179,20 @@ describe('cleanupWindowsOldUpdateFiles — installer-owned scope (WIN-UPDATE-FIL
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test('right after a first Windows install the service finds its own eln.cmd, which its PATH does not have yet', () => {
+    const prefix = mkdtempSync(join(tmpdir(), 'win-own-bin-'));
+    try {
+      mkdirSync(join(prefix, 'bin'));
+      writeFileSync(join(prefix, 'bin', 'eln.cmd'), '');
+      const scriptPath = `${prefix}/current/node_modules/elanous/bin/elanous.mjs`.replaceAll('/', '\\');
+      const start = (platform: NodeJS.Platform) => {
+        const env: NodeJS.ProcessEnv = { HOME: prefix, PATH: '/usr/bin' };
+        return prependElanousBinToPath(env, { home: prefix, scriptPath, platform, cleanupDirs: [], manifestPaths: [] }).split(delimiter);
+      };
+      expect(start('win32').map(dir => dir.replaceAll('\\', '/'))).toContain(join(prefix, 'bin').replaceAll('\\', '/'));
+      expect(start('linux')).not.toContain(join(prefix, 'bin'));
+    } finally { rmSync(prefix, { recursive: true, force: true }); }
   });
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-WORK-BEHIND": {
+      "expect": "green",
+      "greenSince": "2026-12-24 partial ACP progress-state slice",
+      "reason": "Partial evidence: ACP progress and failure state; list, controls, and reload remain."
+    }
+  }
+}

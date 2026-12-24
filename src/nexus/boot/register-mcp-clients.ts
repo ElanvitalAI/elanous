@@ -628,6 +628,7 @@ export async function registerMcpClients(
           const runtime = createMcpProxyRuntime({
             serverId: spec.id,
             mcpTool: t,
+            askTools: spec.askTools,
             client: deferred,
             authorizer,
           });
@@ -655,6 +656,7 @@ export async function registerMcpClients(
         const runtime = createMcpProxyRuntime({
           serverId: spec.id,
           mcpTool: t,
+          askTools: spec.askTools,
           client,
           authorizer,
         });

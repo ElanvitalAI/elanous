@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: TRIAGE-CHECKS-FOLLOW-FREE-ROOM, module: src/ux-sim/sim-world/supervisors/triage-checks-follow-free-room.ts }

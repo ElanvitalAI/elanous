@@ -26,7 +26,9 @@ describe('board from prompt', () => {
     expect(parsePlan('broken')).toEqual({ question: 'What are the main screens and actions in this flow?' });
     expect(parsePlan('{"steps":[]}')).toEqual({ question: 'What are the main screens and actions in this flow?' });
     expect(parsePlan('{"question":"Which service?"}')).toEqual({ question: 'Which service?' });
-    expect(await boardFromPrompt({ prompt: 'x', device: 'web', now: '2026-01-01T00:00:00.000Z' }, async () => { throw new Error('timeout'); })).toEqual({ question: 'What are the main screens and actions in this flow?' });
+    expect(await boardFromPrompt({ prompt: '예약 앱', device: 'web', now: '2026-01-01T00:00:00.000Z' }, async () => 'not JSON')).toEqual({ question: '어떤 화면들이 있고, 각 화면에서 무엇을 하나요?' });
+    await expect(boardFromPrompt({ prompt: 'x', device: 'web', now: '2026-01-01T00:00:00.000Z' }, async () => { throw new Error('timeout'); })).rejects.toThrow('Brain unavailable');
+    expect(await boardFromPrompt({ prompt: 'x', device: 'web', now: '2026-01-01T00:00:00.000Z' }, async () => 'broken')).toEqual({ question: 'What are the main screens and actions in this flow?' });
     await expect(boardFromPrompt({ prompt: 'x', device: 'web', now: '2026-01-01T00:00:00.000Z' }, async () => { throw new BrainUnavailableError(); })).rejects.toThrow('Brain unavailable');
   });
 });

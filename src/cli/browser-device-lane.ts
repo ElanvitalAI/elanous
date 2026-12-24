@@ -1,4 +1,5 @@
 import { registerDeviceDaily, deviceAttemptPath } from './browser-device-daily.js';
+import { registerRehearsal0104 } from './browser-rehearsal-0104.js';
 import { demoBackupStatus } from './browser-demo-backup.js';
 import { runParallelsSceneARehearsal, type ParallelsRehearsalDeps } from './browser-device-parallels.js';
 import type { Command } from 'commander';
@@ -130,6 +131,7 @@ export function registerDeviceLane(
     if (!result.ok) exit(1);
   }
   registerDeviceDaily(lane, report);
+  registerRehearsal0104(lane, report);
   lane.command('record [ledger]').description('Append one observed attempt, including failures, to a local JSONL file')
     .requiredOption('--scene <id>', 'A, B, C or D')
     .requiredOption('--metrics <file>', 'Operator observations as JSON, or - for stdin')

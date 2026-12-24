@@ -33,7 +33,7 @@ export function runMirrorTurns(root: string) {
       ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: root, NODE_ENV: 'test', HQ_BACKUP_SUPERVISED: '1', HQ_FORCE_APPLY_MIRROR: '1',
       HQ_BACKUP_SRC: src, HQ_BACKUP_HQ: join(root, 'hq'), HQ_BACKUP_PEER: 'host-b', HQ_BACKUP_GRAPH_FILE: graph, HQ_BACKUP_LOCAL_MODE: '1',
       HQ_BACKUP_STANDBY_ROOT: standby, HQ_BACKUP_STANDBY_SEAT_STATE: '', HQ_BACKUP_MIRROR: mirror, HQ_BACKUP_WORK: join(root, 'work'), HQ_BACKUP_LEDGER: join(root, 'work/LEDGER.tsv'), ...env } });
-    const out = r.stdout + r.stderr, whole = readFileSync(log, 'utf8').includes('/t2/latest/elanous/ ');
+    const out = r.stdout + r.stderr, whole = /\/t2\/[^/\s]+\/elanous\/ /u.test(readFileSync(log, 'utf8'));
     return [whole ? 'whole base' : 'changes only', /mirror=\w+ dbs=\d+\/\d+|t1 SAME-CONTENT/.exec(out)?.[0] ?? out.slice(-300)].join(' · ');
   };
   const text = (dir: string, name: string) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf8') : null;

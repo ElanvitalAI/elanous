@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48450": {
+      "expect": "green",
+      "greenSince": "SC-1732",
+      "reason": "A delayed subagent dispatch respects the body policy wall timeout while an ordinary dispatch completes."
+    }
+  }
+}

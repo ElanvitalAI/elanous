@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-494015": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-494015 partial evidence",
+      "reason": "The proof is discoverable and passes; synthetic board and E4 exercise verify lookup and recovery at the requested head. Live hand-cell registration is not established."
+    }
+  }
+}

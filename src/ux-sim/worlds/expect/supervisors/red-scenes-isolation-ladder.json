@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RED-SCENES-ISOLATION-LADDER": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "All four real isolation scenes pass and mutated fleet floors are rejected."
+    }
+  }
+}

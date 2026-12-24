@@ -107,7 +107,7 @@ test('loads the board, a frame click reports board and frame, making a wireframe
   expect(opened).toEqual(['b1/fa']);
 
   await click(host.querySelector('[data-el="design.board.make-wireframe"][data-step-id="b"]'));
-  expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['GET /v1/design/boards/b1', 'PUT /v1/design/boards/b1']);
+  expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['GET /v1/design/boards/b1', 'POST /v1/design/boards/b1', 'PUT /v1/design/boards/b1']);
   const after = stored.get('b1')!;
   expect(after.steps.find((s) => s.id === 'b')?.frameId).toBe('b-frame');
   expect(after.frames.find((f) => f.id === 'b-frame')?.stepId).toBe('b');
@@ -163,6 +163,7 @@ test('an in-flight system application blocks edits until the applied board arriv
   const client = {
     async fetchResponse(path: string, init?: RequestInit): Promise<Response> {
       const method = init?.method ?? 'GET';
+      if (init?.body && JSON.parse(String(init.body)).action === 'design-order-list') return Response.json({ ok: true, orders: [] });
       calls.push(method);
       if (method === 'POST') return new Promise<Response>((resolve) => { finish = resolve; });
       if (method === 'PUT') return Response.json({ ok: true, board: JSON.parse(String(init?.body)) });
@@ -299,7 +300,7 @@ test('drafts for a different board cannot become save candidates', async () => {
   await importComparison({ alternatives: [{ ...a, design: { ...a.design, id: 'other' } }, alternative('B')] });
   expect(host.querySelector('[role="alert"]')?.textContent).toContain('현재 보드와 프로젝트');
   expect(host.querySelector('[data-el="design.compare.card"]')).toBeNull();
-  expect(calls.map((call) => call.method)).toEqual(['GET']);
+  expect(calls.map((call) => call.method)).toEqual(['GET', 'POST']);
 });
 test('Windows screen measurement shows pending, size, and an honest reason', async () => {
   let finish!: (response: Response) => void;
@@ -318,6 +319,6 @@ test('Windows screen measurement shows pending, size, and an honest reason', asy
   await click(host.querySelector('[data-el="design.board.measure-windows"]'));
   await act(async () => { finish(Response.json({ ok: true, windowsScreen: { measured: false, reason: 'No Windows virtual PC is available to measure.' } })); });
   expect(host.querySelector('[data-el="design.board.windows-status"]')?.textContent).toBe('No Windows virtual PC is available to measure.');
-  expect(actions).toEqual(['measure-windows-screen', 'measure-windows-screen']);
+  expect(actions).toEqual(['design-order-list', 'measure-windows-screen', 'measure-windows-screen']);
 });
 testDesktopDeviceIds();

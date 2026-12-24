@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-C2ED21EB82C4A86E7E65-1343": {
+      "expect": "green",
+      "reason": "Non-worker builder hosts are excluded from requestHostHeal and downed worker transport outages are fenced by downSince so Host transport failure cannot repeat.",
+      "greenSince": "2026-12-22 FAIL-STRUCT-C2ED21EB82C4A86E7E65-1343"
+    }
+  }
+}

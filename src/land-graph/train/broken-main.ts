@@ -4,13 +4,13 @@ import { loadPipelineCheckPolicy } from '../../kit/pipeline-check/index.js';
 import { closeFailure, failures, submitFailure } from '../../kit/failure-inbox/index.js';
 
 /**
- * BROKEN-MAIN-GETS-A-GOAL — main itself is broken in a way that is not one red test: its web screen does not build.
+ * BROKEN-MAIN-GETS-A-GOAL — main itself is broken in a way that is not one red test: its web screen or its desktop program does not build.
  * A main that nobody could measure is not broken: that is a host to repair, and HEAL has it.
  * The report makes its repair goal at once, ahead of every other goal (fleet-conductor.yaml board.main_broken_ids).
  * On 12-23 23:54 the web build broke and was reported 43 times in 45 minutes. Its record waited for the sweep of the inbox behind 1,877
  * others, so nobody was sent and a person found it by chance.
  */
-export type BrokenMain = 'web-build';
+export type BrokenMain = 'web-build' | 'desktop-build';
 export interface BrokenMainReport {
   what: BrokenMain;
   /** One sentence that stays the same from report to report. Times and counts belong in `evidence`. */ line: string;

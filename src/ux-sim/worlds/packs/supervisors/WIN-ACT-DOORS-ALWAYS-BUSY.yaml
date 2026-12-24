@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: WIN-ACT-DOORS-ALWAYS-BUSY, module: src/ux-sim/sim-world/supervisors/WIN-ACT-DOORS-ALWAYS-BUSY.ts }

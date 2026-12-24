@@ -15,6 +15,7 @@
 //                                     versions (WORKFLOW-CANVAS §5-2: coordinates only, never a new version); GET …/v2 returns it
 // The engines are src/graph-v2/author/apply-history.ts (#45359) and src/graph-v2/import-drop.ts (#45374): this file only
 // parses requests and maps verdicts to HTTP. The dropped file text is never stored or echoed back.
+import { isDesktopWeaveRoute } from '../../boot/desktop-weave-routes.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -31,6 +32,7 @@ import {
   readCanvasApplyHistory,
   rollbackCanvas,
   seedCanvasGraph,
+  type ApplyCheck,
   type ApplyHistoryOptions,
 } from '../../graph-v2/author/apply-history.js';
 import { importDrop, type ImportDoors } from '../../graph-v2/import-drop.js';
@@ -42,6 +44,10 @@ export interface GraphsV2ApiDeps extends ApplyHistoryOptions {
   readonly importDoors?: ImportDoors;
   /** Run ledger directory for the freeze door (default: this state root's). */
   readonly ledgerDir?: string;
+  /** The apply gate of this caller (default: DEFAULT_APPLY_CHECKS). */
+  readonly checks?: readonly ApplyCheck[];
+  /** The caller is this PC's own Elanous window, not the operator (WEAVE-OWNER-WINDOW). */
+  readonly ownWindow?: boolean;
 }
 
 const ID = '([A-Za-z0-9][A-Za-z0-9._-]*)';
@@ -152,7 +158,9 @@ export async function handleGraphsV2(method: string, pathname: string, req: Requ
   const history = V2_HISTORY.exec(pathname);
   if (history) {
     if (method !== 'GET') return jsonResponse({ error: 'method-not-allowed' }, 405);
-    return jsonResponse({ id: history[1], rows: readCanvasApplyHistory(history[1]!, deps) });
+    // WEAVE-UNDO-SAYS — the page offers «undo» only where this caller's undo door is open (this PC's own window has its own list of doors).
+    const undo = deps.ownWindow !== true || isDesktopWeaveRoute('POST', `/v1/graphs/${history[1]}/v2/rollback`);
+    return jsonResponse({ id: history[1], rows: readCanvasApplyHistory(history[1]!, deps), undo });
   }
   if (method !== 'POST') return jsonResponse({ error: 'method-not-allowed' }, 405);
   const parsed = await body(req);
@@ -166,7 +174,7 @@ export async function handleGraphsV2(method: string, pathname: string, req: Requ
     let diff;
     try { diff = diffGraphV2(parseYaml(baseYaml), parseYaml(nextYaml)); }
     catch (error) { return jsonResponse({ ok: false, issues: [{ check: 'yaml', path: '<root>', message: error instanceof Error ? error.message : String(error) }] }); }
-    const issues = DEFAULT_APPLY_CHECKS.flatMap((c) => c.run({ graphId: check[1]!, baseYaml, nextYaml, diff }));
+    const issues = (deps.checks ?? DEFAULT_APPLY_CHECKS).flatMap((c) => c.run({ graphId: check[1]!, baseYaml, nextYaml, diff }));
     return jsonResponse({ ok: issues.length === 0, issues });
   }
   const layout = V2_LAYOUT.exec(pathname);

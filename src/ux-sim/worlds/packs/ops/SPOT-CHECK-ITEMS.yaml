@@ -1,0 +1,6 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SPOT-CHECK-ITEMS
+    module: src/ux-sim/sim-world/ops/spot-check-items.ts
+    tools: [git]

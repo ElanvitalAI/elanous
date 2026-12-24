@@ -139,7 +139,7 @@ test('CEO-ORDER-CARRY: reads that hang still leave time for the orders · an ord
     killPosts = false;
     calls.length = 0;
     const second = await tick(NOW + 15 * 60_000);
-    expect(calls[0]).toBe('release checklist'); // before any read, and by the same route as the first try: nobody can act on it yet, so it is a cell
+    expect(calls[0]).toBe('msg post'); // before any read, and by the same route as the first try: tests-gates has an act door now
     expect(second.resent?.every(x => x.rc === 0)).toBe(true);
     expect(second.resent?.length).toBe(first.unsent?.length);
     expect(second.unsent).toBeUndefined();
@@ -153,9 +153,9 @@ test('ORDER-REACHES-WHO-CAN: an owner without an act door opens one cell, not a 
   try {
     const h = hangingIo(w);
     const cards: string[] = []; const seen: string[][] = [];
-    const io = { ...h.io, ps: () => '1 0 100.0 bun test\n', cwds: () => [] as string[], git: () => null, spawn: (a: readonly string[]) => {
+    const io = { ...h.io, ps: () => '1 0 100.0 fseventsd\n', cwds: () => [] as string[], git: () => null, spawn: (a: readonly string[]) => {
       const body = a[a.indexOf('--body') + 1] ?? '';
-      if (a[0] === 'msg' && a[1] === 'post' && a[a.indexOf('--to') + 1] === 'GATE-DESK') return { status: 2, stdout: '', stderr: 'msg: no-act-door: GATE-DESK has none' };
+      if (a[0] === 'msg' && a[1] === 'post' && a[a.indexOf('--to') + 1] === 'RUN-DOCTOR') return { status: 2, stdout: '', stderr: 'msg: no-act-door: RUN-DOCTOR has none' };
       if (a[0] === 'release' && a[2] === 'add') cards.push(a[3]!);
       return { status: 0, stdout: 'null', stderr: '' };
     } };
@@ -165,7 +165,7 @@ test('ORDER-REACHES-WHO-CAN: an owner without an act door opens one cell, not a 
       const row = await runCeoTick({ root: w.root, nowMs: at, version: '0.4.24', door: t.door, detach: t.detach, ports: t.ports, mandate: t.mandate, noReader: t.noReader, decide: t.decide });
       seen.push((row.heal?.orders ?? []).map(x => x.cause));
     }
-    expect(cards).toEqual(['HQ-LOCAL-CHECKS-MOVE-OFF']);
+    expect(cards).toEqual(['GUARDIAN-FILE-WATCH-RESTART']);
     // worktrees folder count (114) is never selected as a load cause without measured CPU share
     expect(seen.map(c => c.includes('worktrees'))).toEqual([false, false, false]);
   } finally { w.close(); }

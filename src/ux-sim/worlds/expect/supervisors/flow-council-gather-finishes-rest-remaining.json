@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLOW-COUNCIL-GATHER-FINISHES-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-24 FLOW-COUNCIL-GATHER-FINISHES-REST-REMAINING",
+      "reason": "The real flow gather and act meet with 50 synthetic PRs and record an unread-aware decision, while the prior meeting scene remains green. This is not an OS load or 24-hour production measurement."
+    }
+  }
+}

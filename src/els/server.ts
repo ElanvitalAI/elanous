@@ -70,7 +70,7 @@ import { registryHolder } from '../nexus/worker-registry/agent-worker.js';
 import { holderPty, consumeScreenSnapshot, holderStillLive, reattachHolder, restoreScreenFromSnapshot, sweepOrphanHolderResidue } from './holder.js';
 import { doPolicy, startElsHttp, type ElsHttpBind } from './http.js';
 import { startStallAlert, type StallAlert, type StallAlertDeps } from './stall-alert.js';
-import { noteLocalViewer, dropLocalViewer, noteResize, setResizeLog, offerSizeOwner, localResizeAllowed, isSizeOwner, MACHINE_ACTIVITY } from './local-viewer-size.js';
+import { noteLocalViewer, dropLocalViewer, noteResize, setResizeLog, offerSizeOwner, localResizeAllowed, isSizeOwner, peopleAt, MACHINE_ACTIVITY } from './local-viewer-size.js';
 import { startMailWakeWatcher, type MailWakeDeps, type MailWakeWatcher } from './mail-wake-watcher.js';
 import { startElsHttpV1 } from './http-v1.js';
 import { appendSendAudit, type ControlExecute } from './control.js';
@@ -931,6 +931,7 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       ? core.rename({ kind: request.kind, id: request.id, name: request.name })
       : { exitCode: 2, message: 'els rename: kind, id and name are required' };
     case 'ls': {
+      if (request.people) return { exitCode: 0, message: JSON.stringify({ peopleAt: peopleAt(core) }) };
       const listed = core.list();
       if (listed.exitCode !== 0) return listed;
       const side = readCeoSideAlert(stateRoot);

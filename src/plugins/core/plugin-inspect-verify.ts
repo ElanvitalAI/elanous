@@ -10,6 +10,8 @@ import { createHash, verify as cryptoVerify } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { loadPluginManifestFromDir, type PluginCapability, type PluginManifest } from './manifest.js';
+import { knownPackIds } from './known-packs.js';
+import { isDeclarationOnlyStudio, type StudioDeclaration } from './studio.js';
 import {
   inspectPluginSecurity,
   PluginCapabilityPolicy,
@@ -41,6 +43,7 @@ export interface PluginCard {
   readonly name: string;
   readonly version: string;
   readonly description: string;
+  readonly studio?: StudioDeclaration;
   readonly capabilities: {
     readonly commands: string[];
     readonly aiTools: string[];
@@ -364,7 +367,7 @@ function publisherOf(extra: RawManifestExtra): string {
 /** Builds a human- and machine-readable Plugin Card for a local or installed plugin directory. */
 export function buildPluginCard(dir: string, opts: PluginInspectOptions = {}): PluginCard {
   const resolvedDir = resolve(dir);
-  const loaded = loadPluginManifestFromDir(resolvedDir, { allowClaudeManifest: true });
+  const loaded = loadPluginManifestFromDir(resolvedDir, { allowClaudeManifest: true, knownPacks: knownPackIds() });
   const manifest = loaded.manifest;
   const extra = readRawManifestExtra(resolvedDir);
   const security = inspectPluginSecurity(resolvedDir);
@@ -382,6 +385,7 @@ export function buildPluginCard(dir: string, opts: PluginInspectOptions = {}): P
     name: manifest.name,
     version: manifest.version,
     description: manifest.description ?? '',
+    ...(manifest.studio ? { studio: manifest.studio } : {}),
     capabilities: {
       commands: (contributes.commands ?? []).map((c) => c.name),
       aiTools: (contributes.aiTools ?? []).map((t) => t.name),
@@ -425,7 +429,7 @@ export function buildPluginCard(dir: string, opts: PluginInspectOptions = {}): P
 /** Builds a verifiable Proof Bundle (SHA-256 digests, Ed25519 signature, provenance, SBOM, static scan). */
 export function buildPluginProofBundle(dir: string, opts: PluginInspectOptions = {}): PluginProofBundle {
   const resolvedDir = resolve(dir);
-  const manifest = loadPluginManifestFromDir(resolvedDir, { allowClaudeManifest: true }).manifest;
+  const manifest = loadPluginManifestFromDir(resolvedDir, { allowClaudeManifest: true, knownPacks: knownPackIds() }).manifest;
   const extra = readRawManifestExtra(resolvedDir);
   const provenanceSidecar = readRawJson(join(resolvedDir, 'provenance.json'));
   const security = inspectPluginSecurity(resolvedDir);
@@ -527,7 +531,8 @@ export function detectCodePermissionUses(dir: string): DetectedPermissionUse[] {
 /** Verifies a plugin package: declared permissions vs code usage, static scan, signature check, and sandbox policy dry-run. */
 export function verifyPluginPackage(dir: string, opts: PluginInspectOptions = {}): PluginVerifyResult {
   const resolvedDir = resolve(dir);
-  const manifest = loadPluginManifestFromDir(resolvedDir, { allowClaudeManifest: true }).manifest;
+  const loaded = loadPluginManifestFromDir(resolvedDir, { allowClaudeManifest: true, knownPacks: knownPackIds() });
+  const manifest = loaded.manifest;
   const card = buildPluginCard(resolvedDir, opts);
   const proof = buildPluginProofBundle(resolvedDir, opts);
   const declaredPermissions = [...new Set((manifest.capabilities ?? []).map((cap) => cap.kind))].sort();
@@ -591,7 +596,7 @@ export function verifyPluginPackage(dir: string, opts: PluginInspectOptions = {}
   }
 
   const entryPath = join(resolvedDir, manifest.main);
-  if (manifest.main && !existsSync(entryPath)) {
+  if (manifest.main && !existsSync(entryPath) && !isDeclarationOnlyStudio(loaded, false)) {
     dryRunErrors.push(`declared entrypoint missing: ${manifest.main}`);
   }
 
@@ -644,18 +649,20 @@ export async function runPluginSelfTest(
   } = {},
 ): Promise<PluginSelfTestResult> {
   const resolvedDir = resolve(dir);
-  const manifest = loadPluginManifestFromDir(resolvedDir, { allowClaudeManifest: true }).manifest;
+  const loaded = loadPluginManifestFromDir(resolvedDir, { allowClaudeManifest: true, knownPacks: knownPackIds() });
+  const manifest = loaded.manifest;
   const extra = readRawManifestExtra(resolvedDir);
   const cases: PluginSelfTestCase[] = [];
 
   // 1. Entrypoint presence check
   const t0 = Date.now();
   const mainExists = Boolean(manifest.main && existsSync(join(resolvedDir, manifest.main)));
+  const studioOnly = isDeclarationOnlyStudio(loaded, mainExists);
   cases.push({
-    id: 'entrypoint-present',
-    capability: 'manifest.main',
-    ok: mainExists,
-    detail: mainExists ? `found ${manifest.main}` : `missing entrypoint ${manifest.main}`,
+    id: studioOnly ? 'studio-declared' : 'entrypoint-present',
+    capability: studioOnly ? 'manifest.studio' : 'manifest.main',
+    ok: mainExists || studioOnly,
+    detail: mainExists ? `found ${manifest.main}` : studioOnly ? `studio ${manifest.studio!.id} declared without code` : `missing entrypoint ${manifest.main}`,
     durationMs: Date.now() - t0,
   });
 

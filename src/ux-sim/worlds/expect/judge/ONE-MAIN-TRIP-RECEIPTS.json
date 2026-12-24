@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/ONE-MAIN-TRIP-RECEIPTS": {
+      "expect": "green",
+      "greenSince": "ONE-MAIN-TRIP-RECEIPTS",
+      "reason": "Five landed PRs measure one main union once on each of two independent servers; unmeasured, uncovered and disagreeing PRs receive no green receipt."
+    }
+  }
+}

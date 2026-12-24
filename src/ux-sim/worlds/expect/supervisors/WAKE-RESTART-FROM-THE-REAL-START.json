@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/WAKE-RESTART-FROM-THE-REAL-START":{"expect":"green","greenSince":"SC-2717","reason":"The shipped TUI restores one wake exactly once and a wake cancelled before restart does not fire."}}}

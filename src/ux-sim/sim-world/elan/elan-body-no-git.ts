@@ -26,7 +26,8 @@ import { askWorldBlocked, readBlockedRows, type BlockedAskPorts } from '../../..
 const REPO = resolve(import.meta.dir, '../../../..');
 
 const DELIVERS = `
-const { mkdirSync, writeFileSync } = require('node:fs');
+const { mkdirSync, writeFileSync, existsSync } = require('node:fs');
+if (!process.argv[2] || !existsSync(process.argv[2])) throw new Error('work graph missing');
 const { join } = require('node:path');
 const dir = process.env.ELANOUS_ELAN_ARTIFACTS;
 mkdirSync(dir, { recursive: true });
@@ -49,7 +50,7 @@ export async function bodyNoGit(): Promise<{ ok: boolean; reason?: string; obser
     const policy: FleetDriverPolicy = {
       id: 'child-harness', label: 'child harness', contractKind: 'cli', receives: [], operations: ['spawn', 'collect', 'stop'],
       collectTailLines: 5, defaultRuntime: 'graph',
-      runtimes: { graph: ['false'], 'work-graph': [process.execPath, brain, '{work_input}'] },
+      runtimes: { graph: ['false'], 'work-graph': [process.execPath, brain, '{work_graph}', '{work_input}'] },
       cost: { rssMb: null, minutes: null, source: 'sim' }, workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
     };
     const d = createChildHarnessFleetDriver(host, { afterDone: null });
@@ -122,6 +123,9 @@ export async function bareRepoBase(): Promise<{ ok: boolean; reason?: string; ob
     const hq = join(dir, 'hq-repo.git'); execFileSync('git', ['clone', '-q', src, join(dir, 'tmp')]); execFileSync('mv', [join(dir, 'tmp', '.git'), hq]);
     const plain = join(dir, 'plain');
     execFileSync('mkdir', ['-p', plain, join(hq, 'sub')]);
+    // Test preload may relocate TMPDIR inside a checkout. A plain folder then belongs to that enclosing checkout;
+    // only a temp root with no enclosing repository should produce null.
+    const enclosing = gitRepoOf(dir);
     const seen = { bare: gitRepoOf(bare), hq: gitRepoOf(hq), hqSub: gitRepoOf(join(hq, 'sub')), checkout: gitRepoOf(src), plain: gitRepoOf(plain) };
     const added: string[] = [];
     for (const [name, repo] of [['bare', bare], ['hq', hq]] as const) {
@@ -134,7 +138,8 @@ export async function bareRepoBase(): Promise<{ ok: boolean; reason?: string; ob
     const observed = { seen, added };
     if (seen.bare?.kind !== 'gitdir' || seen.hq?.kind !== 'gitdir' || seen.hqSub?.root !== resolve(hq)) return { ok: false, reason: `a git dir was not taken as a repo: ${JSON.stringify(seen)}`, observed };
     if (seen.checkout?.kind !== 'checkout') return { ok: false, reason: 'a checkout lost its kind', observed };
-    if (seen.plain !== null) return { ok: false, reason: 'a plain folder was taken as a repo', observed };
+    if (enclosing === null && seen.plain !== null) return { ok: false, reason: 'a plain folder was taken as a repo', observed };
+    if (enclosing !== null && (seen.plain?.root !== enclosing.root || seen.plain?.kind !== enclosing.kind)) return { ok: false, reason: 'a plain folder did not resolve to its enclosing repo', observed };
     if (added.length !== 2) return { ok: false, reason: `worktree add from a git dir failed: ${added.join(',')}`, observed };
     return { ok: true, observed };
   } finally { rmSync(dir, { recursive: true, force: true }); }

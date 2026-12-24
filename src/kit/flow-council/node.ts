@@ -27,6 +27,7 @@ import { publishPathDemand, readCapabilityDemand } from '../stage-capacity/capab
 import { loadStageCapacity, readLatestTable } from '../stage-capacity/live.js';
 import { loadCouncil, tailRows, councilHome } from '../pipeline-council/node.js';
 import { MINUTE, minutesLine, chairDecision, type StageRow } from '../pipeline-council/index.js';
+import { startedHere } from '../../version/node-script.js';
 
 const repo = join(import.meta.dir, '../../..');
 const yaml = (id: string) => readFileSync(join(repo, 'graphs/policies', id + '.yaml'), 'utf8');
@@ -72,7 +73,7 @@ function signals(root: string, now: number) {
 }
 
 type Target = { file?: string; prs?: number[]; pr?: number; head?: string; cell?: string; version?: string | null };
-type Decision = { executed?: boolean; kind: string; owner: string; at: string; deadline: string; target: Target; error?: string; cannotTell?: string; misses: number; rationale?: string };
+type Decision = { runId?: string; executed?: boolean; kind: string; owner: string; at: string; deadline: string; target: Target; error?: string; cannotTell?: string; misses: number; rationale?: string };
 /** `outside` replaces git and the clock only (a test, or a measured rerun). */
 type Outside = Partial<Parameters<typeof prepareOverlapWalk>[0]> & { left?: () => number };
 function reservations(stateRoot: string, nowMs: number, outside: Outside = {}) {
@@ -171,7 +172,7 @@ function execute(root: string, d: Decision) {
   } else throw Error('No eligible target');
 }
 
-type Context = { nodeInput:{operation:string}; input?:{vars?:{stateRoot?:string}}; outputs:{gather?:ReturnType<typeof gather>; chair?:{choice:string;rationale?:string}} };
+type Context = { runId?: string; nodeInput:{operation:string}; input?:{vars?:{stateRoot?:string}}; outputs:{gather?:ReturnType<typeof gather>; chair?:{choice:string;rationale?:string}} };
 export function runFlowNode(ctx: Context, now = Date.now(), live?: ReturnType<typeof reservations>, add?: Parameters<typeof tune>[3], io?: Parameters<typeof tune>[4], outside?: Outside) {
   const root = ctx.input?.vars?.stateRoot ?? elanousStateRoot(), dir = home(root);
   mkdirSync(dir,{recursive:true});
@@ -196,7 +197,15 @@ export function runFlowNode(ctx: Context, now = Date.now(), live?: ReturnType<ty
     if (op !== 'act' || !ctx.outputs.gather) throw Error('Missing council agenda');
     const g = ctx.outputs.gather, kind = ctx.outputs.chair?.choice ?? 'defer';
     let error = '';
-    if (kind !== 'defer') {
+    if (kind === 'defer') {
+      const d: Decision = { kind, owner: 'TC', rationale: ctx.outputs.chair?.rationale, at: new Date(now).toISOString(),
+        deadline: new Date((Math.floor(now / period) + 1) * period).toISOString(), target: {}, misses: 0, executed: false,
+        ...(g.cannotTell ? { cannotTell: g.cannotTell } : {}) };
+      if (ctx.runId) d.runId = ctx.runId;
+      if (!ctx.runId || !rows<Decision>(ledger(root)).some(previous => previous.runId === ctx.runId)) {
+        appendFileSync(ledger(root), JSON.stringify(d) + '\n');
+      }
+    } else {
       if (!Object.hasOwn(g.options,kind)) throw Error('Chair chose an unavailable action');
       const d: Decision = { kind,owner:p.owners[kind],rationale:ctx.outputs.chair?.rationale,at:new Date(now).toISOString(),target:g.options[kind]!,
         deadline:new Date((Math.floor(now/period)+1)*period).toISOString(),...(g.cannotTell ? { cannotTell:g.cannotTell } : {}),misses:g.prior.find(x => x.kind === kind && JSON.stringify(x.target) === JSON.stringify(g.options[kind]))?.misses ?? 0 };
@@ -213,4 +222,4 @@ export function runFlowNode(ctx: Context, now = Date.now(), live?: ReturnType<ty
     return {outcome:'ok',kind};
   } finally { release(); }
 }
-if (import.meta.main) console.log(JSON.stringify(await runFlowNode(JSON.parse(readFileSync(process.env.ELANOUS_GRAPH_CONTEXT!, 'utf8')))));
+if (startedHere(import.meta)) console.log(JSON.stringify(await runFlowNode(JSON.parse(readFileSync(process.env.ELANOUS_GRAPH_CONTEXT!, 'utf8')))));

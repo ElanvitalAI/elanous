@@ -58,6 +58,30 @@ describe('ratchetCause', () => {
 });
 
 describe('reconcileIncidents', () => {
+  test('an intended-removal request reaches the repair-cell fallback even when OP intake reroutes notices', () => {
+    const root = mkdtempSync(join(tmpdir(), 'incident-own-revert-'));
+    try {
+      const policy = loadIncidentPolicy()!;
+      const refusal: Refusal = { pr: 47894, head: 'a'.repeat(40), cls: 'stale-base-revert', title: 'test expectations',
+        fix: 'Intended removal: src/policy/weights.test.ts (<reason>)',
+        owner: { seat: 'OP', basis: 'fallback', path: 'repair-cell policy' }, coordinator: 'TC' };
+      const mails: Array<{ to: string; body: string; kind: string }> = [];
+      reconcileIncidents({ stateRoot: root, policy, now: new Date('2026-12-19T02:30:00Z'), refusals: [refusal],
+        openPrs: new Map([[refusal.pr, refusal.head]]), stillBlocked: new Set([refusal.pr]),
+        post: (to, body, opts) => mails.push({ to, body, kind: opts.kind }) });
+      expect(mails).toHaveLength(1);
+      expect(mails[0]).toMatchObject({ to: 'OP', kind: 'request' });
+      expect(mails[0]!.body).toContain('Intended removal: src/policy/weights.test.ts (<reason>)');
+      expect(mails[0]!.body).toContain('책임자 OP');
+      const args = { stateRoot: root, policy, refusals: [refusal], openPrs: new Map([[refusal.pr, refusal.head]]),
+        stillBlocked: new Set([refusal.pr]), post: (to: string, body: string, opts: { kind: string }) => mails.push({ to, body, kind: opts.kind }) };
+      reconcileIncidents({ ...args, now: new Date('2026-12-19T02:31:00Z') });
+      expect(mails).toHaveLength(1);
+      reconcileIncidents({ ...args, now: new Date('2026-12-19T04:30:00Z') });
+      expect(mails).toHaveLength(2);
+      expect(mails[1]).toMatchObject({ to: 'TC', kind: 'request' });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
   test('a case resolved after the clock counts as expired, not as owner action', () => {
     const root = mkdtempSync(join(tmpdir(), 'incident-'));
     try {

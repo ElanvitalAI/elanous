@@ -17,6 +17,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import type { GoalPhaseTiming, GoalTimeoutPhase } from '../kit/fleet-conductor/execution-yield.js';
 import type { GraphRunState } from '../graph-runner/runner-types.js';
 import type { ChildHarnessContinueResult } from './child-harness-continue.js';
@@ -134,7 +135,7 @@ export function childHarnessEngineFor(settings: ChildHarnessEngineSettings, runt
 export function graphTerminalStatus(graphPath: string, root: string): Readonly<Record<string, 'done' | 'failed'>> {
   const abs = isAbsolute(graphPath) ? graphPath : join(root, graphPath);
   if (!existsSync(abs)) throw new Error(`child-harness graph engine: graph ${graphPath} not found under ${root}`);
-  const doc = parseYaml(readFileSync(abs, 'utf8')) as { terminal_status?: unknown; unit?: { exits?: unknown } } | null;
+  const doc = readGraphFile(abs) as { terminal_status?: unknown; unit?: { exits?: unknown } } | null;
   // CHILD-HARNESS-VERB-UNITS: a verb unit (graphs/units/verbs/*) declares its exits in `unit:` — `done` is done, every other exit
   // (rework · needs-human · failed) is not a finished body
   const exits = doc?.unit?.exits;
@@ -196,7 +197,7 @@ export function nodeKindDistribution(path: readonly string[], kinds: Readonly<Re
 /** node id → kind from a graph YAML (`nodes: [{node_id, kind}]`). */
 export function graphNodeKinds(graphPath: string, root: string): Record<string, string> {
   const abs = isAbsolute(graphPath) ? graphPath : join(root, graphPath);
-  const doc = parseYaml(readFileSync(abs, 'utf8')) as { nodes?: unknown } | null;
+  const doc = readGraphFile(abs) as { nodes?: unknown } | null;
   const out: Record<string, string> = {};
   for (const n of Array.isArray(doc?.nodes) ? (doc.nodes as unknown[]) : []) {
     const r = n as { node_id?: unknown; kind?: unknown };
@@ -244,7 +245,8 @@ export function graphEndLine(end: GraphRunEnd, kinds?: string | null): string {
 /** Judge a graph run's end by the graph's own terminal_status: done terminal → done · failed terminal / none → blocked. */
 export function judgeGraphRunEnd(end: GraphRunEnd, exitCode: number | null, terminals: Readonly<Record<string, 'done' | 'failed'>>, stopped: string | null, kinds?: string | null): ChildHarnessContinueResult {
   const reply = graphEndLine(end, kinds);
-  const base = { turns: 1, sessionId: end.runId, reply };
+  const base = { turns: 1, sessionId: end.runId, reply,
+    ...(end.stage === 'worktree-completed' && end.detail === 'tests not finished — PR check decides' ? { repairTestsNotFinished: true as const } : {}) };
   if (stopped !== null) return { ...base, state: 'blocked', reason: `stopped: ${stopped}` };
   if (end.stage === null) return { ...base, state: 'blocked', reason: `graph run printed no terminal (exit ${exitCode ?? 'signal'})` };
   if (end.stage === 'error') return { ...base, state: 'blocked', reason: end.detail ?? 'graph runner aborted (failure detail unavailable)' };
@@ -333,6 +335,48 @@ export function latestGraphWalk(stateRoot: string, graphId: string, runId: strin
   let last = base;
   for (let n = 2; exists(`${base}-${n}`); n++) last = `${base}-${n}`;
   return last;
+}
+
+/** When a killed CLI cannot print its run ID and its run-origin ledger is absent, use only a unique runner PID. */
+export function findGraphWalkByPid(stateRoot: string, graphId: string, pid: number | undefined, sinceMs: number): string | null {
+  if (!pid || !/^[A-Za-z0-9._-]+$/.test(graphId)) return null;
+  const dir = join(stateRoot, 'graph-runs', graphId);
+  try {
+    const found = readdirSync(dir).filter(n => n.endsWith('.json')).flatMap(n => {
+      try {
+        const file = join(dir, n);
+        if (statSync(file).mtimeMs < sinceMs) return [];
+        const state = JSON.parse(readFileSync(file, 'utf8')) as GraphRunState;
+        return state.pid === pid && state.graphId === graphId && state.runId === n.slice(0, -5) ? [state.runId] : [];
+      } catch { return []; }
+    });
+    return found.length === 1 ? found[0]! : null;
+  } catch { return null; }
+}
+
+export interface CapsuleStageTiming {
+  readonly node: string;
+  readonly startedAt: string;
+  readonly endedAt: string | null;
+  readonly minutes: number | null;
+}
+
+/** The runner's recorded node spans, including an interrupted active node without an invented end time. */
+export function readCapsuleStageTimings(stateRoot: string, graphId: string, graphRunId: string): CapsuleStageTiming[] {
+  if (!/^[A-Za-z0-9._-]+$/.test(graphId) || !/^[A-Za-z0-9._-]+$/.test(graphRunId)) return [];
+  try {
+    const run = JSON.parse(readFileSync(join(stateRoot, 'graph-runs', graphId, `${graphRunId}.json`), 'utf8')) as GraphRunState;
+    const wanted = new Set(['implement', 'gate', 'review', 'rework', 'main-sync', 'regate', 'open-pr']);
+    const span = (node: string, startedAt: string | undefined, endedAt?: string): CapsuleStageTiming | null => {
+      const start = Date.parse(startedAt ?? ''), end = endedAt ? Date.parse(endedAt) : null;
+      if (!wanted.has(node) || !startedAt || !Number.isFinite(start) || (end !== null && (!Number.isFinite(end) || end < start))) return null;
+      return { node, startedAt, endedAt: endedAt ?? null, minutes: end === null ? null : (end - start) / 60_000 };
+    };
+    const rows = (run.nodes ?? []).filter(n => n.executed).map(n => span(n.nodeId, n.startedAt, n.endedAt)).filter((n): n is CapsuleStageTiming => n !== null);
+    const active = run.currentNode && span(run.currentNode.nodeId, run.currentNode.startedAt);
+    if (active && !rows.some(n => n.node === active.node && n.startedAt === active.startedAt)) rows.push(active);
+    return rows;
+  } catch { return []; }
 }
 
 /** Read only measured spans in the capsule's active self-implement walk. */

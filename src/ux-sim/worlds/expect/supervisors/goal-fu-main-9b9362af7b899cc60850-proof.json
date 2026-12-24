@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-9B9362AF7B899CC60850-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The reported file and named test at its actual location pass; retry preserves the target and simulated open PR harvest does not claim a landing."
+    }
+  }
+}

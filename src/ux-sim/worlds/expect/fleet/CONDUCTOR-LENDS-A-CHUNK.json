@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CONDUCTOR-LENDS-A-CHUNK": {
+      "expect": "green",
+      "greenSince": "2026-12-24 CONDUCTOR-LENDS-A-CHUNK",
+      "reason": "The conductor starts one chunk at a time by itself; no goal has two bodies, a restart starts nothing twice, and each stop goes away with its cause."
+    }
+  }
+}

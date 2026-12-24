@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-486228": {
+      "expect": "green",
+      "greenSince": "2026-12-24 (TC-MAIL-486228 partial)",
+      "reason": "The auditor includes a recorded failure, baseline metric and deadline in a deduplicated owner finding; this does not prove repair or measured reply."
+    }
+  }
+}

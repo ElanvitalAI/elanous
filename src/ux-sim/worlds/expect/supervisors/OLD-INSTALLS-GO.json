@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OLD-INSTALLS-GO": {
+      "expect": "green",
+      "reason": "A server deletes its old versions after an install, and none that is still needed.",
+      "greenSince": "2026-12-24 OLD-INSTALLS-GO"
+    }
+  }
+}

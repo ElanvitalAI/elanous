@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELS-ORPHAN-HOLDER-REAP-REST-HOLDER-REAP": {
+      "expect": "green",
+      "greenSince": "2026-12-24 ELS-ORPHAN-HOLDER-REAP-REST",
+      "reason": "ELS orphan holder reap rest (parent ELS-ORPHAN-HOLDER-REAP C1): run-doctor identifies and SIGTERMs exactly the four orphan holder PIDs (PPID 1, tmp test state root, absent from their own readable els journals with no live server, past the 10m grace window) by exact PID with command re-verification, preserves live holders (production root structurally out, 12-minute journal-known pane kept, live server kept, unreadable own journal kept, fresh orphan waits), writes one audit row per reaped holder, surfaces the tick fact line, and fails closed — no read no reap — on an unreadable els journal or process table, across seeds 1-5 on both engines"
+    }
+  }
+}

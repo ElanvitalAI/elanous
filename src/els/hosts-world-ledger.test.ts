@@ -82,6 +82,22 @@ describe('ELS-HOSTS-FROM-WORLD-LEDGER', () => {
     expect(synced.hosts.map((h) => h.name)).toEqual(['msb1', 'node-new']);
   });
 
+  test('an address given once stays when later rows of the host carry none; a new one replaces it; a rewritten ledger is read again', () => {
+    const stateRoot = makeScratch();
+    const ledgerPath = resourceLedgerPath(stateRoot);
+    writeHost({ op: 'add', host: 'node-a', by: 'GUARDIAN', reason: 'els host', addTags: ['role:els'] }, { ledgerPath });
+    const base = readFileSync(ledgerPath, 'utf8');
+    const row = (at: number, meta: Record<string, unknown>) => `${JSON.stringify({ event: 'world-actor', at: new Date(Date.parse('2026-12-24T00:00:00.000Z') + at * 1000).toISOString(), by: 'GUARDIAN',
+      actor: { id: 'host:node-a', kind: 'host', mode: 'owner', host: 'node-a', registered: true, owner: 'GUARDIAN', meta: { tags: ['role:els'], registryState: 'active', registryHealth: 'ready', ...meta } } })}\n`;
+    const url = () => { resetResourceFactsCache(); return deriveHostsFromWorldLedger({ stateRoot, selfHost: 'self-hq' }).hosts.map((h) => `${h.name} ${h.baseUrl}`); };
+    writeFileSync(ledgerPath, base + row(1, { elsBaseUrl: 'http://127.0.0.1:8801' }) + row(2, { load1: 3 }));
+    expect(url()).toEqual(['node-a http://127.0.0.1:8801']);
+    writeFileSync(ledgerPath, readFileSync(ledgerPath, 'utf8') + row(3, { load1: 4 }) + row(4, { elsBaseUrl: 'http://127.0.0.1:8802' }) + row(5, { load1: 5 }));
+    expect(url()).toEqual(['node-a http://127.0.0.1:8802']);
+    writeFileSync(ledgerPath, base + row(1, { elsBaseUrl: 'http://127.0.0.1:8803' }));
+    expect(url()).toEqual(['node-a http://127.0.0.1:8803']);
+  });
+
   test('RAIL-RELIABILITY-1210: federation.yaml naming this HQ (by its hq name) or hosts the world lost is not a registry error; a live world els host without a URL still is', () => {
     const stateRoot = makeScratch();
     const ledgerPath = resourceLedgerPath(stateRoot);
@@ -238,10 +254,21 @@ describe('ELS-HOSTS-FROM-WORLD-LEDGER', () => {
     });
     const slowDelayMs = 1500;
     let slowReplies = 0;
+    let slowAborted = 0;
     const slowServer = Bun.serve({
       port: 0,
       hostname: '127.0.0.1',
-      fetch: async () => { await Bun.sleep(slowDelayMs); slowReplies++; return Response.json({ host: 'slow-cli', panes: [] }); },
+      fetch: (req) => new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          slowReplies++;
+          resolve(Response.json({ host: 'slow-cli', panes: [] }));
+        }, slowDelayMs);
+        req.signal.addEventListener('abort', () => {
+          clearTimeout(timer);
+          slowAborted++;
+          resolve(new Response(null, { status: 499 }));
+        }, { once: true });
+      }),
     });
     const retiredServer = Bun.serve({
       port: 0,
@@ -277,7 +304,8 @@ describe('ELS-HOSTS-FROM-WORLD-LEDGER', () => {
       expect(parsed.hosts.find((h) => h.name === 'up-cli')?.reach).toBe('up');
       expect(parsed.hosts.find((h) => h.name === 'slow-cli')?.reach).toBe('down');
       expect(retiredHits).toBe(0);
-      // The slow response is still pending when the CLI classifies it down; CLI boot time is irrelevant.
+      // The slow response is aborted by the CLI's timeout before it can reply; CLI boot and exit time are irrelevant.
+      expect(slowAborted).toBe(1);
       expect(slowReplies).toBe(0);
     } finally {
       upServer.stop(true);

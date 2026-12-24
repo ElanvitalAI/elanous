@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-6FFBFFE6505577A9F3F7-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The original relay test passes, retryable shipping waits, and a definitive refusal fails."
+    }
+  }
+}

@@ -1,5 +1,21 @@
 import { expect, test } from 'bun:test';
 import { createOfficeWindowsStepRunner, type OfficeStep, type WindowsStepResult } from './office-windows-step-runner.js';
+import { windowsJobReadiness } from './windows-job-readiness.js';
+
+test('readiness loads its policy and wakes once before proceeding', async () => {
+  const reasons: string[] = [];
+  let awake = false, wakes = 0;
+  const readiness = windowsJobReadiness({
+    async inspect() { return { state: awake ? 'ready' : 'sleeping', wol: true }; },
+    async wake() { wakes++; },
+    async changed() { awake = true; },
+    async card() { throw new Error('unexpected human card'); },
+    async record(row) { reasons.push(row.reason); },
+  }, new AbortController().signal);
+  await readiness.ready();
+  expect(wakes).toBe(1);
+  expect(reasons).toEqual(['wake', 'resumed']);
+});
 
 const step: OfficeStep = { ref: { run: 'fixture-run', graph: 'office', node: 'windows' }, pc: 'fixture-pc', step: 'fixture-step' };
 function setup() {

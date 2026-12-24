@@ -21,7 +21,7 @@ const full = {
 };
 const cell = (over: Record<string, unknown> = {}) => ({ id: 'DIRECT-LAND-ADOPT', title: '직권 착지 스크립트 → 그래프', status: 'yellow', doneCriterion: '호출처 전환', evidence: 'pr:1\neffect-after: STOP 이름 비율 100%', contract: full, ...over });
 const obs = (over: Partial<AdoptionObserved> = {}): AdoptionObserved => ({ at: '2026-12-10T20:00:00Z', graphId: 'direct-land', file: 'graphs/ops/direct-land.yaml', owner: 'TRAIN-MANAGER',
-  windowH: 24, runs: 12, okRuns: 11, legacyCalls: 0, legacySources: [], registered: false, lastRunAt: '2026-12-10T19:00:00Z', ...over });
+  windowH: 24, runs: 12, okRuns: 11, ledgerRuns: 12, ledgerRows: 12, legacyCalls: 0, legacySources: [], registered: false, lastRunAt: '2026-12-10T19:00:00Z', ...over });
 
 describe('c) conversion-cell door (judge before baseline)', () => {
   test('scene: a conversion cell with a «graph exists» contract only is refused — the four stages are named', () => {
@@ -44,6 +44,26 @@ describe('c) conversion-cell door (judge before baseline)', () => {
   test('scene: stages declared but 0 real runs in the window → refused (connection is not completion)', () => {
     const v = adoptionCellGate(cell(), () => obs({ runs: 0 }), policy, NOW);
     expect(v.need === 'missing' && v.why).toContain('실제 런 부족');
+  });
+  test('malformed or future adoption observations cannot establish live adoption', () => {
+    for (const bad of [
+      { runs: undefined }, { okRuns: undefined }, { legacyCalls: undefined },
+      { legacyCalls: -1 }, { runs: 1.5 }, { graphId: 'other' },
+      { at: '2026-12-11T00:00:01Z' },
+    ]) {
+      expect(adoptionCellGate(cell(), () => obs(bad as Partial<AdoptionObserved>), policy, NOW).need).toBe('missing');
+    }
+    expect(adoptionCellGate(cell(), () => obs({ at: '2026-12-10T00:00:00Z', lastRunAt: '2026-12-10T00:00:00Z' }), policy, NOW).need).toBe('met');
+  });
+  test('a 24 hour contract cannot be satisfied by a shorter observation window or inconsistent counts', () => {
+    expect(adoptionCellGate(cell(), () => obs({ windowH: 1 }), policy, NOW).need).toBe('missing');
+    expect(adoptionCellGate(cell(), () => obs({ runs: 1, okRuns: 2 }), policy, NOW).need).toBe('missing');
+  });
+  test('the graph run itself must fall in the current 24 hour window', () => {
+    for (const lastRunAt of [null, '2026-12-09T23:59:59Z', '2026-12-10T21:00:00Z', '2026-12-11T00:00:01Z', 'not a date']) {
+      expect(adoptionCellGate(cell(), () => obs({ lastRunAt }), policy, NOW).need).toBe('missing');
+    }
+    expect(adoptionCellGate(cell(), () => obs({ at: NOW.toISOString(), lastRunAt: '2026-12-10T00:00:00Z' }), policy, NOW).need).toBe('met');
   });
   test('old path still live → refused · stale observation → refused · no observation → refused', () => {
     expect(adoptionCellGate(cell(), () => obs({ legacyCalls: 3, legacySources: ['process:op-direct-land-v2.sh'] }), policy, NOW).need).toBe('missing');
@@ -93,6 +113,44 @@ describe('d) daily adoption measure (guardian node)', () => {
       raise: (f: { key: string; owner: string; detail: string }) => { raised.push(f); return 'opened'; }, resolve: (k: string) => { resolved.push(k); } } };
   };
 
+  test('upgrade accepts a valid legacy latest observation without ledgerRows despite an existing daily stamp', () => {
+    const root = mkdtempSync(join(tmpdir(), 'gac-'));
+    const dir = join(root, 'ops-graphs'); mkdirSync(dir);
+    const { p } = ports(dir);
+    const { ledgerRows: _ledgerRows, ...legacy } = obs();
+    writeFileSync(join(dir, 'direct-land.jsonl'), Array.from({ length: 12 }, (_, i) => JSON.stringify({ at: '2026-12-10T19:00:00Z', runId: `r${i}`, outcome: 'ok' })).join('\n') + '\n');
+    writeFileSync(p.ledgerPath, JSON.stringify(legacy) + '\n');
+    writeFileSync(p.stampPath, NOW.toISOString());
+    expect(adoptionTick(base(), p).skipped).toBe(true);
+    expect(latestAdoption(p.ledgerPath, 'direct-land')).toMatchObject({ ledgerRuns: 12, ledgerRows: 12 });
+    expect(latestAdoption(p.ledgerPath, 'direct-land')).toMatchObject({ ledgerRuns: 12, ledgerRows: 12 });
+    expect(adoptionCellGate(cell(), id => latestAdoption(p.ledgerPath, id), policy, NOW).need).toBe('met');
+    expect(readFileSync(p.stampPath, 'utf8')).toBe(NOW.toISOString());
+    expect(readFileSync(p.ledgerPath, 'utf8')).toBe(JSON.stringify(legacy) + '\n');
+    const { ledgerRuns: _ledgerRuns, ...olderLegacy } = legacy;
+    writeFileSync(p.ledgerPath, JSON.stringify(olderLegacy) + '\n');
+    expect(adoptionCellGate(cell(), id => latestAdoption(p.ledgerPath, id), policy, NOW).need).toBe('met');
+    writeFileSync(p.ledgerPath, JSON.stringify({ ...olderLegacy, ledgerRows: 12 }) + '\n');
+    expect(adoptionCellGate(cell(), id => latestAdoption(p.ledgerPath, id), policy, NOW).need).toBe('missing');
+  });
+
+  test('legacy reassessment refuses missing, broken, or only later step-ledger records', () => {
+    const root = mkdtempSync(join(tmpdir(), 'gac-upgrade-'));
+    const dir = join(root, 'ops-graphs'); mkdirSync(dir);
+    const { p } = ports(dir);
+    const { ledgerRows: _rows, ledgerRuns: _runs, ...legacy } = obs();
+    writeFileSync(p.ledgerPath, JSON.stringify(legacy) + '\n');
+    writeFileSync(p.stampPath, NOW.toISOString());
+    const assess = () => adoptionCellGate(cell(), id => latestAdoption(p.ledgerPath, id), policy, NOW);
+    expect(assess().need).toBe('missing');
+    writeFileSync(join(dir, 'direct-land.jsonl'), '{broken\n');
+    expect(latestAdoption(p.ledgerPath, 'direct-land')?.ledgerRows).toBeNull();
+    expect(assess().need).toBe('missing');
+    writeFileSync(join(dir, 'direct-land.jsonl'), JSON.stringify({ at: '2026-12-10T21:00:00Z', runId: 'later', outcome: 'ok' }) + '\n');
+    expect(latestAdoption(p.ledgerPath, 'direct-land')?.ledgerRows).toBe(0);
+    expect(assess().need).toBe('missing');
+  });
+
   test('scene: a graph with 0 live runs whose old script still runs → two owner incidents (idle · legacy-live) and observation rows', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gac-'));
     const { raised, p } = ports(dir);
@@ -110,9 +168,17 @@ describe('d) daily adoption measure (guardian node)', () => {
     expect(adoptionTick(base(), first.p).skipped).toBe(true);
     const later = new Date(NOW.getTime() + 25 * 3_600_000);
     const fixed = ports(dir, ['graph-adoption:idle:direct-land', 'graph-adoption:legacy-live:direct-land', 'other:x']);
-    const t = adoptionTick(base({ now: later, runs: () => ({ runs: 9, okRuns: 9, lastRunAt: later.toISOString() }), legacy: () => ({ count: 0, sources: [] }) }), fixed.p);
+    const t = adoptionTick(base({ now: later, runs: () => ({ runs: 9, okRuns: 9, lastRunAt: later.toISOString(), ledgerRows: 9 }), legacy: () => ({ count: 0, sources: [] }) }), fixed.p);
     expect(fixed.raised).toEqual([]);
     expect(t.resolved).toEqual(['graph-adoption:idle:direct-land', 'graph-adoption:legacy-live:direct-land']);
+  });
+  test('unknown sources cannot resolve an incident and known calls still raise it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gac-'));
+    const { p, raised, resolved } = ports(dir, ['graph-adoption:legacy-live:rail']);
+    adoptionTick(base({ legacy: () => ({ count: null, knownCount: 2, sources: ['unread'] }) }), p);
+    expect(raised.some(r => r.key === 'graph-adoption:legacy-live:direct-land')).toBe(true);
+    expect(resolved).toEqual([]);
+    expect(latestAdoption(p.ledgerPath, 'direct-land')?.legacyCalls).toBeNull();
   });
   test('scene: a graph that runs but never completes ok (rail 12-01~12-10: 38 runs, all incident) → «failing» to its owner', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gac-'));
@@ -153,7 +219,9 @@ describe('d) daily adoption measure (guardian node)', () => {
     const old = new Date('2026-12-01T00:00:00Z'); utimesSync(join(root, 'graph-runs', 'g', 'r-old'), old, old);
     const r = liveRuns(root, 'g', new Date('2026-12-10T00:00:00Z'));
     // a run without a `done` builtin that never failed is ok (direct-land declares none) · a run with a failed row / incident is not
-    expect(r.runs).toBe(5); expect(r.okRuns).toBe(2); expect(r.ledgerRuns).toBe(4); // c: a tolerated step fail still completed · d: stopped on a fail (no incident node) did not
+    expect(r.runs).toBe(5); expect(r.okRuns).toBe(2); expect(r.ledgerRuns).toBe(4); expect(r.ledgerRows).toBe(7); // c: a tolerated step fail still completed · d: stopped on a fail (no incident node) did not
+    writeFileSync(join(root, 'ops-graphs', 'g.jsonl'), '{broken\n');
+    expect(liveRuns(root, 'g', new Date('2026-12-10T00:00:00Z')).ledgerRows).toBeNull();
     expect(readFileSync(join(root, 'ops-graphs', 'g.jsonl'), 'utf8').length).toBeGreaterThan(0);
   });
 });

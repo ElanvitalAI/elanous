@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: CHECK-ROOM-NOT-TWICE
+    module: src/ux-sim/sim-world/land/CHECK-ROOM-NOT-TWICE.ts

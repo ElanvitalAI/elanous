@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49432": {
+      "expect": "green",
+      "greenSince": "2026-12-20 SC-1726",
+      "reason": "A stranded tip survives timeout and lease-lost handoffs."
+    }
+  }
+}

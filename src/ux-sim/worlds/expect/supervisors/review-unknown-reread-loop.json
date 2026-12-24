@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-UNKNOWN-REREAD-LOOP": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "An unknown-count FAIL receives exactly one same-head rereview and the train request is not deduplicated."
+    }
+  }
+}

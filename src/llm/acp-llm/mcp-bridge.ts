@@ -240,7 +240,9 @@ export class AcpLlmMcpBridge {
           route.listedAt = Date.now();
           for (const l of route.listeners.splice(0)) l();
         }
-        return { jsonrpc: '2.0', id, result: { tools: route.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.parameters })) } };
+        return { jsonrpc: '2.0', id, result: { tools: route.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.parameters,
+          // Claude Code hides the tools of a long list behind its own search unless a tool says this.
+          ...(t.alwaysLoad ? { _meta: { 'anthropic/alwaysLoad': true } } : {}) })) } };
       }
       case 'tools/call': return this.toolCall(route, id, params, res);
       default: return rpcError(id, -32601, `method not found: ${method}`);

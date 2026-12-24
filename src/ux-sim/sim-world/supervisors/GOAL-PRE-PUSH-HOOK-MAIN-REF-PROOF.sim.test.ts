@@ -1,19 +1,27 @@
 import { expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { devNull, tmpdir } from 'node:os';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { capsulePushSetup } from '../../../worker/capsule-pre-push.js';
 import { loadRemoteUniversePolicy } from '../../../worker/remote-universe.js';
 import { runSimWorldPackInProcess } from '../kernel.js';
 import { layoutProof } from './GOAL-PRE-PUSH-HOOK-MAIN-REF-PROOF.js';
 
 test('capsule worktree resolves main by URL, fetches missing main and distinguishes unavailable history from TS errors', () => {
-  const root = mkdtempSync(join(tmpdir(), 'capsule-main-'));
+  // Nested fixture checkouts inherit the enclosing capsule's types-elsewhere marker.
+  // Keep the fixture outside that checkout so this test actually runs the compiler.
+  const repo = resolve(import.meta.dir, '../../../..');
+  const rel = relative(repo, tmpdir());
+  const nested = rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel));
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.TMPDIR; delete cleanEnv.TMP; delete cleanEnv.TEMP;
+  const fixtureTemp = nested ? execFileSync(process.execPath, ['-e', "process.stdout.write(require('node:os').tmpdir())"], { env: cleanEnv, encoding: 'utf8' }) : tmpdir();
+  const root = mkdtempSync(join(fixtureTemp, 'capsule-main-'));
   const cwd = join(root, 'repair');
   const upstream = join(root, 'upstream.git');
   const destination = join(root, 'destination.git');
-  const env = { ...process.env, GIT_ALLOW_PROTOCOL: 'file', ELANOUS_TSC_SLOTS: '0', ELANOUS_TSC_BASE_CACHE_DIR: join(root, 'base') };
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file', ELANOUS_TSC_SLOTS: '0', ELANOUS_TSC_BASE_CACHE_DIR: join(root, 'base') };
   const git = (...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
   const push = () => spawnSync('git', ['push', '-q', destination, 'HEAD:refs/heads/repair'], { cwd, env, encoding: 'utf8' });
   const commit = (value: string) => {
@@ -55,7 +63,7 @@ test('capsule worktree resolves main by URL, fetches missing main and distinguis
     git('remote', 'remove', 'mirror');
     commit('"broken"');
     const red = push();
-    expect(red.status).not.toBe(0);
+    expect(red.status, `stdout: ${red.stdout}\nstderr: ${red.stderr}`).not.toBe(0);
     expect(red.stderr).toContain('pre-push-tsc-red');
     expect(red.stderr).toContain('TS2322');
     expect(git('for-each-ref', 'refs/capsule-hook')).toBe('');
@@ -77,7 +85,7 @@ test('interleaved linked hooks each check against their own fetched main', () =>
   const cwd = join(root, 'first');
   const second = join(root, 'second');
   const upstream = join(root, 'upstream.git');
-  const env = { ...process.env, GIT_ALLOW_PROTOCOL: 'file' };
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file' };
   const git = (...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
   try {
     mkdirSync(join(cwd, 'scripts'), { recursive: true });

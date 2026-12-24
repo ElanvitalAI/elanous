@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PAVILION-PROJECT-SAVED": { "expect": "green", "reason": "A booth survives reopening, interrupted writes and concurrent writers, and exports its files.", "greenSince": "2026-12-24" }
+  }
+}

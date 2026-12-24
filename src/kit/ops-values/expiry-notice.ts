@@ -37,6 +37,17 @@ export function narrowingExpiries(rows: readonly ShowRow[], reg: OpsRegistry, no
   });
 }
 
+/** Tell each owner once per write (the mail door keeps one letter per key). Returns what is due, for the caller's event. */
+export function noticeNarrowingExpiries(stateRoot: string, now: Date, mail: (key: string, to: string, body: string) => boolean): Array<NarrowingExpiry & { mailed: boolean }> {
+  const { reg, error } = loadOpsRegistry();
+  if (!reg) {
+    if (error && !error.startsWith('ENOENT:')) throw new Error(`ops-values registry: ${error}`);
+    return [];
+  }
+  return narrowingExpiries(showRows({ stateRoot, now }).rows, reg, +now).map(e => ({ ...e, mailed: mail(`ops-expiry:${e.key}:${e.rev}`, e.owner,
+    `[OPS-VALUES] ${e.key} goes back from ${e.value} to ${e.after} at ${e.until} — less capacity. Keep it: eln ops-value set '${e.key}' ${e.value} --by ${e.owner} --until <time> --why '<measured reason>'. Or let it expire.`) }));
+}
+
 /** Pure: everything that ends within the hour or ended in the last one, whatever its direction. */
 export function expiryLines(rows: readonly ShowRow[], reg: OpsRegistry, nowMs: number): ExpiryLine[] {
   return rows.flatMap(r => {
@@ -51,8 +62,11 @@ const text = (v: unknown): string => typeof v === 'string' ? v || 'none' : v ===
 export type ExpiryMail = (key: string, to: string, body: string, deadlineAt: string) => boolean;
 /** Ask each owner once per write (the mail door keeps one letter per key) and return the hour's lines for the caller's record. */
 export function noticeExpiries(stateRoot: string, now: Date, mail: ExpiryMail): { lines: ExpiryLine[]; asked: Array<NarrowingExpiry & { mailed: boolean }> } {
-  const { reg } = loadOpsRegistry();
-  if (!reg) return { lines: [], asked: [] };
+  const { reg, error } = loadOpsRegistry();
+  if (!reg) {
+    if (error && !error.startsWith('ENOENT:')) throw new Error(`ops-values registry: ${error}`);
+    return { lines: [], asked: [] };
+  }
   const rows = showRows({ stateRoot, now }).rows;
   return { lines: expiryLines(rows, reg, +now), asked: narrowingExpiries(rows, reg, +now).map(e => {
     const over = Date.parse(e.until) <= +now;

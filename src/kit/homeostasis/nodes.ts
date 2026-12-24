@@ -6,6 +6,7 @@
 //   drill                        the weekly chaos drill: `eln --test=<homeostasis>/drill-universe sim run --pack homeostasis` (every scene · literal expectations)
 import { join } from 'node:path';
 import { spawnElanousSync } from '../../instance/spawn-elanous.js';
+import { startedHere } from '../../version/node-script.js';
 
 /** HOMEOSTASIS-DRILL-TEST-ROOT (12-06): the trigger runner's cwd is not a git tree, so a bare `--test` could not pick an isolated
  *  root and refused («cwd 위쪽에 git 트리가 없습니다») — the weekly drill failed with an empty line. The drill names its own
@@ -72,7 +73,7 @@ export async function runNode(argv: readonly string[], deps: HomeostasisNodeDeps
   return { outcome: 'error', error: `unknown homeostasis node ${String(cmd)}` };
 }
 
-if (import.meta.main) {
+if (startedHere(import.meta)) {
   try { console.log(JSON.stringify(await runNode(process.argv.slice(2)))); }
   catch (e) { console.log(JSON.stringify({ outcome: 'error', error: e instanceof Error ? e.message : String(e) })); process.exitCode = 1; }
 }

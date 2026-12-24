@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-REVIEW-DIRECTION-AUTO-RECOMMEND": {
+      "expect": "green",
+      "greenSince": "2026-12-20 REVIEW-LOOP-ELAN-BODY-DOORS",
+      "reason": "Review directions and real repair requests follow canonical review facts, with escalation and human decisions respected."
+    }
+  }
+}

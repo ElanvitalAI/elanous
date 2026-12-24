@@ -31,6 +31,7 @@ function handRoot(): { root: string; repo: string; tree(seat: string, name: stri
   const repo = join(base, 'repo'); mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main'); git(repo, 'config', 'user.email', 't@t'); git(repo, 'config', 'user.name', 't');
   writeFileSync(join(repo, 'a.txt'), 'one\n'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'one');
+  git(repo, 'clone', '-q', '--bare', repo, join(base, 'origin.git')); git(repo, 'remote', 'add', 'origin', join(base, 'origin.git'));
   const root = join(base, 'hands'); mkdirSync(root);
   return { root, repo, tree: (seat, name) => { const t = join(root, seat, 'worktrees', name); mkdirSync(join(root, seat, 'worktrees'), { recursive: true }); git(repo, 'worktree', 'add', '-q', '-b', `b-${name}`, t); return t; } };
 }
@@ -336,7 +337,6 @@ describe('HAND-WT-ORPHAN-REAP r1c — real passes', () => {
       writeFileSync(join(c, 'launch.pid'), `${pid}\n`); writeFileSync(join(c, 'receipt.json'), '{"status":"running"}'); writeFileSync(join(c, 'result.md'), 'done');
       return c;
     };
-    git(h.repo, 'clone', '-q', '--bare', h.repo, join(home, 'origin.git')); git(h.repo, 'remote', 'add', 'origin', join(home, 'origin.git'));
     const done = capsule('fc-202612112035-1', 999999);
     const dirty = capsule('fc-202612112035-2', 999999); writeFileSync(join(dirty, 'tree', 'wip.ts'), 'x');
     const live = capsule('fc-202612112035-3', process.pid);
@@ -384,18 +384,17 @@ test('real pass preserves tag-only commits and commits behind stale remote-track
 
 test('a folder whose commits or stash exist nowhere else stays, and so does the home page clone, however old', () => {
   const h = handRoot(); const old = new Date('2026-11-01T00:00:00Z');
-  const origin = join(tmp('origin-'), 'o.git'); git(h.repo, 'clone', '-q', '--bare', h.repo, origin); git(h.repo, 'remote', 'add', 'origin', origin);
   const clone = (name: string) => { const t = join(h.root, 'MK', 'work', name); mkdirSync(join(h.root, 'MK', 'work'), { recursive: true });
     git(h.repo, 'clone', '-q', h.repo, t); git(t, 'config', 'user.email', 't@t'); git(t, 'config', 'user.name', 't'); return t; };
   const commit = (t: string) => { writeFileSync(join(t, 'b.txt'), t); git(t, 'add', '.'); git(t, 'commit', '-qm', 'two'); };
   const site = clone('elanous-site'); const pushed = clone('pushed');
   const unpushed = clone('unpushed'); commit(unpushed);
   const stashed = clone('stashed'); writeFileSync(join(stashed, 'a.txt'), 'edit\n'); git(stashed, 'stash');
-  const onBranch = h.tree('HAND-01', 'on-branch'); commit(onBranch);   // its branch stays in the shared repo
+  const onBranch = h.tree('HAND-01', 'on-branch'); commit(onBranch);   // its branch stays in the shared repo, which goes with the host
   const detached = h.tree('HAND-01', 'detached'); git(detached, 'checkout', '-q', '--detach'); commit(detached);
   for (const t of [site, pushed, unpushed, stashed, onBranch, detached]) age(t, old);
   const r = runHandWtAge({ root: h.root, apply: true, policy: P }, deps({ freeMb: [900_000] }));
-  expect([...r.removed].sort()).toEqual([onBranch, pushed].sort());
-  expect(r.kept).toEqual({ 'never-remove': 1, 'commits-only-here': 3 });
-  for (const t of [site, unpushed, stashed, detached]) expect(existsSync(t)).toBe(true);
+  expect([...r.removed].sort()).toEqual([pushed]);
+  expect(r.kept).toEqual({ 'never-remove': 1, 'commits-only-here': 4 });
+  for (const t of [site, unpushed, stashed, onBranch, detached]) expect(existsSync(t)).toBe(true);
 });

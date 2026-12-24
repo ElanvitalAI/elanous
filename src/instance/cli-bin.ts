@@ -232,11 +232,13 @@ export function prependElanousBinToPath(
   try { cleanupWindowsOldUpdateFiles(env, opts); } catch { /* never fail CLI startup on cleanup */ }
   const home = opts.home ?? env.HOME ?? homedir();
   const exists = opts.exists ?? existsSync;
+  // The Windows install has `eln.cmd` in its bin folder, and its paths are written with `\`.
+  const windows = (opts.platform ?? process.platform) === 'win32';
   const candidates: string[] = [];
   const addIfPresent = (dir: string | null | undefined, requireBin = true) => {
     if (!dir) return;
     if (candidates.includes(dir)) return;
-    if (!requireBin || exists(join(dir, 'eln')) || exists(join(dir, 'els')) || exists(join(dir, 'elanous'))) {
+    if (!requireBin || ['eln', 'els', 'elanous', ...(windows ? ['eln.cmd', 'elanous.cmd'] : [])].some((name) => exists(join(dir, name)))) {
       candidates.push(dir);
     }
   };
@@ -246,7 +248,7 @@ export function prependElanousBinToPath(
   // 2. Installed prefix inferred from `<prefix>/(current|versions/<v>)/node_modules/elanous/bin/elanous.mjs`
   const script = opts.scriptPath ?? process.argv[1];
   if (script) {
-    const installedMatch = /^(.*)\/(?:current|versions\/[^/]+)\/node_modules\/elanous\/bin\/[^/]+$/u.exec(script);
+    const installedMatch = /^(.*)\/(?:current|versions\/[^/]+)\/node_modules\/elanous\/bin\/[^/]+$/u.exec(windows ? script.replaceAll('\\', '/') : script);
     if (installedMatch?.[1]) addIfPresent(join(installedMatch[1], 'bin'), true);
     addIfPresent(dirname(script), true);
   }

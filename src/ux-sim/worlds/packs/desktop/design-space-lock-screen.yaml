@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESIGN-SPACE-LOCK-SCREEN
+    module: src/ux-sim/sim-world/desktop/DESIGN-SPACE-LOCK-SCREEN.ts
+    packages: [apps/pwa]

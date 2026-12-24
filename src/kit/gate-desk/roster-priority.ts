@@ -14,7 +14,7 @@ export interface DeskPriority {
   cell: string;
 }
 
-/** Match PR-only asks through the same evidence references as landing. A later board
+/** Match PR-only asks through all explicit evidence references. A later board
  * can cite the same PR, so retain the strongest live match, independent of scan order. */
 export function deskPriorities(root: string, now: number, jobs: readonly Job[]): Map<string, DeskPriority> {
   const result = new Map<string, DeskPriority>();
@@ -37,7 +37,7 @@ export function deskPriorities(root: string, now: number, jobs: readonly Job[]):
       const rank = ranks?.get(item.id);
       const tier = item.must?.version === version ? 3 : item.priority === 'P0' ? 2 : rank !== undefined ? 1 : 0;
       if (!tier) continue;
-      const refs = checklistEvidencePrRefs(item.evidence ?? '').prRefs;
+      const refs = checklistEvidencePrRefs(item.evidence ?? '').explicitPrRefs;
       for (const job of [...(byCell.get(item.id) ?? []), ...refs.flatMap(pr => byPr.get(pr) ?? [])]) {
         if (job.params.version && job.params.version !== version) continue;
         const prior = result.get(job.key);

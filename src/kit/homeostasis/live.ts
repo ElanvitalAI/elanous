@@ -1,3 +1,7 @@
+import { recordFileWatcherMemory } from './file-watcher-alert.js';
+import { parseFileWatcherMemory } from './file-watcher-memory.js';
+import { HOME_DISK_DF, homeDisk } from '../host-disk.js';
+import { loadRoomPolicy } from '../../guardian/host-room.js';
 import { ceoNotifyFloor, classifyCeoNotice, reconcileNotifyLiveness } from '../../domains/ceo-notify-floor.js';
 // kit/homeostasis/live — the live ports of the homeostasis kit (inner sidecar · outer pass · playbooks · off-HQ probe). Every door
 // is an existing one: the eln CLI of THIS package (bin/elanous.mjs) for ticks · the msg store receipts for the fold · the world
@@ -259,11 +263,12 @@ export function kitPorts(stateRoot = liveStateRoot(), digestTo = 'COS', cardRepe
       const holds = new Map(world().actors.filter(a => a.kind === 'host' || a.kind === 'vm').map(a => [a.host, a.meta.maintenance as { by?: string; note?: string } | null | undefined]));
       return resourceFacts({ ledgerPath, fresh: true }).hosts.filter(h => !h.paid || h.paidApproved).map(h => {
         const hold = holds.get(h.host);
-        return { host: h.host, hq: h.hq, health: h.health, note: h.note, ...(hold?.by === 'homeostasis' && typeof hold.note === 'string' ? { holdNote: hold.note } : {}) };
+        return { host: h.host, hq: h.hq, paid: h.paid, preemptible: h.preemptible, tags: h.tags, health: h.health, note: h.note, ...(hold?.by === 'homeostasis' && typeof hold.note === 'string' ? { holdNote: hold.note } : {}) };
       });
     },
     reachable: host => sh(host, 'true').ok,
-    diskPct(host) { const r = sh(host, "df -P / | awk 'NR==2{gsub(\"%\",\"\",$5); print $5}'"); const n = Number(r.out.trim().split('\n').pop()); return r.ok && Number.isFinite(n) ? n : null; },
+    diskSpace(host) { const r = sh(host, HOME_DISK_DF); return r.ok ? homeDisk(r.out) : null; },
+    roomPolicy() { try { return loadRoomPolicy(stateRoot); } catch { return null; } },
     runDoor(host, argv) { const r = sh(host, isLocal(host) ? elnArgv(argv).map(a => `'${a.replace(/'/gu, `'\\''`)}'`).join(' ') : `elanous ${argv.map(a => `'${a.replace(/'/gu, `'\\''`)}'`).join(' ')}`); return { ok: r.ok, line: r.out.trim().split('\n').slice(-1)[0]?.slice(0, 200) ?? '' }; },
     setHealth(host, health, note, confirmedReachHold) {
       try {
@@ -319,6 +324,12 @@ export function kitPorts(stateRoot = liveStateRoot(), digestTo = 'COS', cardRepe
       const r = sh(host, `c=$(ps -o args= -p ${pid} 2>/dev/null) || { echo gone; exit 0; }; case "$c" in *${q}*) kill -TERM ${pid} && echo reaped ;; *) echo mismatch; exit 3 ;; esac`);
       const out = r.out.trim().split('\n').pop() ?? '';
       return { ok: r.ok && (out === 'reaped' || out === 'gone'), line: out || 'no output' };
+    },
+    fileWatcherAlert: (host, reading, threshold) => recordFileWatcherMemory(stateRoot, host, reading, threshold),
+    fileWatcherMemory(host) {
+      // A single top sample includes compressed and swapped memory in MEM. No process is signalled.
+      const r = sh(host, "sample=$(top -l 1 -stats pid,command,mem) || exit 1; printf '%s\\n' \"$sample\" | awk '$2 == \"fseventsd\" { print $3 }'; uptime");
+      return r.ok ? parseFileWatcherMemory(r.out) : null;
     },
     loadRatio(host) {
       const r = sh(host, "l=$(cut -d' ' -f1 /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg | tr -d '{}' | awk '{print $1}'); c=$(nproc 2>/dev/null || sysctl -n hw.ncpu); echo \"$l $c\"");

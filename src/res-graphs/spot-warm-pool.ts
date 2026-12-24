@@ -5,12 +5,13 @@
 // money ⊕ the host's own answer · 수복과 인계 = not clean → dropped and replaced; work that cannot be saved → kept, with the reason, never lent.
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { OTHER_WORK } from './spot-retire-guard.js';
 import type { WarmState } from './warm-pool-keeper.js';
 import { withFleetLock, type SpotFacts, type SpotWorker } from './spot-workers.js';
 
 export const LEND_STAGE = 'warm/lend';
 /** Someone's work that never borrowed the spot (a hand over ssh). Waited for, then cleaned like any other. */
-const STRAY = 'not borrowed';
+const STRAY = 'not borrowed', HQ_UNKNOWN = "HQ's build is unknown";
 
 export interface LendPolicy { stale_hours: number; warm: number; idle_min: number; start_min: number; alert_min: number; step_timeout_s: number }
 /** cleaning = borrowed by nobody and not proven clean yet (stuck = its unsaved work did not reach HQ, so it is kept and never lent) · dropped = never lent again, waits for its termination. */
@@ -41,6 +42,8 @@ export interface PoolPorts {
   retire(host: string): Promise<void>;
   /** A kept spot costs money and holds work nobody has: someone has to look. */
   alert(host: string, why: string): void;
+  /** Takes the spot out of the pool for good: from now on it serves checks, and no fleet job */
+  checks(host: string, why: string): boolean;
 }
 type Root = { root: string };
 type Keeper = Root & { now: Date; event(row: Record<string, unknown>): void };
@@ -134,6 +137,15 @@ export async function keepPool(d: Keeper, p: LendPolicy, ports: PoolPorts): Prom
   const workers = workersOf(d.root).filter(w => member(w) && w.state === 'ready' && !w.notice);
   const age = (r: PoolRow) => (+d.now - Date.parse(r.at)) / 60_000;
   const sha = ports.wantSha(), work = ports.work();
+  const said: Record<string, string> = {};
+  // LENT-SPOT-PROVES-FIRST: the proof has an end. Work that never borrowed the spot can keep it busy for good; then it serves checks.
+  const toChecks = (w: SpotWorker, why: string): void => {
+    if (!ports.checks(w.host, why)) return;
+    change(d, pool => { delete pool[w.host]; });
+    said[w.host] = `checks only: ${why}`;
+    d.event({ kind: 'spot-pool', act: 'to-checks', host: w.host, why });
+  };
+  const foreign: SpotWorker[] = [];
   // The decision is written under the lock, so a loan that came first wins; the slow host steps run after it.
   const due = change(d, pool => {
     for (const host of Object.keys(pool)) if (!workersOf(d.root).some(w => w.host === host && w.instanceId === pool[host]!.instanceId && !w.endedAt)) delete pool[host];
@@ -146,6 +158,7 @@ export async function keepPool(d: Keeper, p: LendPolicy, ports: PoolPorts): Prom
       if (old.state === 'dropped' || old.state === 'cleaning') return true;
       if (old.state === 'lent') {
         const job = old.job === STRAY ? busy === false ? 'ended' : null : ports.job(old.job!);
+        if (!job && old.job === STRAY && age(old) >= p.alert_min) foreign.push(w);   // clean, then taken by work that never borrowed it, for good
         if (!job || job === 'running' || (job === 'none' && age(old) < p.start_min)) return false;
         return set({ state: 'cleaning', job: old.job, seal: old.seal, ...(job === 'lost' ? { lose: true as const } : {}) });
       }
@@ -157,13 +170,19 @@ export async function keepPool(d: Keeper, p: LendPolicy, ports: PoolPorts): Prom
       return false;
     }).map(w => ({ host: w.host, row: { ...pool[w.host]! } }));
   });
-  const said: Record<string, string> = {};
+  const readyMin = (w: SpotWorker) => (+d.now - Date.parse(w.onboardedAt ?? w.stateAt)) / 60_000, rows = readPool(d.root);
+  for (const w of workers) if (w.instanceId && !rowOf(rows, w) && readyMin(w) >= p.start_min)
+    toChecks(w, `not proven clean ${Math.floor(readyMin(w))} min after it was ready: ${ports.busy(w.host) === null ? 'its work could not be read' : 'other work ran on it all the time'}`);
+  for (const w of foreign) toChecks(w, `work that did not borrow it has run for ${Math.floor(age(rows[w.host]!))} min`);
   await Promise.all(due.map(async ({ host, row }) => {
     let why = row.state === 'dropped' ? row.why! : '';
     if (row.state === 'cleaning') {
       const r: Prepared = await prepare(host, row, sha, p, ports).catch(e => ({ bad: `a step failed: ${String(e).slice(0, 120)}` }));
       if ('wait' in r) {
         change(d, pool => { if (pool[host]?.instanceId === row.instanceId) pool[host]!.stuck = r.wait; });
+        const w = workers.find(x => x.host === host);
+        // Every wait ends but one: work of the last job that HQ has no copy of. A first proof has nothing to save, so it has the short end.
+        if (w && age(row) >= (row.job ? p.alert_min : p.start_min) && (!row.job || r.wait === HQ_UNKNOWN || r.wait.startsWith(OTHER_WORK))) { toChecks(w, `not proven clean for ${Math.floor(age(row))} min: ${r.wait}`); return; }
         said[host] = `kept: ${r.wait}`;
         d.event({ kind: 'spot-pool', act: 'wait', host, job: row.job, why: r.wait });
         if (age(row) >= p.alert_min) ports.alert(host, `kept ${Math.floor(age(row))} min and still billed: ${r.wait}`);
@@ -186,14 +205,17 @@ export async function keepPool(d: Keeper, p: LendPolicy, ports: PoolPorts): Prom
 
 type Prepared = { wait: string } | { bad: string } | { sha: string; seal: string };
 async function prepare(host: string, row: PoolRow, hq: string | null, p: LendPolicy, ports: PoolPorts): Promise<Prepared> {
-  if (!hq) return { wait: "HQ's build is unknown" };
   if (row.job) {
+    // The last job's processes were ended at the first look. What runs since then is someone else's, and `stop` would end that too: it was
+    // called on every pass, so a body started there by another hand was gone within minutes (12-24 10:16).
+    if (row.stuck) { const still = await ports.save(host); if (still) return { wait: still }; }
     // Stop first: a running process could still write. Then save: nothing is deleted, here or by the cloud, before HQ has a copy.
     const running = await ports.stop(host);
     const unsaved = await ports.save(host);
     if (unsaved) return { wait: unsaved };
     if (running !== 0) return { bad: running === null ? 'the host did not say whether the last job still runs' : `${running} process(es) of the last job still run` };
   }
+  if (!hq) return { wait: HQ_UNKNOWN };   // after the save: a spot whose work HQ has no copy of never goes on as «HQ unknown»
   if (row.lose) return { bad: 'the last job was lost, so its state is unknown' };
   if (!await ports.revoke(host)) return { bad: 'the relay key of the last job is not confirmed dead' };
   const sha = await ports.build(host), behind = spotStale(sha, hq, ports.commitAt, p.stale_hours);

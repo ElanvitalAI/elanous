@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-3ED9724F3C9F07558EB1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 FU-MAIN-3ED9724F3C9F07558EB1",
+      "reason": "The matrix scene passes and the conductor re-places a failed capsule and harvests a simulated open PR."
+    }
+  }
+}

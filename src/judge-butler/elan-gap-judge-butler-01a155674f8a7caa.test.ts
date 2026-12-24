@@ -34,6 +34,7 @@ test.each([1, 2, 3, 4, 5])('supervisors recovery shard moves review_waiting and 
       world: 'supervisors', engine: 'graph', scenarioId: sceneId, seed, universeRoot, recorder,
       random: () => { throw new Error('unexpected random draw'); },
       device: () => { throw new Error('unexpected device'); },
+      readProduct: () => { throw new Error('unexpected product read'); },
     })).toEqual({ ok: true });
   } finally {
     setTestStateRoot(prior ?? null);

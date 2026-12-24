@@ -12,8 +12,9 @@ import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { debug } from '../../debug/log.js';
 import { pinActiveGraph } from '../../graph-v2/author/apply-history.js';
+import { readWeaveDraft } from '../../graph-v2/author/chat-weave.js';
 import { readEdgeFailure, runEdgeScenarios } from '../../graph-v2/play/edges.js';
-import { playDir, playWeave, readPlay } from '../../graph-v2/play/play.js';
+import { comparePlayWeaves, playDir, playWeave, readPlay } from '../../graph-v2/play/play.js';
 import { loadWeavePlayPolicy, type WeavePlayPolicy } from '../../graph-v2/play/policy.js';
 import { parseScreenRecordings, type ScreenRecording } from '../../graph-v2/play/screen-recording.js';
 import { loadGraphPublishPolicy, type GraphPublishPolicy } from '../../graph-runner/graph-publish.js';
@@ -90,6 +91,27 @@ export async function handleWeavePlay(method: string, pathname: string, req: Req
   const root = deps.root ?? effectiveInstanceRoot();
   const policy = deps.policy ?? loadWeavePlayPolicy();
 
+  if (PAST.exec(pathname)?.[2] === 'compare-ab') {
+    if (method !== 'POST') return jsonResponse({ ok: false, error: 'method-not-allowed' }, 405);
+    const parsed = await body(req);
+    if (parsed instanceof Response) return parsed;
+    const id = PAST.exec(pathname)![1]!;
+    const validation = validateAssumptions(parsed.assumptions);
+    if (!validation.ok || validation.doc.graph !== id || typeof parsed.yaml !== 'string' || weavePlayGraphId(parsed.yaml) !== id ||
+      !Array.isArray(parsed.sets) || parsed.sets.length !== 2 || parsed.sets.some(name => typeof name !== 'string') || parsed.sets[0] === parsed.sets[1] ||
+      !Array.isArray(parsed.seeds) || parsed.seeds.length !== 1 || !Number.isSafeInteger(parsed.seeds[0]) || parsed.seeds[0] < 0 ||
+      !Number.isSafeInteger(parsed.edgeCount) || (parsed.edgeCount as number) < 0 || (parsed.edgeCount as number) > policy.edges.maxCount)
+      return jsonResponse({ ok: false, error: 'invalid A/B request' }, 400);
+    const [a, b] = parsed.sets.map(name => validation.doc.sets.find(set => set.name === name));
+    if (!a || !b) return jsonResponse({ ok: false, error: 'A/B set not found' }, 400);
+    try {
+      const recipes = readStoredRecipes(id, { ...deps, root });
+      const side = (set: typeof a) => ({ yaml: parsed.yaml as string, set, ...(recipes !== undefined ? { recipes } : {}) });
+      const receipt = await comparePlayWeaves({ root, a: side(a), b: side(b), seeds: parsed.seeds as number[], edgeCount: parsed.edgeCount as number });
+      return jsonResponse({ ok: true, receipt });
+    } catch (error) { return jsonResponse({ ok: false, error: error instanceof Error ? error.message : 'A/B failed' }, 400); }
+  }
+
   if (PAST.exec(pathname)?.[2] === 'compare-av') {
     if (method !== 'POST') return jsonResponse({ ok: false, error: 'method-not-allowed' }, 405);
     const parsed = await body(req);
@@ -148,8 +170,21 @@ export async function handleWeavePlay(method: string, pathname: string, req: Req
     catch (error) { return jsonResponse({ ok: false, error: 'stored-assumptions-invalid', lines: [error instanceof Error ? error.message : String(error)] } satisfies PlayResponse, 500); }
     const recipes = readStoredRecipes(id, { ...deps, root });
     let screenRecordings: ScreenRecording[] | undefined;
-    try { screenRecordings = readStoredScreenRecordings(id, { ...deps, root }); }
-    catch (error) { return jsonResponse({ ok: false, error: 'screen-recordings-invalid', lines: [error instanceof Error ? error.message : String(error)] } satisfies PlayResponse, 500); }
+    try {
+      if (ask.weaveDraftId !== undefined) {
+        if (typeof ask.weaveDraftId !== 'string') return jsonResponse({ ok: false, error: 'invalid-draft' }, 400);
+        const draft = readWeaveDraft(ask.weaveDraftId, root);
+        const ref = draft?.screenRun;
+        if (!draft || !ref || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(ref.run) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(ref.graph) || weavePlayGraphId(draft.draftYaml) !== id)
+          return jsonResponse({ ok: false, error: 'screen-draft-unavailable' }, 404);
+        const file = join(root, 'rtcu', 'recordings', `${ref.run}.json`);
+        if (existsSync(file)) {
+          const raw = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+          screenRecordings = parseScreenRecordings(JSON.stringify(Array.isArray(raw) ? raw : [raw])).filter(r => r.id === ref.run);
+        } else screenRecordings = readStoredScreenRecordings(ref.graph, { ...deps, root })?.filter(r => r.id === ref.run);
+        if (!screenRecordings?.length) return jsonResponse({ ok: false, error: 'The recording for this run is unavailable.' }, 404);
+      } else screenRecordings = readStoredScreenRecordings(id, { ...deps, root });
+    } catch { return jsonResponse({ ok: false, error: 'screen-recordings-invalid' } satisfies PlayResponse, 500); }
     const out = await playWeave({ yaml, root, policy, by: 'canvas', ...(recipes !== undefined ? { recipes } : {}),
       ...(screenRecordings ? { screenRecordings } : {}),
       ...(ask.universe !== undefined ? { universe: ask.universe } : {}),

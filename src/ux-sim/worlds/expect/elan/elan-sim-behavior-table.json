@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SIM-BEHAVIOR-TABLE": {
+      "expect": "green",
+      "reason": "The three HQ behavior tables lint in the test universe and real ticks assert their rows; missing rows remain unresolved.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

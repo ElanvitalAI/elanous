@@ -131,6 +131,7 @@ export class GhosttyTerminal {
       if (this.disposed) return;
       const core = new GhosttyTerminalCore(runtime, this.cols, this.rows);
       core.setDefaultColors(this.fg, this.bg);
+      if (options.scrollback) core.setScrollback(options.scrollback);
       this.core = core;
       this.keys = new GhosttyKeyEncoder(core);
       // Buffered output is history: queries in it were asked before this viewer existed, so they get no answer.

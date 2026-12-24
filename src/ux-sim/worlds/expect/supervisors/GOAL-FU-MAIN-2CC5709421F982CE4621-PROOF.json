@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-2CC5709421F982CE4621-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-2CC5709421F982CE4621",
+      "reason": "The real brain-door tests pass, and the conductor retains the pinned recovery goal across retry and harvests a simulated open PR."
+    }
+  }
+}

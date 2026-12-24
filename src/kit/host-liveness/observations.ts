@@ -71,8 +71,10 @@ export const PROBE_FAILURE_CLASSES = ['tailnet-tcp-blocked', 'tailnet-offline', 
 export type ProbeFailureClass = typeof PROBE_FAILURE_CLASSES[number];
 
 /** Pure: one failed ssh probe → its class. Tailnet offline wins (nothing else can be judged) · then the ssh words · a timeout with
- *  tailnet online is the tailnet-TCP hole (12-16 an office gate host: ping ok · :22 timeout · LAN :22 open). */
+ *  tailnet online is the tailnet-TCP hole (12-16 an office gate host: ping ok · :22 timeout · LAN :22 open).
+ *  A local spawn error other than timeout is not evidence of remote transport failure. */
 export function classifyProbeFailure(o: { stderr: string; rc: number | null; tailnet: 'online' | 'offline' | 'unknown'; errorCode?: string | null }): ProbeFailureClass {
+  if (o.errorCode && o.errorCode !== 'ETIMEDOUT') return 'probe-command-failed';
   if (o.tailnet === 'offline') return 'tailnet-offline';
   const e = o.stderr.toLowerCase();
   if (/permission denied|host key verification failed|too many authentication|remote host identification has changed/u.test(e)) return 'auth';
@@ -170,7 +172,7 @@ export interface HostHealthJudgement {
 /** Pure: is this observation a transport failure under the policy? */
 export function isTransportFail(o: Pick<WorldHostObservationEvent, 'signal' | 'ok' | 'rc' | 'detail'>, p: HostObservationPolicy): boolean {
   if (o.ok || !p.transportSignals.includes(o.signal)) return false;
-  if (o.signal === 'probe') {
+  if (o.signal === 'probe' || o.signal === 'ssh') {
     const failure = failureClassOf(o);
     if (failure === 'probe-command-failed' || failure === 'unknown') return false;
   }
@@ -486,7 +488,7 @@ export function selfProbe(host: string, p: HostObservationPolicy, now = new Date
   const err = String(r.stderr || r.error?.message || '').trim();
   const cls = classifyProbeFailure({ stderr: err, rc: typeof r.status === 'number' ? r.status : null, tailnet: tn, errorCode: (r.error as NodeJS.ErrnoException | undefined)?.code ?? null });
   let alt = 'none';
-  if (cls !== 'tailnet-offline' && cls !== 'auth') {
+  if (cls !== 'auth' && cls !== 'probe-command-failed') {
     let ip: string | null = null;
     try {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -701,7 +703,13 @@ export function liveHostHealthTick(now = new Date(), opts: {
       });
     },
     events: () => (seen = rl.readResourceLedger(path)),
-    probe: h => (opts.probe ? opts.probe(h) : selfProbe(h, policy, now)),
+    probe: h => (opts.probe ? opts.probe(h) : selfProbe(h, policy, now, { lanIp: host => {
+      try {
+        const availability = require('../resource-facts/availability.js') as typeof import('../resource-facts/availability.js');
+        const doctor = require('../../fleet/host-doctor.js') as typeof import('../../fleet/host-doctor.js');
+        return availability.liveTailnetDirectLanIp(host) ?? doctor.ledgerLanAddress(host, path, now) ?? null;
+      } catch { return null; }
+    } })),
     record: r => { recordHostObservations(r as unknown as WorldHostObservationEvent[], path); },
     write: (host, health, reason) => {
       hr.writeHost({ op: 'set', host, by: 'GUARDIAN', reason, health }, { ledgerPath: path, guard: row => row?.state === 'active' && row.registryHealthRevision === revisions.get(host) });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/TEMPLATE-RESULT-ENV-OUT": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TEMPLATE-RESULT-LEDGER partial",
+      "reason": "Real body-wrap paths ending before work are excluded from paired comparison."
+    }
+  }
+}

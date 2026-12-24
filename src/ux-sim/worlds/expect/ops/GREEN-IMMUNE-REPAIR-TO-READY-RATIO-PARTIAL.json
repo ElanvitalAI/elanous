@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GREEN-IMMUNE-REPAIR-TO-READY-RATIO-PARTIAL": {
+      "expect": "green",
+      "reason": "The KPI command reports two ready repaired heads out of four.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

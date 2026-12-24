@@ -37,6 +37,7 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { debug } from '../debug/log.js';
 import { acceptReviewModel } from '../kit/resource-facts/index.js';
 import type { CmdRunner } from '../autopilot/pr-manager.js';
+import { noLazyFetchEnv } from '../git-fs/no-lazy-fetch.js';
 import { parseReviewResultOutput } from '../task-agent/review-result-capture.js';
 import { verifyVirtualRebasePatch } from './pr-land-virtual-rebase.js';
 import { parseMergeTreeConflictPaths } from '../kit/smart-merge/append-merge.js';
@@ -126,7 +127,7 @@ export function forecastPrPushConflicts(input: {
   for (const peer of input.peers) {
     const files = candidate.ok ? candidateFiles.filter(path => peer.files.includes(path)).sort() : [];
     if (candidate.ok && files.length === 0) continue;
-    let peerHead = input.run('git', ['rev-parse', '--verify', '--quiet', peer.head], { cwd: input.cwd }).ok ? peer.head : '';
+    let peerHead = input.run('git', ['rev-parse', '--verify', '--quiet', peer.head], { cwd: input.cwd, env: noLazyFetchEnv() }).ok ? peer.head : '';
     if (!peerHead) {
       const fetched = input.run('git', ['fetch', '--no-tags', 'origin', `refs/pull/${peer.pr}/head`], { cwd: input.cwd });
       const resolved = fetched.ok ? input.run('git', ['rev-parse', '--verify', '--quiet', 'FETCH_HEAD'], { cwd: input.cwd }) : null;
@@ -1039,7 +1040,7 @@ export function verifyAppendOnlyConflictEvidence(input: VerifyOverlapEvidenceInp
   if (typeof gate.head !== 'string' || gate.head.toLowerCase() !== head) return { ok: false, reason: 'gate-head-mismatch' };
   if (typeof gate.baseCommit !== 'string' || !SHA40.test(gate.baseCommit)) return { ok: false, reason: 'gate-base-unmeasured' };
   const gateBase = gate.baseCommit.toLowerCase();
-  if (!input.run('git', ['cat-file', '-e', `${gateBase}^{commit}`], { cwd: input.cwd }).ok
+  if (!input.run('git', ['cat-file', '-e', `${gateBase}^{commit}`], { cwd: input.cwd, env: noLazyFetchEnv() }).ok
     || !input.run('git', ['merge-base', '--is-ancestor', gateBase, head], { cwd: input.cwd }).ok
     || !input.run('git', ['merge-base', '--is-ancestor', gateBase, baseTip], { cwd: input.cwd }).ok) {
     return { ok: false, reason: 'gate-base-not-common-ancestor' };
@@ -1062,15 +1063,15 @@ type WindowResult = { ok: true; windowCommits: number } | { ok: false; reason: s
  * (끝 커밋이 로컬에 없을 때만 ref 를 안 쓰는 fetch). `staleReason` 은 ⓐ(조상 아님)일 때 그대로 내는 종전 사유다.
  */
 function checkBaseWindow(input: VerifyOverlapEvidenceInput, head: string, baseTip: string, gateBase: string, staleReason: string): WindowResult {
-  const git = (args: string[]) => input.run('git', args, { cwd: input.cwd });
+  const git = (args: string[], localOnly = false) => input.run('git', args, { cwd: input.cwd, ...(localOnly ? { env: noLazyFetchEnv() } : {}) });
   const short = (sha: string) => sha.slice(0, 12);
   if (!git(['merge-base', '--is-ancestor', gateBase, head]).ok) {
     return { ok: false, reason: `${staleReason} (gate base is not an ancestor of head)` };
   }
-  if (!git(['cat-file', '-e', `${baseTip}^{commit}`]).ok) {
+  if (!git(['cat-file', '-e', `${baseTip}^{commit}`], true).ok) {
     // ref 를 안 바꾸는 fetch — FETCH_HEAD 도 원격 추적 ref 도 안 쓴다.
     git(['fetch', '--quiet', '--no-write-fetch-head', '--refmap=', input.remote, `refs/heads/${input.branch}`]);
-    if (!git(['cat-file', '-e', `${baseTip}^{commit}`]).ok) {
+    if (!git(['cat-file', '-e', `${baseTip}^{commit}`], true).ok) {
       return { ok: false, reason: `base-window-unmeasured: ${input.remote}/${input.branch} ${short(baseTip)} not available locally · ${staleReason}` };
     }
   }

@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-DELTA-INVALID-RECEIPT-ACP-PATH": { "expect": "green", "greenSince": "2026-12-23", "reason": "ACP failure retains the invalid assessment count." },
+    "supervisors/REVIEW-DELTA-INVALID-RECEIPT-ACP-PATH-EDGES": { "expect": "green", "greenSince": "2026-12-23", "reason": "ACP and API success receipts retain their fields." },
+    "supervisors/REVIEW-DELTA-INVALID-RECEIPT-ACP-PATH-EVENT": { "expect": "green", "greenSince": "2026-12-23", "reason": "An out-of-scope finding and ACP failure reach self review." }
+  }
+}

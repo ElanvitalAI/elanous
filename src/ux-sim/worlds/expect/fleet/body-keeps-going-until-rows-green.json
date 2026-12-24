@@ -5,6 +5,16 @@
       "expect": "green",
       "greenSince": "2026-12-24",
       "reason": "12-23: 38 of 70 bodies answered «incomplete» after 2 to 18 minutes with the scene of their goal still red, and the next body read everything again. Now the same session gets the open rows back until they are green or stop moving."
+    },
+    "fleet/REPAIR-ENDS-ON-ITS-TEST": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "12-24: 8 of 39 repairs of a failing test ended with that test still red, because the scene the body wrote for itself was green. The test of the goal is run on the last change, and only its pass ends the goal."
+    },
+    "fleet/REPAIR-ALL-ITS-TESTS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "12-24: a repair could end by removing its test, or with the second of two named tests red. A test of the app was red before the brain on every server, because the folder it was asked in had no packages of the app."
     }
   }
 }

@@ -5,12 +5,15 @@
 // Observation: `repair-stays-heavy` and `hq-shipped` events. Decision: the pull request as read in this tick. Recovery: a head that moved
 // sends the goal back to start from the new head; a repair that failed in a subagent goes on in a heavier body.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { security4Hits } from '../../judge-butler/done-when.js';
 import { holdsPath } from '../../land-graph/land-graph.js';
 import { heldMark, loadReviewHoldPolicy } from '../../land-graph/review-hold.js';
+import { prCellIds } from '../cell-busy/index.js';
 import type { PushRight } from './foreign-pr.js';
 import type { ConductorDeps, GoalRow, Ledger } from './graph-nodes.js';
+import { idleHours, idleKept } from './idle-branch.js';
 import { repairPrOf, type FleetConductorPolicy } from './index.js';
 import type { GatewayRepair } from './spot-repair.js';
 
@@ -64,27 +67,45 @@ export function lostOfMain(show: (rev: string, path: string) => string | null, a
   return null;
 }
 
-/** Why this repair needs a heavier body · a target = a subagent may do it · undefined = could not be read now. */
-function heavy(d: ConductorDeps, g: GoalRow, gate: Gate): string | GatewayRepair | undefined {
+/** 1 = this repair lost twice already: it goes behind all others, on any body. */
+const lostTwice = (g: GoalRow): number => Number((g.previousRepairs ?? []).filter(p => p.status === 'failed' || p.status === 'carded').length >= 2);   // not-policy: DIRECTOR 12-24, «lost twice goes to the back»
+/** The order in which waiting repairs are taken: one that lost twice comes last, then what the release asks for first, then the newest red. */
+export function repairLine(d: ConductorDeps, rows: readonly GoalRow[]): GoalRow[] {
+  let place = new Map<string, number>();
+  try { place = new Map((d.ports.roster?.() ?? []).map((id, i) => [id, i])); } catch { /* no order = the newest first */ }
+  const rank = new Map(rows.map(g => {
+    const pr = repairPrOf(g.id, d.policy); let title = '';
+    try { title = (pr !== null && d.listedPr?.(pr)?.title) || ''; } catch { /* no list */ }
+    return [g.id, title ? Math.min(Infinity, ...[...prCellIds({ title })].map(c => place.get(c) ?? Infinity)) : Infinity];
+  }));
+  const by = (a: number, b: number): number => (a === b ? 0 : a - b);
+  return [...rows].sort((a, b) => by(lostTwice(a), lostTwice(b)) || by(rank.get(a.id)!, rank.get(b.id)!) || (b.redAt ?? b.at).localeCompare(a.redAt ?? a.at));
+}
+
+/** Why this repair needs a heavier body · `later` = for a reason that can go away, found without reading the change · a target = a subagent may
+ *  do it · undefined = could not be read now. */
+function heavy(d: ConductorDeps, g: GoalRow, gate: Gate): string | { later: string } | GatewayRepair | undefined {
   const right = gate.rightOf(g);
   if (!right) return undefined;
-  if (right.right !== 'push') return right.right === 'proposal' ? 'another seat owns the branch' : undefined;
+  if (right.right !== 'push') return right.right === 'proposal' ? { later: 'another seat owns the branch' } : undefined;
   const target = gate.target(g);
   if (!target) return 'its branch is not one HQ may push';
+  if (d.policy.foreignPr.keepPrs.includes(target.pr) && !d.policy.foreignPr.ownBranch.test(target.branch)) return { later: 'it must end without help (foreign_pr.keep_prs)' };
   const policy = loadReviewHoldPolicy(), held = heldMark(gate.named(g), policy) ?? d.ports.landHold?.(target.pr);
-  if (held) return `held: ${held}`;
-  if (!g.ownPrRefused && !d.ports.repairWhy?.(g)) return 'nothing on the board says what was refused';
+  if (held) return { later: `held: ${held}` };
+  if (!g.ownPrRefused && !d.ports.repairWhy?.(g)) return { later: 'nothing on the board says what was refused' };
   const facts = d.ports.repairFacts!(target);
   if (!facts) return undefined;
   if (!facts.files.length) return 'it changes nothing against main';
   // CONFLICT-REPAIRED-ON-SPOT: 47 of the 137 repairs that waited at 00:20 on 12-24 were conflicts, and only a host with a login took them.
-  return keptFile(facts.files) ?? (facts.conflict ? { ...target, merge: true } : target);
+  return keptFile(facts.files) ?? (target.idle ? idleKept(facts.files) : null) ?? (facts.conflict ? { ...target, merge: true } : target);
 }
 
 // RED-REPAIR-STARTS-NOW: `subagent_share` draws who does new work. It also kept six of ten repairs from the light body, and the heavier one had two
 // hosts (12-23: 121 red pull requests in 11 hours, 17 repairs started, none within 5 minutes). A repair is judged by what it changes, not drawn.
+// A row that a build before 12-24 put on the heavier body does not say why, and most reasons were ones that go away: it is asked once more.
 const mayBeLight = (g: GoalRow): boolean =>
-  g.attempts <= (g.revived?.attempts ?? 0) && (!g.isolationLevel || g.isolationLevel === 'L2b') && !g.askRunId && !g.triage && !g.missionAgent;
+  g.attempts <= (g.revived?.attempts ?? 0) && (!g.isolationLevel || g.isolationLevel === 'L2b' || (g.isolationLevel === 'L3' && !g.notLight && !g.childNext && !g.promotion)) && !g.askRunId && !g.triage && !g.missionAgent;
 /** Pull requests read in one tick for each body there is room for: most of them turn out to need a heavier body. */
 const READS_PER_SEAT = 2;
 
@@ -94,8 +115,7 @@ export function repairFactsAhead(d: ConductorDeps, l: Ledger, listed: NonNullabl
   const ask = d.ports.repairFacts;
   if (!ask || !d.ports.seedRepair) return ask;
   const seen = new Map<string, ReturnType<typeof ask>>(), prs = new Set<number>(), key = (t: GatewayRepair): string => `${t.branch} ${t.head}`;
-  const line = Object.values(l.goals).filter(g => g.status === 'verified' && repairPrOf(g.id, d.policy) !== null && mayBeLight(g))
-    .sort((a, b) => Number(!!b.ownPrRefused) - Number(!!a.ownPrRefused) || a.priority.localeCompare(b.priority) || a.at.localeCompare(b.at));
+  const line = repairLine({ ...d, listedPr: listed }, Object.values(l.goals).filter(g => g.status === 'verified' && repairPrOf(g.id, d.policy) !== null && mayBeLight(g)));
   const room = READS_PER_SEAT * Math.min(d.policy.yield.subagentCodeMax, [...d.ports.hosts(d.policy.placement.purpose)].length);
   for (const g of line) {
     if (seen.size >= room) break;
@@ -105,29 +125,60 @@ export function repairFactsAhead(d: ConductorDeps, l: Ledger, listed: NonNullabl
     let v: ReturnType<typeof listed> = null;
     try { v = listed(pr); } catch { return ask; }   // no list: each is asked in the pass, as before
     if (!v?.branch || v.state !== 'OPEN' || v.isCrossRepository !== false || !/^[a-f0-9]{40}$/.test(v.head)) continue;
-    // A seat's branch is never for a light body, so nothing is read for it (as `repairPushRight` decides in the turn).
-    if (!d.policy.foreignPr.ownBranch.test(v.branch) && !v.labels?.some(x => d.policy.foreignPr.delegateLabels.includes(x))) continue;
+    // A seat's branch that its owner still moves is not for a light body, so nothing is read for it (as `repairPushRight` decides in the turn).
+    const p = d.policy.foreignPr;
+    if (!p.ownBranch.test(v.branch) && !v.labels?.some(x => p.delegateLabels.includes(x)) &&
+      !(p.idlePushH > 0 && (idleHours(d, { pr, branch: v.branch, head: v.head, title: v.title ?? '', labels: v.labels ?? [] }) ?? -1) >= p.idlePushH)) continue;
     const target = { pr, branch: v.branch, head: v.head };
     try { seen.set(key(target), ask(target)); } catch { seen.set(key(target), null); }
   }
   return t => seen.has(key(t)) ? seen.get(key(t))! : ask(t);
 }
 
+/** The same line with the repairs that any host can take before those that need a host with a login. One that lost twice stays behind both. */
+export const lightFirst = (line: readonly GoalRow[], light: (id: string) => boolean): GoalRow[] =>
+  [...line].sort((a, b) => lostTwice(a) - lostTwice(b) || Number(light(b.id)) - Number(light(a.id)));
+
+/** GitHub is asked about so many pull requests that left the open list, before the turn. */
+const CLOSED_PER_ROUND = 5;   // not-policy: about five seconds of nobody's turn
+/** The pull requests of waiting repairs that are merged or closed. One that the list does not have but GitHub calls open is no such one: the list was old. */
+export function closedAhead(d: ConductorDeps, l: Ledger, listed: NonNullable<ConductorDeps['listedPr']>): ReadonlyMap<number, string> {
+  const out = new Map<number, string>(), old = d.policy.refill.openPrsMaxAgeSec * 2000;
+  try {
+    const gone = Object.values(l.goals).filter(g => g.status === 'verified' && +d.now - Date.parse(g.at) > old).map(g => repairPrOf(g.id, d.policy)).filter((pr): pr is number => pr !== null && !listed(pr));
+    // Each round goes on after the last one asked: five that GitHub calls open would else hide a closed one behind them for ever.
+    const file = join(d.dir, 'closed-asked.json'), all = [...new Set(gone)].sort((a, b) => a - b); let last = 0;
+    try { last = Number(JSON.parse(readFileSync(file, 'utf8'))) || 0; } catch { /* from the first */ }
+    const now = [...all.filter(pr => pr > last), ...all.filter(pr => pr <= last)].slice(0, CLOSED_PER_ROUND);
+    if (now.length) writeFileSync(file, JSON.stringify(now.at(-1)));
+    for (const pr of now) {
+      const state = d.ports.mergedOnMain?.(pr) ? 'MERGED' : d.ports.prView(pr)?.state;
+      if (state && state !== 'OPEN') out.set(pr, state);
+    }
+  } catch { /* no list, or GitHub did not answer: asked again in the next round */ }
+  return out;
+}
+
 /** The repairs of this tick that a subagent may do, at most `room` and one for each pull request, from at most twice as many read. A reason
  *  that will not go away keeps the goal on the heavier body, so the next tick reads other pull requests. */
 export function lightRepairs(d: ConductorDeps, l: Ledger, queue: readonly GoalRow[], gate: Gate, room: number, note: (row: Record<string, unknown>) => void): Map<string, GatewayRepair> {
   const fit = new Map<string, GatewayRepair>();
-  const taken = new Set(Object.values(l.goals).filter(g => g.status === 'placed' || g.status === 'ship').map(g => repairPrOf(g.id, d.policy)));
+  const taken = new Set(Object.values(l.goals).filter(g => g.status === 'placed' || g.status === 'ship').flatMap(g => [repairPrOf(g.id, d.policy), g.pr]));
   let reads = d.ports.repairFacts && d.ports.seedRepair ? READS_PER_SEAT * room : 0;
-  for (const g of queue) {
-    const pr = repairPrOf(g.id, d.policy);
-    if (pr === null || taken.has(pr)) continue;
+  for (const g of repairLine(d, queue.filter(x => repairPrOf(x.id, d.policy) !== null))) {
+    const pr = repairPrOf(g.id, d.policy)!;
+    if (taken.has(pr)) continue;
     taken.add(pr);
     if (reads <= 0 || fit.size >= room || !mayBeLight(g)) continue;
     const why = heavy(d, g, gate);
-    if (gate.rightOf(g)?.right !== 'proposal') reads--;   // a seat's branch is known from the list, with nothing read
-    if (typeof why === 'object') fit.set(g.id, why);
-    else if (why) { g.isolationLevel = 'L3'; note({ kind: 'repair-stays-heavy', cell: g.id, pr, why }); }
+    if (typeof why === 'object' && 'later' in why) {   // known from the list and the board, with nothing read; asked again in the next round
+      if (g.notLight !== why.later) { g.notLight = why.later; note({ kind: 'repair-stays-heavy', cell: g.id, pr, why: why.later }); }
+      delete g.isolationLevel;
+      continue;
+    }
+    reads--;
+    if (typeof why === 'object') { fit.set(g.id, why); delete g.notLight; delete g.isolationLevel; }
+    else if (why) { g.isolationLevel = 'L3'; g.notLight = why; note({ kind: 'repair-stays-heavy', cell: g.id, pr, why }); }
     else note({ kind: 'repair-unread', cell: g.id, pr });
   }
   return fit;

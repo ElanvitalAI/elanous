@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRIAGE-STOPS-SAME-FAILURE": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TRIAGE-STOPS-SAME-FAILURE",
+      "reason": "The same failure twice on one head waits for a new head. A new head, another cause and a failure of the moment run again."
+    }
+  }
+}

@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -82,7 +83,11 @@ export function updateTaskCardsAtomically(
     const tasks = { ...current };
     for (const card of replacements) tasks[card.id] = card;
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify({ ...disk, tasks }));
+    const temp = `${path}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(temp, JSON.stringify({ ...disk, tasks }));
+      renameSync(temp, path);
+    } finally { rmSync(temp, { force: true }); }
     return [...replacements];
   });
 }

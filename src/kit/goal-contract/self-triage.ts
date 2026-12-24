@@ -9,7 +9,7 @@
 //   판단 근거 = graphs/policies/goal-contract.yaml `edge_catalogue` (the same catalogue the lint suggests from) ⊕ `self_triage`
 //   수복과 인계 = the goal document's `## CONTRACT` is rewritten with the appended edges (append-only) · a predicted core is named
 //                 in the PR body and the receipt row so the implementer (or the next round) closes it before review
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parse, parseDocument } from 'yaml';
@@ -202,14 +202,18 @@ export interface SelfTriageLiveInput {
   readonly diff?: string;
 }
 
+function gitError(result: SpawnSyncReturns<string>): string {
+  return result.stderr?.trim() || result.error?.message || (result.signal ? `signal ${result.signal}` : result.status !== null ? `exit ${result.status}` : 'unknown error');
+}
+
 function ownDiff(cwd: string, base: string): string {
   const mb = spawnSync('git', ['merge-base', 'HEAD', base], { cwd, encoding: 'utf8', timeout: 20_000 });
-  if (mb.status !== 0) throw new Error(`self-triage: merge-base ${base} failed: ${mb.stderr.trim()}`);
+  if (mb.status !== 0) throw new Error(`self-triage: merge-base ${base} failed: ${gitError(mb)}`);
   const d = spawnSync('git', ['diff', mb.stdout.trim()], { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
-  if (d.status !== 0) throw new Error(`self-triage: git diff failed: ${d.stderr.trim()}`);
+  if (d.status !== 0) throw new Error(`self-triage: git diff failed: ${gitError(d)}`);
   // new files not yet tracked: open-pr stages the worktree, so they ship in the PR — read them as added lines
   const u = spawnSync('git', ['ls-files', '--others', '--exclude-standard', '-z'], { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
-  if (u.status !== 0) throw new Error(`self-triage: git ls-files failed: ${u.stderr.trim()}`);
+  if (u.status !== 0) throw new Error(`self-triage: git ls-files failed: ${gitError(u)}`);
   const untracked = u.stdout.split('\0').filter(Boolean).map((path) => {
     let body = '';
     try { if (statSync(join(cwd, path)).size <= UNTRACKED_MAX_BYTES) body = readFileSync(join(cwd, path), 'utf8'); } catch { /* unreadable → path only */ }

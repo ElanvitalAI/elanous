@@ -566,7 +566,7 @@ export function deriveImportOnlyTestFiles(deps: { cwd?: string; files?: string[]
 // these global value options after `test` too. Missing one makes its value look
 // like a path selector, which disables the default CDP exclusion.
 const BUN_TEST_VALUE_OPTIONS = new Set([
-  '--elide-lines', '-F', '--filter', '--shell', '--watch-kill-signal',
+  '--elide-lines', '--aot-program-file', '-F', '--filter', '--shell', '--watch-kill-signal',
   '--preload', '-r', '--require', '--import', '--inspect', '--inspect-wait', '--inspect-brk',
   '--cpu-prof-name', '--cpu-prof-dir', '--cpu-prof-interval',
   '--heap-prof-name', '--heap-prof-dir', '--heap-prof-interval',

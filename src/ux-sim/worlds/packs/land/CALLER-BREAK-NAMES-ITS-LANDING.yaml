@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: CALLER-BREAK-NAMES-ITS-LANDING
+    module: src/ux-sim/sim-world/land/CALLER-BREAK-NAMES-ITS-LANDING.ts

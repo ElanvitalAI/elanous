@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { debug } from '../../debug/log.js';
 import { applyHandPoolPlan } from './apply.js';
 import { liveHandPoolDoors, measureHandPool, recordImplStageSignal, writeHandPoolSnapshot } from './live.js';
+import { startedHere } from '../../version/node-script.js';
 
 function stageOf(): string {
   try {
@@ -49,6 +50,6 @@ export async function handPoolGraphTick(stage: string, world?: import('./idle-re
   return { ...result.value, reflex: reflex.value };
 }
 
-if (import.meta.main) {
+if (startedHere(import.meta)) {
   handPoolGraphTick(stageOf()).then((r) => console.log(JSON.stringify(r)), (e) => { console.log(JSON.stringify({ outcome: 'error', error: e instanceof Error ? e.message : String(e) })); process.exitCode = 1; });
 }

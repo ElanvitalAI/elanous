@@ -4,7 +4,8 @@ import { simCli } from '../../in-process-cli.js';
 import type { SimWorldScenario } from '../types.js';
 
 const repo = resolve(import.meta.dir, '../../../..');
-const forbidden = /^src\/(?:index\.ts|cli\/(?:doctor-cli|doctor-fix|control-cli|doctor-bundle|doctor-llm-assist)\.ts|(?:dashboard|ui|browser-cdp|fleet|self-implement|graph-runner|core-turn|vault|nexus|llm)\/)/;
+// #52967: bin/elanous.mjs itself loads own-bun.ts before any command, to move to the copy's own Bun. That one file belongs to the start; the rest of nexus does not.
+const forbidden = /^src\/(?:index\.ts|cli\/(?:doctor-cli|doctor-fix|control-cli|doctor-bundle|doctor-llm-assist)\.ts|(?:dashboard|ui|browser-cdp|fleet|self-implement|graph-runner|core-turn|vault|nexus(?!\/install\/own-bun\.ts$)|llm)\/)/;
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'DOCTOR-LIGHT-ENTRY',

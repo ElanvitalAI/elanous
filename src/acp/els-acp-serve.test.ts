@@ -158,9 +158,10 @@ test('(c) an allow rule naming the minted acp-session principal lets the prompt 
   h.send(rpc(3, 'session/prompt', { sessionId, prompt: [{ type: 'text', text: 'echo hi' }] }));
   const answered = await h.waitFor((m) => (m.id as number | undefined) === 3) as { result: { stopReason: string } };
   expect(answered.result.stopReason).toBe('end_turn');
-  const chunk = h.messages.find((m) => (m.params as { update?: { sessionUpdate?: string } } | undefined)?.update?.sessionUpdate === 'agent_message_chunk') as { params: { sessionId: string; update: { content: { text: string } } } };
-  expect(chunk.params.sessionId).toBe(sessionId);
-  expect(chunk.params.update.content.text).toBe('els do: sent');
+  const chunks = h.messages.filter((m) => (m.params as { update?: { sessionUpdate?: string } } | undefined)?.update?.sessionUpdate === 'agent_message_chunk') as Array<{ params: { sessionId: string; update: { content: { text: string } } } }>;
+  expect(chunks.every((chunk) => chunk.params.sessionId === sessionId)).toBe(true);
+  // The answer's begin and end are said with empty pieces around it.
+  expect(chunks.map((chunk) => chunk.params.update.content.text)).toEqual(['', 'els do: sent', '']);
   expect(calls).toEqual([{ op: 'do', principal: `acp-session:${sessionId}`, args: ['p1', 'echo hi'] }]);
   expect(auditOf(dir).map((row) => [row.principal, row.kind, row.action, row.result])).toEqual([
     [`acp-session:${sessionId}`, 'acp-session', 'do', 'executing'],

@@ -399,14 +399,21 @@ export function summaryLines(verdicts: readonly FleetVerdict[], base: Readonly<R
   const prevAvg = prevIds.length ? Math.round(prevIds.reduce((a, v) => a + base[v.id]!, 0) / prevIds.length) : null;
   const low = [...verdicts].sort((a, b) => a.score.total - b.score.total)[0];
   const watch = n('watch-only');
+  const redLine = ctx.red ? `🔴 빨강 — 보기만 함 ${watch.length} 이 ${h1(ctx.redSinceMin)} 지속` : '빨강 아님';
+  const actsLine = `조치(지난 창): ${ctx.actsLastHour}`;
+  const ledgerLine = `원장: ${ctx.ledger}`;
+  const cap = Math.max(1, p.summaryLinesMax);
   const lines = [
     `[감독 감사 ${ctx.hour.slice(11, 13)}시 UTC] 루프 에이전트 ${verdicts.length} · 보기만 함 ${watch.length} · 거짓 초록 ${n('false-green').length} · 틱 정지 ${n('tick-stale').length} · KPI 없음 ${n('kpi-missing').length}${verdicts.some(v => v.outcomeJudged) ? ` · 아픔 ${verdicts.filter(v => v.health === 'sick').length} · 저하 ${verdicts.filter(v => v.health === 'degraded').length} · 지표 모름 ${verdicts.filter(v => (v.unmeasured ?? []).length).length}` : ''}`,
     ...(ctx.bodyRoom ? [ctx.bodyRoom] : []),
     `6축 평균 ${avg ?? '?'}${avg !== null ? ` (${trendOf(prevAvg, avg)})` : ''}${low ? ` · 최저 ${low.id} ${low.score.total}` : ''}`,
     ...(watch.length ? [`보기만 함: ${watch.slice(0, 3).map(v => `${v.id} 위반 ${h1(v.breachMin)}${v.topRefusal ? ` («${v.topRefusal.slice(0, 60)}»)` : ''}`).join(' · ')}`] : []),
-    `조치(지난 창): ${ctx.actsLastHour}`,
-    ctx.red ? `🔴 빨강 — 보기만 함 ${watch.length} 이 ${h1(ctx.redSinceMin)} 지속` : '빨강 아님',
-    `원장: ${ctx.ledger}`,
+    actsLine,
+    redLine,
+    ledgerLine,
   ];
-  return lines.slice(0, Math.max(1, p.summaryLinesMax));
+  if (lines.length <= cap) return lines;
+  // Fold acts + red status onto one line so bodyRoom and the ledger path both fit inside summary_lines_max.
+  const compact = [...lines.slice(0, -3), `${actsLine} · ${redLine}`, ledgerLine];
+  return compact.length <= cap || cap < 2 ? compact.slice(0, cap) : [...compact.slice(0, cap - 1), ledgerLine];
 }

@@ -11,7 +11,7 @@ import { HOST_SIDE_CODES, type LaunchWait } from './launch-wait.js';
 export const SEATS_FILE = 'fleet-seats.json';
 /** Holds that are right as they are: the goal waits for work that already runs, or for a rule that means to hold it. On 12-23 23:11 DSP opened
  *  a repair for `cause-first` (30 goals held on purpose until their cause is known) and for `repair-cap` (115 behind too many open repairs). */
-const WAITS_RIGHTLY: readonly string[] = ['same-failure', 'repair-running', 'goal-hold', 'checkpoint-wait', 'cause-first', 'repair-cap'];
+const WAITS_RIGHTLY: readonly string[] = ['same-failure', 'repair-running', 'goal-hold', 'checkpoint-wait', 'cause-first', 'again-cause', 'repair-cap'];
 
 export interface SeatGoal { readonly id: string; readonly status: string; readonly wait?: LaunchWait }
 export interface SeatRow extends FlowRow {

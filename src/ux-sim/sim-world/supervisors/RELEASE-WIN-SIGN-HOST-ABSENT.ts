@@ -128,7 +128,7 @@ Succeeded`) };
         const graph = JSON.parse(readFileSync(opts.env!.ELANOUS_GRAPH_CONTEXT!, 'utf8')) as { nodeId: string; outputs: Record<string, { choice?: unknown }> };
         feedNodes.push({ node: graph.nodeId, route: graph.outputs.route?.choice });
         let stdout = '';
-        const exitCode = await runDesktopFeedGraphNode({ env: opts.env, fetchFeed: cdn, run: gcloud, runSecret: run, feedPolicy: () => policyFor,
+        const exitCode = await runDesktopFeedGraphNode({ env: opts.env, fetchFeed: cdn, run: gcloud, runSecret: run, verifier, feedPolicy: () => policyFor,
           finish: (node, v, result) => { stdout = JSON.stringify(result); return finishNode(node, v, result); } });
         return { stdout, stderr: '', exitCode };
       },

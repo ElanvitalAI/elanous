@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54531-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Runs the repaired recovery scene with both engines on merged definitions."
+    }
+  }
+}

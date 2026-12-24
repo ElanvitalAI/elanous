@@ -53,3 +53,32 @@ test('this tree moves no registered operating value against its merge base', () 
   const log: string[] = [];
   expect(runOpsValuesGate({ log: m => log.push(m), prBody: '' })).toBe(0);
 });
+
+
+test('new legacy rows are allowed for pre-piece branches, then require their policy piece after the folder lands', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ovl-pieces-gate-'));
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, encoding: 'utf8' });
+  try {
+    git('init', '-q'); const policies = join(dir, 'graphs/policies'); mkdirSync(policies, { recursive: true });
+    const registry = join(policies, 'ops-values.yaml'); writeFileSync(registry, REG_YAML);
+    git('add', 'graphs'); git('commit', '-qm', 'old base');
+    const old = git('rev-parse', 'HEAD').trim();
+    const added = REG_YAML + '  new.yaml#limit: { type: int }\n'; writeFileSync(registry, added);
+    expect(runOpsValuesGate({ cwd: dir, base: old, log: () => {} })).toBe(0);
+    writeFileSync(registry, REG_YAML); mkdirSync(join(policies, 'ops-values'));
+    writeFileSync(join(policies, 'ops-values', 'README.md'), 'pieces\n');
+    git('add', 'graphs'); git('commit', '-qm', 'pieces available');
+    const current = git('rev-parse', 'HEAD').trim();
+    writeFileSync(registry, added); const messages: string[] = [];
+    expect(runOpsValuesGate({ cwd: dir, base: current, log: line => messages.push(line) })).toBe(1);
+    expect(messages.join('\n')).toContain('ops-values/new.yaml');
+    const withDeferred = `${REG_YAML}deferred:\n  new.yaml#deferred_limit: reason\n`;
+    writeFileSync(registry, withDeferred);
+    git('add', 'graphs'); git('commit', '-qm', 'deferred at base');
+    const deferredBase = git('rev-parse', 'HEAD').trim();
+    writeFileSync(registry, `${REG_YAML}  new.yaml#deferred_limit: { type: int }\n`);
+    const promotedMessages: string[] = [];
+    expect(runOpsValuesGate({ cwd: dir, base: deferredBase, log: line => promotedMessages.push(line) })).toBe(1);
+    expect(promotedMessages.join('\n')).toContain('ops-values/new.yaml');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

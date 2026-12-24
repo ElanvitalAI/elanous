@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48260": {
+      "expect": "green",
+      "greenSince": "COREFIX-48260",
+      "reason": "The real COS tick ignores future desk lanes and uses the capacity row while retaining fresh lane behavior."
+    }
+  }
+}

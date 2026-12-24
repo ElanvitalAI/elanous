@@ -20,7 +20,7 @@ loop:
   owner: OP
   absorbs: [op-idle-triage]
   trigger:
-    cron: '*/10 * * * *'
+    cron: '2-59/10 * * * *'
   goal:
     kind: ledger-line
     path: '{stateRoot}/loops/board-steward.jsonl'

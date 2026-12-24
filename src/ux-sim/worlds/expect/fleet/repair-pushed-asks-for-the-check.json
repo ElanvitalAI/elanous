@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REPAIR-PUSHED-ASKS-FOR-THE-CHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "An ended repair waits for the one check of its own pushed head; merged, green, red and unreadable answers follow their own paths."
+    }
+  }
+}

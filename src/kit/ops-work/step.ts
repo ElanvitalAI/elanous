@@ -18,6 +18,7 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { childFailureLine, childFailureWhy } from '../../graph-runner/failure-reason.js';
 import { loadOpsWorkPolicy, readOpsHeader, type OpsHeader, type OpsWorkPolicy } from './index.js';
 
@@ -495,7 +496,7 @@ export function readStepContext(env: NodeJS.ProcessEnv): { ctx: StepContext; doc
   const c = rec(JSON.parse(readFileSync(path, 'utf8')));
   const graphId = String(c.graphId); const dir = env.ELANOUS_GRAPH_DIR ?? '';
   const file = [join(dir, `${graphId}.yaml`), join(dir, `${graphId}.yml`)].find(existsSync);
-  const doc = file ? rec(parse(readFileSync(file, 'utf8'))) : {};
+  const doc = file ? rec(readGraphFile(file)) : {};
   const statePath = /\.contexts$/u.test(dirname(path)) ? dirname(path).replace(/\.contexts$/u, '') : undefined;
   return { ctx: { graphId, runId: String(c.runId), nodeId: String(c.nodeId), input: rec(c.input), nodeInput: rec(c.nodeInput), outputs: rec(c.outputs),
     ...(statePath ? { statePath } : {}) }, doc };

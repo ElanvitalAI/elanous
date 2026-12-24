@@ -68,6 +68,10 @@ export function reconcileOpSeatBrain(stateRoot: string, desired: DesiredRow | un
     debug.log('seat', 'seat.brain-kept', { exhausted: pick.exhausted, trail: pick.trail });
     return keep;
   }
+  // A return to an earlier automatic step needs a fresh observation of its payer.
+  const steps = useSteps(raw, 'op-seat');
+  const currentStep = automatic ? steps.findIndex(step => desired?.reason?.startsWith(AUTO + step.id + ' effort=')) : -1;
+  if (currentStep > steps.findIndex(step => step.id === pick.picked!.id) && used[pick.picked.payer] === undefined) return keep;
   const model = resolveAlias(raw, pick.picked.id);
   if (!model) throw new Error('Unknown OP brain ' + pick.picked.id);
   const resolved = resolveSeatModelId(`${model.provider}:${model.model}`);
